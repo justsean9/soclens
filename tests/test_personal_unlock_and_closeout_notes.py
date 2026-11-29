@@ -703,8 +703,608 @@ def test_user_unlock_topbar_and_queue_ui_contracts() -> None:
     assert "_handlePersonalCredError" in q_js
     assert "promptUserUnlock" in q_js
     assert 'res.credential_fallback_reason === "user_locked"' in q_js
+    assert "closingInFlight" in q_js
+    assert "assignee_display" in q_js
+    assert "cached_notes" in q_js
 
     assert "SAVED IN DB (LOCKED — UNLOCK ABOVE)" in s_js
     assert "PERSONAL KEY ACTIVE" in s_js
     assert "other_profiles_with_credentials" in s_js
     assert "knownProfiles" in s_js
+
+
+def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Validate Splunk ES closing note never creates 2 notes in MC v2, falls back cleanly on 404, and deduplicates rapid reposts."""
+    from soclens import settings as settings_mod
+    from soclens.settings import clear_session_overrides
+    from soclens.settings_crypto import clear_unlocked_keys
+    from soclens.splunk_es import SplunkESError
+    from soclens.web.app import create_app
+
+    cfg_path = tmp_path / "settings.json"
+    clear_session_overrides()
+    clear_unlocked_keys()
+    monkeypatch.setattr(settings_mod, "_DEFAULT_SETTINGS_PATH_OVERRIDE", cfg_path)
+    monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(cfg_path))
+    settings_mod.save_profile_settings(
+        {
+            "db_backend": "sqlite",
+            "db_sqlite_path": str((tmp_path / "es_single_note.db").resolve()),
+            "splunk_host": "https://es.example.invalid:8089",
+            "splunk_token": "tok-global-es",
+        },
+        profile="default",
+        settings_path=cfg_path,
+    )
+
+    server_notes: dict[str, list[dict[str, Any]]] = {"es-fnd-1": []}
+    bulk_calls: list[dict[str, Any]] = []
+    legacy_notable_calls: list[dict[str, Any]] = []
+    mc_v2_available = {"enabled": True}
+    note_counter = {"seq": 0}
+
+    class _RealisticMCv2ES:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def query_findings_hybrid(self, **_kw: Any) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "event_id": "es-fnd-1",
+                        "finding_id": "es-fnd-1",
+                        "rule_title": "Encoded PowerShell",
+                        "urgency": "high",
+                        "status": 1,
+                        "status_label": "New",
+                        "owner": "unassigned",
+                        "notes": [],
+                        "_time": "2026-11-29T04:00:00Z",
+                    }
+                ],
+                "total": 1,
+            }
+
+        def list_users(self, **_kw: Any) -> list[dict[str, Any]]:
+            return [{"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)", "email": "jdoe@example.invalid"}]
+
+        def get_current_user(self) -> str:
+            return "jdoe_es"
+
+        def list_notes_hybrid(self, record_id: str) -> dict[str, Any]:
+            return {"items": list(server_notes.get(record_id, [])), "total": len(server_notes.get(record_id, []))}
+
+        def triage_findings_hybrid(
+            self,
+            record_ids: list[str],
+            *,
+            status: str | int | None = None,
+            urgency: str | None = None,
+            owner: str | None = None,
+            disposition: str | None = None,
+            note: str | None = None,
+            step_through_in_progress: bool = True,
+        ) -> dict[str, Any]:
+            if not mc_v2_available["enabled"]:
+                self.update_notable(
+                    record_ids,
+                    status=status,
+                    urgency=urgency,
+                    owner=owner,
+                    disposition=disposition,
+                    comment=note,
+                    step_through_in_progress=step_through_in_progress,
+                )
+                return {"backend": "notable_update", "updated_ids": list(record_ids)}
+            # Simulate REAL Splunk ES MC v2 behavior: if bulk_update receives investigation_note,
+            # it creates a note on the server in addition to updating status/owner.
+            bulk_calls.append(
+                {
+                    "record_ids": list(record_ids),
+                    "status": status,
+                    "owner": owner,
+                    "disposition": disposition,
+                    "investigation_note": note,
+                    "step": step_through_in_progress,
+                }
+            )
+            if note and str(note).strip():
+                for rid in record_ids:
+                    note_counter["seq"] += 1
+                    server_notes.setdefault(rid, []).append(
+                        {
+                            "id": f"mc-bulk-{note_counter['seq']}",
+                            "content": str(note).strip(),
+                            "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
+                            "create_time": "2026-11-29T04:11:48Z",
+                        }
+                    )
+            return {"backend": "mc_v2", "updated_ids": list(record_ids)}
+
+        def create_note(
+            self, record_id: str, content: str, *, title: str | None = None
+        ) -> dict[str, Any]:
+            if not mc_v2_available["enabled"]:
+                raise SplunkESError("MC v2 notes disabled", status_code=404)
+            note_counter["seq"] += 1
+            nid = f"mc-note-{note_counter['seq']}"
+            rec = {
+                "id": nid,
+                "title": "",
+                "content": f"{title}\n{content}" if title else content,
+                "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
+                "create_time": "2026-11-29T04:11:49Z",
+            }
+            server_notes.setdefault(record_id, []).append(rec)
+            return copy.deepcopy(rec)
+
+        def update_notable(
+            self,
+            record_ids: list[str],
+            *,
+            comment: str | None = None,
+            **_kw: Any,
+        ) -> dict[str, Any]:
+            legacy_notable_calls.append({"record_ids": list(record_ids), "comment": comment})
+            if comment and str(comment).strip():
+                note_counter["seq"] += 1
+                for rid in record_ids:
+                    server_notes.setdefault(rid, []).append(
+                        {
+                            "id": f"spl-comment-{note_counter['seq']}",
+                            "content": str(comment).strip(),
+                            "reviewer": "jdoe_es",
+                            "create_time": "2026-11-29T04:12:00Z",
+                        }
+                    )
+            return {"success": True}
+
+    monkeypatch.setattr("soclens.web.state.SplunkESClient", lambda **_kw: _RealisticMCv2ES())
+
+    app = create_app(workspace_dir=tmp_path / "ws", bootstrap_token="tok-dedup", admin_enabled=True)
+    try:
+        hdrs = _auth_headers(app, "tok-dedup")
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/onboarding/setup-user",
+                    headers=hdrs,
+                    json_body={
+                        "analyst_id": "sean_t",
+                        "display_name": "Sean",
+                        "splunk_es_user": "jdoe_es",
+                        "password": "LongUserPassword!99",
+                    },
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/user/credentials",
+                    headers=hdrs,
+                    json_body={
+                        "service": "splunk",
+                        "instance_id": "primary",
+                        "username": "jdoe_es",
+                        "token": "tok-personal-es-jdoe",
+                    },
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(app, "GET", "/api/queue", query_string="refresh=1", headers=hdrs)
+            ).status
+            == 200
+        )
+
+        # 1. Close case with closing note under MC v2 -> EXACTLY ONE note created on Splunk ES!
+        close_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/splunk-es/action",
+                headers=hdrs,
+                json_body={
+                    "record_ids": ["es-fnd-1"],
+                    "status": "5",
+                    "disposition": "disposition:1",
+                    "owner": "jdoe_es",
+                    "comment": "Verified encoded PS benign admin activity.",
+                    "create_investigation_note": True,
+                    "double_confirmed": True,
+                },
+            )
+        )
+        assert close_res.status == 200, close_res.text
+        cj = close_res.json()
+        assert len(bulk_calls) == 1
+        assert bulk_calls[0]["investigation_note"] is None
+        assert len(server_notes["es-fnd-1"]) == 1
+        assert cj["cached_notes_count"] == 1
+        assert cj["cached_notes"][0]["author"] == "Sean"
+
+        # Rapid duplicate close with exact same note within dedup window does not add a 2nd note!
+        close_dup = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/splunk-es/action",
+                headers=hdrs,
+                json_body={
+                    "record_ids": ["es-fnd-1"],
+                    "status": "5",
+                    "disposition": "disposition:1",
+                    "owner": "jdoe_es",
+                    "comment": "Verified encoded PS benign admin activity.",
+                    "create_investigation_note": True,
+                    "double_confirmed": True,
+                },
+            )
+        )
+        assert close_dup.status == 200
+        assert close_dup.json()["notes"][0].get("deduplicated") is True
+        assert len(server_notes["es-fnd-1"]) == 1
+
+        # 2. Direct note repost within dedup window is deduplicated, and Splunk title+content maps to 1 Sean note
+        n1 = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/note",
+                headers=hdrs,
+                json_body={"source_kind": "splunk_es", "native_id": "es-fnd-1", "title": "Test", "note": "test"},
+            )
+        )
+        assert n1.status == 200
+        assert len(server_notes["es-fnd-1"]) == 2
+        n2 = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/note",
+                headers=hdrs,
+                json_body={"source_kind": "splunk_es", "native_id": "es-fnd-1", "title": "Test", "note": "test"},
+            )
+        )
+        assert n2.status == 200
+        assert n2.json().get("deduplicated") is True
+        assert len(server_notes["es-fnd-1"]) == 2
+
+        # Refresh queue detail -> Splunk returned title-concatenated "Test\ntest" with same id & realname "Jordan Doe (Tier 3)";
+        # SOCLens merges by ID into 1 note, preserves Title="Test", text="test", and maps author="Sean"!
+        det = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/queue/detail",
+                query_string="source_kind=splunk_es&native_id=es-fnd-1&refresh=1",
+                headers=hdrs,
+            )
+        )
+        assert det.status == 200
+        dj = det.json()
+        assert dj["notes_count"] == 2
+        assert all(n["author"] == "Sean" for n in dj["notes"])
+        test_notes = [n for n in dj["notes"] if n["id"].startswith("mc-note-")]
+        assert len(test_notes) == 2
+        titled = [n for n in dj["notes"] if n.get("title") == "Test"]
+        assert len(titled) == 1
+        assert titled[0]["text"] == "test"
+
+        # 3. Legacy ES 7.x fallback (MC v2 404) attaches comment ONCE via update_notable fallback
+        mc_v2_available["enabled"] = False
+        legacy_notable_calls.clear()
+        res_leg = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/splunk-es/action",
+                headers=hdrs,
+                json_body={
+                    "record_ids": ["es-fnd-1"],
+                    "status": "4",
+                    "owner": "jdoe_es",
+                    "comment": "Legacy fallback single comment",
+                    "create_investigation_note": True,
+                    "double_confirmed": True,
+                },
+            )
+        )
+        assert res_leg.status == 200
+        comment_calls = [c for c in legacy_notable_calls if c.get("comment")]
+        assert len(comment_calls) == 1
+        assert comment_calls[0]["comment"] == "Legacy fallback single comment"
+    finally:
+        app.state.runtime.cleanup()
+
+
+def test_direct_soclens_name_mapping_across_es_s1_rf_and_mock_notes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Verify Splunk ES, S1, and RF platform notes/assignees map directly to SOCLens display_name ('Sean') and mock S1/RF preserve notes."""
+    from soclens import settings as settings_mod
+    from soclens.mock_api import MockAPIManager
+    from soclens.note_utils import merge_normalized_notes
+    from soclens.settings import clear_session_overrides
+    from soclens.settings_crypto import clear_unlocked_keys
+    from soclens.web.app import create_app
+
+    cfg_path = tmp_path / "settings.json"
+    clear_session_overrides()
+    clear_unlocked_keys()
+    monkeypatch.setattr(settings_mod, "_DEFAULT_SETTINGS_PATH_OVERRIDE", cfg_path)
+    monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(cfg_path))
+    settings_mod.save_profile_settings(
+        {
+            "db_backend": "sqlite",
+            "db_sqlite_path": str((tmp_path / "name_map.db").resolve()),
+            "rf_api_token": "tok-global-rf",
+            "s1_console_url": "https://s1.example.invalid",
+            "s1_api_token": "tok-global-s1",
+            "splunk_host": "https://es.example.invalid:8089",
+            "splunk_token": "tok-global-es",
+        },
+        profile="default",
+        settings_path=cfg_path,
+    )
+
+    class _FakeS1Names:
+        def list_unified_alerts(self, **_kw: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "s1-t-map",
+                    "recordType": "threat",
+                    "assignedTo": "daniel.brooks",
+                    "threatInfo": {
+                        "threatName": "Encoded PS",
+                        "incidentStatus": "in_progress",
+                        "createdAt": "2026-11-29T02:00:00Z",
+                    },
+                    "agentRealtimeInfo": {"agentComputerName": "ws-1", "siteId": "site-1", "siteName": "Site 1"},
+                }
+            ]
+
+        def list_threat_notes(self, threat_id: str, **_kw: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "s1-note-1",
+                    "text": "S1 remote platform note",
+                    "creator": "Daniel Brooks",
+                    "creatorId": "daniel.brooks",
+                    "createdAt": "2026-11-29T02:05:00Z",
+                }
+            ]
+
+    class _FakeRFNames:
+        def search_alerts_v3(self, **_kw: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "rf-a-map",
+                    "title": "Lookalike Domain",
+                    "rule": {"name": "Brand Rule"},
+                    "review": {
+                        "statusInPortal": "Pending",
+                        "assignee": "uhash:rf-daniel",
+                        "note": "Classic RF platform note",
+                    },
+                    "log": {
+                        "triggered": "2026-11-29T02:00:00Z",
+                        "status_date": "2026-11-29T02:06:00Z",
+                        "status_change_by": "uhash:rf-daniel",
+                    },
+                }
+            ]
+
+        def search_playbook_alerts(self, **_kw: Any) -> dict[str, Any]:
+            return {
+                "data": [
+                    {
+                        "playbook_alert_id": "rf-pb-map",
+                        "category": "domain_abuse",
+                        "status": "InProgress",
+                        "priority": "High",
+                        "assignee": "uhash:rf-daniel",
+                        "title": "Brand Impersonation",
+                        "created": "2026-11-29T02:00:00Z",
+                    }
+                ],
+                "counts": {"returned": 1, "total": 1},
+            }
+
+        def get_playbook_alert(self, category: str, alert_id: str) -> dict[str, Any]:
+            return {
+                "data": {
+                    "playbook_alert_id": alert_id,
+                    "category": category,
+                    "status": "InProgress",
+                    "assignee": "uhash:rf-daniel",
+                    "panel_log_v2": [
+                        {
+                            "id": "pb-log-1",
+                            "author_name": "Daniel Brooks (RF)",
+                            "created": "2026-11-29T02:07:00Z",
+                            "log_entry": "Playbook RF platform note",
+                        }
+                    ],
+                }
+            }
+
+        def get_alert_v3(self, alert_id: str) -> dict[str, Any]:
+            return {"data": self.search_alerts_v3()[0]}
+
+    class _FakeESNames:
+        def query_findings_hybrid(self, **_kw: Any) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "event_id": "es-map-1",
+                        "finding_id": "es-map-1",
+                        "rule_title": "Test Finding",
+                        "urgency": "high",
+                        "status": 2,
+                        "status_label": "In Progress",
+                        "owner": "daniel.brooks",
+                        "notes": [],
+                        "_time": "2026-11-29T02:00:00Z",
+                    }
+                ],
+                "total": 1,
+            }
+
+        def list_notes_hybrid(self, record_id: str) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "id": "es-remote-1",
+                        "title": "",
+                        "content": "ES remote platform note",
+                        "author": {"username": "daniel.brooks", "realname": "Daniel Brooks (Tier 3)"},
+                        "create_time": "2026-11-29T02:08:00Z",
+                    }
+                ],
+                "total": 1,
+            }
+
+    monkeypatch.setattr("soclens.web.state.SentinelOneClient", lambda **_kw: _FakeS1Names())
+    monkeypatch.setattr("soclens.web.state.RecordedFutureClient", lambda **_kw: _FakeRFNames())
+    monkeypatch.setattr("soclens.web.state.SplunkESClient", lambda **_kw: _FakeESNames())
+
+    app = create_app(workspace_dir=tmp_path / "ws_names", bootstrap_token="tok-names", admin_enabled=True)
+    try:
+        hdrs = _auth_headers(app, "tok-names")
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/onboarding/setup-user",
+                    headers=hdrs,
+                    json_body={
+                        "analyst_id": "sean",
+                        "display_name": "Sean",
+                        "splunk_es_user": "daniel.brooks",
+                        "password": "LongUserPassword!99",
+                    },
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/rf/user-mappings",
+                    headers=hdrs,
+                    json_body={
+                        "analyst_id": "sean",
+                        "rf_user_id": "uhash:rf-daniel",
+                        "rf_username": "daniel.brooks",
+                        "rf_display_name": "Daniel Brooks (RF)",
+                        "rf_email": "daniel.brooks@example.invalid",
+                    },
+                )
+            ).status
+            == 200
+        )
+
+        # Hydrate queue & details -> ALL three platforms map Daniel Brooks / uhash:rf-daniel directly to "Sean"
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "GET",
+                    "/api/queue",
+                    query_string="refresh=1&hydrate_notes=1&timeframe=any",
+                    headers=hdrs,
+                )
+            ).status
+            == 200
+        )
+        for src_kind, nid in (
+            ("splunk_es", "es-map-1"),
+            ("s1_threat", "s1-t-map"),
+            ("rf_alert", "rf-a-map"),
+            ("rf_playbook", "rf-pb-map"),
+        ):
+            det = asyncio.run(
+                _call_asgi(
+                    app,
+                    "GET",
+                    "/api/queue/detail",
+                    query_string=f"source_kind={src_kind}&native_id={nid}&refresh=1",
+                    headers=hdrs,
+                )
+            )
+            assert det.status == 200, (src_kind, det.text)
+            dj = det.json()
+            assert dj["assignee_display"] == "Sean", (src_kind, dj)
+            assert len(dj["notes"]) >= 1, (src_kind, dj)
+            assert all(n["author"] == "Sean" for n in dj["notes"]), (src_kind, dj["notes"])
+
+        # Learned alias also maps bare string "Daniel Brooks (Tier 3)" on stale cached notes directly to "Sean"
+        resolver = app.state.runtime.make_note_author_resolver(analyst_id="sean", display_name="Sean")
+        re_merged = merge_normalized_notes(
+            [{"id": "stale-1", "author": "Daniel Brooks (Tier 3)", "text": "Old cached note"}],
+            author_resolver=resolver,
+        )
+        assert re_merged[0]["author"] == "Sean"
+    finally:
+        app.state.runtime.cleanup()
+
+    # Verify MockAPIManager S1 GET threats/<id>/notes & RF playbook log_entry roundtrip
+    mgr = MockAPIManager(tmp_path / "mock_lab")
+    mgr.configure_endpoints(
+        rf={"api_token": "mock-rf-test", "require_auth": True},
+        s1={"api_token": "mock-s1-test", "require_auth": True},
+    )
+    mgr.ensure_generated()
+    s1_srv = mgr.s1_server
+    rf_srv = mgr.rf_server
+    tid = s1_srv.state["threats"][0]["id"]
+    s1_hdrs = {"Authorization": f"ApiToken {mgr.s1_config.api_token}"}
+    st_post, _, _ = s1_srv._handle_request_locked(
+        method="POST",
+        path="/web/api/v2.1/threats/notes",
+        query={},
+        headers=s1_hdrs,
+        json_body={"filter": {"ids": [tid]}, "data": {"text": "Mock S1 roundtrip note"}},
+        form_data={},
+    )
+    assert st_post == 200
+    st_get, body_get, _ = s1_srv._handle_request_locked(
+        method="GET",
+        path=f"/web/api/v2.1/threats/{tid}/notes",
+        query={},
+        headers=s1_hdrs,
+        json_body=None,
+        form_data={},
+    )
+    assert st_get == 200
+    assert any(n["text"] == "Mock S1 roundtrip note" and n.get("creator") for n in body_get["data"])
+
+    pbid = next(iter(rf_srv.state["playbook_alerts"]))
+    rf_hdrs = {"X-RFToken": mgr.rf_config.api_token}
+    st_pb, pb_resp, _ = rf_srv._handle_request_locked(
+        method="PUT",
+        path=f"/playbook-alert/common/{pbid}",
+        query={},
+        headers=rf_hdrs,
+        json_body={"assignee": "Sean", "log_entry": "Mock RF PB closing note", "status": "Dismissed"},
+        form_data={},
+    )
+    assert st_pb == 200
+    assert any(
+        lg.get("log_entry") == "Mock RF PB closing note" and lg.get("author_name") == "Sean"
+        for lg in pb_resp["data"].get("panel_log_v2") or []
+    )

@@ -3234,7 +3234,13 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
                     rev["assignee"] = item["assignee"]
                 if "note" in item:
                     rev["note"] = item["note"]
-                target.setdefault("log", {})["status_date"] = _now_iso()
+                now_upd = _now_iso()
+                log_obj = target.setdefault("log", {})
+                log_obj["status_date"] = now_upd
+                if "note" in item:
+                    log_obj["note_date"] = now_upd
+                if item.get("assignee") or rev.get("assignee"):
+                    log_obj["status_change_by"] = str(item.get("assignee") or rev.get("assignee"))
                 success.append(aid)
             return 200, {"success": success, "error": errors}, {}
 
@@ -3317,6 +3323,16 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
                     pb.setdefault("panel_status", {})["priority"] = body["priority"]
                 pb["updated"] = _now_iso()
                 pb.setdefault("panel_status", {})["updated"] = pb["updated"]
+                if body.get("log_entry"):
+                    pb.setdefault("panel_log_v2", []).insert(
+                        0,
+                        {
+                            "id": f"sim-pb-log-{len(pb.get('panel_log_v2') or []) + 1}",
+                            "author_name": str(body.get("assignee") or pb.get("assignee") or "Analyst"),
+                            "created": pb["updated"],
+                            "log_entry": str(body["log_entry"]),
+                        },
+                    )
                 det = {k: v for k, v in pb.items() if k != "images_b64"}
                 return 200, {"data": copy.deepcopy(det), "status": {"status_code": "Ok", "status_message": "Success"}}, {}
 
@@ -3784,21 +3800,53 @@ class MockS1HTTPServer(_ConfigurableMockHTTPServer):
             items, pag = self._paginate_s1_locked(self.state.get("timelines", {}).get(tid, []), query)
             return 200, {"data": items, "pagination": pag, "errors": []}, {}
 
+        m_notes = re.fullmatch(r"threats/([^/]+)/notes", sub)
+        if m_notes and method == "GET":
+            tid = urllib.parse.unquote(m_notes.group(1))
+            raw_list = list(self.state.get("notes", {}).get(tid, []) or [])
+            structured_notes: list[dict[str, Any]] = []
+            for idx_n, entry_n in enumerate(raw_list, start=1):
+                if isinstance(entry_n, Mapping):
+                    structured_notes.append(dict(entry_n))
+                elif str(entry_n or "").strip():
+                    structured_notes.append(
+                        {
+                            "id": f"sim-s1-note-{idx_n}",
+                            "text": str(entry_n).strip(),
+                            "creator": "Simulated Analyst",
+                            "creatorId": "sim-s1-analyst",
+                            "createdAt": _now_iso(),
+                        }
+                    )
+            items, pag = self._paginate_s1_locked(structured_notes, query)
+            return 200, {"data": items, "pagination": pag, "errors": []}, {}
+
         if sub == "threats/notes" and method == "POST":
             flt = _safe_dict(body.get("filter"))
             ids = {str(x) for x in (flt.get("ids") or flt.get("threatIds") or []) if str(x).strip()}
             text = str(_safe_dict(body.get("data")).get("text") or "").strip()
             affected = 0
+            now_s1 = _now_iso()
             for t in self.state.get("threats") or []:
                 if t["id"] in ids:
                     affected += 1
-                    self.state.setdefault("notes", {}).setdefault(t["id"], []).append(text)
+                    t.setdefault("threatInfo", {})["noteExists"] = True
+                    note_bucket = self.state.setdefault("notes", {}).setdefault(t["id"], [])
+                    note_bucket.append(
+                        {
+                            "id": f"sim-s1-note-{len(note_bucket) + 1}",
+                            "text": text,
+                            "creator": "Simulated Analyst",
+                            "creatorId": "sim-s1-analyst",
+                            "createdAt": now_s1,
+                        }
+                    )
                     self.state.setdefault("timelines", {}).setdefault(t["id"], []).append(
                         {
                             "id": f"sim-tl-note-{len(self.state['timelines'][t['id']]) + 1}",
                             "activityType": 4099,
                             "primaryDescription": text,
-                            "createdAt": _now_iso(),
+                            "createdAt": now_s1,
                         }
                     )
             return 200, {"data": {"affected": affected}, "errors": []}, {}

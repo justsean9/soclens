@@ -4745,6 +4745,41 @@ class StorageManager:
                 rec["services"].append(svc)
         return list(by_prof.values())
 
+    def list_user_credential_usernames(
+        self,
+        *,
+        profile_name: str | None = None,
+    ) -> list[dict[str, str]]:
+        """List non-secret ``(analyst_id, profile_name, service, instance_id, username)`` rows."""
+        self._ensure_ready()
+        clean_prof = str(profile_name or "").strip()
+        stmt = select(
+            user_credentials_table.c.analyst_id,
+            user_credentials_table.c.profile_name,
+            user_credentials_table.c.service,
+            user_credentials_table.c.instance_id,
+            user_credentials_table.c.username,
+        )
+        if clean_prof:
+            stmt = stmt.where(user_credentials_table.c.profile_name == clean_prof)
+        with self.session() as sess:
+            rows = sess.execute(stmt).all()
+        out: list[dict[str, str]] = []
+        for r in rows:
+            uname = str(r[4] or "").strip()
+            if not uname or uname.lower() in {"__token__", "token"}:
+                continue
+            out.append(
+                {
+                    "analyst_id": str(r[0] or "").strip(),
+                    "profile_name": str(r[1] or "default").strip() or "default",
+                    "service": str(r[2] or "").strip(),
+                    "instance_id": str(r[3] or "primary").strip() or "primary",
+                    "username": uname,
+                }
+            )
+        return out
+
     _FORBIDDEN_DB_CONTROLLED_KEYS: frozenset[str] = frozenset(
         {
             "db_password",

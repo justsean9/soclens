@@ -861,6 +861,10 @@ class WebRuntimeState:
         self._active_user_creds: dict[tuple[str, str], dict[str, Any]] = {}
         self._user_pam_creds: dict[tuple[str, str], dict[str, Any]] = {}
         self._user_pam_last_error: str = ""
+        self._platform_alias_lock = threading.Lock()
+        self._learned_platform_aliases: dict[str, str] = {}
+        self._recent_note_claims_lock = threading.Lock()
+        self._recent_note_claims: dict[str, float] = {}
         self._db_controlled_override_keys: set[str] = set()
         self._brand_watch_lock = threading.Lock()
         self._brand_watch_stop_event = threading.Event()
@@ -4633,14 +4637,30 @@ class WebRuntimeState:
                     if isinstance(raw_users, list):
                         for u in raw_users:
                             if isinstance(u, dict) and str(u.get("username") or "").strip():
+                                uname = str(u["username"]).strip()
+                                rname = str(u.get("realname") or "").strip()
+                                uemail = str(u.get("email") or "").strip()
                                 users.append(
                                     {
-                                        "username": str(u["username"]).strip(),
-                                        "realname": str(u.get("realname") or "").strip(),
-                                        "email": str(u.get("email") or "").strip(),
+                                        "username": uname,
+                                        "realname": rname,
+                                        "email": uemail,
                                         "roles": list(u.get("roles") or []),
                                     }
                                 )
+                        if users:
+                            amap = self.build_platform_user_alias_map()
+                            for u in users:
+                                hit_lbl = self.resolve_soclens_user_label(
+                                    u["username"],
+                                    aliases=[u["username"], u["realname"], u["email"]],
+                                    alias_map=amap,
+                                )
+                                if hit_lbl and hit_lbl in amap.values():
+                                    self.learn_platform_user_aliases(
+                                        (u["username"], u["realname"], u["email"]),
+                                        soclens_label=hit_lbl,
+                                    )
                 except Exception:
                     users = []
             if callable(getattr(es, "get_current_user", None)):
@@ -4798,6 +4818,19 @@ class WebRuntimeState:
                             or ""
                         ).strip()
                         if pref:
+                            soclens_lbl = str(
+                                prof_obj.get("display_name") or prof_obj.get("analyst_id") or eff_aid
+                            ).strip()
+                            if soclens_lbl:
+                                self.learn_platform_user_aliases(
+                                    (
+                                        str(rf_u.get("id") or ""),
+                                        str(rf_u.get("username") or ""),
+                                        str(rf_u.get("email") or ""),
+                                        str(rf_u.get("name") or ""),
+                                    ),
+                                    soclens_label=soclens_lbl,
+                                )
                             if self.storage_error is None:
                                 with contextlib.suppress(Exception):
                                     self.storage.upsert_rf_user_mapping(
@@ -4817,6 +4850,257 @@ class WebRuntimeState:
                 logger.debug("RF user auto-discovery failed for %s: %s", eff_aid, exc)
         return "", ""
 
+    _IGNORED_PLATFORM_AUTHOR_TOKENS: frozenset[str] = frozenset(
+        {"", "-", "—", "unassigned", "unknown", "nobody", "system", "none", "null", "n/a", "__token__", "token"}
+    )
+
+    @staticmethod
+    def _person_lookup_variants(raw_val: str) -> list[str]:
+        """Generate strict and normalized human-name variants for unambiguous platform identity matching."""
+        clean = str(raw_val or "").strip()
+        if not clean:
+            return []
+        variants: list[str] = [clean.casefold()]
+        stripped_paren = re.sub(r"\s*\([^)]*\)\s*$", "", clean).strip()
+        if stripped_paren and stripped_paren.casefold() not in variants:
+            variants.append(stripped_paren.casefold())
+        local_src = stripped_paren or clean
+        if "@" in local_src:
+            local_part = local_src.split("@", 1)[0].strip()
+            if local_part and local_part.casefold() not in variants:
+                variants.append(local_part.casefold())
+            local_src = local_part
+        # Normalize separators ("daniel.brooks" <-> "daniel brooks") without collapsing IDs like uhash:...
+        if ":" not in clean and len(local_src) >= 3:
+            spaced = re.sub(r"[._-]+", " ", local_src).strip()
+            spaced = " ".join(spaced.split())
+            if spaced and spaced.casefold() not in variants:
+                variants.append(spaced.casefold())
+        return variants
+
+    def learn_platform_user_aliases(
+        self,
+        aliases: Iterable[str],
+        *,
+        soclens_label: str,
+    ) -> None:
+        """Cache newly observed platform identifiers (realname, id, email) against a SOCLens label."""
+        clean_target = str(soclens_label or "").strip()
+        if not clean_target or clean_target.casefold() in self._IGNORED_PLATFORM_AUTHOR_TOKENS:
+            return
+        with self._platform_alias_lock:
+            for item in aliases:
+                for var in self._person_lookup_variants(str(item or "")):
+                    if var in self._IGNORED_PLATFORM_AUTHOR_TOKENS:
+                        continue
+                    self._learned_platform_aliases.setdefault(var, clean_target)
+
+    def build_platform_user_alias_map(
+        self,
+        *,
+        analyst_id: str | None = None,
+        display_name: str | None = None,
+    ) -> dict[str, str]:
+        """Build a case-insensitive map from Splunk ES, S1, and RF user identifiers to SOCLens display names."""
+        exact_map: dict[str, str] = {}
+        fuzzy_owners: dict[str, set[str]] = {}
+        label_by_aid: dict[str, str] = {}
+
+        def _register(aid_key: str, label: str, identifiers: Iterable[str], *, allow_fuzzy: bool = True) -> None:
+            clean_lbl = str(label or "").strip()
+            if not clean_lbl or clean_lbl.casefold() in self._IGNORED_PLATFORM_AUTHOR_TOKENS:
+                return
+            if aid_key:
+                label_by_aid.setdefault(aid_key.casefold(), clean_lbl)
+            for raw_ident in identifiers:
+                clean_id = str(raw_ident or "").strip()
+                low = clean_id.casefold()
+                if not clean_id or low in self._IGNORED_PLATFORM_AUTHOR_TOKENS:
+                    continue
+                exact_map.setdefault(low, clean_lbl)
+                if allow_fuzzy:
+                    for var in self._person_lookup_variants(clean_id):
+                        if var and var not in self._IGNORED_PLATFORM_AUTHOR_TOKENS:
+                            fuzzy_owners.setdefault(var, set()).add(clean_lbl)
+
+        if self.storage_error is None:
+            with contextlib.suppress(Exception):
+                for p in self.storage.list_user_profiles():
+                    aid = str(p.get("analyst_id") or "").strip()
+                    disp = str(p.get("display_name") or "").strip()
+                    lbl = disp or aid
+                    _register(
+                        aid,
+                        lbl,
+                        (
+                            aid,
+                            disp,
+                            str(p.get("splunk_es_user") or "").strip(),
+                            str(p.get("rf_user") or "").strip(),
+                        ),
+                    )
+            with contextlib.suppress(Exception):
+                for m in self.storage.list_rf_user_mappings():
+                    aid = str(m.get("analyst_id") or "").strip()
+                    lbl = label_by_aid.get(aid.casefold()) or aid
+                    _register(
+                        aid,
+                        lbl,
+                        (
+                            str(m.get("rf_user_id") or "").strip(),
+                            str(m.get("rf_username") or "").strip(),
+                            str(m.get("rf_email") or "").strip(),
+                            str(m.get("rf_display_name") or "").strip(),
+                        ),
+                    )
+            with contextlib.suppress(Exception):
+                prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
+                for row in self.storage.list_user_credential_usernames(profile_name=prof_name):
+                    aid = str(row.get("analyst_id") or "").strip()
+                    lbl = label_by_aid.get(aid.casefold()) or aid
+                    _register(aid, lbl, (str(row.get("username") or "").strip(),))
+
+        with self._user_cred_lock:
+            active_aid = str(analyst_id or self._active_user_analyst_id or "").strip()
+            active_disp = str(display_name or "").strip()
+            if not active_disp and active_aid:
+                active_disp = label_by_aid.get(active_aid.casefold()) or ""
+            active_lbl = active_disp or active_aid or label_by_aid.get(active_aid.casefold(), "")
+            if active_lbl:
+                cred_unames = [
+                    str(rec.get("username") or "").strip()
+                    for rec in (*self._active_user_creds.values(), *self._user_pam_creds.values())
+                    if isinstance(rec, Mapping)
+                ]
+                _register(active_aid, active_lbl, [active_aid, active_disp, *cred_unames])
+
+        with self._platform_alias_lock:
+            for k, v in self._learned_platform_aliases.items():
+                exact_map.setdefault(k, v)
+
+        for var, owners in fuzzy_owners.items():
+            if len(owners) == 1:
+                exact_map.setdefault(var, next(iter(owners)))
+        return exact_map
+
+    def resolve_soclens_user_label(
+        self,
+        raw_author: Any,
+        *,
+        raw_author_obj: Any = None,
+        aliases: Sequence[str] | None = None,
+        alias_map: Mapping[str, str] | None = None,
+    ) -> str:
+        """Map any platform author/username/realname/uhash directly to the SOCLens user name when known."""
+        amap = alias_map if alias_map is not None else self.build_platform_user_alias_map()
+        candidates: list[str] = []
+
+        def _collect(val: Any) -> None:
+            if val is None or isinstance(val, bool):
+                return
+            if isinstance(val, Mapping):
+                for key in (
+                    "username",
+                    "user",
+                    "email",
+                    "id",
+                    "uid",
+                    "creatorId",
+                    "display_name",
+                    "displayName",
+                    "realname",
+                    "name",
+                    "full_name",
+                ):
+                    sv = str(val.get(key) or "").strip()
+                    if sv and sv not in candidates:
+                        candidates.append(sv)
+                return
+            sv = str(val).strip()
+            if sv and sv not in candidates:
+                candidates.append(sv)
+
+        for item in aliases or ():
+            _collect(item)
+        _collect(raw_author_obj)
+        _collect(raw_author)
+
+        for cand in candidates:
+            for var in self._person_lookup_variants(cand):
+                mapped = amap.get(var)
+                if mapped:
+                    if len(candidates) > 1:
+                        self.learn_platform_user_aliases(candidates, soclens_label=mapped)
+                    return mapped
+
+        if isinstance(raw_author_obj, Mapping):
+            for key in ("display_name", "displayName", "realname", "name", "full_name", "username", "email", "id"):
+                sv = str(raw_author_obj.get(key) or "").strip()
+                if sv:
+                    return sv
+        clean_raw = str(raw_author or "").strip() if not isinstance(raw_author, Mapping) else ""
+        return clean_raw
+
+    def make_note_author_resolver(
+        self,
+        *,
+        analyst_id: str | None = None,
+        display_name: str | None = None,
+    ) -> Callable[..., str]:
+        """Return a fast request/batch-scoped author resolver closure for ``note_utils``."""
+        alias_map = self.build_platform_user_alias_map(
+            analyst_id=analyst_id,
+            display_name=display_name,
+        )
+
+        def _resolve(label: str, *, raw_author: Any = None, aliases: list[str] | None = None) -> str:
+            return self.resolve_soclens_user_label(
+                label,
+                raw_author_obj=raw_author,
+                aliases=aliases,
+                alias_map=alias_map,
+            )
+
+        return _resolve
+
+    def claim_recent_note_submission(
+        self,
+        *,
+        source_kind: str,
+        native_id: str,
+        note_text: str,
+        note_title: str = "",
+        window_seconds: float = 10.0,
+    ) -> bool:
+        """Prevent duplicate note POSTs for identical text/title on the same item inside a short guard window."""
+        norm_text = " ".join(str(note_text or "").split()).casefold()
+        norm_title = " ".join(str(note_title or "").split()).casefold()
+        key = f"{str(source_kind or '').strip().lower()}::{str(native_id or '').strip()}::{norm_title}::{norm_text}"
+        now = time.monotonic()
+        with self._recent_note_claims_lock:
+            expired = [k for k, exp in self._recent_note_claims.items() if exp <= now]
+            for k in expired:
+                self._recent_note_claims.pop(k, None)
+            if key in self._recent_note_claims:
+                return False
+            self._recent_note_claims[key] = now + max(1.0, float(window_seconds))
+            return True
+
+    def release_recent_note_submission(
+        self,
+        *,
+        source_kind: str,
+        native_id: str,
+        note_text: str,
+        note_title: str = "",
+    ) -> None:
+        """Release a note submission claim when the upstream platform call fails before creating the note."""
+        norm_text = " ".join(str(note_text or "").split()).casefold()
+        norm_title = " ".join(str(note_title or "").split()).casefold()
+        key = f"{str(source_kind or '').strip().lower()}::{str(native_id or '').strip()}::{norm_title}::{norm_text}"
+        with self._recent_note_claims_lock:
+            self._recent_note_claims.pop(key, None)
+
     def hydrate_queue_notes(
         self,
         *,
@@ -4827,6 +5111,7 @@ class WebRuntimeState:
         allowed = {str(s).strip().lower() for s in (sources or ())} if sources else None
         checked = 0
         updated = 0
+        author_resolver = self.make_note_author_resolver()
 
         def _want(key: str) -> bool:
             if not allowed:
@@ -4872,7 +5157,12 @@ class WebRuntimeState:
                     checked += 1
                     try:
                         raw_notes = fn(tid, limit=50, max_pages=2)
-                        merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="sentinelone")
+                        merged = merge_normalized_notes(
+                            item.get("notes") or [],
+                            raw_notes or [],
+                            default_source="sentinelone",
+                            author_resolver=author_resolver,
+                        )
                         item["notes"] = merged
                         cnt, latest = summarize_notes(merged)
                         item["notes_count"] = cnt
@@ -4924,7 +5214,12 @@ class WebRuntimeState:
                     try:
                         res = fn(eid)
                         raw_notes = res.get("items") if isinstance(res, Mapping) else []
-                        merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="splunk_es")
+                        merged = merge_normalized_notes(
+                            item.get("notes") or [],
+                            raw_notes or [],
+                            default_source="splunk_es",
+                            author_resolver=author_resolver,
+                        )
                         item["notes"] = merged
                         cnt, latest = summarize_notes(merged)
                         item["notes_count"] = cnt
@@ -4980,7 +5275,12 @@ class WebRuntimeState:
                         if isinstance(det, Mapping) and det:
                             details[pid] = dict(det)
                             norm_pb = normalize_playbook_alert(dict(det))
-                            merged = merge_normalized_notes(item.get("notes") or [], norm_pb.get("notes") or [], default_source="rf_playbook")
+                            merged = merge_normalized_notes(
+                                item.get("notes") or [],
+                                norm_pb.get("notes") or [],
+                                default_source="rf_playbook",
+                                author_resolver=author_resolver,
+                            )
                             item["notes"] = merged
                             cnt, latest = summarize_notes(merged)
                             item["notes_count"] = cnt

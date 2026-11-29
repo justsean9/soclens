@@ -198,6 +198,7 @@
   const checkedItemIds = new Set();
   const panelsByEventKey = new Map();
   let closingTargetItems = [];
+  let closingInFlight = false;
   let activeEsSchema = null;
   let queueSourceErrors = {};
   let queueWarnings = [];
@@ -997,7 +998,7 @@
     const time = String(raw.timestamp || raw.created_at || raw.time || "").trim();
 
     const rawAssignee = String(
-      raw.assignee || raw.owner || raw.assignedTo || (raw.summary_fields && (raw.summary_fields.owner || raw.summary_fields.assignee || raw.summary_fields.assigned_to)) || ""
+      raw.assignee_display || raw.assignee || raw.owner || raw.assignedTo || (raw.summary_fields && (raw.summary_fields.owner || raw.summary_fields.assignee || raw.summary_fields.assigned_to)) || ""
     ).trim();
     const cleanAssignee = /^(unassigned|-|—|none)$/i.test(rawAssignee) ? "" : rawAssignee;
     const rawNotes = Array.isArray(raw.notes) ? raw.notes : [];
@@ -2609,7 +2610,9 @@
           item.notesCount = Number(res.notes_count != null ? res.notes_count : res.notes.length) || res.notes.length;
           item.latestNote = String(res.latest_note || "");
         }
-        if (res.assignee != null && String(res.assignee).trim()) {
+        if (res.assignee_display != null && String(res.assignee_display).trim()) {
+          item.assignee = String(res.assignee_display).trim();
+        } else if (res.assignee != null && String(res.assignee).trim()) {
           item.assignee = String(res.assignee).trim();
         }
         if (res.short_note) item.shortNote = String(res.short_note);
@@ -2688,7 +2691,9 @@
       if (!res.dry_run) {
         if (res.status_label) item.platformStatus = String(res.status_label);
         item.lifecycle = "OPEN";
-        if (res.assigned_to) item.assignee = String(res.assigned_to);
+        if (res.assigned_to_display || res.assigned_to) {
+          item.assignee = String(res.assigned_to_display || res.assigned_to);
+        }
         if (Array.isArray(res.notes)) {
           item.notes = res.notes.slice();
           item.notesCount = Number(res.notes_count != null ? res.notes_count : res.notes.length) || res.notes.length;
@@ -2706,7 +2711,7 @@
           scopeTag = " via Global RF key (User Profile locked — unlock in topbar for personal RF key)";
         }
         shell.showToast(
-          "Assigned " + item.native_id + " to " + (res.assigned_to || "you") + " (" + (res.status_label || "In Progress") + ")" + scopeTag + dryTag
+          "Assigned " + item.native_id + " to " + (res.assigned_to_display || res.assigned_to || "you") + " (" + (res.status_label || "In Progress") + ")" + scopeTag + dryTag
         );
       }
       renderQueue();
@@ -4919,12 +4924,13 @@
   }
 
   async function submitCloseModal() {
-    if (closingTargetItems.length === 0) return;
+    if (closingInFlight || closingTargetItems.length === 0) return;
     const bulkErr = validateBulkTargetItems(closingTargetItems);
     if (bulkErr) {
       if (shell) shell.showToast(bulkErr);
       return;
     }
+    closingInFlight = true;
     const primary = closingTargetItems[0];
     const ta = document.getElementById("cmTicketNote");
     const note = ta ? ta.value.trim() : "";
@@ -5122,6 +5128,21 @@
 
       for (const item of closingTargetItems) {
         item.shortNote = note;
+        detailsCacheByKey.delete(item.event_key);
+        let itemResp = res;
+        if (res && Array.isArray(res.results)) {
+          const foundRes = res.results.find(function (r) {
+            return r && String(r.id || "") === String(item.native_id || "");
+          });
+          if (foundRes && foundRes.response) itemResp = foundRes.response;
+        }
+        if (itemResp && Array.isArray(itemResp.cached_notes) && itemResp.cached_notes.length > 0) {
+          item.notes = itemResp.cached_notes.slice();
+          item.notesCount = Number(
+            itemResp.cached_notes_count != null ? itemResp.cached_notes_count : item.notes.length
+          ) || item.notes.length;
+          item.latestNote = String(itemResp.cached_latest_note || "");
+        }
         let isClosedAction = true;
         let displayStatus = "Closed (" + item.source + ")";
         if (primary.source === "SPLUNK") {
@@ -5160,6 +5181,10 @@
       }
       closeModal();
       renderQueue();
+      if (detailsDrawerOpen && focusedItemId) {
+        const focusedClosed = queueItems.find(function (it) { return it.id === focusedItemId; });
+        if (focusedClosed) loadQueueDetail(focusedClosed, { refresh: true });
+      }
     } catch (err) {
       if (shell) shell.showToast("Closeout failed: " + err.message);
       _handlePersonalCredError(err, {
@@ -5167,6 +5192,7 @@
         onRetry: submitCloseModal,
       });
     } finally {
+      closingInFlight = false;
       if (submitBtn) submitBtn.disabled = false;
     }
   }

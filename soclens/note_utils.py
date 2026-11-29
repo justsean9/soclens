@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,6 +28,70 @@ def _extract_author_label(raw: Any) -> str:
                 return val
         return ""
     return _clean_text(raw)
+
+
+def _extract_author_candidates(raw: Any) -> list[str]:
+    """Return ordered unique candidate strings representing an author object or scalar."""
+    if raw is None or isinstance(raw, bool):
+        return []
+    out: list[str] = []
+    if isinstance(raw, Mapping):
+        for k in (
+            "username",
+            "user",
+            "email",
+            "id",
+            "uid",
+            "creatorId",
+            "display_name",
+            "displayName",
+            "realname",
+            "name",
+            "full_name",
+        ):
+            val = _clean_text(raw.get(k))
+            if val and val not in out:
+                out.append(val)
+        return out
+    scalar = _clean_text(raw)
+    if scalar:
+        out.append(scalar)
+    return out
+
+
+def _resolve_author_value(
+    resolver: Callable[..., str] | None,
+    label: str,
+    *,
+    raw_author: Any = None,
+    aliases: list[str] | None = None,
+) -> str:
+    """Resolve raw platform author or alias list through an optional SOCLens resolver."""
+    if resolver is None:
+        return label
+    cand_aliases = list(aliases or [])
+    if label and label not in cand_aliases:
+        cand_aliases.insert(0, label)
+    try:
+        resolved = resolver(label, raw_author=raw_author, aliases=cand_aliases)
+    except TypeError:
+        resolved = resolver(label)
+    clean_resolved = _clean_text(resolved)
+    return clean_resolved or label
+
+
+def _canonical_note_bodies(title: str, text: str) -> set[str]:
+    """Build normalized body variants (matching Splunk title+content concatenation)."""
+    t_norm = " ".join((title or "").split()).casefold()
+    b_norm = " ".join((text or "").split()).casefold()
+    out: set[str] = set()
+    if b_norm:
+        out.add(b_norm)
+    if t_norm and b_norm:
+        out.add(f"{t_norm} {b_norm}")
+        out.add(f"{t_norm}: {b_norm}")
+        out.add(f"{t_norm} - {b_norm}")
+    return out
 
 
 def _format_ts(raw: Any) -> str:
@@ -94,6 +158,7 @@ def normalize_note_entry(
     *,
     default_source: str = "",
     default_kind: str = "note",
+    author_resolver: Callable[..., str] | None = None,
 ) -> dict[str, Any] | None:
     """Normalize a string or platform note/comment/log dict into canonical shape."""
     if raw is None:
@@ -125,9 +190,13 @@ def normalize_note_entry(
     if not text:
         return None
 
-    note_id = _clean_text(raw.get("id") or raw.get("note_id") or raw.get("comment_id") or raw.get("uid"))
+    note_id = _clean_text(
+        raw.get("id") or raw.get("note_id") or raw.get("comment_id") or raw.get("uid") or raw.get("_key")
+    )
     title = _clean_text(raw.get("title") or raw.get("subject"))
     author = ""
+    raw_author_val: Any = None
+    author_aliases: list[str] = []
     for key in (
         "author",
         "author_name",
@@ -140,9 +209,27 @@ def normalize_note_entry(
         "owner",
         "created_by",
     ):
-        author = _extract_author_label(raw.get(key))
-        if author:
-            break
+        cand_raw = raw.get(key)
+        cand_label = _extract_author_label(cand_raw)
+        if cand_label:
+            if not author:
+                author = cand_label
+                raw_author_val = cand_raw
+            for alias in _extract_author_candidates(cand_raw):
+                if alias not in author_aliases:
+                    author_aliases.append(alias)
+    for extra_k in ("creatorId", "author_id", "user_id", "username", "author_email", "reviewer"):
+        for alias in _extract_author_candidates(raw.get(extra_k)):
+            if alias not in author_aliases:
+                author_aliases.append(alias)
+    if author or author_aliases:
+        author = _resolve_author_value(
+            author_resolver,
+            author,
+            raw_author=raw_author_val,
+            aliases=author_aliases,
+        )
+
     created_at = ""
     for key in (
         "created_at",
@@ -177,49 +264,94 @@ def normalize_note_entry(
 def merge_normalized_notes(
     *collections: Sequence[Any] | Any,
     default_source: str = "",
+    author_resolver: Callable[..., str] | None = None,
 ) -> list[dict[str, Any]]:
     """Flatten, deduplicate, and sort normalized notes newest-first."""
     dedup: dict[str, dict[str, Any]] = {}
     order: list[str] = []
+    bodies_by_slot: dict[str, set[str]] = {}
+    ep_by_slot: dict[str, float | None] = {}
 
-    def _add(item: Any) -> None:
-        norm = normalize_note_entry(item, default_source=default_source)
-        if norm is None:
-            return
-        text_key = norm["text"].casefold()
-        ts_key = norm["created_at"][:19] if norm["created_at"] else ""
-        # Match existing identical text when timestamp or id matches (or one lacks metadata)
-        matched_key: str | None = None
+    def _compatible_ts(ep_a: float | None, ep_b: float | None) -> bool:
+        if ep_a is None or ep_b is None:
+            return True
+        return abs(ep_a - ep_b) <= 120.0
+
+    def _find_matching_slot(norm: dict[str, Any], norm_bodies: set[str], norm_ep: float | None) -> str | None:
         if norm["id"]:
             id_key = f"id:{norm['id']}"
             if id_key in dedup:
-                matched_key = id_key
-        if matched_key is None:
-            sig = f"txt:{text_key}::{ts_key}"
-            if sig in dedup:
-                matched_key = sig
-            elif not ts_key:
-                # Merge bare-text duplicates with an existing richer timestamped note of identical text
-                for existing_k in order:
-                    if dedup[existing_k]["text"].casefold() == text_key:
-                        matched_key = existing_k
-                        break
-            else:
-                bare_sig = f"txt:{text_key}::"
-                if bare_sig in dedup:
-                    matched_key = bare_sig
-            key_to_use = matched_key or sig
-        else:
-            key_to_use = matched_key
+                return id_key
+        # Match existing slot by canonical text / Splunk title+content flattening + compatible timestamps
+        for existing_k in order:
+            cur = dedup[existing_k]
+            cur_id = str(cur.get("id") or "")
+            # Never merge two distinct non-empty IDs with identical text unless within 2s duplicate window?
+            # Different IDs with different times are genuinely separate notes; same ID already matched above.
+            if norm["id"] and cur_id and norm["id"] != cur_id:
+                continue
+            cur_bodies = bodies_by_slot.get(existing_k) or set()
+            if not (norm_bodies & cur_bodies):
+                continue
+            cur_ep = ep_by_slot.get(existing_k)
+            is_scalar_mirror = (
+                (norm.get("kind") in ("comment", "review_note") and not norm["id"])
+                or (cur.get("kind") in ("comment", "review_note") and not cur_id)
+            )
+            if is_scalar_mirror or _compatible_ts(cur_ep, norm_ep):
+                return existing_k
+        return None
 
-        if key_to_use in dedup:
-            cur = dedup[key_to_use]
+    def _add(item: Any) -> None:
+        norm = normalize_note_entry(
+            item,
+            default_source=default_source,
+            author_resolver=author_resolver,
+        )
+        if norm is None:
+            return
+        norm_bodies = _canonical_note_bodies(norm["title"], norm["text"])
+        norm_ep = _ts_epoch(norm["created_at"]) if norm["created_at"] else None
+        matched_slot = _find_matching_slot(norm, norm_bodies, norm_ep)
+
+        if matched_slot is not None:
+            cur = dedup[matched_slot]
+            # If the existing entry had no id and the new entry brings a server id, register id alias too
+            if not cur.get("id") and norm["id"]:
+                cur["id"] = norm["id"]
+                id_key = f"id:{norm['id']}"
+                if id_key != matched_slot and id_key not in dedup:
+                    dedup[id_key] = cur
+            # Keep richer structured (title, text) instead of Splunk's flattened "Title\nBody"
+            if norm["title"] and not cur.get("title"):
+                norm_combined_len = len(norm["text"])
+                cur_len = len(cur.get("text") or "")
+                cur["title"] = norm["title"]
+                if norm_combined_len < cur_len and norm_bodies & (bodies_by_slot.get(matched_slot) or set()):
+                    cur["text"] = norm["text"]
             for fld in ("id", "author", "created_at", "title", "source"):
                 if not cur.get(fld) and norm.get(fld):
                     cur[fld] = norm[fld]
+            # Prefer a canonical non-raw-platform SOCLens author if resolved changed it
+            if author_resolver is not None and norm.get("author"):
+                cur_auth = str(cur.get("author") or "")
+                res_cur = _resolve_author_value(author_resolver, cur_auth)
+                if res_cur == cur_auth and norm["author"] != cur_auth:
+                    pass
+                elif res_cur != cur_auth:
+                    cur["author"] = res_cur
+            bodies_by_slot[matched_slot] = bodies_by_slot.get(matched_slot, set()) | norm_bodies
+            if ep_by_slot.get(matched_slot) is None and norm_ep is not None:
+                ep_by_slot[matched_slot] = norm_ep
             return
-        dedup[key_to_use] = norm
-        order.append(key_to_use)
+
+        text_key = norm["text"].casefold()
+        ts_key = norm["created_at"][:19] if norm["created_at"] else ""
+        slot_key = f"id:{norm['id']}" if norm["id"] else f"txt:{text_key}::{ts_key}"
+        dedup[slot_key] = norm
+        bodies_by_slot[slot_key] = set(norm_bodies)
+        ep_by_slot[slot_key] = norm_ep
+        order.append(slot_key)
 
     for col in collections:
         if col is None:
@@ -270,6 +402,7 @@ def extract_item_notes(
     *,
     source_kind: str = "",
     cached_detail: Mapping[str, Any] | None = None,
+    author_resolver: Callable[..., str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract unified platform notes from a normalized/raw alert and optional cached detail."""
     raw = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
@@ -287,7 +420,7 @@ def extract_item_notes(
                 buckets.append(
                     {
                         "text": note_txt,
-                        "author": _extract_author_label(log_obj.get("status_change_by") or rev.get("assignee")),
+                        "author": log_obj.get("status_change_by") or rev.get("assignee"),
                         "created_at": _format_ts(log_obj.get("status_date") or item.get("status_date")),
                         "kind": "review_note",
                         "source": "rf_alert",
@@ -317,7 +450,7 @@ def extract_item_notes(
                         {
                             "id": _clean_text(lg.get("id")),
                             "text": note_txt,
-                            "author": _extract_author_label(lg.get("author_name") or lg.get("actor_name") or lg.get("author")),
+                            "author": lg.get("author_name") or lg.get("actor_name") or lg.get("author"),
                             "created_at": _format_ts(lg.get("created") or lg.get("modified")),
                             "kind": "log_entry",
                             "source": "rf_playbook",
@@ -342,11 +475,11 @@ def extract_item_notes(
                     buckets.append(
                         {
                             "text": _clean_text(val),
-                            "author": _extract_author_label(container.get("reviewer") or container.get("owner")),
+                            "author": container.get("reviewer") or container.get("owner"),
                             "created_at": _format_ts(container.get("update_time") or container.get("_time")),
                             "kind": "comment",
                             "source": "splunk_es",
                         }
                     )
 
-    return merge_normalized_notes(*buckets, default_source=eff_src)
+    return merge_normalized_notes(*buckets, default_source=eff_src, author_resolver=author_resolver)

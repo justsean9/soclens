@@ -74,7 +74,7 @@ from soclens.s1_formatters import (
 from soclens.s1_site_mapper import extract_s1_record_identifiers
 from soclens.sentinelone import ANALYST_VERDICTS, INCIDENT_STATUSES
 from soclens.settings import is_settings_locked
-from soclens.splunk_es import NOTABLE_STATUS_LABELS, extract_finding_tenant
+from soclens.splunk_es import NOTABLE_STATUS_LABELS, SplunkESError, extract_finding_tenant
 from soclens.splunk_rf_enrichment import SplunkRFEnricher
 from soclens.web.security import (
     get_request_user_context,
@@ -200,6 +200,50 @@ def _apply_s1_incident_status(
     return fn(target_ids, inc_status)
 
 
+def _extract_created_note_id(res_obj: Any) -> str:
+    """Extract a server-assigned note ID from Splunk ES or SentinelOne create-note payloads."""
+    if not isinstance(res_obj, Mapping):
+        return ""
+    for key in ("id", "note_id", "_key"):
+        val = str(res_obj.get(key) or "").strip()
+        if val:
+            return val
+    data = res_obj.get("data")
+    if isinstance(data, Mapping):
+        for key in ("id", "note_id"):
+            val = str(data.get(key) or "").strip()
+            if val:
+                return val
+    elif isinstance(data, list) and data and isinstance(data[0], Mapping):
+        for key in ("id", "note_id"):
+            val = str(data[0].get(key) or "").strip()
+            if val:
+                return val
+    return ""
+
+
+def _learn_note_response_aliases(
+    runtime: WebRuntimeState,
+    res_obj: Any,
+    *,
+    actor_label: str,
+) -> None:
+    """Record platform author aliases returned immediately on note creation against actor_label."""
+    if not actor_label or not isinstance(res_obj, Mapping):
+        return
+    auth = res_obj.get("author") or res_obj.get("creator")
+    aliases: list[str] = []
+    if isinstance(auth, Mapping):
+        for k in ("username", "realname", "display_name", "displayName", "name", "full_name", "email", "id"):
+            sv = str(auth.get(k) or "").strip()
+            if sv and sv not in aliases:
+                aliases.append(sv)
+    elif isinstance(auth, str) and auth.strip():
+        aliases.append(auth.strip())
+    if aliases:
+        runtime.learn_platform_user_aliases(aliases, soclens_label=actor_label)
+
+
 def _merge_action_note_into_updates(
     item_updates: dict[str, Any],
     existing_item: Mapping[str, Any] | None,
@@ -208,27 +252,40 @@ def _merge_action_note_into_updates(
     author: str,
     cache_source: str,
     source_kind: EventSourceKind,
-) -> None:
+    note_id: str = "",
+    note_title: str = "",
+    author_resolver: Any = None,
+) -> tuple[list[dict[str, Any]], int, str]:
     """Populate normalized ``notes``, ``notes_count``, and ``latest_note`` on cached updates."""
     added = {
-        "id": "",
+        "id": str(note_id or "").strip(),
         "text": note_text,
         "author": author,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "title": "",
+        "title": str(note_title or "").strip(),
         "source": cache_source,
         "kind": "note",
     }
     cur_notes = (
-        extract_item_notes(existing_item, source_kind=source_kind)
+        extract_item_notes(
+            existing_item,
+            source_kind=source_kind,
+            author_resolver=author_resolver,
+        )
         if existing_item is not None
         else []
     )
-    merged = merge_normalized_notes([added], cur_notes, default_source=cache_source)
+    merged = merge_normalized_notes(
+        [added],
+        cur_notes,
+        default_source=cache_source,
+        author_resolver=author_resolver,
+    )
     cnt, latest = summarize_notes(merged)
     item_updates["notes"] = merged
     item_updates["notes_count"] = cnt
     item_updates["latest_note"] = latest
+    return merged, cnt, latest
 
 
 logger = logging.getLogger("soclens.web")
@@ -996,6 +1053,10 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                     if fallback_id:
                         record_ids = [fallback_id]
                 comment_val = str(body.get("comment") or body.get("note") or "").strip()
+                separate_note = bool(
+                    comment_val and create_note_flag and callable(getattr(es, "create_note", None))
+                )
+                inline_comment = None if separate_note else (comment_val or None)
                 is_closed_live, _in_prog_lbl, _tgt_lbl = _resolve_es_status_workflow(
                     runtime,
                     instance_id=inst_id,
@@ -1011,7 +1072,7 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             urgency=body.get("urgency"),
                             owner=body.get("owner"),
                             disposition=body.get("disposition"),
-                            note=comment_val or None,
+                            note=inline_comment,
                             step_through_in_progress=True,
                         )
                     else:
@@ -1027,7 +1088,7 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             urgency=body.get("urgency"),
                             owner=body.get("owner"),
                             disposition=body.get("disposition"),
-                            note=comment_val or None,
+                            note=inline_comment,
                         )
                 else:
                     update_fn = es.update_notable
@@ -1038,7 +1099,7 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             urgency=body.get("urgency"),
                             owner=body.get("owner"),
                             disposition=body.get("disposition"),
-                            comment=comment_val or None,
+                            comment=inline_comment,
                             step_through_in_progress=True,
                         )
                     else:
@@ -1053,15 +1114,57 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             status=body.get("status"),
                             urgency=body.get("urgency"),
                             owner=body.get("owner"),
-                            comment=comment_val or None,
+                            comment=inline_comment,
                         )
+                aid_es, actor_lbl_es = _resolve_actor_labels(runtime, request)
+                es_author_resolver = runtime.make_note_author_resolver(
+                    analyst_id=aid_es,
+                    display_name=actor_lbl_es,
+                )
                 notes_created: list[dict[str, Any]] = []
-                if comment_val and create_note_flag and hasattr(es, "create_note"):
+                created_note_ids: dict[str, str] = {}
+                triage_used_legacy = isinstance(res, Mapping) and res.get("backend") == "notable_update"
+                if separate_note:
                     for rid in record_ids:
+                        if not runtime.claim_recent_note_submission(
+                            source_kind="splunk_es",
+                            native_id=rid,
+                            note_text=comment_val,
+                        ):
+                            notes_created.append(
+                                {"record_id": rid, "ok": True, "deduplicated": True}
+                            )
+                            continue
                         try:
-                            note_res = es.create_note(rid, content=comment_val)
+                            if triage_used_legacy and callable(getattr(es, "update_notable", None)):
+                                fb_kw: dict[str, Any] = {"comment": comment_val}
+                                if _supports_step_through_kwarg(es.update_notable):
+                                    fb_kw["step_through_in_progress"] = False
+                                note_res = es.update_notable([rid], **fb_kw)
+                            else:
+                                try:
+                                    note_res = es.create_note(rid, content=comment_val)
+                                except SplunkESError as note_err:
+                                    if note_err.status_code == 404 and callable(getattr(es, "update_notable", None)):
+                                        fb_kw = {"comment": comment_val}
+                                        if _supports_step_through_kwarg(es.update_notable):
+                                            fb_kw["step_through_in_progress"] = False
+                                        note_res = es.update_notable([rid], **fb_kw)
+                                    else:
+                                        raise
+                            _learn_note_response_aliases(
+                                runtime, note_res, actor_label=actor_lbl_es
+                            )
+                            nid_created = _extract_created_note_id(note_res)
+                            if nid_created:
+                                created_note_ids[rid] = nid_created
                             notes_created.append({"record_id": rid, "ok": True, "result": note_res})
                         except Exception as note_exc:
+                            runtime.release_recent_note_submission(
+                                source_kind="splunk_es",
+                                native_id=rid,
+                                note_text=comment_val,
+                            )
                             notes_created.append(
                                 {
                                     "record_id": rid,
@@ -1070,9 +1173,11 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                                 }
                             )
                 es_cache_updated = False
+                cached_notes_out: list[dict[str, Any]] = []
+                cached_notes_cnt = 0
+                cached_latest_note = ""
                 cached_es = runtime.alert_cache.get(CACHE_SOURCE_ES)
                 if cached_es is not None:
-                    _aid_es, actor_lbl_es = _resolve_actor_labels(runtime, request)
                     es_by_id: dict[str, dict[str, Any]] = {}
                     for it in cached_es.items:
                         if isinstance(it, dict):
@@ -1084,6 +1189,12 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                     disp_val_in = body.get("disposition")
                     own_val_in = body.get("owner")
                     urg_val_in = body.get("urgency")
+                    es_details = (
+                        dict(cached_es.meta.get("details") or {})
+                        if isinstance(cached_es.meta, Mapping)
+                        and isinstance(cached_es.meta.get("details"), Mapping)
+                        else {}
+                    )
                     for rid in record_ids:
                         upd_es: dict[str, Any] = {}
                         if st_val_in is not None and str(st_val_in).strip() != "":
@@ -1099,18 +1210,30 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             upd_es["owner"] = str(own_val_in).strip()
                         if urg_val_in is not None and str(urg_val_in).strip() != "":
                             upd_es["urgency"] = str(urg_val_in).strip().lower()
+                        det_update_es: dict[str, Any] | None = None
                         if comment_val:
                             upd_es["comment"] = comment_val
-                            _merge_action_note_into_updates(
-                                upd_es,
-                                es_by_id.get(rid),
-                                note_text=comment_val,
-                                author=str(own_val_in or actor_lbl_es).strip() or actor_lbl_es,
-                                cache_source=CACHE_SOURCE_ES,
-                                source_kind="splunk_es",
+                            cached_notes_out, cached_notes_cnt, cached_latest_note = (
+                                _merge_action_note_into_updates(
+                                    upd_es,
+                                    es_by_id.get(rid),
+                                    note_text=comment_val,
+                                    author=actor_lbl_es,
+                                    cache_source=CACHE_SOURCE_ES,
+                                    source_kind="splunk_es",
+                                    note_id=created_note_ids.get(rid, ""),
+                                    author_resolver=es_author_resolver,
+                                )
                             )
+                            existing_es_det = es_details.get(rid)
+                            if isinstance(existing_es_det, Mapping):
+                                det_copy = dict(existing_es_det)
+                                det_copy["notes"] = cached_notes_out
+                                det_update_es = det_copy
+                            else:
+                                det_update_es = {"notes": cached_notes_out}
                         if upd_es and runtime.alert_cache.update_cached_item(
-                            CACHE_SOURCE_ES, rid, item_updates=upd_es
+                            CACHE_SOURCE_ES, rid, item_updates=upd_es, detail=det_update_es
                         ):
                             es_cache_updated = True
                     if es_cache_updated:
@@ -1119,6 +1242,9 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                     "ok": True,
                     "action": action,
                     "cache_updated": es_cache_updated,
+                    "cached_notes": redact_web_payload(cached_notes_out),
+                    "cached_notes_count": cached_notes_cnt,
+                    "cached_latest_note": redact_web_payload(cached_latest_note),
                     "result": redact_web_payload(res),
                     "notes": redact_web_payload(notes_created),
                 }, 200
@@ -1559,6 +1685,7 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             return runtime.describe_missing_personal_credential_payload(
                 "SentinelOne", service="sentinelone", instance_id=inst_id
             ), 400
+        s1_note_ids: dict[str, str] = {}
         try:
             res: Any
             if action == "close_case":
@@ -1584,9 +1711,29 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                             inc_status=inc_status,
                         )
                     if note:
-                        case_results["notes"] = [
-                            s1.add_threat_note(tid, note) for tid in target_ids
-                        ]
+                        notes_out: list[Any] = []
+                        for tid in target_ids:
+                            if not runtime.claim_recent_note_submission(
+                                source_kind="s1_threat",
+                                native_id=tid,
+                                note_text=note,
+                            ):
+                                notes_out.append({"deduplicated": True, "id": tid})
+                                continue
+                            try:
+                                nr = s1.add_threat_note(tid, note)
+                                notes_out.append(nr)
+                                s1_nid = _extract_created_note_id(nr)
+                                if s1_nid:
+                                    s1_note_ids[tid] = s1_nid
+                            except Exception:
+                                runtime.release_recent_note_submission(
+                                    source_kind="s1_threat",
+                                    native_id=tid,
+                                    note_text=note,
+                                )
+                                raise
+                        case_results["notes"] = notes_out
                 res = case_results
             elif action == "update_threat_verdict":
                 res = s1.update_threat_verdict(target_ids, verdict or "true_positive")
@@ -1598,7 +1745,29 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                     inc_status=inc_status or "in_progress",
                 )
             elif action == "add_threat_note":
-                res = [s1.add_threat_note(tid, note) for tid in target_ids]
+                notes_out = []
+                for tid in target_ids:
+                    if not runtime.claim_recent_note_submission(
+                        source_kind="s1_threat",
+                        native_id=tid,
+                        note_text=note,
+                    ):
+                        notes_out.append({"deduplicated": True, "id": tid})
+                        continue
+                    try:
+                        nr = s1.add_threat_note(tid, note)
+                        notes_out.append(nr)
+                        s1_nid = _extract_created_note_id(nr)
+                        if s1_nid:
+                            s1_note_ids[tid] = s1_nid
+                    except Exception:
+                        runtime.release_recent_note_submission(
+                            source_kind="s1_threat",
+                            native_id=tid,
+                            note_text=note,
+                        )
+                        raise
+                res = notes_out
             elif action == "update_cloud_alert_verdict":
                 res = s1.update_cloud_alert_verdict(target_ids, verdict or "true_positive")
             else:
@@ -1619,6 +1788,9 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
 
         cache_updated = False
+        s1_cached_notes: list[dict[str, Any]] = []
+        s1_cached_cnt = 0
+        s1_cached_latest = ""
         is_cloud = (action == "close_case" and target_type == "cloud_alert") or action in (
             "update_cloud_alert_verdict",
             "update_cloud_alert_status",
@@ -1643,6 +1815,18 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             if cached_s1 is not None
             else {}
         )
+        s1_details = (
+            dict(cached_s1.meta.get("details") or {})
+            if cached_s1 is not None
+            and isinstance(cached_s1.meta, Mapping)
+            and isinstance(cached_s1.meta.get("details"), Mapping)
+            else {}
+        )
+        aid_s1, actor_lbl = _resolve_actor_labels(runtime, request)
+        s1_author_resolver = runtime.make_note_author_resolver(
+            analyst_id=aid_s1,
+            display_name=actor_lbl,
+        )
         for tid in target_ids:
             item_updates: dict[str, Any] = {}
             if eff_verdict is not None:
@@ -1657,17 +1841,26 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             if note and not is_cloud:
                 item_updates["latest_note"] = note
             existing_item = items_by_id.get(tid)
+            det_update_s1: dict[str, Any] | None = None
             if note and not is_cloud and existing_item is not None:
-                _aid, actor_lbl = _resolve_actor_labels(runtime, request)
-                _merge_action_note_into_updates(
+                s1_cached_notes, s1_cached_cnt, s1_cached_latest = _merge_action_note_into_updates(
                     item_updates,
                     existing_item,
                     note_text=note,
                     author=actor_lbl,
                     cache_source=CACHE_SOURCE_S1,
                     source_kind=infer_s1_source_kind(existing_item),
+                    note_id=s1_note_ids.get(tid, ""),
+                    author_resolver=s1_author_resolver,
                 )
                 item_updates["noteExists"] = True
+                existing_s1_det = s1_details.get(tid)
+                if isinstance(existing_s1_det, Mapping):
+                    det_copy = dict(existing_s1_det)
+                    det_copy["notes"] = s1_cached_notes
+                    det_update_s1 = det_copy
+                else:
+                    det_update_s1 = {"notes": s1_cached_notes}
             if existing_item is not None:
                 sub_key = (
                     "alertInfo"
@@ -1684,7 +1877,7 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                         sub_copy["incidentStatus"] = eff_status.upper() if is_cloud else eff_status
                     item_updates[sub_key] = sub_copy
             if item_updates and runtime.alert_cache.update_cached_item(
-                CACHE_SOURCE_S1, tid, item_updates=item_updates
+                CACHE_SOURCE_S1, tid, item_updates=item_updates, detail=det_update_s1
             ):
                 cache_updated = True
         if cache_updated:
@@ -1694,6 +1887,9 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             "ok": True,
             "action": action,
             "cache_updated": cache_updated,
+            "cached_notes": redact_web_payload(s1_cached_notes),
+            "cached_notes_count": s1_cached_cnt,
+            "cached_latest_note": redact_web_payload(s1_cached_latest),
             "result": redact_web_payload(res),
         }, 200
 
@@ -2193,6 +2389,8 @@ def _build_queue_summary_fields(
     source_kind: EventSourceKind,
     raw_item: Mapping[str, Any],
     ev_meta: Mapping[str, Any],
+    *,
+    author_resolver: Any = None,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     if source_kind == "rf_alert":
@@ -2272,11 +2470,22 @@ def _build_queue_summary_fields(
             "rule_description": _plain_detail_str(raw_item.get("rule_description") or raw_inner.get("rule_description"), max_len=240),
             "detail_loaded": True,
         }
-    extracted_notes = extract_item_notes(raw_item, source_kind=source_kind)
+    extracted_notes = extract_item_notes(
+        raw_item,
+        source_kind=source_kind,
+        author_resolver=author_resolver,
+    )
     notes_cnt, latest_note = summarize_notes(extracted_notes, max_len=200)
     if notes_cnt > 0:
         summary["notes_count"] = notes_cnt
         summary["latest_note"] = latest_note
+    if author_resolver is not None:
+        for ok in ("owner", "assignee", "assigned_to"):
+            val = str(summary.get(ok) or "").strip()
+            if val and val.casefold() not in {"unassigned", "-", "—", "none"}:
+                resolved = str(author_resolver(val) or "").strip()
+                if resolved:
+                    summary[ok] = resolved
     return {k: v for k, v in summary.items() if v not in ("", None, [], {})}
 
 
@@ -2319,10 +2528,17 @@ def _build_queue_detail_sections(
     *,
     image_keys: list[str] | None = None,
     cached_check_fn: Any = None,
+    author_resolver: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Build structured detail sections and screenshot descriptors."""
     sections: list[dict[str, Any]] = []
     screenshots_out: list[dict[str, Any]] = []
+
+    def _map_actor(raw_val: Any) -> str:
+        text = str(raw_val or "").strip()
+        if not text or author_resolver is None:
+            return text
+        return str(author_resolver(text) or text).strip() or text
 
     if source_kind == "rf_alert":
         raw_inner = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
@@ -2334,11 +2550,12 @@ def _build_queue_detail_sections(
             norm["hits"] = list(item.get("hits") or [])
         raw = norm.get("raw") if isinstance(norm.get("raw"), Mapping) else (raw_inner or item)
         log_obj = raw.get("log") if isinstance(raw.get("log"), Mapping) else {}
+        status_by = _map_actor(log_obj.get("status_change_by"))
         status_upd = " ".join(
             p
             for p in (
                 rf_format_timestamp(norm.get("status_date")),
-                f"by {log_obj['status_change_by']}" if log_obj.get("status_change_by") else "",
+                f"by {status_by}" if status_by else "",
             )
             if p and p != "-"
         )
@@ -2352,7 +2569,7 @@ def _build_queue_detail_sections(
                 ("Priority", norm.get("priority")),
                 ("Rule", norm.get("rule_name")),
                 ("Type", norm.get("type")),
-                ("Assignee", norm.get("assignee") or "Unassigned"),
+                ("Assignee", _map_actor(norm.get("assignee")) or "Unassigned"),
                 ("Organization", norm.get("org_name")),
                 ("Triggered", rf_format_timestamp(norm.get("triggered"))),
                 ("Status Updated", status_upd),
@@ -2372,7 +2589,9 @@ def _build_queue_detail_sections(
                     "text": str(norm["ai_insights"]),
                 }
             )
-        rf3_notes = extract_item_notes(item, source_kind="rf_alert")
+        rf3_notes = extract_item_notes(
+            item, source_kind="rf_alert", author_resolver=author_resolver
+        )
         _append_notes_section(sections, rf3_notes, section_id="rf_v3_notes", title="Recorded Future Notes")
         hits = norm.get("hits") if isinstance(norm.get("hits"), list) else []
         if hits:
@@ -2487,7 +2706,7 @@ def _build_queue_detail_sections(
                 ("Priority", norm.get("priority")),
                 ("Risk Score", f"{norm['risk_score']}/99" if norm.get("risk_score") is not None else ""),
                 ("Rule", norm.get("rule_name")),
-                ("Assignee", norm.get("assignee") or "Unassigned"),
+                ("Assignee", _map_actor(norm.get("assignee")) or "Unassigned"),
                 ("Organization", raw.get("org_name") or item.get("org_name")),
                 ("Created", rf_format_timestamp(norm.get("created"))),
                 ("Updated", rf_format_timestamp(norm.get("updated"))),
@@ -2641,19 +2860,33 @@ def _build_queue_detail_sections(
                 }
             )
 
-        pb_notes = extract_item_notes(item, source_kind="rf_playbook")
+        pb_notes = extract_item_notes(
+            item, source_kind="rf_playbook", author_resolver=author_resolver
+        )
         _append_notes_section(sections, pb_notes, section_id="rf_pb_notes", title="Recorded Future Playbook Notes")
 
         logs_src = raw.get("panel_log_v2") or raw.get("panel_log") or []
         logs = [dict(x) for x in logs_src if isinstance(x, Mapping)]
         if logs:
+            pb_rows: list[list[str]] = []
+            for lg in logs[:15]:
+                row_vals = list(_format_playbook_log_entry(lg))
+                if len(row_vals) >= 2 and author_resolver is not None:
+                    raw_actor_pb = str(
+                        lg.get("author_name") or lg.get("actor_name") or lg.get("author") or ""
+                    ).strip()
+                    if raw_actor_pb:
+                        mapped_actor_pb = _map_actor(raw_actor_pb)
+                        if mapped_actor_pb and mapped_actor_pb != raw_actor_pb:
+                            row_vals[1] = row_vals[1].replace(raw_actor_pb, mapped_actor_pb, 1)
+                pb_rows.append(row_vals)
             sections.append(
                 {
                     "id": "rf_pb_activity",
                     "title": f"Activity Log ({len(logs)})",
                     "kind": "table",
                     "columns": ["Timestamp", "Actor / Priority", "Event Summary"],
-                    "rows": [list(_format_playbook_log_entry(lg)) for lg in logs[:15]],
+                    "rows": pb_rows,
                 }
             )
         return sections, screenshots_out
@@ -2794,7 +3027,9 @@ def _build_queue_detail_sections(
         csec = _kv_section("s1_cloud", "Cloud / Kubernetes / Container Metadata", cloud_pairs)
         if csec:
             sections.append(csec)
-        s1_notes = extract_item_notes(item, source_kind=source_kind)
+        s1_notes = extract_item_notes(
+            item, source_kind=source_kind, author_resolver=author_resolver
+        )
         _append_notes_section(sections, s1_notes, section_id="s1_notes", title="SentinelOne Threat Notes")
         return sections, screenshots_out
 
@@ -2814,7 +3049,7 @@ def _build_queue_detail_sections(
             ("Severity", merged_es.get("severity")),
             ("Status", merged_es.get("status_label") or merged_es.get("status")),
             ("Disposition", merged_es.get("disposition")),
-            ("Owner", merged_es.get("owner")),
+            ("Owner", _map_actor(merged_es.get("owner"))),
             ("Entity", merged_es.get("entity")),
             ("Risk Score", merged_es.get("risk_score")),
             ("Security Domain", merged_es.get("security_domain")),
@@ -2892,7 +3127,9 @@ def _build_queue_detail_sections(
     if exsec:
         sections.append(exsec)
 
-    es_notes = extract_item_notes(item, source_kind="splunk_es")
+    es_notes = extract_item_notes(
+        item, source_kind="splunk_es", author_resolver=author_resolver
+    )
     _append_notes_section(sections, es_notes, section_id="es_notes", title="Splunk ES Notes & Comments")
 
     return sections, screenshots_out
@@ -3036,6 +3273,14 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
             ), 400
         try:
             cache_updated = False
+            rf_cached_notes: list[dict[str, Any]] = []
+            rf_cached_cnt = 0
+            rf_cached_latest = ""
+            aid_rf, actor_lbl_rf = _resolve_actor_labels(runtime, request)
+            rf_author_resolver = runtime.make_note_author_resolver(
+                analyst_id=aid_rf,
+                display_name=actor_lbl_rf,
+            )
             if alert_kind == "playbook":
                 pb_fn = rf.update_playbook_alert
                 if _supports_step_through_kwarg(pb_fn):
@@ -3067,6 +3312,9 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["status"] = status_val
                 if priority_val is not None:
                     item_updates["priority"] = priority_val
+                if assignee_val is not None:
+                    item_updates["assignee"] = assignee_val
+                det_update_pb: dict[str, Any] | None = None
                 if note_val is not None:
                     pb_cache = runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
                     existing_pb = next(
@@ -3078,20 +3326,45 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         ),
                         None,
                     )
-                    _aid_pb, actor_lbl_pb = _resolve_actor_labels(runtime, request)
-                    _merge_action_note_into_updates(
+                    rf_cached_notes, rf_cached_cnt, rf_cached_latest = _merge_action_note_into_updates(
                         item_updates,
                         existing_pb,
                         note_text=note_val,
-                        author=str(assignee_val or actor_lbl_pb).strip() or actor_lbl_pb,
+                        author=actor_lbl_rf,
                         cache_source=CACHE_SOURCE_RF_PLAYBOOK,
                         source_kind="rf_playbook",
+                        author_resolver=rf_author_resolver,
                     )
+                    pb_dets = (
+                        pb_cache.meta.get("details")
+                        if pb_cache is not None
+                        and isinstance(pb_cache.meta, Mapping)
+                        and isinstance(pb_cache.meta.get("details"), Mapping)
+                        else None
+                    )
+                    existing_pb_det = pb_dets.get(alert_id) if isinstance(pb_dets, Mapping) else None
+                    if isinstance(existing_pb_det, Mapping):
+                        det_copy = dict(existing_pb_det)
+                        cur_logs = list(det_copy.get("panel_log_v2") or det_copy.get("panel_log") or [])
+                        cur_logs.insert(
+                            0,
+                            {
+                                "author_name": actor_lbl_rf,
+                                "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "log_entry": note_val,
+                            },
+                        )
+                        det_copy["panel_log_v2"] = cur_logs
+                        det_copy["notes"] = rf_cached_notes
+                        det_update_pb = det_copy
+                    else:
+                        det_update_pb = {"notes": rf_cached_notes}
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF_PLAYBOOK,
                         alert_id,
                         item_updates=item_updates,
+                        detail=det_update_pb,
                     )
                     if cache_updated:
                         _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
@@ -3110,6 +3383,9 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                 if status_val is not None:
                     item_updates["status"] = status_val
                     item_updates["review_status"] = status_val
+                if assignee_val is not None:
+                    item_updates["assignee"] = assignee_val
+                det_update_rf: dict[str, Any] | None = None
                 if note_val is not None:
                     item_updates["note"] = note_val
                     rf_cache = runtime.alert_cache.get(CACHE_SOURCE_RF)
@@ -3121,20 +3397,40 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         ),
                         None,
                     )
-                    _aid_rf, actor_lbl_rf = _resolve_actor_labels(runtime, request)
-                    _merge_action_note_into_updates(
+                    rf_cached_notes, rf_cached_cnt, rf_cached_latest = _merge_action_note_into_updates(
                         item_updates,
                         existing_rf,
                         note_text=note_val,
-                        author=str(assignee_val or actor_lbl_rf).strip() or actor_lbl_rf,
+                        author=actor_lbl_rf,
                         cache_source=CACHE_SOURCE_RF,
                         source_kind="rf_alert",
+                        author_resolver=rf_author_resolver,
                     )
+                    rf_dets = (
+                        rf_cache.meta.get("details")
+                        if rf_cache is not None
+                        and isinstance(rf_cache.meta, Mapping)
+                        and isinstance(rf_cache.meta.get("details"), Mapping)
+                        else None
+                    )
+                    existing_rf_det = rf_dets.get(alert_id) if isinstance(rf_dets, Mapping) else None
+                    if isinstance(existing_rf_det, Mapping):
+                        det_copy = dict(existing_rf_det)
+                        rev = dict(det_copy.get("review") or {}) if isinstance(det_copy.get("review"), Mapping) else {}
+                        rev["note"] = note_val
+                        if assignee_val is not None:
+                            rev["assignee"] = assignee_val
+                        det_copy["review"] = rev
+                        det_copy["notes"] = rf_cached_notes
+                        det_update_rf = det_copy
+                    else:
+                        det_update_rf = {"notes": rf_cached_notes}
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF,
                         alert_id,
                         item_updates=item_updates,
+                        detail=det_update_rf,
                     )
                     if cache_updated:
                         _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
@@ -3172,6 +3468,9 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
             "alert_kind": alert_kind,
             "id": alert_id,
             "cache_updated": cache_updated,
+            "cached_notes": redact_web_payload(rf_cached_notes),
+            "cached_notes_count": rf_cached_cnt,
+            "cached_latest_note": redact_web_payload(rf_cached_latest),
             "result": redact_web_payload(res),
         }, 200
 
@@ -3271,6 +3570,25 @@ async def queue_endpoint(request: Request) -> JSONResponse:
         limit = 200
 
     def _run() -> dict[str, Any]:
+        q_aid, q_actor_label = _resolve_actor_labels(runtime, request)
+        q_alias_map = runtime.build_platform_user_alias_map(
+            analyst_id=q_aid,
+            display_name=q_actor_label,
+        )
+
+        def _q_author_resolver(
+            label: str,
+            *,
+            raw_author: Any = None,
+            aliases: list[str] | None = None,
+        ) -> str:
+            return runtime.resolve_soclens_user_label(
+                label,
+                raw_author_obj=raw_author,
+                aliases=aliases,
+                alias_map=q_alias_map,
+            )
+
         cache_ages: dict[str, str] = {}
         counts_by_source: dict[str, int] = {
             "splunk_es": 0,
@@ -3427,10 +3745,18 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 )
             )
             platform_notes = extract_item_notes(
-                raw_item, source_kind=source_kind, cached_detail=cached_detail
+                raw_item,
+                source_kind=source_kind,
+                cached_detail=cached_detail,
+                author_resolver=_q_author_resolver,
             )
             notes_count, latest_note = summarize_notes(platform_notes)
-            summary_fields = _build_queue_summary_fields(source_kind, raw_item, meta)
+            summary_fields = _build_queue_summary_fields(
+                source_kind,
+                raw_item,
+                meta,
+                author_resolver=_q_author_resolver,
+            )
             if notes_count > 0:
                 summary_fields["notes_count"] = notes_count
                 summary_fields["latest_note"] = latest_note
@@ -3453,6 +3779,11 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 ).strip()
             if raw_assignee.casefold() in {"unassigned", "-", "—", "none"}:
                 raw_assignee = ""
+            assignee_display = (
+                runtime.resolve_soclens_user_label(raw_assignee, alias_map=q_alias_map)
+                if raw_assignee
+                else ""
+            )
 
             row = {
                 "event_key": ev.event_key,
@@ -3472,6 +3803,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 "status_label": str(raw_item.get("status_label") or status_val or "Open"),
                 "platformStatus": str(raw_item.get("status_label") or status_val or "Open"),
                 "assignee": raw_assignee,
+                "assignee_display": assignee_display,
                 "timestamp": ev.timestamp,
                 "summary": ev.summary,
                 "entities": entities[:8],
@@ -3945,6 +4277,11 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         )
 
     def _run() -> tuple[dict[str, Any], int]:
+        det_aid, det_actor_label = _resolve_actor_labels(runtime, request)
+        det_author_resolver = runtime.make_note_author_resolver(
+            analyst_id=det_aid,
+            display_name=det_actor_label,
+        )
         matched_cache_key, matched_kind, matched_item, matched_ev, matched_entry = (
             _find_queue_item(
                 runtime,
@@ -4183,7 +4520,10 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         elif matched_kind == "s1_threat":
             if isinstance(cached_det, Mapping) and cached_det and not refresh:
                 merged_notes = extract_item_notes(
-                    matched_item, source_kind="s1_threat", cached_detail=cached_det
+                    matched_item,
+                    source_kind="s1_threat",
+                    cached_detail=cached_det,
+                    author_resolver=det_author_resolver,
                 )
                 cnt, latest = summarize_notes(merged_notes)
                 matched_item["notes"] = merged_notes
@@ -4207,6 +4547,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             matched_item.get("notes") or [],
                             raw_notes or [],
                             default_source="sentinelone",
+                            author_resolver=det_author_resolver,
                         )
                         cnt, latest = summarize_notes(merged_notes)
                         matched_item["notes"] = merged_notes
@@ -4237,7 +4578,10 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         elif matched_kind == "splunk_es":
             if isinstance(cached_det, Mapping) and cached_det and not refresh:
                 merged_notes = extract_item_notes(
-                    matched_item, source_kind="splunk_es", cached_detail=cached_det
+                    matched_item,
+                    source_kind="splunk_es",
+                    cached_detail=cached_det,
+                    author_resolver=det_author_resolver,
                 )
                 cnt, latest = summarize_notes(merged_notes)
                 matched_item["notes"] = merged_notes
@@ -4266,6 +4610,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             matched_item.get("notes") or [],
                             raw_notes or [],
                             default_source="splunk_es",
+                            author_resolver=det_author_resolver,
                         )
                         cnt, latest = summarize_notes(merged_notes)
                         matched_item["notes"] = merged_notes
@@ -4317,6 +4662,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
             matched_item,
             image_keys=image_keys,
             cached_check_fn=_has_img,
+            author_resolver=det_author_resolver,
         )
 
         panels = runtime.event_ai_store.get_panels(eff_event_key)
@@ -4346,6 +4692,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
             matched_item,
             source_kind=matched_kind,
             cached_detail=cached_det if isinstance(cached_det, Mapping) else None,
+            author_resolver=det_author_resolver,
         )
         det_notes_count, det_latest_note = summarize_notes(det_notes)
         det_assignee = str(
@@ -4356,6 +4703,11 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         ).strip()
         if det_assignee.casefold() in {"unassigned", "-", "—", "none"}:
             det_assignee = ""
+        det_assignee_display = (
+            str(det_author_resolver(det_assignee) or det_assignee).strip()
+            if det_assignee
+            else ""
+        )
 
         resp_payload = redact_web_payload(
             {
@@ -4374,6 +4726,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                 "short_note": short_note,
                 "ai_verdict": ai_verdict,
                 "assignee": det_assignee,
+                "assignee_display": det_assignee_display,
                 "notes": det_notes,
                 "notes_count": det_notes_count,
                 "latest_note": det_latest_note,
@@ -4462,6 +4815,7 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Note text is required."}, status_code=400)
     note_title = str(body.get("title") or "").strip() or None
     dry_run = parse_strict_bool(body.get("dry_run"), field_name="dry_run", default=False) or runtime.dry_run
+    allow_duplicate = parse_strict_bool(body.get("allow_duplicate"), field_name="allow_duplicate", default=False)
     analyst_id, actor_label = _resolve_actor_labels(runtime, request)
 
     def _run() -> tuple[dict[str, Any], int]:
@@ -4474,7 +4828,13 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
         inst_cache = inst_id or "primary"
         event_key = str(body.get("event_key") or f"{eff_kind}::{eff_nid}")
 
-        existing_notes = extract_item_notes(item, source_kind=eff_kind)
+        note_author_resolver = runtime.make_note_author_resolver(
+            analyst_id=analyst_id,
+            display_name=actor_label,
+        )
+        existing_notes = extract_item_notes(
+            item, source_kind=eff_kind, author_resolver=note_author_resolver
+        )
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         added_note = {
             "id": "",
@@ -4488,10 +4848,46 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
         planned_calls: list[dict[str, Any]] = []
         credential_scope = "personal"
         res_obj: Any = {}
+        claimed_dedup = False
+        if not dry_run and not allow_duplicate:
+            if not runtime.claim_recent_note_submission(
+                source_kind=eff_kind,
+                native_id=eff_nid,
+                note_text=clean_note,
+                note_title=note_title or "",
+            ):
+                cnt_dup, latest_dup = summarize_notes(existing_notes)
+                return redact_web_payload(
+                    {
+                        "ok": True,
+                        "dry_run": False,
+                        "deduplicated": True,
+                        "auth_scope": credential_scope,
+                        "event_key": event_key,
+                        "source_kind": eff_kind,
+                        "native_id": eff_nid,
+                        "note": existing_notes[0] if existing_notes else added_note,
+                        "notes": existing_notes,
+                        "notes_count": cnt_dup,
+                        "latest_note": latest_dup,
+                        "result": {"deduplicated": True},
+                    }
+                ), 200
+            claimed_dedup = True
+
+        def _release_claim() -> None:
+            if claimed_dedup:
+                runtime.release_recent_note_submission(
+                    source_kind=eff_kind,
+                    native_id=eff_nid,
+                    note_text=clean_note,
+                    note_title=note_title or "",
+                )
 
         if eff_kind == "splunk_es":
             es = runtime.get_personal_splunk_es_client(instance_id=inst_id)
             if es is None:
+                _release_claim()
                 return runtime.describe_missing_personal_credential_payload(
                     "Splunk ES", service="splunk", instance_id=inst_id
                 ), 400
@@ -4520,9 +4916,12 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                     res_obj = es.create_note(eff_nid, clean_note, title=note_title)
                 else:
                     res_obj = es.update_notable([eff_nid], comment=clean_note, step_through_in_progress=False)
-                if isinstance(res_obj, Mapping) and res_obj.get("id"):
-                    added_note["id"] = str(res_obj.get("id"))
+                _learn_note_response_aliases(runtime, res_obj, actor_label=actor_label)
+                nid_created = _extract_created_note_id(res_obj)
+                if nid_created:
+                    added_note["id"] = nid_created
             except Exception as exc:
+                _release_claim()
                 runtime.record_service_access_denial(
                     "splunk_es", exc, capability="splunk_es", scope="personal", instance_id=inst_id
                 )
@@ -4530,12 +4929,14 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
 
         elif eff_kind in ("s1_threat", "s1_cloud_alert"):
             if eff_kind == "s1_cloud_alert":
+                _release_claim()
                 return {
                     "ok": False,
                     "error": "SentinelOne Cloud/STAR alerts do not support standalone notes via API.",
                 }, 400
             s1 = runtime.get_personal_s1_client(instance_id=inst_id)
             if s1 is None:
+                _release_claim()
                 return runtime.describe_missing_personal_credential_payload(
                     "SentinelOne", service="sentinelone", instance_id=inst_id
                 ), 400
@@ -4557,7 +4958,12 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 }, 200
             try:
                 res_obj = s1.add_threat_note(eff_nid, clean_note)
+                _learn_note_response_aliases(runtime, res_obj, actor_label=actor_label)
+                s1_nid = _extract_created_note_id(res_obj)
+                if s1_nid:
+                    added_note["id"] = s1_nid
             except Exception as exc:
+                _release_claim()
                 runtime.record_service_access_denial(
                     "sentinelone", exc, capability="sentinelone", scope="personal", instance_id=inst_id
                 )
@@ -4569,6 +4975,7 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 rf = runtime.get_rf_client(instance_id=inst_id, scope="global")
                 credential_scope = "global"
             if rf is None:
+                _release_claim()
                 return {
                     "ok": False,
                     "error": "No personal or global Recorded Future API token is configured.",
@@ -4597,6 +5004,7 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                     else:
                         res_obj = pb_fn(eff_nid, log_entry=clean_note)
                 except Exception as exc:
+                    _release_claim()
                     return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
             else:
                 raw_rev = item.get("raw", {}).get("review") if isinstance(item.get("raw"), Mapping) else {}
@@ -4634,11 +5042,18 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                     else:
                         res_obj = v2_fn([v2_item])
                 except Exception as exc:
+                    _release_claim()
                     return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         else:
+            _release_claim()
             return {"ok": False, "error": f"Unsupported source_kind for queue note: {eff_kind}"}, 400
 
-        merged_notes = merge_normalized_notes([added_note], existing_notes, default_source=eff_c_key or eff_kind)
+        merged_notes = merge_normalized_notes(
+            [added_note],
+            existing_notes,
+            default_source=eff_c_key or eff_kind,
+            author_resolver=note_author_resolver,
+        )
         cnt, latest = summarize_notes(merged_notes)
         if eff_c_key:
             item_updates: dict[str, Any] = {
@@ -4755,7 +5170,13 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
         inst_cache = inst_id or "primary"
         event_key = str(body.get("event_key") or f"{eff_kind}::{eff_nid}")
 
-        existing_notes = extract_item_notes(item, source_kind=eff_kind)
+        assign_author_resolver = runtime.make_note_author_resolver(
+            analyst_id=analyst_id,
+            display_name=actor_label,
+        )
+        existing_notes = extract_item_notes(
+            item, source_kind=eff_kind, author_resolver=assign_author_resolver
+        )
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         planned_calls: list[dict[str, Any]] = []
         credential_scope = "personal"
@@ -4834,7 +5255,7 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                     new_note_entry = {
                         "id": "",
                         "text": clean_note,
-                        "author": assigned_to,
+                        "author": actor_label,
                         "created_at": now_iso,
                         "title": "",
                         "source": CACHE_SOURCE_ES,
@@ -5048,7 +5469,7 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                 new_note_entry = {
                     "id": "",
                     "text": clean_note,
-                    "author": rf_assignee,
+                    "author": actor_label,
                     "created_at": now_iso,
                     "title": "",
                     "source": eff_c_key or eff_kind,
@@ -5058,7 +5479,12 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
             return {"ok": False, "error": f"Unsupported source_kind for assign-self: {eff_kind}"}, 400
 
         merged_notes = (
-            merge_normalized_notes([new_note_entry], existing_notes, default_source=eff_c_key or eff_kind)
+            merge_normalized_notes(
+                [new_note_entry],
+                existing_notes,
+                default_source=eff_c_key or eff_kind,
+                author_resolver=assign_author_resolver,
+            )
             if new_note_entry is not None
             else existing_notes
         )
@@ -5098,11 +5524,28 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                 if clean_note and eff_kind == "rf_alert":
                     item_updates["note"] = clean_note
 
+            assign_detail: dict[str, Any] | None = None
+            if new_note_entry is not None:
+                ent_cur = runtime.alert_cache.get(eff_c_key)
+                cur_det = (
+                    ent_cur.meta.get("details", {}).get(eff_nid)
+                    if ent_cur is not None
+                    and isinstance(ent_cur.meta, Mapping)
+                    and isinstance(ent_cur.meta.get("details"), Mapping)
+                    else None
+                )
+                if isinstance(cur_det, Mapping):
+                    det_copy = dict(cur_det)
+                    det_copy["notes"] = merged_notes
+                    assign_detail = det_copy
+                else:
+                    assign_detail = {"notes": merged_notes}
+
             runtime.alert_cache.update_cached_item(
                 eff_c_key,
                 eff_nid,
                 item_updates=item_updates,
-                detail={"notes": merged_notes} if new_note_entry is not None else None,
+                detail=assign_detail,
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
@@ -5144,6 +5587,7 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                 "source_kind": eff_kind,
                 "native_id": eff_nid,
                 "assigned_to": assigned_to,
+                "assigned_to_display": actor_label,
                 "status": status_value,
                 "status_label": status_label,
                 "notes": merged_notes,
