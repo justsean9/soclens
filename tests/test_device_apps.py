@@ -582,12 +582,18 @@ class TestAppIconsAndDeviceAppPackager:
         )
         assert upload_step["with"]["path"].endswith("app-${{ matrix.target }}*")
         assert "app-win_amd64-unsigned" in str(upload_step["with"]["name"])
+        assert "SIGNPATH_ORGANIZATION_ID" not in str(upload_step["with"]["name"])
 
         sign_job = jobs["sign-windows-app"]
         assert sign_job["needs"] == ["prepare", "build-device-apps"]
-        assert "SIGNPATH_ORGANIZATION_ID != ''" in str(sign_job.get("if") or "")
+        assert "if" not in sign_job
         assert sign_job["runs-on"] == "windows-latest"
         assert sign_job["permissions"]["actions"] == "read"
+        assert any(
+            "SIGNPATH_ORGANIZATION_ID" in str(step.get("run") or "")
+            and "SIGNPATH_API_TOKEN" in str(step.get("run") or "")
+            for step in sign_job["steps"]
+        )
         signpath_step = next(
             step
             for step in sign_job["steps"]
@@ -595,6 +601,10 @@ class TestAppIconsAndDeviceAppPackager:
         )
         assert signpath_step["with"]["api-token"] == "${{ secrets.SIGNPATH_API_TOKEN }}"
         assert signpath_step["with"]["organization-id"] == "${{ vars.SIGNPATH_ORGANIZATION_ID }}"
+        assert (
+            signpath_step["with"]["artifact-configuration-slug"]
+            == "${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}"
+        )
         assert signpath_step["with"]["wait-for-completion"] is True
         assert "output-artifact-directory" in signpath_step["with"]
         assert any(
@@ -628,9 +638,7 @@ class TestAppIconsAndDeviceAppPackager:
         )
         assert "publish-container" in jobs["publish-release"]["needs"]
         assert "sign-windows-app" in jobs["publish-release"]["needs"]
-        assert "needs.sign-windows-app.result == 'skipped'" in str(
-            jobs["publish-release"].get("if") or ""
-        )
+        assert "if" not in jobs["publish-release"]
         assert "slsa-provenance" in jobs
         slsa_job = jobs["slsa-provenance"]
         assert slsa_job["needs"] == ["prepare", "publish-release"]

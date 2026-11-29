@@ -46,7 +46,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 ### Scope & Build Integrity
 - **Signed Artifacts:** Only the SOCLens-authored Windows executable (`SOCLens/SOCLens.exe`) packaged inside `soclens-v<version>-app-win_amd64.zip` is eligible for Authenticode signing. Third-party runtime libraries bundled in `_internal/` (CPython, OpenSSL, MSVC runtime, and PyPI extensions) are not modified or re-signed.
 - **Trusted Build Pipeline:** Releases are built and submitted exclusively by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on GitHub-hosted runners (`windows-latest` / `ubuntu-latest`) from tagged commits on `justsean9/soclens`. Locally compiled developer binaries are never submitted for signing.
-- **Post-Signing Verification & Provenance:** When Windows signing is active, the `sign-windows-app` job verifies `Get-AuthenticodeSignature` (`Status == Valid`) on `SOCLens.exe` inside the signed ZIP before `publish-release` computes `SHA256SUMS.txt`, Sigstore Cosign signatures, GitHub Artifact Attestations, and SLSA Level 3 provenance.
+- **Post-Signing Verification & Provenance:** Every release requires `sign-windows-app` to verify `Get-AuthenticodeSignature` (`Status == Valid`) on `SOCLens.exe` inside the signed ZIP before `publish-release` computes `SHA256SUMS.txt`, Sigstore Cosign signatures, GitHub Artifact Attestations, and SLSA Level 3 provenance.
 
 ### Team Roles & Responsibilities
 - **Committers / Authors:** Authorized maintainers with write access to `justsean9/soclens` (`@justsean9`).
@@ -57,11 +57,12 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - SOCLens operates locally and offline-first. It does not collect telemetry, analytics, or crash reports, and never transmits data to external networks unless explicitly configured and initiated by the operator (such as outbound HTTPS requests to configured SIEM, EDR, threat intelligence, OSINT, or LLM endpoints).
 
 ### GitHub Actions Configuration
-Signing in `.github/workflows/release.yml` is gated on `vars.SIGNPATH_ORGANIZATION_ID != ''` so releases continue succeeding as unsigned `--onedir` ZIPs while SignPath Foundation onboarding is pending. Once approved, configure the following in **Repository Settings → Secrets and variables → Actions** (see [`.github/signpath/README.md`](.github/signpath/README.md)):
+Signing in `.github/workflows/release.yml` requires the following settings in **Repository Settings → Secrets and variables → Actions** (see [`.github/signpath/README.md`](.github/signpath/README.md)):
 - **Secret:** `SIGNPATH_API_TOKEN` — SignPath REST API token for the GitHub Actions CI user.
 - **Variables:**
-  - `SIGNPATH_ORGANIZATION_ID` — SignPath organization UUID (enables the `sign-windows-app` job when non-empty).
+  - `SIGNPATH_ORGANIZATION_ID` — SignPath organization UUID (required for release signing).
   - `SIGNPATH_PROJECT_SLUG` — SignPath project slug (defaults to `soclens`).
   - `SIGNPATH_RELEASE_POLICY_SLUG` — SignPath signing policy slug (defaults to `release-signing`).
+  - `SIGNPATH_ARTIFACT_CONFIG_SLUG` — Optional SignPath artifact configuration slug override.
 
 For full security architecture and configuration details, see [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md).

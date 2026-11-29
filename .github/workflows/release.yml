@@ -160,18 +160,30 @@ jobs:
       - name: Upload compiled app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ${{ matrix.target == 'win_amd64' && vars.SIGNPATH_ORGANIZATION_ID != '' && 'app-win_amd64-unsigned' || format('app-{0}', matrix.target) }}
+          name: ${{ matrix.target == 'win_amd64' && 'app-win_amd64-unsigned' || format('app-{0}', matrix.target) }}
           path: bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-${{ matrix.target }}*
 
   sign-windows-app:
     needs: [prepare, build-device-apps]
-    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     runs-on: windows-latest
     permissions:
       contents: read
       actions: read
 
     steps:
+      - name: Validate SignPath Foundation configuration
+        shell: pwsh
+        env:
+          SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG)) {
+            throw "vars.SIGNPATH_ORGANIZATION_ID must be configured for SignPath Foundation release signing."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_TOKEN)) {
+            throw "secrets.SIGNPATH_API_TOKEN must be configured for SignPath Foundation release signing."
+          }
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -201,6 +213,7 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'soclens' }}
           signing-policy-slug: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
           github-artifact-id: ${{ steps.win_artifact.outputs.artifact_id }}
           wait-for-completion: true
           output-artifact-directory: bundles/v${{ needs.prepare.outputs.version }}
@@ -297,15 +310,6 @@ jobs:
 
   publish-release:
     needs: [prepare, build-offline-bundles, build-device-apps, publish-container, sign-windows-app]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.prepare.result == 'success' &&
-        needs.build-offline-bundles.result == 'success' &&
-        needs.build-device-apps.result == 'success' &&
-        needs.publish-container.result == 'success' &&
-        (needs.sign-windows-app.result == 'success' || needs.sign-windows-app.result == 'skipped')
-      }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

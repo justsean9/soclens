@@ -22,8 +22,9 @@ In **Settings → Secrets and variables → Actions** on `justsean9/soclens`:
 | Kind | Name | Value |
 | --- | --- | --- |
 | Secret | `SIGNPATH_API_TOKEN` | API token for the SignPath CI submitter account |
-| Variable | `SIGNPATH_ORGANIZATION_ID` | SignPath Organization GUID (setting this enables `sign-windows-app`) |
+| Variable | `SIGNPATH_ORGANIZATION_ID` | SignPath Organization GUID (required by `sign-windows-app`) |
 | Variable | `SIGNPATH_PROJECT_SLUG` | Optional override (default: `soclens`) |
 | Variable | `SIGNPATH_RELEASE_POLICY_SLUG` | Optional override (default: `release-signing`) |
+| Variable | `SIGNPATH_ARTIFACT_CONFIG_SLUG` | Optional override for non-default Artifact Configuration slug |
 
-Until `SIGNPATH_ORGANIZATION_ID` is set, `.github/workflows/release.yml` skips `sign-windows-app` and publishes unsigned `--onedir` ZIP releases cleanly.
+Every tagged release requires `sign-windows-app` to complete and validate `Get-AuthenticodeSignature` (`Status == Valid`) before `publish-release` executes.

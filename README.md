@@ -129,7 +129,7 @@ Expand-Archive .\soclens-v3.0.1-app-win_amd64.zip -DestinationPath .\soclens-app
 .\soclens-app\SOCLens\SOCLens.exe
 .\soclens-app\SOCLens\SOCLens.exe --help
 
-# Verify Authenticode signature on SignPath-signed Windows releases:
+# Verify Authenticode signature (free code signing provided by SignPath.io, certificate by SignPath Foundation):
 Get-AuthenticodeSignature .\soclens-app\SOCLens\SOCLens.exe
 ```
 ```bash
