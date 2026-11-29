@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "linux_webview_url.h"
+
 #define EX_CONFIG_STATUS 78
 
 typedef int (*fn_gtk_init_check)(int *argc, char ***argv);
@@ -74,50 +76,15 @@ typedef struct {
 static AppState g_app;
 
 static void extract_origin(const char *url, char *out, size_t out_sz) {
-    out[0] = '\0';
-    if (!url) {
-        return;
-    }
-    const char *scheme_end = strstr(url, "://");
-    if (!scheme_end) {
-        return;
-    }
-    const char *host_start = scheme_end + 3;
-    const char *path_start = host_start + strcspn(host_start, "/?#");
-    size_t len = (size_t)(path_start - url);
-    if (len >= out_sz) {
-        return;
-    }
-    memcpy(out, url, len);
-    out[len] = '\0';
+    soclens_extract_origin(url, out, out_sz);
 }
 
 static int is_internal_url(const char *uri) {
-    if (!uri || !*uri) {
-        return 1;
-    }
-    if (strncmp(uri, "about:", 6) == 0 ||
-        strncmp(uri, "blob:", 5) == 0 ||
-        strncmp(uri, "data:", 5) == 0) {
-        return 1;
-    }
-    if (g_app.origin[0] != '\0') {
-        size_t orig_len = strlen(g_app.origin);
-        if (strncmp(uri, g_app.origin, orig_len) == 0) {
-            char next = uri[orig_len];
-            if (next == '\0' || next == '/' || next == '?' || next == '#') {
-                return 1;
-            }
-        }
-    }
-    return 0;
+    return soclens_is_internal_url(uri, g_app.origin);
 }
 
 static void open_external_url(const char *uri) {
-    if (!uri) {
-        return;
-    }
-    if (strncmp(uri, "http://", 7) != 0 && strncmp(uri, "https://", 8) != 0) {
+    if (!soclens_is_external_http_url(uri)) {
         return;
     }
     if (g_app.launch_uri) {

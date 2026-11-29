@@ -14,6 +14,8 @@ If you discover a security vulnerability, credential leak, or unsafe behavior in
 Instead, report it privately via GitHub Security Advisories:
 - Go to **Security → Advisories → Report a vulnerability** on `justsean9/soclens`.
 
+**Initial Response SLA:** Private vulnerability reports are acknowledged within **7 days** (always within **14 days**), with coordinated remediation and advisory disclosure timelines tracked directly in the GitHub Security Advisory.
+
 Please include:
 - A description of the issue and potential impact
 - Steps to reproduce or a minimal proof of concept
