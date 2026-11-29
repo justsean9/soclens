@@ -8,7 +8,6 @@ reports
 knowledge
 cache
 scratch
-tests
 .soclens_cache
 .pytest_cache
 .ruff_cache

@@ -984,3 +984,11 @@ def test_meipass_onefile_webview_lookup_and_dockerfile(
     assert "--headless-backend" in dockerfile_text
     assert "HEALTHCHECK" in dockerfile_text
     assert "USER 10001:10001" in dockerfile_text
+
+    dockerignore_lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "tests" not in dockerignore_lines
+    assert "tests/" not in dockerignore_lines
