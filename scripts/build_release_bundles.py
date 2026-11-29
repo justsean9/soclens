@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -185,6 +186,24 @@ def _stage_git_head(repo_root: Path, staging_dir: Path) -> Path:
 
     with tarfile.open(tar_path, "r") as tf:
         tf.extractall(src_dir, filter="tar")
+
+    # wheelhouse/*.whl is untracked in git; overlay the built/downloaded wheelhouse.
+    local_wh = repo_root / "wheelhouse"
+    wheels = sorted(local_wh.glob("*.whl")) if local_wh.is_dir() else []
+    if not wheels:
+        raise RuntimeError(
+            f"Local wheelhouse at {local_wh} has no .whl files. "
+            "Run 'python scripts/build_wheelhouse.py' first."
+        )
+    staged_wh = src_dir / "wheelhouse"
+    staged_wh.mkdir(parents=True, exist_ok=True)
+    for whl in wheels:
+        shutil.copy2(whl, staged_wh / whl.name)
+    for meta_name in ("WHEELHOUSE_MANIFEST.json", "requirements.txt"):
+        meta_path = local_wh / meta_name
+        if meta_path.is_file():
+            shutil.copy2(meta_path, staged_wh / meta_name)
+
     return src_dir
 
 
