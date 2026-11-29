@@ -58,6 +58,7 @@
 
   // 4.1 Dashboard state
   let dashboardData = null;
+  let dashboardError = "";
   let clusterStatusData = null;
   let clusterRefreshTimer = null;
   let dashRetentionDays = "90";
@@ -260,6 +261,7 @@
 
   async function loadDashboard() {
     if (!isAdminEnabled()) return;
+    dashboardError = "";
     try {
       dashboardData = await API.apiFetch("/api/admin/dashboard");
       if (dashboardData && dashboardData.cluster_status) {
@@ -267,7 +269,11 @@
       }
       renderBody();
     } catch (err) {
-      if (shell) shell.showToast("Dashboard load failed: " + err.message);
+      dashboardError = (err && err.message) ? err.message : String(err || "Unknown error");
+      if (activeSubtab === "dashboard") {
+        renderBody();
+      }
+      if (shell) shell.showToast("Dashboard load failed: " + dashboardError);
     }
   }
 
@@ -814,6 +820,19 @@
 
     const wrap = el("div", { className: "wl-wb-wrap" });
 
+    if (dashboardError) {
+      const errBanner = el("div", { className: "guardrail-s1-banner" });
+      errBanner.appendChild(el("strong", { style: { color: "var(--danger-bright)" } }, "Dashboard load failed: "));
+      errBanner.appendChild(el("span", null, dashboardError));
+      wrap.appendChild(errBanner);
+    }
+    if (diag.storage_error) {
+      const dbBanner = el("div", { className: "guardrail-s1-banner" });
+      dbBanner.appendChild(el("strong", { style: { color: "var(--warn-bright)" } }, "Database Warning: "));
+      dbBanner.appendChild(el("span", null, diag.storage_error));
+      wrap.appendChild(dbBanner);
+    }
+
     // 4 Summary Cards
     const cardsGrid = el("div", { className: "brand-arch-grid" });
     function addDashCard(title, rows) {
@@ -1013,7 +1032,7 @@
     clusterCard.appendChild(pTbl);
 
     // Source Sync Schedule & Leases table
-    clusterCard.appendChild(el("div", { style: { fontWeight: "600", fontSize: "11px", padding: "10px 8px 2px", color: "var(--text-bright)" } }, "Data Source Sync Schedule & Leases (DB Cache Max " + (data.max_cache_days || 30) + "d)"));
+    clusterCard.appendChild(el("div", { style: { fontWeight: "600", fontSize: "11px", padding: "10px 8px 2px", color: "var(--text-bright)" } }, "Data Source Sync Schedule & Leases (DB Cache Max " + (cs.max_cache_days || 30) + "d)"));
     const sTbl = el("table", { className: "q-table" });
     const sThead = el("thead");
     const sHtr = el("tr");
@@ -1081,7 +1100,7 @@
       denCard.appendChild(el("strong", { style: { color: "var(--danger-bright)" } },
         "Recorded API Access Denials (" + denialKeys.length + ")"));
       for (const k of denialKeys) {
-        const v = denials[k];
+        const v = denials[k] || {};
         denCard.appendChild(el("div", { style: { fontFamily: "var(--font-mono)", fontSize: "10.8px" } },
           k + " (HTTP " + (v.status_code || "403") + "): " + (v.reason || "denied")));
       }

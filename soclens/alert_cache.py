@@ -1100,12 +1100,21 @@ class AlertCacheStore:
             return image_key in self._unavailable_images
 
     def clear(self, source: str | None = None) -> None:
-        """Clear one source or all sources from memory and disk."""
+        """Clear one source (or UI alias such as ``splunk_es``, ``s1``, ``rf``) or all sources."""
+        resolved_targets: list[str] | None = None
+        if source is not None:
+            norm = str(source).strip().lower()
+            matched = [
+                canonical
+                for canonical, aliases in _SOURCE_REFRESH_ALIASES.items()
+                if norm == canonical.lower() or norm in aliases
+            ]
+            resolved_targets = matched if matched else [source]
         with self._lock:
-            targets = [source] if source is not None else list(self._entries.keys())
+            targets = resolved_targets if resolved_targets is not None else list(self._entries.keys())
             for key in targets:
                 self._entries.pop(key, None)
-            clear_images = source is None or source == CACHE_SOURCE_RF_PLAYBOOK
+            clear_images = source is None or CACHE_SOURCE_RF_PLAYBOOK in targets
             if clear_images:
                 self._prepared_images.clear()
                 self._images.clear()
@@ -1128,6 +1137,10 @@ class AlertCacheStore:
         stor = self._storage
         if stor is not None:
             try:
-                stor.delete_alerts_snapshot(source)
+                if resolved_targets is None:
+                    stor.delete_alerts_snapshot(None)
+                else:
+                    for key in resolved_targets:
+                        stor.delete_alerts_snapshot(key)
             except Exception as exc:
                 logger.debug("Failed to clear alert snapshot %s from storage: %s", source, exc)

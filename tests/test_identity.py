@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import sqlite3
 import subprocess
@@ -1794,5 +1795,212 @@ def test_admin_cluster_status_endpoint_and_ui_contract(tmp_path: Path, monkeypat
         admin_js = (STATIC_DIR / "views" / "admin_workbench.js").read_text(encoding="utf-8")
         assert "/api/admin/cluster-status" in admin_js
         assert "Live Cluster, Sync & Activity" in admin_js
+        assert "cs.max_cache_days" in admin_js
+        assert "data.max_cache_days" not in admin_js
     finally:
         rt.cleanup()
+
+
+def test_admin_dashboard_renders_cluster_status_without_reference_error(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Verify Diagnostics & DB renders real /api/admin/dashboard data and error states cleanly in JS."""
+    monkeypatch.setenv("SOCLENS_SESSION_FILE", str(tmp_path / "session_admin_dash_vm.json"))
+    app = create_app(
+        workspace_dir=tmp_path,
+        admin_enabled=True,
+        bootstrap_token="admin-dash-vm-tok",
+        dry_run=True,
+    )
+    rt = app.state.runtime
+    try:
+        rt.storage.upsert_sync_peer_heartbeat(
+            rt._instance_id, holder_id="alice", workstation_id="ws-alice", ttl_seconds=45.0
+        )
+        hdrs = _auth_headers(app, "admin-dash-vm-tok")
+        dash_res = asyncio.run(_call_asgi(app, "GET", "/api/admin/dashboard", headers=hdrs))
+        assert dash_res.status == 200
+        dash_payload = dash_res.json()
+    finally:
+        rt.cleanup()
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary unavailable for Admin Diagnostics & DB DOM/VM check")
+
+    node_script = """
+const fs = require("fs");
+const vm = require("vm");
+
+function makeEl(tag) {
+  const attrs = {};
+  const classes = new Set();
+  const node = {
+    tagName: String(tag || "div").toUpperCase(),
+    id: "",
+    className: "",
+    textContent: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    selected: false,
+    title: "",
+    scrollTop: 0,
+    style: {},
+    children: [],
+    parentNode: null,
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, f) => {
+        if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); }
+        else if (f) classes.add(c);
+        else classes.delete(c);
+      },
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => {
+      attrs[k] = String(v);
+      if (k === "id") node.id = String(v);
+    },
+    getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+    addEventListener: () => {},
+    querySelectorAll: () => [],
+    appendChild: (child) => {
+      if (child && typeof child === "object") {
+        child.parentNode = node;
+        node.children.push(child);
+      }
+      return child;
+    },
+    removeChild: (child) => {
+      node.children = node.children.filter((c) => c !== child);
+      return child;
+    },
+  };
+  Object.defineProperty(node, "innerHTML", {
+    get: () => node.textContent,
+    set: (v) => {
+      if (v === "") node.children = [];
+      node.textContent = String(v || "");
+    },
+  });
+  return node;
+}
+
+function findById(root, id) {
+  if (!root || typeof root !== "object") return null;
+  if (root.id === id) return root;
+  for (const ch of root.children || []) {
+    const found = findById(ch, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function collectText(root) {
+  if (!root || typeof root !== "object") return "";
+  const parts = [];
+  if (root.textContent) parts.push(root.textContent);
+  for (const ch of root.children || []) {
+    const t = collectText(ch);
+    if (t) parts.push(t);
+  }
+  return parts.join("\\n");
+}
+
+const adminRoot = makeEl("section");
+adminRoot.id = "view-admin";
+
+const views = new Map();
+const toasts = [];
+let shouldFail = false;
+const dashPayload = JSON.parse(process.argv[2]);
+
+const sandbox = {
+  console,
+  setTimeout,
+  clearTimeout,
+  document: {
+    body: makeEl("body"),
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => {
+      if (id === "view-admin") return adminRoot;
+      return findById(adminRoot, id);
+    },
+  },
+  window: {
+    SOCLensViews: { register: (id, def) => views.set(id, def) },
+    SOCLensAPI: {
+      apiFetch: async (path) => {
+        if (path === "/api/admin/dashboard") {
+          if (shouldFail) throw new Error("simulated backend failure");
+          return dashPayload;
+        }
+        if (path === "/api/admin/cluster-status") return dashPayload.cluster_status;
+        return { ok: true };
+      },
+      formatTs: (s) => String(s || ""),
+    },
+    SOCLensCtxMenu: null,
+  },
+};
+sandbox.window.window = sandbox.window;
+sandbox.window.document = sandbox.document;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
+
+(async () => {
+  const adminView = views.get("admin");
+  if (!adminView) throw new Error("admin view not registered");
+  const shellApi = {
+    isAdminEnabled: () => true,
+    isDryRun: () => false,
+    getState: () => ({ adminEnabled: true, tier2Enabled: true, dryRun: false }),
+    showToast: (msg) => toasts.push(String(msg || "")),
+    consumePendingPivot: () => null,
+    applyStatusPayload: () => {},
+    confirmDouble: async () => true,
+    copyText: () => {},
+  };
+  adminView.init(shellApi);
+  await adminView.onShow();
+  await new Promise((r) => setTimeout(r, 25));
+
+  const bodyEl = findById(adminRoot, "adminBodyContainer");
+  const okText = collectText(bodyEl);
+  if (toasts.length) {
+    throw new Error("Unexpected toast errors: " + JSON.stringify(toasts));
+  }
+  if (!okText.includes("1. Process & Storage")) {
+    throw new Error("Missing diagnostics summary card in rendered DOM");
+  }
+  if (!okText.includes("Data Source Sync Schedule & Leases (DB Cache Max 30d)")) {
+    throw new Error("Missing cluster max cache days heading in rendered DOM");
+  }
+  if (!okText.includes("SOCLens API Surfaces & Authentication Matrix")) {
+    throw new Error("Missing API surfaces table in rendered DOM");
+  }
+
+  shouldFail = true;
+  await adminView.onShow();
+  await new Promise((r) => setTimeout(r, 25));
+  const errText = collectText(findById(adminRoot, "adminBodyContainer"));
+  if (!errText.includes("Dashboard load failed:") || !errText.includes("simulated backend failure")) {
+    throw new Error("Missing inline error banner on failed dashboard load");
+  }
+  console.log("ADMIN_DASHBOARD_VM_OK");
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+"""
+    admin_js_path = STATIC_DIR / "views" / "admin_workbench.js"
+    proc = subprocess.run(
+        [node_bin, "-e", node_script, str(admin_js_path), json.dumps(dash_payload)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Node VM check failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "ADMIN_DASHBOARD_VM_OK" in proc.stdout
