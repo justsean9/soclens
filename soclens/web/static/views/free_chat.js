@@ -2848,6 +2848,66 @@
     });
   }
 
+  async function loadKnowledgeOverview() {
+    const kpiGrid = document.getElementById("ffKnowKpiGrid");
+    const pillsWrap = document.getElementById("ffTenantQuickPills");
+    if (!kpiGrid && !pillsWrap) return;
+    try {
+      const ov = await API.apiFetch("/api/knowledge/tenants/overview");
+      if (!ov || !ov.ok) return;
+      const sum = ov.summary || {};
+      if (kpiGrid) {
+        kpiGrid.innerHTML = "";
+        for (const [lbl, val] of [
+          ["Tenants", sum.discovered_tenants_count || 0],
+          ["Active", sum.active_entries || 0],
+          ["Mapped", (sum.mapped_pct != null ? sum.mapped_pct : 100) + "%"],
+          ["Pending", sum.pending_entries || 0],
+        ]) {
+          const sp = document.createElement("span");
+          sp.className = "ff-know-kpi" + (lbl === "Pending" && Number(val) > 0 ? " warn" : "");
+          sp.textContent = lbl + ": " + val;
+          kpiGrid.appendChild(sp);
+        }
+      }
+      if (pillsWrap) {
+        pillsWrap.innerHTML = "";
+        const tenants = Array.isArray(ov.tenants) ? ov.tenants : [];
+        if (!tenants.length) {
+          const hint = document.createElement("span");
+          hint.style.cssText = "font-size:10px;color:var(--text-dim);";
+          hint.textContent = "No tenants discovered yet — run Scan Env in Knowledge.";
+          pillsWrap.appendChild(hint);
+        } else {
+          for (const t of tenants.slice(0, 6)) {
+            const tid = String(t.tenant_id || "").trim();
+            if (!tid) continue;
+            const kn = t.knowledge || {};
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ff-tenant-chip";
+            btn.title = "Click to view " + tid + " knowledge (Shift+Click to insert into hunt)";
+            btn.textContent = tid + " (" + (kn.total || 0) + ")";
+            btn.addEventListener("click", function (ev) {
+              if (ev.shiftKey) {
+                const inp = document.getElementById("ffInput");
+                if (inp) {
+                  inp.value = "Investigate " + (t.tenant_field || "tenant") + "=" + tid + " " + inp.value;
+                  inp.focus();
+                }
+                return;
+              }
+              if (shell) {
+                shell.switchView("knowledge", { tenantId: tid, openEnvMap: true });
+              }
+            });
+            pillsWrap.appendChild(btn);
+          }
+        }
+      }
+    } catch (_err) {}
+  }
+
   Views.register("free-chat", {
     title: "AI Threat Hunt",
     init: function (shellApi) {
@@ -2856,8 +2916,15 @@
       shell = shellApi;
       syncVisibilityCheckboxesFromShell();
       bindEvents();
+      const openKnowBtn = document.getElementById("ffOpenKnowledgeBtn");
+      if (openKnowBtn) {
+        openKnowBtn.addEventListener("click", function () {
+          if (shell) shell.switchView("knowledge");
+        });
+      }
       loadPolicy();
       loadModels();
+      loadKnowledgeOverview();
       threadsLoadPromise = loadThreads();
     },
     onShow: async function (payload) {
@@ -2866,6 +2933,7 @@
       const pivot = payload || pending;
       loadPolicy();
       loadModels({ probe: false, preserveSelection: true });
+      loadKnowledgeOverview();
       if (threadsLoadPromise) {
         try { await threadsLoadPromise; } catch (_err) {}
       }
@@ -2925,6 +2993,10 @@
     onStreamEvent: function (eventType, data) {
       if (eventType === "ai_policy_updated") {
         loadPolicy();
+      } else if (eventType === "env_discovery_updated") {
+        loadKnowledgeOverview();
+      } else if (eventType === "broadcast" && data && data.kind === "knowledge_updated") {
+        loadKnowledgeOverview();
       } else if (eventType === "settings_updated" && data && data.kind === "mock_profile_switched") {
         const badge = document.getElementById("ffMockIsolationBadge");
         if (badge && typeof data.mock_isolation_active === "boolean") {

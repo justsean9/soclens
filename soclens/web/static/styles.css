@@ -4337,6 +4337,174 @@ html[data-analyst-theme="retro-pipboy"] .topbar .kbd {
   background: var(--bg-hover);
 }
 
+/* Per-Tenant Knowledge Overview & Isolation Pills */
+.know-overview-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.know-overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.know-kpi-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.know-kpi-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.know-kpi-pill.kpi-cyan {
+  border-color: color-mix(in srgb, var(--cyan) 50%, transparent);
+  color: var(--cyan-bright);
+  background: var(--cyan-bg);
+}
+.know-kpi-pill.kpi-ok {
+  border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+  color: var(--ok-bright);
+  background: var(--ok-bg);
+}
+.know-kpi-pill.kpi-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  color: var(--warn-bright);
+  background: var(--warn-bg);
+}
+.know-tenant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+.know-tenant-card {
+  text-align: left;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-muted);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.know-tenant-card:hover {
+  border-color: var(--accent-soft);
+  background: var(--bg-hover);
+}
+.know-tenant-card.active {
+  border-color: var(--cyan);
+  background: var(--cyan-bg);
+  color: var(--text-bright);
+}
+.know-tenant-card.scope-unmapped {
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+}
+.know-tenant-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.4px;
+  color: var(--text-bright);
+}
+.know-tenant-counts {
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  color: var(--cyan-bright);
+}
+.know-tenant-card-sub {
+  font-size: 10.2px;
+  color: var(--text-muted);
+}
+.know-tenant-card-meta {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.know-tenant-pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 9.4px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cyan-bg);
+  border: 1px solid color-mix(in srgb, var(--cyan) 50%, transparent);
+  color: var(--cyan-bright);
+  white-space: nowrap;
+}
+.know-tenant-pill.global {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  color: var(--accent-soft);
+}
+.know-tenant-pill.unmapped {
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn) 52%, transparent);
+  color: var(--warn-bright);
+}
+
+/* App Main Page (AI Threat Hunt) Sidebar Knowledge & Tenants Card */
+.ff-know-overview-card {
+  gap: 6px;
+}
+.ff-know-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.ff-know-kpi {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.ff-know-kpi.warn {
+  border-color: color-mix(in srgb, var(--warn) 52%, transparent);
+  color: var(--warn-bright);
+  background: var(--warn-bg);
+}
+.ff-tenant-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ff-tenant-chip {
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--cyan-bg);
+  border: 1px solid color-mix(in srgb, var(--cyan) 45%, transparent);
+  color: var(--cyan-bright);
+  cursor: pointer;
+}
+.ff-tenant-chip:hover {
+  border-color: var(--cyan);
+}
+
 .toast {
   position: fixed;
   bottom: 16px;

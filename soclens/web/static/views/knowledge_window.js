@@ -49,6 +49,7 @@
   let statusChip = "all";
   let catFilter = "ALL";
   let srcFilter = "ALL";
+  let tenantFilter = "ALL";
   let sortMode = "priority";
   let searchQuery = "";
 
@@ -57,6 +58,10 @@
   let snapshotDrawerOpen = false;
   let teachDrawerOpen = false;
   let pendingScrollToSelected = false;
+  let overviewCollapsed = false;
+  let reconcileBusy = false;
+  let simTenantId = "";
+  let tenantOverview = null;
 
   let autoEnvDiscoveryEnabled = false;
   let autoSplunkLearningEnabled = false;
@@ -126,11 +131,12 @@
     loading = true;
     reloadQueued = false;
     try {
-      const [listRes, snapRes, envRes, statusRes] = await Promise.allSettled([
+      const [listRes, snapRes, envRes, statusRes, tenRes] = await Promise.allSettled([
         API.apiFetch("/api/knowledge?limit=500"),
         API.apiFetch("/api/knowledge/snapshot-preview?max_chars=2500"),
         API.apiFetch("/api/knowledge/env-map"),
         API.apiFetch("/api/status"),
+        API.apiFetch("/api/knowledge/tenants/overview"),
       ]);
       if (listRes.status === "fulfilled" && listRes.value) {
         entries = Array.isArray(listRes.value.entries) ? listRes.value.entries : [];
@@ -144,6 +150,9 @@
       if (envRes.status === "fulfilled" && envRes.value) {
         envMapData = envRes.value;
         envScanBusy = Boolean(envRes.value.env_scan_running);
+      }
+      if (tenRes.status === "fulfilled" && tenRes.value && tenRes.value.ok) {
+        tenantOverview = tenRes.value;
       }
       if (statusRes.status === "fulfilled" && statusRes.value) {
         autoEnvDiscoveryEnabled = Boolean(statusRes.value.auto_env_discovery_enabled);
@@ -427,6 +436,17 @@
       if (catEl && draft.category && CATEGORIES.includes(draft.category)) catEl.value = draft.category;
       if (tagsEl && Array.isArray(draft.tags)) tagsEl.value = draft.tags.join(", ");
       if (contentEl && draft.content) contentEl.value = String(draft.content);
+      const tScopeEl = document.getElementById("teachTenantScopeSel");
+      const tIdEl = document.getElementById("teachTenantIdInp");
+      if (tScopeEl && tIdEl) {
+        if (draft.tenant_id) {
+          tScopeEl.value = "tenant";
+          tIdEl.value = String(draft.tenant_id);
+        } else if (draft.tenant_scope === "global") {
+          tScopeEl.value = "global";
+          tIdEl.value = "";
+        }
+      }
       if (isRefine && refEl) refEl.value = "";
       if (res && res.guard) lastGuardScan = res.guard;
       if (shell) {
@@ -460,6 +480,10 @@
     let title = titleEl ? titleEl.value.trim() : "";
     let tags = (tagsEl ? tagsEl.value : "").split(",").map(function (t) { return t.trim(); }).filter(Boolean);
     const category = catEl ? catEl.value : "environment_fact";
+    const tScopeEl = document.getElementById("teachTenantScopeSel");
+    const tIdEl = document.getElementById("teachTenantIdInp");
+    const rawTScope = tScopeEl ? tScopeEl.value : "auto";
+    const rawTid = tIdEl ? tIdEl.value.trim() : "";
 
     if (!content && !noteVal) {
       if (shell) shell.showToast("Tell the AI what is good or bad first.");
@@ -478,6 +502,8 @@
           disposition: teachDisposition,
           category: needsAiEnrich && !title ? "" : category,
           tags: tags,
+          tenant_id: rawTScope === "tenant" ? rawTid : (rawTScope === "auto" && rawTid ? rawTid : ""),
+          tenant_scope: rawTScope === "global" ? "global" : (rawTid ? "tenant" : ""),
           ai_enrich: needsAiEnrich,
           actor: "web-analyst",
         },
@@ -488,6 +514,8 @@
       if (titleEl) titleEl.value = "";
       if (tagsEl) tagsEl.value = "";
       if (contentEl) contentEl.value = "";
+      if (tScopeEl) tScopeEl.value = "auto";
+      if (tIdEl) tIdEl.value = "";
       teachLastDraft = null;
       lastGuardScan = null;
       teachDrawerOpen = false;
@@ -568,18 +596,35 @@
     const cEl = document.getElementById("keEditCat");
     const gEl = document.getElementById("keEditTags");
     const bEl = document.getElementById("keEditContent");
+    const tsEl = document.getElementById("keEditTenantScopeSel");
+    const tiEl = document.getElementById("keEditTenantIdInp");
     if (!bEl) return;
     const tags = (gEl ? gEl.value : "").split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+    const bodyObj = {
+      title: tEl ? tEl.value.trim() : undefined,
+      category: cEl ? cEl.value : undefined,
+      tags: tags,
+      content: bEl.value.trim(),
+      actor: "web-analyst",
+    };
+    if (tsEl) {
+      const sc = tsEl.value;
+      const tid = tiEl ? tiEl.value.trim() : "";
+      if (sc === "global") {
+        bodyObj.tenant_scope = "global";
+        bodyObj.tenant_id = "";
+      } else if (sc === "unmapped") {
+        bodyObj.tenant_scope = "unmapped";
+        bodyObj.tenant_id = "";
+      } else {
+        bodyObj.tenant_scope = tid ? "tenant" : "unmapped";
+        bodyObj.tenant_id = tid;
+      }
+    }
     try {
       await API.apiFetch("/api/knowledge/" + encodeURIComponent(entryId) + "/edit", {
         method: "POST",
-        body: {
-          title: tEl ? tEl.value.trim() : undefined,
-          category: cEl ? cEl.value : undefined,
-          tags: tags,
-          content: bEl.value.trim(),
-          actor: "web-analyst",
-        },
+        body: bodyObj,
       });
       lastEditorGuardScan = null;
       broadcastKnowledgeUpdate();
@@ -651,6 +696,31 @@
     }
   }
 
+  async function reconcileTenantKnowledge() {
+    if (reconcileBusy) return;
+    reconcileBusy = true;
+    renderTenantOverview();
+    try {
+      const res = await API.apiFetch("/api/knowledge/tenants/reconcile", {
+        method: "POST",
+        body: { force_recheck: false, strip_speculation: true, actor: "web-analyst" },
+      });
+      broadcastKnowledgeUpdate();
+      await refreshShellStatus();
+      await loadKnowledgeData();
+      if (shell && res) {
+        shell.showToast(
+          "Mapped " + (res.mapped_to_tenant || 0) + " to tenants, " + (res.marked_global || 0) + " global (" + (res.updated || 0) + " updated)."
+        );
+      }
+    } catch (err) {
+      if (shell) shell.showToast("Tenant reconciliation failed: " + err.message);
+    } finally {
+      reconcileBusy = false;
+      renderTenantOverview();
+    }
+  }
+
   async function runRetrievalSimulation(queryStr) {
     const q = String(queryStr || "").trim();
     if (!q) {
@@ -658,10 +728,12 @@
       return;
     }
     lastSimQuery = q;
+    const simTenSel = document.getElementById("knowSimTenantSel");
+    if (simTenSel) simTenantId = simTenSel.value;
     try {
       const res = await API.apiFetch("/api/knowledge/simulate-retrieval", {
         method: "POST",
-        body: { query: q, max_chars: 2200, limit: 8 },
+        body: { query: q, max_chars: 2200, limit: 8, tenant_id: simTenantId || undefined },
       });
       lastSimResult = res;
       await loadKnowledgeData();
@@ -698,6 +770,15 @@
       if (statusChip === "blocked" && e.status !== "blocked") return false;
       if (catFilter !== "ALL" && e.category !== catFilter) return false;
       if (srcFilter !== "ALL" && e.source !== srcFilter) return false;
+      if (tenantFilter !== "ALL") {
+        if (tenantFilter === "__GLOBAL__") {
+          if (e.tenant_scope !== "global") return false;
+        } else if (tenantFilter === "__UNMAPPED__") {
+          if (e.tenant_scope === "global" || (e.tenant_scope === "tenant" && e.tenant_id)) return false;
+        } else if (String(e.tenant_id || "").toLowerCase() !== tenantFilter.toLowerCase()) {
+          return false;
+        }
+      }
       if (q) {
         const hay = [
           e.id,
@@ -705,6 +786,8 @@
           e.content,
           e.category,
           e.source,
+          e.tenant_id || "",
+          e.tenant_scope || "",
           Array.isArray(e.tags) ? e.tags.join(" ") : "",
           e.created_by,
         ].join(" ").toLowerCase();
@@ -831,13 +914,159 @@
       appBtn.disabled = pendingCnt === 0;
     }
 
-    const autoChk = document.getElementById("chkAutoEnvDiscovery");
-    if (autoChk) autoChk.checked = Boolean(autoEnvDiscoveryEnabled);
+    const autoSpChk = document.getElementById("chkAutoSplunkLearning");
+    if (autoSpChk) autoSpChk.checked = Boolean(autoSplunkLearningEnabled || autoEnvDiscoveryEnabled);
+    const autoS1Chk = document.getElementById("chkAutoS1Learning");
+    if (autoS1Chk) autoS1Chk.checked = Boolean(autoS1LearningEnabled || autoEnvDiscoveryEnabled);
 
     const scanBtn = document.getElementById("btnScanSplunkEnv");
     if (scanBtn) {
       scanBtn.disabled = envScanBusy;
-      scanBtn.textContent = envScanBusy ? "Scanning Splunk Env…" : "Scan Splunk Env (AI Auto-Map)";
+      scanBtn.textContent = envScanBusy ? "Scanning Env (Splunk + S1)..." : "Scan Env (Splunk + S1)";
+    }
+  }
+
+  function renderTenantOverview() {
+    const panel = document.getElementById("knowTenantOverview");
+    if (!panel) return;
+    panel.innerHTML = "";
+
+    const ov = tenantOverview && tenantOverview.ok ? tenantOverview : null;
+    const sum = (ov && ov.summary) || {
+      total_entries: entries.length,
+      active_entries: entries.filter(function (e) { return e.status === "active"; }).length,
+      pending_entries: entries.filter(function (e) { return e.status === "pending"; }).length,
+      tenant_mapped_entries: entries.filter(function (e) { return e.tenant_scope === "tenant" && e.tenant_id; }).length,
+      global_entries: entries.filter(function (e) { return e.tenant_scope === "global"; }).length,
+      unmapped_entries: entries.filter(function (e) { return e.tenant_scope !== "global" && !(e.tenant_scope === "tenant" && e.tenant_id); }).length,
+      mapped_pct: 100,
+      stale_entries: 0,
+      discovered_tenants_count: 0,
+    };
+    const tenants = (ov && Array.isArray(ov.tenants)) ? ov.tenants : [];
+
+    const head = el("div", { className: "know-overview-head" });
+    const hLeft = el("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } });
+    hLeft.appendChild(el("strong", { style: { fontSize: "12.5px", color: "var(--text-bright)" } }, "Per-Tenant Knowledge Overview"));
+    const kpiStrip = el("div", { className: "know-kpi-strip" });
+    for (const [lbl, val, cls] of [
+      ["Tenants", sum.discovered_tenants_count || tenants.length, "cyan"],
+      ["Total", sum.total_entries || 0, ""],
+      ["Mapped", (sum.mapped_pct != null ? sum.mapped_pct : 0) + "%", (sum.unmapped_entries > 0 ? "warn" : "ok")],
+      ["Global", sum.global_entries || 0, ""],
+      ["Unmapped", sum.unmapped_entries || 0, (sum.unmapped_entries > 0 ? "warn" : "ok")],
+      ["Pending", sum.pending_entries || 0, (sum.pending_entries > 0 ? "warn" : "")],
+      ["Stale >90d", sum.stale_entries || 0, (sum.stale_entries > 0 ? "warn" : "")],
+    ]) {
+      const kpi = el("span", { className: "know-kpi-pill" + (cls ? " kpi-" + cls : "") }, lbl + ": " + val);
+      kpiStrip.appendChild(kpi);
+    }
+    hLeft.appendChild(kpiStrip);
+
+    const hRight = el("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } });
+    const recBtn = el("button", {
+      id: "btnReconcileTenants",
+      type: "button",
+      className: "btn btn-xs btn-cyan",
+      disabled: reconcileBusy,
+      title: "Map all unmapped knowledge entries to discovered tenants (or global playbooks) and clean legacy speculation",
+    }, reconcileBusy ? "Mapping All..." : "Map All to Tenants");
+    recBtn.addEventListener("click", reconcileTenantKnowledge);
+    const togBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, overviewCollapsed ? "Expand" : "Collapse");
+    togBtn.addEventListener("click", function () {
+      overviewCollapsed = !overviewCollapsed;
+      renderTenantOverview();
+    });
+    hRight.appendChild(recBtn);
+    hRight.appendChild(togBtn);
+    head.appendChild(hLeft);
+    head.appendChild(hRight);
+    panel.appendChild(head);
+
+    if (overviewCollapsed) return;
+
+    const grid = el("div", { className: "know-tenant-grid" });
+
+    function addCard(idKey, title, sub, activeC, pendC, extraCls, extraMeta) {
+      const isAct = tenantFilter === idKey;
+      const card = el("button", {
+        type: "button",
+        className: "know-tenant-card" + (isAct ? " active" : "") + (extraCls ? " " + extraCls : ""),
+      });
+      const top = el("div", { className: "know-tenant-card-top" });
+      top.appendChild(el("strong", null, title));
+      top.appendChild(el("span", { className: "know-tenant-counts" }, activeC + " act" + (pendC > 0 ? " • " + pendC + " pend" : "")));
+      card.appendChild(top);
+      card.appendChild(el("div", { className: "know-tenant-card-sub" }, sub));
+      if (extraMeta) {
+        card.appendChild(el("div", { className: "know-tenant-card-meta" }, extraMeta));
+      }
+      card.addEventListener("click", function () {
+        tenantFilter = isAct ? "ALL" : idKey;
+        const tfSel = document.getElementById("knowTenantFilter");
+        if (tfSel) tfSel.value = tenantFilter;
+        renderTenantOverview();
+        renderTable();
+      });
+      grid.appendChild(card);
+    }
+
+    addCard("ALL", "All Knowledge", "All tenants + global + unmapped", sum.active_entries || 0, sum.pending_entries || 0, "", "");
+    const glStats = (ov && ov.global_knowledge) || {};
+    addCard("__GLOBAL__", "Global / Shared", "Base seeds & cross-tenant playbooks", glStats.active || 0, glStats.pending || 0, "scope-global", "");
+    const unStats = (ov && ov.unmapped_knowledge) || {};
+    addCard("__UNMAPPED__", "Unmapped", "Awaiting tenant binding", unStats.active || 0, unStats.pending || 0, (unStats.total || 0) > 0 ? "scope-unmapped" : "", "");
+
+    for (const t of tenants.slice(0, 18)) {
+      const tid = String(t.tenant_id || "");
+      if (!tid) continue;
+      const kn = t.knowledge || {};
+      const idxCnt = Array.isArray(t.indexes) ? t.indexes.length : 0;
+      const s1Cnt = Array.isArray(t.s1_sites) ? t.s1_sites.length : 0;
+      const metaBits = [];
+      if (idxCnt) metaBits.push(idxCnt + " idx");
+      if (s1Cnt) metaBits.push(s1Cnt + " S1 site");
+      if (Array.isArray(t.hosts) && t.hosts.length) metaBits.push(t.hosts.length + " host");
+      addCard(
+        tid,
+        tid,
+        (t.tenant_field || "tenant") + " • " + (kn.total || 0) + " entries",
+        kn.active || 0,
+        kn.pending || 0,
+        "",
+        metaBits.join(" • ")
+      );
+    }
+    panel.appendChild(grid);
+  }
+
+  function renderTenantFilterOptions() {
+    const tfSel = document.getElementById("knowTenantFilter");
+    if (!tfSel) return;
+    const prev = tenantFilter || "ALL";
+    tfSel.innerHTML = "";
+    tfSel.appendChild(el("option", { value: "ALL" }, "Tenant: All"));
+    tfSel.appendChild(el("option", { value: "__GLOBAL__" }, "Global / Shared"));
+    tfSel.appendChild(el("option", { value: "__UNMAPPED__" }, "Unmapped Only"));
+    const seen = new Set();
+    const ovTenants = (tenantOverview && Array.isArray(tenantOverview.tenants)) ? tenantOverview.tenants : [];
+    for (const t of ovTenants) {
+      const tid = String(t.tenant_id || "").trim();
+      if (!tid || seen.has(tid.toLowerCase())) continue;
+      seen.add(tid.toLowerCase());
+      const cnt = (t.knowledge && t.knowledge.total != null) ? t.knowledge.total : 0;
+      tfSel.appendChild(el("option", { value: tid }, tid + " (" + cnt + ")"));
+    }
+    for (const e of entries) {
+      const tid = String(e.tenant_id || "").trim();
+      if (!tid || seen.has(tid.toLowerCase())) continue;
+      seen.add(tid.toLowerCase());
+      tfSel.appendChild(el("option", { value: tid }, tid));
+    }
+    tfSel.value = prev;
+    if (tfSel.value !== prev) {
+      tfSel.value = "ALL";
+      tenantFilter = "ALL";
     }
   }
 
@@ -996,6 +1225,19 @@
       tdCat.appendChild(idRow);
       tdCat.appendChild(el("span", { className: "know-cat-pill kcat-" + (entry.category || "environment_fact") },
         entry.category || "environment_fact"));
+      const tScope = String(entry.tenant_scope || "unmapped").toLowerCase();
+      const tId = String(entry.tenant_id || "").trim();
+      if (tScope === "tenant" && tId) {
+        tdCat.appendChild(el("div", { style: { marginTop: "3px" } }, null));
+        tdCat.lastChild.appendChild(el("span", { className: "know-tenant-pill", title: "Bound to tenant " + tId },
+          (entry.tenant_field || "tenant") + ": " + tId));
+      } else if (tScope === "global") {
+        tdCat.appendChild(el("div", { style: { marginTop: "3px" } }, null));
+        tdCat.lastChild.appendChild(el("span", { className: "know-tenant-pill global", title: "Global / shared across tenants" }, "GLOBAL"));
+      } else {
+        tdCat.appendChild(el("div", { style: { marginTop: "3px" } }, null));
+        tdCat.lastChild.appendChild(el("span", { className: "know-tenant-pill unmapped", title: "Not yet mapped to a tenant" }, "UNMAPPED"));
+      }
       tr.appendChild(tdCat);
 
       // Col 3: Title, Tags & Summary
@@ -1092,20 +1334,30 @@
         "Tier 2 FTS5 Retrieval Simulator (POST /api/knowledge/simulate-retrieval)"));
       simCard.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-muted)" } },
         "Simulates SOCLearningManager.match_relevant_entries(query, max_chars=2200, limit=8). Note: matching increments use_count in SQLite."));
-      const simRow = el("div", { style: { display: "flex", gap: "6px", marginTop: "6px" } });
+      const simRow = el("div", { style: { display: "flex", gap: "6px", marginTop: "6px", flexWrap: "wrap" } });
       const simInp = el("input", {
         id: "knowSimInp",
         type: "text",
         className: "input",
+        style: { flex: "1 1 200px" },
         value: lastSimQuery,
         placeholder: "Enter triage query, host, tool name, or IOC...",
       });
+      const simTenSel = el("select", { id: "knowSimTenantSel", className: "select", style: { width: "160px" } });
+      simTenSel.appendChild(el("option", { value: "" }, "Tenant: All / Global"));
+      const ovT = (tenantOverview && Array.isArray(tenantOverview.tenants)) ? tenantOverview.tenants : [];
+      for (const t of ovT) {
+        const tid = String(t.tenant_id || "").trim();
+        if (tid) simTenSel.appendChild(el("option", { value: tid, selected: simTenantId === tid }, "Tenant: " + tid));
+      }
+      simTenSel.addEventListener("change", function () { simTenantId = simTenSel.value; });
       const simBtn = el("button", { type: "button", className: "btn btn-sm btn-cyan" }, "Simulate Match");
       simBtn.addEventListener("click", function () { runRetrievalSimulation(simInp.value); });
       simInp.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter") runRetrievalSimulation(simInp.value);
       });
       simRow.appendChild(simInp);
+      simRow.appendChild(simTenSel);
       simRow.appendChild(simBtn);
       simCard.appendChild(simRow);
       body.appendChild(simCard);
@@ -1214,7 +1466,80 @@
       topCard.appendChild(envScanBtn);
       body.appendChild(topCard);
 
-      if (report && Array.isArray(report.discovered_tenants) && report.discovered_tenants.length > 0) {
+      const ovTenantsList = (tenantOverview && Array.isArray(tenantOverview.tenants)) ? tenantOverview.tenants : [];
+      if (ovTenantsList.length > 0) {
+        const filteredTenants = (tenantFilter !== "ALL" && tenantFilter !== "__GLOBAL__" && tenantFilter !== "__UNMAPPED__")
+          ? ovTenantsList.filter(function (t) { return String(t.tenant_id || "").toLowerCase() === tenantFilter.toLowerCase(); })
+          : ovTenantsList;
+        const tenCard = el("div", { className: "setting-row-card", style: { gridTemplateColumns: "1fr" } });
+        tenCard.appendChild(el("strong", { style: { color: "var(--accent-soft)" } },
+          "Per-Tenant Knowledge & Environment Map (" + filteredTenants.length + ")"));
+        for (const ten of filteredTenants.slice(0, 25)) {
+          if (!ten) continue;
+          const tid = String(ten.tenant_id || "");
+          const kn = ten.knowledge || {};
+          const tBox = el("div", { style: { marginTop: "8px", paddingTop: "7px", borderTop: "1px solid var(--border)" } });
+          const tHead = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" } });
+          tHead.appendChild(el("strong", { style: { color: "var(--text-bright)", fontSize: "11.8px" } },
+            (ten.tenant_field || "tenant") + "=" + tid + " (" + (kn.total || 0) + " knowledge entries)"));
+          const tActs = el("div", { style: { display: "flex", gap: "5px" } });
+          const fBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, "Filter Table");
+          fBtn.addEventListener("click", function () {
+            tenantFilter = tid;
+            const tfSel = document.getElementById("knowTenantFilter");
+            if (tfSel) tfSel.value = tid;
+            renderTenantOverview();
+            renderTable();
+          });
+          const hBtn = el("button", { type: "button", className: "btn btn-xs btn-cyan" }, "Hunt Tenant ->");
+          hBtn.addEventListener("click", function () {
+            if (shell) {
+              shell.switchView("free-chat", {
+                prompt: "Investigate recent telemetry and open findings for tenant " + (ten.tenant_field || "tenant") + "=" + tid + ".",
+              });
+            }
+          });
+          tActs.appendChild(fBtn);
+          tActs.appendChild(hBtn);
+          tHead.appendChild(tActs);
+          tBox.appendChild(tHead);
+
+          const bits = [];
+          if (Array.isArray(ten.indexes) && ten.indexes.length) bits.push("indexes=" + ten.indexes.join(", "));
+          if (Array.isArray(ten.s1_sites) && ten.s1_sites.length) bits.push("s1_sites=" + ten.s1_sites.join(", "));
+          if (Array.isArray(ten.roles) && ten.roles.length) bits.push("roles=" + ten.roles.join(", "));
+          if (Array.isArray(ten.hosts) && ten.hosts.length) bits.push("hosts=" + ten.hosts.slice(0, 6).join(", "));
+          if (Array.isArray(ten.users) && ten.users.length) bits.push("accounts=" + ten.users.slice(0, 6).join(", "));
+          if (bits.length) {
+            tBox.appendChild(el("div", { style: { fontSize: "10.8px", color: "var(--text-muted)", marginTop: "3px" } }, bits.join(" | ")));
+          }
+
+          const tEntries = entries.filter(function (e) {
+            return String(e.tenant_id || "").toLowerCase() === tid.toLowerCase();
+          });
+          if (tEntries.length) {
+            const eWrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "3px", marginTop: "4px" } });
+            for (const te of tEntries.slice(0, 8)) {
+              const eBtn = el("button", {
+                type: "button",
+                className: "btn btn-xs btn-ghost",
+                style: { textAlign: "left", justifyContent: "flex-start" },
+              }, "[" + (te.status || "active") + " • " + (te.category || "fact") + "] " + (te.title || te.id));
+              eBtn.addEventListener("click", function () {
+                selectedId = String(te.id);
+                activeInspTab = "editor";
+                fetchRevisions(te.id);
+                renderTable();
+                renderInspector();
+              });
+              eWrap.appendChild(eBtn);
+            }
+            tBox.appendChild(eWrap);
+          }
+          tenCard.appendChild(tBox);
+        }
+        body.appendChild(tenCard);
+      } else if (report && Array.isArray(report.discovered_tenants) && report.discovered_tenants.length > 0) {
         const tenCard = el("div", { className: "setting-row-card", style: { gridTemplateColumns: "1fr" } });
         tenCard.appendChild(el("strong", { style: { color: "var(--accent-soft)" } },
           "Auto-Detected Tenant Environments (" + report.discovered_tenants.length + ")"));
@@ -1437,6 +1762,33 @@
     }));
     body.appendChild(tagsFg);
 
+    const tenEditGrid = el("div", { className: "form-2col" });
+    const tsFg = el("div", { className: "field-group" });
+    tsFg.appendChild(el("label", { className: "field-label" }, "Tenant Scope"));
+    const tsSel = el("select", { id: "keEditTenantScopeSel", className: "select" });
+    const curScope = entry.tenant_id ? "tenant" : (entry.tenant_scope === "global" ? "global" : "unmapped");
+    for (const [sv, sl] of [
+      ["tenant", "Tenant-Scoped (Isolated)"],
+      ["global", "Global / Shared (Cross-Tenant)"],
+      ["unmapped", "Unmapped"],
+    ]) {
+      tsSel.appendChild(el("option", { value: sv, selected: curScope === sv }, sl));
+    }
+    tsFg.appendChild(tsSel);
+    tenEditGrid.appendChild(tsFg);
+
+    const tiFg = el("div", { className: "field-group" });
+    tiFg.appendChild(el("label", { className: "field-label" }, "Bound Tenant ID"));
+    tiFg.appendChild(el("input", {
+      id: "keEditTenantIdInp",
+      type: "text",
+      className: "input",
+      value: entry.tenant_id || "",
+      placeholder: "e.g. 1042 or acme (blank if global)",
+    }));
+    tenEditGrid.appendChild(tiFg);
+    body.appendChild(tenEditGrid);
+
     const contentFg = el("div", { className: "field-group" });
     contentFg.appendChild(el("label", { className: "field-label" }, "Knowledge Body"));
     const contentTa = el("textarea", {
@@ -1498,9 +1850,11 @@
 
   function renderAll() {
     renderControlsBar();
+    renderTenantOverview();
     renderSnapshotDrawer();
     renderTeachDrawerStatus();
     renderFilterChips();
+    renderTenantFilterOptions();
     renderTable();
     renderInspector();
   }
@@ -1673,6 +2027,9 @@
     ctrlBar.appendChild(cRight);
     wrap.appendChild(ctrlBar);
 
+    // Per-Tenant Knowledge Overview Panel
+    wrap.appendChild(el("div", { id: "knowTenantOverview", className: "know-overview-panel" }));
+
     // Snapshot Preview Drawer
     const snapDrawer = el("div", { id: "knowSnapshotDrawer", className: "know-drawer" });
     const snapHead = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } });
@@ -1781,6 +2138,21 @@
     tGrid.appendChild(fgTags);
     teachDrawer.appendChild(tGrid);
 
+    const tTenRow = el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", marginTop: "4px" } });
+    const fgTScope = el("div", { className: "field-group" });
+    fgTScope.appendChild(el("label", { className: "field-label" }, "Tenant Scope Binding"));
+    const tScopeSel = el("select", { id: "teachTenantScopeSel", className: "select" });
+    tScopeSel.appendChild(el("option", { value: "auto", selected: true }, "Auto-Detect from Note / Entities"));
+    tScopeSel.appendChild(el("option", { value: "tenant" }, "Bind to Specific Tenant"));
+    tScopeSel.appendChild(el("option", { value: "global" }, "Global / Shared Playbook"));
+    fgTScope.appendChild(tScopeSel);
+    const fgTId = el("div", { className: "field-group" });
+    fgTId.appendChild(el("label", { className: "field-label" }, "Tenant ID (optional override)"));
+    fgTId.appendChild(el("input", { id: "teachTenantIdInp", type: "text", className: "input", placeholder: "e.g. 1042 or acme..." }));
+    tTenRow.appendChild(fgTScope);
+    tTenRow.appendChild(fgTId);
+    teachDrawer.appendChild(tTenRow);
+
     const fgBody = el("div", { className: "field-group" });
     const bodyLbl = el("label", { className: "field-label" });
     bodyLbl.appendChild(el("span", null, "AI-Generated Institutional Knowledge Body (confirm or adjust before saving)"));
@@ -1854,6 +2226,14 @@
       renderTable();
     });
 
+    const tenSel = el("select", { id: "knowTenantFilter", className: "select", style: { width: "160px" } });
+    tenSel.appendChild(el("option", { value: "ALL" }, "Tenant: All"));
+    tenSel.addEventListener("change", function () {
+      tenantFilter = tenSel.value;
+      renderTenantOverview();
+      renderTable();
+    });
+
     const sortSel = el("select", { id: "knowSortSel", className: "select", style: { width: "168px" } });
     for (const [sv, sl] of [
       ["priority", "Sort: Snapshot Priority"],
@@ -1873,12 +2253,15 @@
       statusChip = "all";
       catFilter = "ALL";
       srcFilter = "ALL";
+      tenantFilter = "ALL";
       sortMode = "priority";
       searchQuery = "";
       sInp.value = "";
       catSel.value = "ALL";
       srcSel.value = "ALL";
+      tenSel.value = "ALL";
       sortSel.value = "priority";
+      renderTenantOverview();
       renderFilterChips();
       renderTable();
     });
@@ -1886,6 +2269,7 @@
     fRight.appendChild(sInp);
     fRight.appendChild(catSel);
     fRight.appendChild(srcSel);
+    fRight.appendChild(tenSel);
     fRight.appendChild(sortSel);
     fRight.appendChild(resetBtn);
     filterBar.appendChild(fRight);
@@ -1992,6 +2376,10 @@
       const pending = shell ? shell.consumePendingPivot("knowledge") : null;
       const pivot = payload || pending;
       if (pivot) {
+        if (pivot.tenantId) {
+          tenantFilter = String(pivot.tenantId);
+          if (pivot.openEnvMap) activeInspTab = "envmap";
+        }
         if (pivot.selectedId) {
           selectedId = String(pivot.selectedId);
           activeInspTab = "editor";
@@ -2098,7 +2486,7 @@
     },
     onTimezoneChange: function () {
       if (initialized) {
-        renderList();
+        renderTable();
         renderInspector();
       }
     },

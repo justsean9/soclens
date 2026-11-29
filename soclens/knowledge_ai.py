@@ -338,6 +338,209 @@ def detect_unmapped_fields(
     }
 
 
+_SPECULATIVE_BLOCK_RE = re.compile(
+    r"(?:^|\n|\s)(?:Verification\s+Check|Recommended\s+Next\s+Steps?|Recommendations?|Triage\s+Guidance|Next\s+Steps?)\s*:\s*.*?(?=\n\n|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_SPECULATIVE_SENTENCE_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"If\s+unapproved[^.!?]*[.!?]?|"
+    r"Cross-?reference[^.!?]*approved[^.!?]*[.!?]?|"
+    r"Confirm\s+scan\s+window[^.!?]*[.!?]?|"
+    r"Validate\s+change[- ]management[^.!?]*[.!?]?|"
+    r"Verify\s+(?:authorized\s+schedule|scope/tenant\s+conditions|host,\s*account,\s*and\s*schedule)[^.!?]*[.!?]?|"
+    r"Learned\s+from\s+analyst\s+conversation;\s*verify[^.!?]*[.!?]?|"
+    r"Treat\s+matching\s+activity\s+within\s+this\s+scope\s+as\s+expected/authorized\s+baseline\s+after\s+confirming[^.!?]*[.!?]?|"
+    r"Reference\s+this\s+verified\s+institutional\s+context\s+during\s+alert\s+triage[^.!?]*[.!?]?"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def strip_speculative_recommendations(text: str, *, preserve_playbook: bool = False) -> str:
+    """Remove unsolicited 'Verification Check' / 'If unapproved...' boilerplate from factual knowledge."""
+    raw = str(text or "").strip()
+    if not raw or preserve_playbook:
+        return raw
+    cleaned = _SPECULATIVE_BLOCK_RE.sub("", raw)
+    cleaned = _SPECULATIVE_SENTENCE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or raw
+
+
+def _match_known_tenant_id(
+    candidate: str,
+    known_tenants: Sequence[Mapping[str, Any]],
+) -> tuple[str, str]:
+    """Canonicalize a raw tenant string against ``discovered_tenants`` rows."""
+    clean = str(candidate or "").strip()
+    if not clean:
+        return "", ""
+    low = clean.lower()
+    for t in known_tenants:
+        if not isinstance(t, Mapping):
+            continue
+        tid = str(t.get("tenant_id") or "").strip()
+        if not tid:
+            continue
+        tfield = str(t.get("tenant_field") or "tenant").strip()
+        if tid.lower() == low:
+            return tid, tfield
+        disp = str(t.get("display_name") or "").strip()
+        if disp and disp.lower() == low:
+            return tid, tfield
+        for alias in t.get("aliases") or ():
+            if str(alias or "").strip().lower() == low:
+                return tid, tfield
+    return clean, ""
+
+
+def resolve_tenant_binding(
+    *,
+    explicit_tenant_id: str = "",
+    explicit_tenant_field: str = "",
+    explicit_scope: str = "",
+    data: Mapping[str, Any] | None = None,
+    text: str = "",
+    tags: Sequence[str] = (),
+    source: str = "",
+    category: str = "",
+    configured_fields: Sequence[str] | None = None,
+    known_tenants: Sequence[Mapping[str, Any]] = (),
+    s1_site_mappings: Sequence[Mapping[str, Any]] = (),
+) -> tuple[str, str, str]:
+    """Resolve ``(tenant_id, tenant_field, tenant_scope)`` using explicit args, telemetry fields, and entity map."""
+    clean_scope = str(explicit_scope or "").strip().lower()
+    clean_exp_tid = str(explicit_tenant_id or "").strip()
+    clean_exp_tfield = str(explicit_tenant_field or "").strip()
+
+    if clean_scope == "global" and not clean_exp_tid:
+        return "", "", "global"
+
+    if clean_exp_tid:
+        canon_tid, known_field = _match_known_tenant_id(clean_exp_tid, known_tenants)
+        return canon_tid, (clean_exp_tfield or known_field or "tenant"), "tenant"
+
+    if isinstance(data, Mapping) and data:
+        df, dv = extract_tenant_info(data, configured_fields)
+        if df and dv:
+            canon_tid, known_field = _match_known_tenant_id(dv, known_tenants)
+            return canon_tid, (df or known_field or "tenant"), "tenant"
+
+    combined_text = "\n".join(
+        part
+        for part in (
+            str(text or "").strip(),
+            " ".join(str(t).strip() for t in tags if str(t).strip()),
+        )
+        if part
+    )
+    if combined_text:
+        tf, tv = extract_tenant_info(combined_text, configured_fields)
+        if tf and tv:
+            canon_tid, known_field = _match_known_tenant_id(tv, known_tenants)
+            return canon_tid, (tf or known_field or "tenant"), "tenant"
+
+    # Entity-resolution against discovered_tenants (aliases, index prefixes, unique hosts/indexes) & S1 site mappings
+    matched_candidates: list[tuple[str, str]] = []
+    seen_cands: set[str] = set()
+    low_blob = combined_text.lower()
+
+    if low_blob and known_tenants:
+        for t in known_tenants:
+            if not isinstance(t, Mapping):
+                continue
+            tid = str(t.get("tenant_id") or "").strip()
+            if not tid:
+                continue
+            tfield = str(t.get("tenant_field") or "tenant").strip() or "tenant"
+            tokens_to_check = [tid]
+            disp = str(t.get("display_name") or "").strip()
+            if len(disp) >= 3:
+                tokens_to_check.append(disp)
+            for al in t.get("aliases") or ():
+                al_s = str(al or "").strip()
+                if len(al_s) >= 3:
+                    tokens_to_check.append(al_s)
+
+            hit = False
+            for tok in tokens_to_check:
+                if len(tok) < 2:
+                    continue
+                if re.search(rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])", combined_text, re.IGNORECASE):
+                    hit = True
+                    break
+                # Match index prefix like index=1042_firewall -> tenant 1042
+                if re.search(rf"(?:index\s*=\s*|_)({re.escape(tok)})_[A-Za-z0-9_-]+", combined_text, re.IGNORECASE):
+                    hit = True
+                    break
+                if re.search(rf"\b{re.escape(tok)}_[A-Za-z0-9_-]+", combined_text, re.IGNORECASE):
+                    hit = True
+                    break
+            if hit and tid.lower() not in seen_cands:
+                seen_cands.add(tid.lower())
+                matched_candidates.append((tid, tfield))
+
+        if not matched_candidates:
+            # Check uniquely-owned indexes and hosts across known_tenants
+            index_owners: dict[str, list[tuple[str, str]]] = {}
+            host_owners: dict[str, list[tuple[str, str]]] = {}
+            for t in known_tenants:
+                if not isinstance(t, Mapping):
+                    continue
+                tid = str(t.get("tenant_id") or "").strip()
+                tfield = str(t.get("tenant_field") or "tenant").strip() or "tenant"
+                if not tid:
+                    continue
+                for idx_name in t.get("indexes") or ():
+                    ix = str(idx_name or "").strip().lower()
+                    if ix:
+                        index_owners.setdefault(ix, []).append((tid, tfield))
+                for host_name in t.get("hosts") or ():
+                    hn = str(host_name or "").strip().lower()
+                    if len(hn) >= 4:
+                        host_owners.setdefault(hn, []).append((tid, tfield))
+            for ix, owners in index_owners.items():
+                if len(owners) == 1 and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ix)}(?![A-Za-z0-9_])", low_blob):
+                    tid, tfield = owners[0]
+                    if tid.lower() not in seen_cands:
+                        seen_cands.add(tid.lower())
+                        matched_candidates.append((tid, tfield))
+            if not matched_candidates:
+                for hn, owners in host_owners.items():
+                    if len(owners) == 1 and re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(hn)}(?![A-Za-z0-9_.-])", low_blob):
+                        tid, tfield = owners[0]
+                        if tid.lower() not in seen_cands:
+                            seen_cands.add(tid.lower())
+                            matched_candidates.append((tid, tfield))
+
+    if not matched_candidates and low_blob and s1_site_mappings:
+        for sm in s1_site_mappings:
+            if not isinstance(sm, Mapping):
+                continue
+            tid = str(sm.get("tenant_id") or "").strip()
+            if not tid:
+                continue
+            for cand in (sm.get("site_name"), sm.get("site_id")):
+                cs = str(cand or "").strip()
+                if len(cs) >= 3 and re.search(rf"(?<![A-Za-z0-9]){re.escape(cs)}(?![A-Za-z0-9])", combined_text, re.IGNORECASE):
+                    if tid.lower() not in seen_cands:
+                        seen_cands.add(tid.lower())
+                        matched_candidates.append((tid, "s1_site"))
+                    break
+
+    if len(matched_candidates) == 1:
+        return matched_candidates[0][0], matched_candidates[0][1], "tenant"
+
+    if str(source or "").strip().lower() == "base_seed":
+        return "", "", "global"
+    if str(category or "").strip().lower() == "playbook" and not matched_candidates:
+        return "", "", "global"
+
+    return "", "", "unmapped"
+
+
 def _format_schedule_window(days: Any = None, hours: Any = None) -> str:
     """Turn Splunk ``date_wday`` + ``date_hour`` values into readable schedule context."""
     day_list: list[str] = []
@@ -760,19 +963,20 @@ def synthesize_takeaway_lesson(
     # 1. AI-first distillation when an LLM client or factory is available.
     if llm_client is not None or llm_client_factory is not None:
         sys_prompt = (
-            "You are a Senior SOC Knowledge Engineer distilling durable institutional knowledge "
+            "You are a Senior SOC Knowledge Engineer recording pure factual institutional knowledge "
             "from a completed security investigation.\n"
             "Rules:\n"
-            "1. Save ONLY reusable knowledge that helps future SOC triage: vulnerability scanners, "
-            "admin/service account baselines, jump hosts, approved tools, crown jewels, Splunk "
-            "index->sourcetype mappings, false-positive rationale, or triage playbooks.\n"
-            "2. NEVER mention which SOCLens tools or APIs were invoked (NEVER write 'Corroborated via' "
+            "1. Record ONLY verified factual observations: which tenant/client, IP, host, account, tool, "
+            "index/sourcetype, or schedule was observed and what behavior occurred.\n"
+            "2. NEVER include speculative advice, 'Verification Check:' sections, 'If unapproved...' clauses, "
+            "'Cross-reference...' instructions, or guessing.\n"
+            "3. NEVER mention which SOCLens tools or APIs were invoked (NEVER write 'Corroborated via' "
             "or tool identifiers like splunk_search, local_search_soc_knowledge, s1_list_agents).\n"
-            "3. NEVER copy markdown headings like 'Executive Summary' or opaque alert UUIDs into title or body.\n"
-            "4. Output ONLY valid JSON: "
+            "4. NEVER copy markdown headings like 'Executive Summary' or opaque alert UUIDs into title or body.\n"
+            "5. Output ONLY valid JSON: "
             '{"should_save": true, "category": "environment_fact|playbook|escalation_rule|benign_tool|watchlist|takeaway", '
             '"title": "Concise human-readable title (4-10 words)", '
-            '"content": "2-4 clear human-readable sentences explaining what was learned and how future analysts should verify or handle similar alerts.", '
+            '"content": "1-3 crisp factual sentences stating only what was observed and which tenant/scope it belongs to.", '
             '"tags": ["3-6 lowercase domain tags without tool names"], "confidence": 0.85}'
         )
         usr_prompt = (
@@ -793,9 +997,13 @@ def synthesize_takeaway_lesson(
             if parsed.get("should_save") is False:
                 return None
             ai_title = str(parsed.get("title") or "").strip()
+            ai_cat = _normalize_category(parsed.get("category"), default="takeaway")
             ai_content = _CORROBORATED_VIA_RE.sub("", str(parsed.get("content") or "")).strip()
+            ai_content = strip_speculative_recommendations(
+                ai_content,
+                preserve_playbook=(ai_cat in ("playbook", "escalation_rule")),
+            )
             if ai_title and ai_content and ai_title.lower() not in _GENERIC_HEADINGS:
-                ai_cat = _normalize_category(parsed.get("category"), default="takeaway")
                 ai_tags = sanitize_knowledge_tags(parsed.get("tags"))
                 if not ai_tags:
                     _, ai_tags = _infer_entities_and_domain_tags(f"{ai_title}\n{ai_content}")
@@ -839,6 +1047,10 @@ def synthesize_takeaway_lesson(
     combined = f"{body}\n{safe_context}"
     entities, domain_tags = _infer_entities_and_domain_tags(combined)
     category = _infer_category_from_text(combined)
+    body = strip_speculative_recommendations(
+        body,
+        preserve_playbook=(category in ("playbook", "escalation_rule")),
+    )
     title = _build_human_title(
         summary_text=body,
         category=category,
@@ -871,6 +1083,7 @@ def draft_lesson_with_ai(
     category_hint: str = "",
     refinement: str = "",
     previous_draft: Mapping[str, Any] | None = None,
+    tenant_fields: Sequence[str] | None = None,
     llm_client: Any = None,
     llm_client_factory: Callable[[], Any] | None = None,
     provider: str | None = None,
@@ -925,12 +1138,13 @@ def draft_lesson_with_ai(
         )
 
     sys_prompt = (
-        "You are a Senior SOC Knowledge Engineer helping an analyst build institutional SOC memory.\n"
-        "The analyst is telling you what is good, bad, or important in plain language. Your job is to:\n"
+        "You are a Senior SOC Knowledge Engineer helping an analyst record pure institutional SOC knowledge.\n"
+        "The analyst is telling you what is observed, authorized, or escalated in plain language. Your job is to:\n"
         "1. Write a clear, concise, human-readable Title (4-10 words).\n"
         "2. Choose the single best Category from: environment_fact, benign_tool, escalation_rule, playbook, watchlist, takeaway.\n"
-        "3. Generate 3-6 crisp lowercase Tags (entity type, tool/platform, tenant, role like scanner/admin_account/service_account/jump_host/splunk_index, and benign/escalate). NEVER use SOCLens internal tool names.\n"
-        "4. Write a clear, human-readable Knowledge Body (2-4 sentences) stating what the pattern/entity is, whether it is benign/expected or malicious/escalate, exact scope/conditions, and what future SOC analysts and AI should check before acting.\n"
+        "3. Generate 3-6 crisp lowercase Tags (entity type, tool/platform, tenant, role like scanner/admin_account/service_account/jump_host/splunk_index). NEVER use SOCLens internal tool names.\n"
+        "4. Write a crisp, pure factual Knowledge Body (1-3 sentences) stating only what the entity/pattern is, its exact tenant/host/index/schedule scope, and its confirmed status from the analyst's note.\n"
+        "   NEVER add unsolicited 'Verification Check:', 'If unapproved...', or speculative next-step advice unless the analyst explicitly chose playbook.\n"
         "5. Respond ONLY with valid JSON: "
         '{"title": "...", "category": "...", "tags": ["..."], "content": "..."}'
     )
@@ -989,24 +1203,20 @@ def draft_lesson_with_ai(
             entities=entities,
             disposition=norm_disp,
         )
-        guidance = {
-            "good": "Treat matching activity within this scope as expected/authorized baseline after confirming scope and time window; escalate only if anomalous parameters or unauthorized targets appear.",
-            "bad": "Treat matching activity as high-risk / unauthorized and escalate promptly with supporting endpoint and Splunk telemetry.",
-            "playbook": "Follow these verification checks before finalizing triage or closing related findings.",
-            "fact": "Use this environment mapping to scope Splunk searches and triage context accurately.",
-        }.get(norm_disp)
-        if not guidance:
-            if category == "benign_tool":
-                guidance = "Verify host, account, and schedule match before marking Benign Positive."
-            elif category == "escalation_rule":
-                guidance = "Escalate immediately when this condition is observed unless explicitly authorized by an approved change ticket."
-            else:
-                guidance = "Reference this verified institutional context during alert triage and SPL hunting."
         clean_base = base_text.rstrip(".")
-        content = f"{clean_base}. {guidance}"
+        if norm_disp == "good" and "authorized" not in clean_base.lower() and "benign" not in clean_base.lower():
+            content = f"{clean_base} (analyst-confirmed authorized baseline)."
+        elif norm_disp == "bad" and "escalat" not in clean_base.lower():
+            content = f"{clean_base} (analyst-flagged high-risk pattern for escalation)."
+        else:
+            content = f"{clean_base}."
         if not tags:
             tags = sanitize_knowledge_tags([category, norm_disp] if norm_disp else [category])
 
+    content = strip_speculative_recommendations(
+        content,
+        preserve_playbook=(norm_disp == "playbook" or category in ("playbook", "escalation_rule")),
+    )
     draft_guard = guard.scan_candidate(f"{title}\n{content}")
     if not draft_guard.allowed:
         raise ValueError("; ".join(draft_guard.blocked_reasons))
@@ -1017,6 +1227,8 @@ def draft_lesson_with_ai(
         [str(guard.redact_text(t)) for t in tags],
         max_tags=8,
     ) or [category]
+    det_tfield, det_tid = extract_tenant_info(f"{safe_note}\n{safe_ctx}\n{clean_content}", tenant_fields)
+    det_scope = "tenant" if det_tid else ("global" if category == "playbook" else "unmapped")
 
     return {
         "draft": {
@@ -1024,6 +1236,9 @@ def draft_lesson_with_ai(
             "category": category,
             "tags": clean_tags,
             "content": clean_content,
+            "tenant_id": det_tid,
+            "tenant_field": det_tfield,
+            "tenant_scope": det_scope,
             "disposition": norm_disp or ("good" if category == "benign_tool" else ("bad" if category == "escalation_rule" else "fact")),
             "confidence": 1.0,
             "ai_generated": used_ai,
@@ -1173,11 +1388,11 @@ def synthesize_chat_turn_lesson(
         tenant_note = f"{t_field}={t_val}" if t_field and t_val else "none detected"
         sys_prompt = (
             "You are a SOC Institutional Knowledge Extractor watching an analyst chat turn.\n"
-            "Extract durable institutional knowledge ONLY if the turn reveals or confirms a real SOC fact "
+            "Extract pure factual institutional knowledge ONLY if the turn reveals or confirms a real SOC fact "
             "(such as which account is an admin at a tenant like tenant=ACME / cust_id=1042, a recurring scanner/backup/RMM schedule, "
-            "an authorized tool baseline, or a false-positive / escalation rule).\n"
+            "an authorized tool baseline, or an observed host/IP role).\n"
             "If the turn is purely a temporary question with no settled fact or baseline, return {\"should_save\": false}.\n"
-            "NEVER cite internal tool names or index=*. Include tenant identifiers cleanly.\n"
+            "NEVER add speculative 'Verification Check:', 'If unapproved...', or next-step advice. NEVER cite internal tool names or index=*.\n"
             'Respond ONLY with JSON: {"should_save": true|false, "title": "...", '
             '"category": "environment_fact|benign_tool|escalation_rule|playbook|takeaway", '
             '"tags": ["..."], "content": "...", "confidence": 0.85}'
@@ -1201,9 +1416,13 @@ def synthesize_chat_turn_lesson(
             if parsed.get("should_save") is False:
                 return None
             ai_title = str(parsed.get("title") or "").strip()
+            ai_cat = _normalize_category(parsed.get("category"), default="environment_fact")
             ai_content = _CORROBORATED_VIA_RE.sub("", str(parsed.get("content") or "")).strip()
+            ai_content = strip_speculative_recommendations(
+                ai_content,
+                preserve_playbook=(ai_cat in ("playbook", "escalation_rule")),
+            )
             if ai_title and ai_content and ai_title.lower() not in _GENERIC_HEADINGS:
-                ai_cat = _normalize_category(parsed.get("category"), default="environment_fact")
                 extra_tags = [t_field.lower(), f"{t_field.lower()}_{t_val.lower()}"] if (t_field and t_val) else []
                 ai_tags = sanitize_knowledge_tags([*(parsed.get("tags") or []), *extra_tags])
                 try:
@@ -1243,9 +1462,11 @@ def synthesize_chat_turn_lesson(
     fp_key = hashlib.sha256(f"chat:{category}:{title.lower()}".encode()).hexdigest()[:24]
     return {
         "title": title,
-        "content": clean_fact.rstrip(".") + ". Learned from analyst conversation; verify scope/tenant conditions during future triage.",
+        "content": clean_fact.rstrip(".") + ".",
         "category": category,
         "tags": d_tags or [category],
+        "tenant_id": t_val if (t_field and t_val) else "",
+        "tenant_field": t_field if (t_field and t_val) else "",
         "confidence": 0.82,
         "fingerprint_key": fp_key,
         "ai_generated": False,
@@ -1331,18 +1552,51 @@ class SplunkEnvironmentScanner:
         saved_entries: list[dict[str, Any]] = []
         seen_entity_keys: set[str] = set()
 
-        def _record_tenant(field_name: str, val: str, source_hint: str) -> None:
+        def _record_tenant(
+            field_name: str,
+            val: str,
+            source_hint: str,
+            *,
+            index_name: str = "",
+            s1_site: str = "",
+            host_name: str = "",
+            user_name: str = "",
+            role_name: str = "",
+            alias_name: str = "",
+        ) -> None:
             clean_v = str(guard.redact_text(val)).strip()
             clean_f = str(field_name or "tenant").strip()
             if not clean_v or clean_v in {"-", "*"}:
                 return
-            key = f"{clean_f.lower()}:{clean_v.lower()}"
+            key = clean_v.lower()
             rec = discovered_tenants.setdefault(
                 key,
-                {"field": clean_f, "value": clean_v, "sources": []},
+                {
+                    "field": clean_f,
+                    "value": clean_v,
+                    "sources": [],
+                    "indexes": [],
+                    "s1_sites": [],
+                    "hosts": [],
+                    "users": [],
+                    "roles": [],
+                    "aliases": [],
+                },
             )
-            if source_hint and source_hint not in rec["sources"]:
-                rec["sources"].append(source_hint)
+            if clean_f and rec["field"] in {"", "tenant", "s1_site"} and clean_f not in {"s1_site"}:
+                rec["field"] = clean_f
+            for lst_key, item_val in (
+                ("sources", source_hint),
+                ("indexes", index_name),
+                ("s1_sites", s1_site),
+                ("hosts", host_name),
+                ("users", user_name),
+                ("roles", role_name),
+                ("aliases", alias_name),
+            ):
+                s_item = str(guard.redact_text(item_val)).strip() if item_val else ""
+                if s_item and s_item not in rec[lst_key] and len(rec[lst_key]) < 40:
+                    rec[lst_key].append(s_item)
 
         def _add_entity(
             role: str,
@@ -1355,6 +1609,8 @@ class SplunkEnvironmentScanner:
             tenant_field: str = "",
             tenant_value: str = "",
             schedule_hint: str = "",
+            index_name: str = "",
+            non_alert_observation: bool = False,
         ) -> None:
             clean_name = str(guard.redact_text(name)).strip()
             if not clean_name:
@@ -1362,7 +1618,16 @@ class SplunkEnvironmentScanner:
             t_v = str(guard.redact_text(tenant_value)).strip()
             t_f = str(tenant_field or "").strip()
             if t_f and t_v:
-                _record_tenant(t_f, t_v, f"{role}:{clean_name}")
+                is_user_role = role in ("admin_account", "service_account")
+                _record_tenant(
+                    t_f,
+                    t_v,
+                    f"{role}:{clean_name}",
+                    index_name=index_name,
+                    host_name="" if is_user_role else clean_name,
+                    user_name=clean_name if is_user_role else "",
+                    role_name=role,
+                )
             ekey = f"{role}:{t_v.lower()}:{clean_name.lower()}"
             if ekey in seen_entity_keys:
                 return
@@ -1378,12 +1643,34 @@ class SplunkEnvironmentScanner:
                     "tenant_field": t_f,
                     "tenant_value": t_v,
                     "schedule_hint": schedule_hint,
+                    "index_name": index_name,
+                    "non_alert_observation": bool(non_alert_observation),
                     "tags": sanitize_knowledge_tags([role, *extra_tags, *tags]),
                 }
             )
 
         existing_entries = self._lm.list_entries(limit=300)
         documented_blob = "\n".join(f"{e.title} {e.content}" for e in existing_entries)
+
+        stor_obj = storage
+        if stor_obj is None:
+            try:
+                stor_obj = self._lm._resolve_storage()
+            except Exception:
+                stor_obj = None
+
+        existing_alert_blob = ""
+        if stor_obj is not None:
+            try:
+                alerts_fn = getattr(stor_obj, "list_recent_alerts_history", None)
+                recent_alerts = alerts_fn(limit=400) if callable(alerts_fn) else []
+                existing_alert_blob = "\n".join(
+                    f"{a.get('title') or ''} {a.get('summary') or ''} {a.get('alert_id') or ''}"
+                    for a in (recent_alerts or [])
+                    if isinstance(a, Mapping)
+                ).lower()
+            except Exception:
+                existing_alert_blob = ""
 
         # ------------------------------------------------------------------
         # Phase 1: Index-first -> Sourcetypes -> Tenant Fields & FP Probes
@@ -1487,6 +1774,7 @@ class SplunkEnvironmentScanner:
                         earliest=earliest,
                         add_entity=_add_entity,
                         record_tenant=_record_tenant,
+                        existing_alert_blob=existing_alert_blob,
                         errors=errors,
                     )
 
@@ -1631,23 +1919,38 @@ class SplunkEnvironmentScanner:
         # ------------------------------------------------------------------
         # Phase 4: Historical Ticket / Alert Fatigue & Unmapped Ticket Mining
         # ------------------------------------------------------------------
-        if include_tickets:
-            stor_obj = storage
-            if stor_obj is None:
+        if include_tickets and stor_obj is not None:
+            ticket_fp_summary = self._mine_ticket_history(
+                storage=stor_obj,
+                cfg_tenant_fields=cfg_tenant_fields,
+                documented_blob=documented_blob,
+                add_entity=_add_entity,
+                record_tenant=_record_tenant,
+                unmapped_data=unmapped_data,
+                errors=errors,
+            )
+
+        # Persist all discovered tenants into discovered_tenants registry before lesson distillation
+        if stor_obj is not None and callable(getattr(stor_obj, "upsert_discovered_tenant", None)):
+            for t_rec in discovered_tenants.values():
+                t_val = str(t_rec.get("value") or "").strip()
+                if not t_val:
+                    continue
                 try:
-                    stor_obj = self._lm._resolve_storage()
+                    stor_obj.upsert_discovered_tenant(
+                        tenant_id=t_val,
+                        display_name=t_val,
+                        tenant_field=str(t_rec.get("field") or "tenant"),
+                        aliases=t_rec.get("aliases") or (),
+                        sources=t_rec.get("sources") or (),
+                        indexes=t_rec.get("indexes") or (),
+                        s1_sites=t_rec.get("s1_sites") or (),
+                        hosts=t_rec.get("hosts") or (),
+                        users=t_rec.get("users") or (),
+                        roles=t_rec.get("roles") or (),
+                    )
                 except Exception:
-                    stor_obj = None
-            if stor_obj is not None:
-                ticket_fp_summary = self._mine_ticket_history(
-                    storage=stor_obj,
-                    cfg_tenant_fields=cfg_tenant_fields,
-                    documented_blob=documented_blob,
-                    add_entity=_add_entity,
-                    record_tenant=_record_tenant,
-                    unmapped_data=unmapped_data,
-                    errors=errors,
-                )
+                    pass
 
         # ------------------------------------------------------------------
         # Phase 5: Persist Unmapped Data Notices & AI-Synthesized Lessons
@@ -1662,9 +1965,7 @@ class SplunkEnvironmentScanner:
                 category="environment_fact",
                 title=f"Unmapped Candidate Fields in {u_idx}: {', '.join(u_fields[:3])}",
                 content=(
-                    f"Detected unmapped grouping/tenant fields in '{u_idx}': {', '.join(u_fields)}. "
-                    f"Add the primary tenant identifier field (e.g. {', '.join(cfg_tenant_fields[:2]) or 'tenant'}) "
-                    "to AI Policy -> Tenant Fields if events belong to multi-tenant boundaries."
+                    f"Detected unmapped grouping/tenant fields in '{u_idx}': {', '.join(u_fields)}."
                 ),
                 tags=["splunk", "unmapped_data", u_idx, *u_fields[:4]],
                 confidence=0.78,
@@ -1683,15 +1984,24 @@ class SplunkEnvironmentScanner:
                 guard=guard,
             )
             for item in distilled:
+                is_non_alert = bool(item.get("non_alert_observation"))
+                item_tags = list(item.get("tags") or ())
+                if is_non_alert:
+                    for req_tag in ("non_alert_observation", "needs_review"):
+                        if req_tag not in item_tags:
+                            item_tags.append(req_tag)
                 entry = self._lm.upsert_discovery_lesson(
                     fingerprint_key=item["fingerprint_key"],
                     category=item["category"],
                     title=item["title"],
                     content=item["content"],
-                    tags=item["tags"],
+                    tags=item_tags,
                     confidence=item["confidence"],
                     learning_mode=eff_mode,
                     actor=actor,
+                    tenant_id=str(item.get("tenant_id") or ""),
+                    tenant_field=str(item.get("tenant_field") or ""),
+                    force_pending=is_non_alert,
                 )
                 if entry is not None:
                     saved_entries.append(entry.to_dict())
@@ -1735,7 +2045,8 @@ class SplunkEnvironmentScanner:
         configured_tenant_fields: Sequence[str],
         earliest: str,
         add_entity: Callable[..., None],
-        record_tenant: Callable[[str, str, str], None],
+        record_tenant: Callable[..., None],
+        existing_alert_blob: str = "",
         errors: list[str],
     ) -> None:
         """Probe concrete discovered indexes for tenant values, schedules, FP noise, and accounts."""
@@ -1796,7 +2107,7 @@ class SplunkEnvironmentScanner:
                                 continue
                             tv = str(row.get(tf_name) or "").strip()
                             if tv:
-                                record_tenant(tf_name, tv, f"splunk:{idx_name}")
+                                record_tenant(tf_name, tv, f"splunk:{idx_name}", index_name=idx_name)
                 except Exception as exc:
                     errors.append(f"{idx_name} tenant breakdown: {exc}")
 
@@ -1840,6 +2151,7 @@ class SplunkEnvironmentScanner:
                                 tenant_field=row_tf,
                                 tenant_value=row_tv,
                                 schedule_hint=sched,
+                                index_name=idx_name,
                             )
             except Exception as exc:
                 errors.append(f"{idx_name} account probe: {exc}")
@@ -1868,18 +2180,21 @@ class SplunkEnvironmentScanner:
                             else extract_tenant_info(row, configured_tenant_fields)
                         )
                         ten_phrase = f" for {row_tf}={row_tv}" if row_tf and row_tv else ""
-                        sched_phrase = f", runs {sched}" if sched else ""
+                        sched_phrase = f", observed {sched}" if sched else ""
+                        is_non_alert = bool(src and src.lower() not in (existing_alert_blob or ""))
                         add_entity(
                             "scanner",
-                            "Candidate Vulnerability / Network Scanner",
+                            "Observed Port Fanout / Scanner Source",
                             src,
-                            f"Source '{src}'{ten_phrase} exhibited scan fanout in index={idx_name} "
-                            f"(distinct_ports={dports}, distinct_hosts={dhosts}{sched_phrase}). Verify authorized schedule.",
+                            f"Source '{src}'{ten_phrase} was observed performing port/host fanout in index={idx_name} "
+                            f"(distinct_ports={dports}, distinct_hosts={dhosts}{sched_phrase}).",
                             0.76,
                             ["splunk", idx_name, "scanner", src],
                             tenant_field=row_tf,
                             tenant_value=row_tv,
                             schedule_hint=sched,
+                            index_name=idx_name,
+                            non_alert_observation=is_non_alert,
                         )
             except Exception as exc:
                 errors.append(f"{idx_name} scanner probe: {exc}")
@@ -1920,6 +2235,7 @@ class SplunkEnvironmentScanner:
                             tenant_field=row_tf,
                             tenant_value=row_tv,
                             schedule_hint=sched,
+                            index_name=idx_name,
                         )
             except Exception as exc:
                 errors.append(f"{idx_name} rmm/backup probe: {exc}")
@@ -1959,9 +2275,9 @@ class SplunkEnvironmentScanner:
                         s_name = str(site.get("name") or "").strip()
                         tf, tv = extract_tenant_info(site, cfg_tenant_fields)
                         if tf and tv:
-                            record_tenant(tf, tv, f"s1_site:{s_name}")
+                            record_tenant(tf, tv, f"s1_site:{s_name}", s1_site=s_name, alias_name=s_name)
                         elif s_name:
-                            record_tenant("s1_site", s_name, "sentinelone")
+                            record_tenant("s1_site", s_name, "sentinelone", s1_site=s_name)
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_sites: {exc}")
 
@@ -2226,16 +2542,17 @@ class SplunkEnvironmentScanner:
             ]
             sys_prompt = (
                 "You are a Senior SOC Architect turning Splunk, ES, SentinelOne, and ticket discovery findings "
-                "into concise, human-readable SOC institutional knowledge to reduce alert fatigue.\n"
+                "into concise, pure factual SOC institutional knowledge.\n"
                 "Group findings cleanly by operational role AND tenant identifier (e.g. tenant=ACME) when present:\n"
-                "- Vulnerability Scanners & exact recurring schedules (e.g. Fridays ~15:00)\n"
-                "- RMM / IT Management & Backup tools (SCCM, ConnectWise, Rubrik, Veeam, etc.)\n"
-                "- Privileged Admin Accounts & Service Accounts with approved origins\n"
-                "- Jump Hosts, Gateways & High-Volume Alert-Fatigue precision scoping rules\n"
-                "For every lesson, specify exact scope and verification checks (never blanket allowlists).\n"
-                "NEVER write raw tool names. NEVER write wildcard index=*.\n"
+                "- Observed Scanners / Port-Fanout Sources & schedules (e.g. Fridays ~15:00)\n"
+                "- Observed RMM / IT Management & Backup tools (SCCM, ConnectWise, Rubrik, Veeam, etc.)\n"
+                "- Observed Privileged Admin Accounts & Service Accounts with observed origins\n"
+                "- Observed Jump Hosts, Gateways & High-Volume Alert Rules\n"
+                "Record ONLY what was observed and which tenant/index/host it belongs to. NEVER write 'Verification Check:', "
+                "'If unapproved...', 'Cross-reference...', or speculative recommendations. NEVER write raw tool names or index=*.\n"
                 'Respond ONLY with JSON: {"lessons": [{"fingerprint_key": "stable_key", '
                 '"category": "environment_fact|benign_tool|escalation_rule|playbook", '
+                '"tenant_id": "optional_tenant_id", "tenant_field": "optional_field", '
                 '"title": "...", "content": "...", "tags": ["..."], "confidence": 0.85}]}'
             )
             usr_prompt = json.dumps(
@@ -2257,10 +2574,13 @@ class SplunkEnvironmentScanner:
                     if not isinstance(raw_l, Mapping):
                         continue
                     title = str(guard.redact_text(str(raw_l.get("title") or ""))).strip()
-                    content = str(guard.redact_text(str(raw_l.get("content") or ""))).strip()
+                    cat = _normalize_category(raw_l.get("category"), default="environment_fact")
+                    content = strip_speculative_recommendations(
+                        str(guard.redact_text(str(raw_l.get("content") or ""))).strip(),
+                        preserve_playbook=(cat in ("playbook", "escalation_rule")),
+                    )
                     if not title or not content:
                         continue
-                    cat = _normalize_category(raw_l.get("category"), default="environment_fact")
                     fp_key = str(raw_l.get("fingerprint_key") or f"env_scan:{idx_num}:{title.lower()}").strip()
                     tags = sanitize_knowledge_tags(raw_l.get("tags")) or [cat]
                     try:
@@ -2275,6 +2595,8 @@ class SplunkEnvironmentScanner:
                             "content": content[:1200],
                             "tags": tags,
                             "confidence": conf,
+                            "tenant_id": str(raw_l.get("tenant_id") or "").strip(),
+                            "tenant_field": str(raw_l.get("tenant_field") or "").strip(),
                         }
                     )
                 if ai_entries:
@@ -2290,57 +2612,57 @@ class SplunkEnvironmentScanner:
 
         role_specs = {
             "scanner": (
-                "benign_tool",
-                "Discovered Vulnerability & Network Scanners",
-                "Confirm scan window and target scope before escalating port-scan or auth-spray alerts from these sources: ",
+                "environment_fact",
+                "Observed Port-Fanout & Scanner Sources",
+                "Observed port-fanout / scanner sources: ",
                 0.76,
             ),
             "rmm_automation": (
                 "benign_tool",
-                "Authorized RMM & IT Automation Tooling",
-                "Expected IT management / scripting activity (verify signed binary, approved host, and change scope): ",
+                "Observed RMM & IT Automation Tooling",
+                "Observed RMM / IT management tooling: ",
                 0.79,
             ),
             "backup_tool": (
                 "benign_tool",
-                "Authorized Backup & Recovery Software",
-                "Expected nightly/periodic bulk I/O or VSS activity (verify designated backup server and schedule): ",
+                "Observed Backup & Recovery Software",
+                "Observed backup and recovery tooling: ",
                 0.80,
             ),
             "admin_account": (
-                "escalation_rule",
-                "Privileged & Administrator Accounts Inventory",
-                "Validate change-management tickets and originating jump host when these privileged accounts trigger alerts; escalate unauthorized interactive sessions immediately: ",
+                "environment_fact",
+                "Observed Privileged & Administrator Accounts",
+                "Observed privileged / administrator accounts: ",
                 0.84,
             ),
             "service_account": (
                 "environment_fact",
-                "Service & Automation Accounts Baseline",
-                "Expected non-human service accounts; verify parent process and allowed host match normal automation, and escalate interactive shell activity (cmd/powershell): ",
+                "Observed Service & Automation Accounts",
+                "Observed non-human service accounts: ",
                 0.82,
             ),
             "jump_host": (
                 "environment_fact",
-                "Jump Hosts & Management Bastions",
-                "Expected administrative conduit hosts; validate MFA and downstream target ticket when lateral movement alerts originate from: ",
+                "Observed Jump Hosts & Management Bastions",
+                "Observed jump hosts / management bastions: ",
                 0.84,
             ),
             "proxy_egress": (
                 "environment_fact",
-                "Outbound Proxies, NAT & VPN Gateways",
-                "Shared egress/gateway infrastructure (inspect downstream client host logs before attributing alerts to the gateway itself): ",
+                "Observed Outbound Proxies, NAT & VPN Gateways",
+                "Observed outbound proxy / gateway infrastructure: ",
                 0.84,
             ),
             "crown_jewel": (
-                "escalation_rule",
-                "Critical & Crown-Jewel Assets",
-                "High-criticality assets requiring priority escalation and immediate Tier-2/3 review on suspicious activity: ",
+                "environment_fact",
+                "Observed Critical & Crown-Jewel Assets",
+                "Observed high-criticality assets: ",
                 0.86,
             ),
             "fp_pattern": (
-                "playbook",
-                "Recurring Alert-Fatigue & False-Positive Tuning Targets",
-                "High-frequency recurring rules requiring precision scoping (specific host, service account, or time window) rather than blanket suppression: ",
+                "environment_fact",
+                "High-Frequency Recurring Alert Rules",
+                "Observed high-frequency recurring alert rules: ",
                 0.76,
             ),
         }
@@ -2358,8 +2680,11 @@ class SplunkEnvironmentScanner:
                 base_conf,
                 max((float(it.get("confidence", base_conf)) for it in items), default=base_conf),
             )
-            content = f"{prefix}{', '.join(names)}. Details: {details}"
+            is_non_alert = any(bool(it.get("non_alert_observation")) for it in items)
+            content = strip_speculative_recommendations(f"{prefix}{', '.join(names)}. Details: {details}")
             extra_tags = [tf.lower(), tv.lower(), f"{tf.lower()}_{tv.lower()}"] if (tf and tv) else []
+            if is_non_alert:
+                extra_tags.extend(["non_alert_observation", "needs_review"])
             tags = sanitize_knowledge_tags([role, *extra_tags, *[n.lower() for n in names[:5]]], max_tags=8) or [role]
             fp_key = f"env_role:{role}:{tf.lower()}:{tv.lower()}" if tv else f"env_role:{role}"
             out.append(
@@ -2370,6 +2695,9 @@ class SplunkEnvironmentScanner:
                     "content": content[:1400],
                     "tags": tags,
                     "confidence": avg_conf,
+                    "tenant_id": tv,
+                    "tenant_field": tf,
+                    "non_alert_observation": is_non_alert,
                 }
             )
         return out
@@ -2382,6 +2710,8 @@ __all__ = [
     "extract_tenant_info",
     "infer_concrete_index_from_spl",
     "is_concrete_splunk_index",
+    "resolve_tenant_binding",
     "sanitize_knowledge_tags",
+    "strip_speculative_recommendations",
     "synthesize_chat_turn_lesson",
 ]

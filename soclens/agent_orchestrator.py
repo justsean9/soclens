@@ -39,6 +39,7 @@ from soclens.config import (
     get_local_llm_config,
     normalize_llm_model_name,
 )
+from soclens.knowledge_ai import extract_tenant_info
 from soclens.llm import SOC_PROMPT_TEMPLATES, LocalLLMClient, LocalLLMError
 
 logger = logging.getLogger("soclens.agent_orchestrator")
@@ -1308,10 +1309,17 @@ class SocAgentOrchestrator:
         # 4. Active SOC Knowledge (M3 LearningManager if present, else M2 StorageManager)
         knowledge_blocks: list[str] = []
         seen_k_ids: set[str] = set()
+        _active_tfield, active_tid = extract_tenant_info(
+            combined_blob,
+            getattr(policy, "env_tenant_fields", ()),
+        )
         if lm is not None:
             try:
                 if callable(getattr(lm, "build_frozen_snapshot", None)):
-                    frozen = lm.build_frozen_snapshot(max_chars=2500)
+                    snap_kw: dict[str, Any] = {"max_chars": 2500}
+                    if active_tid and _callable_accepts_kwarg(lm.build_frozen_snapshot, "tenant_id"):
+                        snap_kw["tenant_id"] = active_tid
+                    frozen = lm.build_frozen_snapshot(**snap_kw)
                     if isinstance(frozen, str) and frozen.strip():
                         safe_frozen = str(
                             redact_sensitive_data(frozen.strip(), preserve_env_var_refs=True)
@@ -1319,7 +1327,10 @@ class SocAgentOrchestrator:
                         knowledge_blocks.append(safe_frozen)
                         stats["knowledge_hits"] += 1
                 if callable(getattr(lm, "match_relevant_entries", None)):
-                    matched = lm.match_relevant_entries(combined_blob[:1500], max_chars=2000)
+                    match_kw: dict[str, Any] = {"max_chars": 2000}
+                    if active_tid and _callable_accepts_kwarg(lm.match_relevant_entries, "tenant_id"):
+                        match_kw["tenant_id"] = active_tid
+                    matched = lm.match_relevant_entries(combined_blob[:1500], **match_kw)
                     if isinstance(matched, Sequence):
                         for entry in matched:
                             eid = str(
@@ -1467,19 +1478,29 @@ class SocAgentOrchestrator:
             return ""
 
         sections: list[str] = []
+        clean_q = (query_text or "").strip()
+        _active_tfield, active_tid = extract_tenant_info(
+            clean_q,
+            getattr(policy, "env_tenant_fields", ()),
+        )
         frozen = ""
         if callable(getattr(lm, "build_frozen_snapshot", None)):
             try:
-                frozen = lm.build_frozen_snapshot(max_chars=2500)
+                snap_kw: dict[str, Any] = {"max_chars": 2500}
+                if active_tid and _callable_accepts_kwarg(lm.build_frozen_snapshot, "tenant_id"):
+                    snap_kw["tenant_id"] = active_tid
+                frozen = lm.build_frozen_snapshot(**snap_kw)
             except Exception:
                 frozen = ""
         if isinstance(frozen, str) and frozen.strip():
             sections.append(str(redact_sensitive_data(frozen.strip(), preserve_env_var_refs=True)))
 
-        clean_q = (query_text or "").strip()
         if clean_q and callable(getattr(lm, "match_relevant_entries", None)):
             try:
-                matched = lm.match_relevant_entries(clean_q[:1500], max_chars=1500)
+                match_kw: dict[str, Any] = {"max_chars": 1500}
+                if active_tid and _callable_accepts_kwarg(lm.match_relevant_entries, "tenant_id"):
+                    match_kw["tenant_id"] = active_tid
+                matched = lm.match_relevant_entries(clean_q[:1500], **match_kw)
             except Exception:
                 matched = []
             matched_lines: list[str] = []
@@ -1555,6 +1576,10 @@ class SocAgentOrchestrator:
             return
         learning_mode = getattr(policy, "learning_mode", "manual")
         tenant_fields = list(getattr(policy, "env_tenant_fields", ()) or ())
+        active_tfield, active_tid = extract_tenant_info(
+            f"{event_key}\n{event_context}\n{user_question}\n{answer_markdown}",
+            tenant_fields,
+        )
         is_freeform = bool(event_key and str(event_key).startswith("freeform_chat::"))
 
         if mode == "full_investigation" and tool_calls and not is_freeform:
@@ -1575,6 +1600,10 @@ class SocAgentOrchestrator:
                         kwargs["model"] = resolved_model
                         if not is_copilot and llm_client is not None:
                             kwargs["llm_client"] = llm_client
+                    if active_tid and _callable_accepts_kwarg(lm.record_post_investigation_takeaway, "tenant_id"):
+                        kwargs["tenant_id"] = active_tid
+                        kwargs["tenant_field"] = active_tfield
+                        kwargs["tenant_fields"] = tenant_fields
                     lm.record_post_investigation_takeaway(**kwargs)
                 except Exception:
                     pass
@@ -1592,6 +1621,9 @@ class SocAgentOrchestrator:
                         "learning_mode": learning_mode,
                         "actor": f"ai_chat_learning:{provider_name}",
                     }
+                    if active_tid and _callable_accepts_kwarg(chat_fn, "tenant_id"):
+                        chat_kwargs["tenant_id"] = active_tid
+                        chat_kwargs["tenant_field"] = active_tfield
                     if _callable_accepts_kwarg(chat_fn, "provider"):
                         chat_kwargs["provider"] = provider_name
                         chat_kwargs["model"] = resolved_model

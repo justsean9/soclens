@@ -154,6 +154,19 @@
             <input id="ffThreadSearch" class="input" type="search" placeholder="Filter threads..." autocomplete="off" />
           </div>
           <div class="ff-thread-list" id="ffThreadList"></div>
+          <div id="ffKnowledgeOverviewCard" class="ff-controls-card ff-know-overview-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <strong style="color:var(--text-bright);font-size:11.8px;">Knowledge &amp; Tenants</strong>
+              <button id="ffOpenKnowledgeBtn" class="btn btn-xs btn-ghost" type="button" title="Open SOC Knowledge &amp; Tenant Map (Alt+6)">Open &rarr;</button>
+            </div>
+            <div id="ffKnowKpiGrid" class="ff-know-kpi-grid">
+              <span class="ff-know-kpi">Tenants: 0</span>
+              <span class="ff-know-kpi">Active: 0</span>
+              <span class="ff-know-kpi">Mapped: 100%</span>
+              <span class="ff-know-kpi">Pending: 0</span>
+            </div>
+            <div id="ffTenantQuickPills" class="ff-tenant-pills"></div>
+          </div>
           <div class="ff-controls-card">
             <div style="font-weight:700;color:var(--text-bright);display:flex;justify-content:space-between;align-items:center;">
               <span>Execution Visibility</span>

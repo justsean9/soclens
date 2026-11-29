@@ -1670,6 +1670,8 @@ async def knowledge_list_endpoint(request: Request) -> JSONResponse:
     status = qp.get("status") or None
     category = qp.get("category") or None
     source = qp.get("source") or None
+    tenant_id = qp.get("tenant_id") or None
+    tenant_scope = qp.get("tenant_scope") or None
     q = (qp.get("q") or "").strip().lower()
     try:
         limit = max(1, min(int(qp.get("limit") or 200), 1000))
@@ -1681,6 +1683,8 @@ async def knowledge_list_endpoint(request: Request) -> JSONResponse:
             status=status,  # type: ignore[arg-type]
             category=category,  # type: ignore[arg-type]
             source=source,  # type: ignore[arg-type]
+            tenant_id=tenant_id,
+            tenant_scope=tenant_scope,
             limit=limit,
         )
         rows = [_entry_to_dict(e) for e in entries]
@@ -1733,6 +1737,9 @@ async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
         final_content = content
         final_category = category
         final_tags = tags
+        final_tid = str(body.get("tenant_id") or "").strip()
+        final_tfield = str(body.get("tenant_field") or "").strip()
+        final_tscope = str(body.get("tenant_scope") or "").strip()
         try:
             if ai_enrich or (not final_title and (disposition or raw_note or context_text)):
                 drafted = runtime.learning_manager.draft_lesson_with_ai(
@@ -1753,11 +1760,20 @@ async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
                     final_category = str(draft_obj.get("category") or final_category)
                 if not final_tags:
                     final_tags = tuple(draft_obj.get("tags") or ())
+                if not final_tid and draft_obj.get("tenant_id"):
+                    final_tid = str(draft_obj.get("tenant_id") or "").strip()
+                if not final_tfield and draft_obj.get("tenant_field"):
+                    final_tfield = str(draft_obj.get("tenant_field") or "").strip()
+                if not final_tscope and draft_obj.get("tenant_scope"):
+                    final_tscope = str(draft_obj.get("tenant_scope") or "").strip()
             entry = runtime.learning_manager.submit_manual_learn(
                 title=final_title,
                 content=final_content,
                 category=final_category,  # type: ignore[arg-type]
                 tags=final_tags,
+                tenant_id=final_tid or None,
+                tenant_field=final_tfield or None,
+                tenant_scope=final_tscope or None,
                 actor=actor,
                 llm_client_factory=llm_factory,
             )
@@ -1888,6 +1904,9 @@ async def knowledge_edit_endpoint(request: Request) -> JSONResponse:
                 content=body.get("content"),
                 category=body.get("category"),
                 tags=tags,
+                tenant_id=body.get("tenant_id"),
+                tenant_field=body.get("tenant_field"),
+                tenant_scope=body.get("tenant_scope"),
                 actor=actor,
             )
         except KeyError:
@@ -2392,18 +2411,21 @@ async def knowledge_simulate_retrieval_endpoint(request: Request) -> JSONRespons
         eff_limit = max(1, min(int(body.get("limit") or 8), 50))
     except (TypeError, ValueError):
         eff_limit = 8
+    tenant_id = str(body.get("tenant_id") or "").strip() or None
 
     def _run() -> dict[str, Any]:
         entries = runtime.learning_manager.match_relevant_entries(
             query,
             max_chars=eff_max_chars,
             limit=eff_limit,
+            tenant_id=tenant_id,
         )
         entry_dicts = [_entry_to_dict(e) for e in entries]
         total_chars = sum(len(str(e.title)) + len(str(e.content)) for e in entries)
         return {
             "ok": True,
             "query": str(redact_web_payload(query)),
+            "tenant_id": tenant_id or "",
             "max_chars": eff_max_chars,
             "limit": eff_limit,
             "count": len(entry_dicts),
@@ -2563,6 +2585,68 @@ async def knowledge_cleanup_legacy_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(await anyio.to_thread.run_sync(_run))
 
 
+async def knowledge_tenants_overview_endpoint(request: Request) -> JSONResponse:
+    """Return macro and per-tenant knowledge overview across all discovered tenants."""
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    def _run() -> dict[str, Any]:
+        overview = runtime.learning_manager.get_tenant_knowledge_overview()
+        return dict(redact_web_payload(overview))
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_tenants_reconcile_endpoint(request: Request) -> JSONResponse:
+    """Map all unmapped/existing knowledge entries back to discovered tenants and strip legacy speculation."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    try:
+        force_recheck = parse_strict_bool(body.get("force_recheck"), field_name="force_recheck", default=False)
+        strip_speculation = parse_strict_bool(body.get("strip_speculation"), field_name="strip_speculation", default=True)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    analyst_id, _ = _active_analyst(runtime)
+    actor = str(body.get("actor") or analyst_id or "tenant_mapper").strip() or "tenant_mapper"
+
+    def _run() -> dict[str, Any]:
+        res = runtime.learning_manager.reconcile_tenant_knowledge(
+            actor=actor,
+            force_recheck=force_recheck,
+            strip_speculation=strip_speculation,
+        )
+        safe = dict(redact_web_payload(res))
+        try:
+            runtime.sse_hub.publish(
+                "env_discovery_updated",
+                {"action": "tenant_reconcile", "updated": safe.get("updated", 0)},
+            )
+        except Exception:
+            pass
+        return safe
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_tenant_detail_endpoint(request: Request) -> JSONResponse:
+    """Return full discovered profile and all mapped knowledge entries for a single tenant."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    tenant_id = str(request.path_params.get("tenant_id") or "").strip()
+    if not tenant_id:
+        return JSONResponse({"ok": False, "error": "tenant_id is required."}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        detail = runtime.learning_manager.get_tenant_detail(tenant_id)
+        if detail is None:
+            return {"ok": False, "error": f"Tenant not found: {tenant_id}"}, 404
+        return dict(redact_web_payload(detail)), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
 async def chat_presence_endpoint(request: Request) -> JSONResponse:
     """Get or update live typing/streaming presence across shared chats."""
     runtime: WebRuntimeState = request.app.state.runtime
@@ -2705,6 +2789,12 @@ AI_ROUTES: list[Route] = [
     Route("/api/learnings/discover-env", knowledge_discover_env_endpoint, methods=["GET", "POST"]),
     Route("/api/knowledge/env-map", knowledge_env_map_endpoint, methods=["GET"]),
     Route("/api/learnings/env-map", knowledge_env_map_endpoint, methods=["GET"]),
+    Route("/api/knowledge/tenants/overview", knowledge_tenants_overview_endpoint, methods=["GET"]),
+    Route("/api/learnings/tenants/overview", knowledge_tenants_overview_endpoint, methods=["GET"]),
+    Route("/api/knowledge/tenants/reconcile", knowledge_tenants_reconcile_endpoint, methods=["POST"]),
+    Route("/api/learnings/tenants/reconcile", knowledge_tenants_reconcile_endpoint, methods=["POST"]),
+    Route("/api/knowledge/tenants/{tenant_id:str}", knowledge_tenant_detail_endpoint, methods=["GET"]),
+    Route("/api/learnings/tenants/{tenant_id:str}", knowledge_tenant_detail_endpoint, methods=["GET"]),
     Route("/api/knowledge/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
     Route("/api/learnings/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
     Route("/api/knowledge/scan", knowledge_scan_endpoint, methods=["POST"]),

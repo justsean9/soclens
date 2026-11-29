@@ -398,6 +398,9 @@ soc_learnings_table = Table(
     Column("pinned", Boolean, nullable=False, default=False),
     Column("tags_json", Text, nullable=False, default="[]"),
     Column("tags_text", Text, nullable=False, default=""),
+    Column("tenant_id", String(256), nullable=False, default="", index=True),
+    Column("tenant_field", String(128), nullable=False, default=""),
+    Column("tenant_scope", String(32), nullable=False, default="unmapped", index=True),
     Column("created_by", String(128), nullable=False, default=""),
     Column("created_at", Float, nullable=False, index=True),
     Column("updated_at", Float, nullable=False, index=True),
@@ -417,6 +420,24 @@ soc_learning_revisions_table = Table(
     Column("new_status", String(32), nullable=False, default=""),
     Column("snapshot_json", Text, nullable=False, default="{}"),
     Column("created_at", Float, nullable=False, index=True),
+)
+
+discovered_tenants_table = Table(
+    "discovered_tenants",
+    METADATA,
+    Column("tenant_id", String(256), primary_key=True),
+    Column("display_name", String(256), nullable=False, default=""),
+    Column("tenant_field", String(128), nullable=False, default="tenant"),
+    Column("aliases_json", Text, nullable=False, default="[]"),
+    Column("sources_json", Text, nullable=False, default="[]"),
+    Column("indexes_json", Text, nullable=False, default="[]"),
+    Column("s1_sites_json", Text, nullable=False, default="[]"),
+    Column("hosts_json", Text, nullable=False, default="[]"),
+    Column("users_json", Text, nullable=False, default="[]"),
+    Column("roles_json", Text, nullable=False, default="[]"),
+    Column("first_seen_at", Float, nullable=False, index=True),
+    Column("last_seen_at", Float, nullable=False, index=True),
+    Column("updated_at", Float, nullable=False, index=True),
 )
 
 freeform_threads_table = Table(
@@ -1478,6 +1499,14 @@ class StorageManager:
             (
                 "freeform_messages",
                 (("author_id", "VARCHAR(128) NOT NULL DEFAULT ''"),),
+            ),
+            (
+                "soc_learnings",
+                (
+                    ("tenant_id", "VARCHAR(256) NOT NULL DEFAULT ''"),
+                    ("tenant_field", "VARCHAR(128) NOT NULL DEFAULT ''"),
+                    ("tenant_scope", "VARCHAR(32) NOT NULL DEFAULT 'unmapped'"),
+                ),
             ),
         )
         for tbl_name, col_defs in migrations:
@@ -4887,6 +4916,15 @@ class StorageManager:
             tags = json.loads(row.get("tags_json") or "[]")
         except ValueError:
             tags = []
+        raw_tid = str(row.get("tenant_id") or "").strip()
+        raw_tfield = str(row.get("tenant_field") or "").strip()
+        raw_tscope = str(row.get("tenant_scope") or "").strip().lower()
+        if raw_tid:
+            eff_scope = "tenant"
+        elif raw_tscope in ("global", "tenant", "unmapped"):
+            eff_scope = raw_tscope
+        else:
+            eff_scope = "unmapped"
         return {
             "id": row["id"],
             "fingerprint": row["fingerprint"],
@@ -4900,6 +4938,9 @@ class StorageManager:
             "use_count": int(row["use_count"]),
             "pinned": bool(row["pinned"]),
             "tags": [str(t) for t in tags] if isinstance(tags, list) else [],
+            "tenant_id": raw_tid,
+            "tenant_field": raw_tfield,
+            "tenant_scope": eff_scope,
             "created_by": row["created_by"],
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
@@ -4920,6 +4961,9 @@ class StorageManager:
         use_count: int = 0,
         pinned: bool = False,
         tags: Sequence[str] | None = None,
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
+        tenant_scope: str | None = None,
         created_by: str = "",
         created_at: float | None = None,
         updated_at: float | None = None,
@@ -4968,6 +5012,38 @@ class StorageManager:
                     eid = str(existing["id"])
             if not eid:
                 eid = uuid.uuid4().hex[:16]
+
+            if tenant_id is not None:
+                eff_tid = str(
+                    redact_sensitive_data(str(tenant_id).strip(), preserve_env_var_refs=True)
+                ).strip()[:256]
+            elif existing is not None:
+                eff_tid = str(existing.get("tenant_id") or "").strip()[:256]
+            else:
+                eff_tid = ""
+
+            if tenant_field is not None:
+                eff_tfield = str(
+                    redact_sensitive_data(str(tenant_field).strip(), preserve_env_var_refs=True)
+                ).strip()[:128]
+            elif existing is not None:
+                eff_tfield = str(existing.get("tenant_field") or "").strip()[:128]
+            else:
+                eff_tfield = ""
+
+            if eff_tid:
+                eff_tscope = "tenant"
+            elif tenant_scope is not None:
+                cand_scope = str(tenant_scope).strip().lower()
+                eff_tscope = cand_scope if cand_scope in ("global", "unmapped", "tenant") else "unmapped"
+                if eff_tscope == "tenant":
+                    eff_tscope = "unmapped"
+            elif existing is not None:
+                prev_scope = str(existing.get("tenant_scope") or "unmapped").strip().lower()
+                eff_tscope = prev_scope if prev_scope in ("global", "unmapped") else "unmapped"
+            else:
+                eff_tscope = "unmapped"
+
             values = {
                 "fingerprint": fp[:256],
                 "category": str(category or "environment_fact")[:64],
@@ -4981,6 +5057,9 @@ class StorageManager:
                 "pinned": bool(pinned),
                 "tags_json": _json_dumps_safe(clean_tags),
                 "tags_text": tags_text,
+                "tenant_id": eff_tid,
+                "tenant_field": eff_tfield if eff_tid else "",
+                "tenant_scope": eff_tscope,
                 "created_by": str(redact_sensitive_data(created_by or self._config.analyst_id))[:128],
                 "updated_at": u_at,
             }
@@ -5051,6 +5130,8 @@ class StorageManager:
         status: str | None = None,
         category: str | None = None,
         source: str | None = None,
+        tenant_id: str | None = None,
+        tenant_scope: str | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         if limit <= 0:
@@ -5063,6 +5144,14 @@ class StorageManager:
             stmt = stmt.where(soc_learnings_table.c.category == str(category).strip())
         if source is not None:
             stmt = stmt.where(soc_learnings_table.c.source == str(source).strip())
+        if tenant_id is not None and str(tenant_id).strip():
+            stmt = stmt.where(
+                func.lower(soc_learnings_table.c.tenant_id) == str(tenant_id).strip().lower()
+            )
+        if tenant_scope is not None and str(tenant_scope).strip():
+            stmt = stmt.where(
+                soc_learnings_table.c.tenant_scope == str(tenant_scope).strip().lower()
+            )
         stmt = stmt.order_by(
             soc_learnings_table.c.pinned.desc(),
             soc_learnings_table.c.confidence.desc(),
@@ -5078,15 +5167,18 @@ class StorageManager:
         *,
         status: str | None = "active",
         category: str | None = None,
+        tenant_id: str | None = None,
+        include_global: bool = True,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        """Dialect-aware FTS/keyword search over global SOC learnings."""
+        """Dialect-aware FTS/keyword search over global or tenant-isolated SOC learnings."""
         clean_q = (query or "").strip()
         if not clean_q:
             return []
         eff_limit = max(1, min(int(limit), 200))
         clean_status = str(status).strip() if status is not None and str(status).strip() else None
         clean_cat = str(category).strip() if category is not None and str(category).strip() else None
+        clean_tid = str(tenant_id).strip().lower() if tenant_id is not None and str(tenant_id).strip() else None
         self._ensure_ready()
 
         rows: list[RowMapping] = []
@@ -5107,6 +5199,12 @@ class StorageManager:
                     if clean_cat is not None:
                         sql_str += "AND l.category = :cat "
                         params["cat"] = clean_cat
+                    if clean_tid is not None:
+                        if include_global:
+                            sql_str += "AND (LOWER(l.tenant_id) = :tid OR l.tenant_scope = 'global') "
+                        else:
+                            sql_str += "AND LOWER(l.tenant_id) = :tid "
+                        params["tid"] = clean_tid
                     sql_str += "ORDER BY l.pinned DESC, l.confidence DESC, l.updated_at DESC LIMIT :lim"
                     try:
                         rows = list(sess.execute(text(sql_str), params).mappings().all())
@@ -5125,6 +5223,16 @@ class StorageManager:
                         stmt = stmt.where(soc_learnings_table.c.status == clean_status)
                     if clean_cat is not None:
                         stmt = stmt.where(soc_learnings_table.c.category == clean_cat)
+                    if clean_tid is not None:
+                        if include_global:
+                            stmt = stmt.where(
+                                or_(
+                                    func.lower(soc_learnings_table.c.tenant_id) == clean_tid,
+                                    soc_learnings_table.c.tenant_scope == "global",
+                                )
+                            )
+                        else:
+                            stmt = stmt.where(func.lower(soc_learnings_table.c.tenant_id) == clean_tid)
                     stmt = stmt.order_by(
                         soc_learnings_table.c.pinned.desc(),
                         soc_learnings_table.c.confidence.desc(),
@@ -5149,6 +5257,12 @@ class StorageManager:
                 if clean_cat is not None:
                     sql_pg += "AND category = :cat "
                     params_pg["cat"] = clean_cat
+                if clean_tid is not None:
+                    if include_global:
+                        sql_pg += "AND (LOWER(tenant_id) = :tid OR tenant_scope = 'global') "
+                    else:
+                        sql_pg += "AND LOWER(tenant_id) = :tid "
+                    params_pg["tid"] = clean_tid
                 sql_pg += "ORDER BY pinned DESC, confidence DESC, updated_at DESC LIMIT :lim"
                 rows = list(sess.execute(text(sql_pg), params_pg).mappings().all())
 
@@ -5179,6 +5293,12 @@ class StorageManager:
                 if clean_cat is not None:
                     sql_mysql += "AND category = :cat "
                     params_mysql["cat"] = clean_cat
+                if clean_tid is not None:
+                    if include_global:
+                        sql_mysql += "AND (LOWER(tenant_id) = :tid OR tenant_scope = 'global') "
+                    else:
+                        sql_mysql += "AND LOWER(tenant_id) = :tid "
+                    params_mysql["tid"] = clean_tid
                 sql_mysql += "ORDER BY pinned DESC, confidence DESC, updated_at DESC LIMIT :lim"
                 rows = list(sess.execute(text(sql_mysql), params_mysql).mappings().all())
 
@@ -5195,6 +5315,16 @@ class StorageManager:
                     stmt = stmt.where(soc_learnings_table.c.status == clean_status)
                 if clean_cat is not None:
                     stmt = stmt.where(soc_learnings_table.c.category == clean_cat)
+                if clean_tid is not None:
+                    if include_global:
+                        stmt = stmt.where(
+                            or_(
+                                func.lower(soc_learnings_table.c.tenant_id) == clean_tid,
+                                soc_learnings_table.c.tenant_scope == "global",
+                            )
+                        )
+                    else:
+                        stmt = stmt.where(func.lower(soc_learnings_table.c.tenant_id) == clean_tid)
                 stmt = stmt.order_by(
                     soc_learnings_table.c.pinned.desc(),
                     soc_learnings_table.c.confidence.desc(),
@@ -5245,6 +5375,167 @@ class StorageManager:
             return bool(res.rowcount and res.rowcount > 0)
 
         return self._run_write_tx(_tx)
+
+    # ------------------------------------------------------------------
+    # Discovered Tenants Registry
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_discovered_tenant(row: Mapping[Any, Any]) -> dict[str, Any]:
+        def _parse_list(key: str) -> list[str]:
+            try:
+                parsed = json.loads(row.get(key) or "[]")
+            except ValueError:
+                parsed = []
+            if not isinstance(parsed, list):
+                return []
+            return [str(x).strip() for x in parsed if str(x).strip()]
+
+        return {
+            "tenant_id": str(row.get("tenant_id") or "").strip(),
+            "display_name": str(row.get("display_name") or "").strip(),
+            "tenant_field": str(row.get("tenant_field") or "tenant").strip() or "tenant",
+            "aliases": _parse_list("aliases_json"),
+            "sources": _parse_list("sources_json"),
+            "indexes": _parse_list("indexes_json"),
+            "s1_sites": _parse_list("s1_sites_json"),
+            "hosts": _parse_list("hosts_json"),
+            "users": _parse_list("users_json"),
+            "roles": _parse_list("roles_json"),
+            "first_seen_at": float(row.get("first_seen_at") or 0.0),
+            "last_seen_at": float(row.get("last_seen_at") or 0.0),
+            "updated_at": float(row.get("updated_at") or 0.0),
+        }
+
+    def upsert_discovered_tenant(
+        self,
+        *,
+        tenant_id: str,
+        display_name: str = "",
+        tenant_field: str = "",
+        aliases: Sequence[str] = (),
+        sources: Sequence[str] = (),
+        indexes: Sequence[str] = (),
+        s1_sites: Sequence[str] = (),
+        hosts: Sequence[str] = (),
+        users: Sequence[str] = (),
+        roles: Sequence[str] = (),
+        seen_at: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Insert or merge-update a discovered tenant record in ``discovered_tenants``."""
+        raw_tid = str(redact_sensitive_data(str(tenant_id or "").strip(), preserve_env_var_refs=True)).strip()
+        if not raw_tid:
+            return None
+        clean_tid = raw_tid[:256]
+        clean_disp = str(redact_sensitive_data(str(display_name or "").strip(), preserve_env_var_refs=True)).strip()[:256]
+        clean_tfield = str(redact_sensitive_data(str(tenant_field or "").strip(), preserve_env_var_refs=True)).strip()[:128]
+        now = float(seen_at) if seen_at is not None else time.time()
+        self._ensure_ready()
+
+        def _merge_unique(existing_vals: Sequence[str], new_vals: Sequence[str], cap: int = 50) -> list[str]:
+            out: list[str] = []
+            seen_low: set[str] = set()
+            for item in (*existing_vals, *new_vals):
+                s = str(redact_sensitive_data(str(item or "").strip(), preserve_env_var_refs=True)).strip()
+                if not s:
+                    continue
+                low = s.lower()
+                if low in seen_low:
+                    continue
+                seen_low.add(low)
+                out.append(s[:160])
+                if len(out) >= cap:
+                    break
+            return out
+
+        def _tx(sess: Session) -> dict[str, Any]:
+            existing = sess.execute(
+                select(discovered_tenants_table).where(
+                    func.lower(discovered_tenants_table.c.tenant_id) == clean_tid.lower()
+                )
+            ).mappings().first()
+
+            if existing is None:
+                values = {
+                    "tenant_id": clean_tid,
+                    "display_name": clean_disp or clean_tid,
+                    "tenant_field": clean_tfield or "tenant",
+                    "aliases_json": _json_dumps_safe(_merge_unique((), aliases)),
+                    "sources_json": _json_dumps_safe(_merge_unique((), sources)),
+                    "indexes_json": _json_dumps_safe(_merge_unique((), indexes)),
+                    "s1_sites_json": _json_dumps_safe(_merge_unique((), s1_sites)),
+                    "hosts_json": _json_dumps_safe(_merge_unique((), hosts)),
+                    "users_json": _json_dumps_safe(_merge_unique((), users)),
+                    "roles_json": _json_dumps_safe(_merge_unique((), roles)),
+                    "first_seen_at": now,
+                    "last_seen_at": now,
+                    "updated_at": time.time(),
+                }
+                sess.execute(insert(discovered_tenants_table).values(**values))
+                saved = sess.execute(
+                    select(discovered_tenants_table).where(discovered_tenants_table.c.tenant_id == clean_tid)
+                ).mappings().one()
+                return self._row_to_discovered_tenant(saved)
+
+            ex = self._row_to_discovered_tenant(existing)
+            canonical_tid = ex["tenant_id"]
+            next_disp = clean_disp if (clean_disp and (not ex["display_name"] or ex["display_name"] == canonical_tid)) else ex["display_name"]
+            next_tfield = clean_tfield if (clean_tfield and (not ex["tenant_field"] or ex["tenant_field"] == "tenant")) else ex["tenant_field"]
+            values = {
+                "display_name": next_disp or canonical_tid,
+                "tenant_field": next_tfield or "tenant",
+                "aliases_json": _json_dumps_safe(_merge_unique(ex["aliases"], aliases)),
+                "sources_json": _json_dumps_safe(_merge_unique(ex["sources"], sources)),
+                "indexes_json": _json_dumps_safe(_merge_unique(ex["indexes"], indexes)),
+                "s1_sites_json": _json_dumps_safe(_merge_unique(ex["s1_sites"], s1_sites)),
+                "hosts_json": _json_dumps_safe(_merge_unique(ex["hosts"], hosts)),
+                "users_json": _json_dumps_safe(_merge_unique(ex["users"], users)),
+                "roles_json": _json_dumps_safe(_merge_unique(ex["roles"], roles)),
+                "last_seen_at": max(float(ex["last_seen_at"] or 0.0), now),
+                "updated_at": time.time(),
+            }
+            sess.execute(
+                update(discovered_tenants_table)
+                .where(discovered_tenants_table.c.tenant_id == canonical_tid)
+                .values(**values)
+            )
+            saved = sess.execute(
+                select(discovered_tenants_table).where(discovered_tenants_table.c.tenant_id == canonical_tid)
+            ).mappings().one()
+            return self._row_to_discovered_tenant(saved)
+
+        return self._run_write_tx(_tx)
+
+    def list_discovered_tenants(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        """List discovered tenants ordered by most recently seen."""
+        if limit <= 0:
+            return []
+        self._ensure_ready()
+        stmt = (
+            select(discovered_tenants_table)
+            .order_by(
+                discovered_tenants_table.c.last_seen_at.desc(),
+                discovered_tenants_table.c.tenant_id.asc(),
+            )
+            .limit(int(limit))
+        )
+        with self.session() as sess:
+            rows = sess.execute(stmt).mappings().all()
+        return [self._row_to_discovered_tenant(r) for r in rows]
+
+    def get_discovered_tenant(self, tenant_id: str) -> dict[str, Any] | None:
+        """Fetch a discovered tenant by ``tenant_id`` (case-insensitive)."""
+        clean_tid = str(tenant_id or "").strip()
+        if not clean_tid:
+            return None
+        self._ensure_ready()
+        with self.session() as sess:
+            row = sess.execute(
+                select(discovered_tenants_table).where(
+                    func.lower(discovered_tenants_table.c.tenant_id) == clean_tid.lower()
+                )
+            ).mappings().first()
+        return self._row_to_discovered_tenant(row) if row is not None else None
 
     def record_learning_revision(
         self,

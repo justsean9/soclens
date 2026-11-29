@@ -32,7 +32,9 @@ from soclens.knowledge_ai import (
     extract_tenant_info,
     infer_concrete_index_from_spl,
     is_concrete_splunk_index,
+    resolve_tenant_binding,
     sanitize_knowledge_tags,
+    strip_speculative_recommendations,
     synthesize_chat_turn_lesson,
     synthesize_takeaway_lesson,
 )
@@ -81,6 +83,9 @@ class SOCLearningEntry:
     use_count: int = 0
     pinned: bool = False
     tags: list[str] = field(default_factory=list)
+    tenant_id: str = ""
+    tenant_field: str = ""
+    tenant_scope: str = "unmapped"
     created_by: str = ""
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -100,6 +105,9 @@ class SOCLearningEntry:
             "use_count": int(self.use_count),
             "pinned": bool(self.pinned),
             "tags": list(self.tags),
+            "tenant_id": self.tenant_id,
+            "tenant_field": self.tenant_field,
+            "tenant_scope": self.tenant_scope,
             "created_by": self.created_by,
             "created_at": float(self.created_at),
             "updated_at": float(self.updated_at),
@@ -110,6 +118,15 @@ class SOCLearningEntry:
         """Construct ``SOCLearningEntry`` from a storage mapping."""
         raw_tags = raw.get("tags")
         tags = [str(t) for t in raw_tags] if isinstance(raw_tags, Sequence) and not isinstance(raw_tags, (str, bytes)) else []
+        raw_tid = str(raw.get("tenant_id") or "").strip()
+        raw_tfield = str(raw.get("tenant_field") or "").strip()
+        raw_tscope = str(raw.get("tenant_scope") or "").strip().lower()
+        if raw_tid:
+            eff_scope = "tenant"
+        elif raw_tscope in ("global", "tenant", "unmapped"):
+            eff_scope = raw_tscope
+        else:
+            eff_scope = "unmapped"
         return cls(
             id=str(raw.get("id") or ""),
             fingerprint=str(raw.get("fingerprint") or ""),
@@ -123,6 +140,9 @@ class SOCLearningEntry:
             use_count=int(raw.get("use_count", 0)),
             pinned=bool(raw.get("pinned", False)),
             tags=tags,
+            tenant_id=raw_tid,
+            tenant_field=raw_tfield,
+            tenant_scope=eff_scope,
             created_by=str(raw.get("created_by") or ""),
             created_at=float(raw.get("created_at", 0.0)),
             updated_at=float(raw.get("updated_at", 0.0)),
@@ -349,6 +369,12 @@ class PassiveEnvironmentDiscoverer:
                     "title": f"Tenant Context ({t_field} {t_val})",
                     "content": f"Observed telemetry for {t_field}={t_val}. " + " | ".join(facts),
                     "tags": sanitize_knowledge_tags(["tenant", t_field, t_val, clean_tool], max_tags=8),
+                    "tenant_id": t_val,
+                    "tenant_field": t_field,
+                    "tenant_scope": "tenant",
+                    "tenant_indexes": sorted(info["indexes"])[:20],
+                    "tenant_hosts": sorted(info["hosts"])[:20],
+                    "tenant_users": sorted(info["users"])[:20],
                     "confidence": _clamp_confidence(outer_conf, 0.80),
                     "entity_tokens": [t_field.lower(), t_val.lower()],
                     "raw_blob": _flatten_strings(rows[:10], limit=1200),
@@ -1082,6 +1108,9 @@ class SOCLearningManager:
                         use_count=int(existing.get("use_count", 0)),
                         pinned=False,
                         tags=["base_seed", rel_name],
+                        tenant_id="",
+                        tenant_field="",
+                        tenant_scope="global",
                         created_by="base_seed",
                         created_at=float(existing.get("created_at") or time.time()),
                     )
@@ -1108,6 +1137,9 @@ class SOCLearningManager:
                         use_count=0,
                         pinned=False,
                         tags=["base_seed", rel_name],
+                        tenant_id="",
+                        tenant_field="",
+                        tenant_scope="global",
                         created_by="base_seed",
                         dedupe_by_fingerprint=True,
                     )
@@ -1138,10 +1170,16 @@ class SOCLearningManager:
                 )
             return loaded_entries
 
-    def build_frozen_snapshot(self, max_chars: int = 2500) -> str:
+    def build_frozen_snapshot(
+        self,
+        max_chars: int = 2500,
+        *,
+        tenant_id: str | None = None,
+    ) -> str:
         """Build a session-frozen, prefix-stable, character-bounded active knowledge snapshot."""
         if max_chars <= 0:
             return ""
+        clean_tid = str(tenant_id or "").strip().lower()
         with self._lock:
             if self._frozen_entries is None:
                 stor = self._resolve_storage()
@@ -1157,7 +1195,26 @@ class SOCLearningManager:
                     )
                 )
                 self._frozen_entries = entries
-            frozen = list(self._frozen_entries)
+            raw_frozen = list(self._frozen_entries)
+
+        if clean_tid:
+            frozen = [
+                e
+                for e in raw_frozen
+                if e.source == "base_seed"
+                or e.tenant_scope == "global"
+                or (e.tenant_id and e.tenant_id.lower() == clean_tid)
+                or (e.pinned and e.tenant_scope != "tenant")
+            ]
+        else:
+            # Exclude unpinned single-tenant baselines from the global prefix so Tenant A never leaks into Tenant B.
+            frozen = [
+                e
+                for e in raw_frozen
+                if e.source == "base_seed"
+                or e.tenant_scope != "tenant"
+                or e.pinned
+            ]
 
         if not frozen:
             return ""
@@ -1165,7 +1222,8 @@ class SOCLearningManager:
         parts: list[str] = []
         total_len = 0
         for entry in frozen:
-            block = f"[{entry.category}:{entry.source}] {entry.title}\n{entry.content}".strip()
+            scope_lbl = f":{entry.tenant_id}" if entry.tenant_id else ""
+            block = f"[{entry.category}:{entry.source}{scope_lbl}] {entry.title}\n{entry.content}".strip()
             sep_len = 2 if parts else 0
             if total_len + sep_len + len(block) <= max_chars:
                 parts.append(block)
@@ -1190,23 +1248,40 @@ class SOCLearningManager:
         max_chars: int = 2000,
         *,
         limit: int = 10,
+        tenant_id: str | None = None,
     ) -> list[SOCLearningEntry]:
-        """Search active SOC learnings and return entries strictly within ``max_chars``."""
+        """Search active SOC learnings and return entries strictly within ``max_chars``.
+
+        When ``tenant_id`` is provided, strictly isolates results to that tenant plus
+        ``global`` / ``base_seed`` entries (never returning another tenant's baselines).
+        """
         clean_q = str(query or "").strip()
         if max_chars <= 0 or not clean_q:
             return []
 
+        clean_tid = str(tenant_id or "").strip().lower()
         stor = self._resolve_storage()
         seen_ids: set[str] = set()
         candidates: list[SOCLearningEntry] = []
 
+        def _is_allowed_for_tenant(entry: SOCLearningEntry) -> bool:
+            if not clean_tid:
+                return True
+            if entry.tenant_id:
+                return entry.tenant_id.lower() == clean_tid
+            return entry.tenant_scope == "global" or entry.source == "base_seed"
+
         try:
-            fts_rows = stor.search_learnings(clean_q, status="active", limit=max(limit * 3, 25))
+            search_kwargs: dict[str, Any] = {"status": "active", "limit": max(limit * 3, 25)}
+            if clean_tid:
+                search_kwargs["tenant_id"] = clean_tid
+                search_kwargs["include_global"] = True
+            fts_rows = stor.search_learnings(clean_q, **search_kwargs)
         except Exception:
             fts_rows = []
         for row in fts_rows:
             entry = SOCLearningEntry.from_dict(row)
-            if entry.id and entry.id not in seen_ids:
+            if entry.id and entry.id not in seen_ids and _is_allowed_for_tenant(entry):
                 seen_ids.add(entry.id)
                 candidates.append(entry)
 
@@ -1218,19 +1293,30 @@ class SOCLearningManager:
                 all_active = stor.list_learnings(status="active", limit=200)
             except Exception:
                 all_active = []
-            scored: list[tuple[int, float, SOCLearningEntry]] = []
+            scored: list[tuple[int, int, float, SOCLearningEntry]] = []
             for row in all_active:
                 entry = SOCLearningEntry.from_dict(row)
-                if not entry.id or entry.id in seen_ids:
+                if not entry.id or entry.id in seen_ids or not _is_allowed_for_tenant(entry):
                     continue
-                haystack = f"{entry.title} {entry.content} {' '.join(entry.tags)}".lower()
+                haystack = f"{entry.title} {entry.content} {' '.join(entry.tags)} {entry.tenant_id}".lower()
                 hits = sum(1 for tok in set(q_tokens) if tok in haystack)
                 if hits > 0:
-                    scored.append((hits, float(entry.confidence), entry))
-            scored.sort(key=lambda item: (-item[0], -item[1], item[2].id))
-            for _hits, _conf, entry in scored:
+                    tenant_prio = 1 if (clean_tid and entry.tenant_id.lower() == clean_tid) else 0
+                    scored.append((tenant_prio, hits, float(entry.confidence), entry))
+            scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3].id))
+            for _prio, _hits, _conf, entry in scored:
                 seen_ids.add(entry.id)
                 candidates.append(entry)
+
+        if clean_tid:
+            # Ensure exact-tenant entries rank ahead of global entries from FTS5 as well.
+            candidates.sort(
+                key=lambda e: (
+                    0 if e.tenant_id.lower() == clean_tid else 1,
+                    0 if e.pinned else 1,
+                    -float(e.confidence),
+                )
+            )
 
         matched: list[SOCLearningEntry] = []
         used_chars = 0
@@ -1407,6 +1493,20 @@ class SOCLearningManager:
                 tags = sanitize_knowledge_tags([str(t) for t in cand.get("tags") or []], max_tags=8)
                 entity_tokens = [str(t).lower() for t in cand.get("entity_tokens") or []]
                 merge_mode = str(cand.get("merge_mode") or "")
+                res_tid, res_tfield, res_tscope = self._resolve_tenant_for_entry(
+                    stor=stor,
+                    explicit_tenant_id=str(cand.get("tenant_id") or ""),
+                    explicit_tenant_field=str(cand.get("tenant_field") or ""),
+                    explicit_scope=str(cand.get("tenant_scope") or ""),
+                    text=f"{clean_title}\n{clean_content}",
+                    tags=tags,
+                    source="passive_discovery",
+                    category=category,
+                    tenant_fields=eff_tenants,
+                    indexes=cand.get("tenant_indexes") or (),
+                    hosts=cand.get("tenant_hosts") or (),
+                    users=cand.get("tenant_users") or (),
+                )
 
                 existing = stor.get_learning_by_fingerprint(fp)
                 if existing is not None:
@@ -1448,6 +1548,9 @@ class SOCLearningManager:
                         use_count=int(existing.get("use_count", 0)),
                         pinned=False,
                         tags=tags,
+                        tenant_id=res_tid,
+                        tenant_field=res_tfield,
+                        tenant_scope=res_tscope,
                         created_by=str(existing.get("created_by") or actor),
                         created_at=float(existing.get("created_at") or time.time()),
                     )
@@ -1512,6 +1615,9 @@ class SOCLearningManager:
                     use_count=0,
                     pinned=False,
                     tags=tags,
+                    tenant_id=res_tid,
+                    tenant_field=res_tfield,
+                    tenant_scope=res_tscope,
                     created_by=actor,
                     dedupe_by_fingerprint=True,
                 )
@@ -1557,6 +1663,10 @@ class SOCLearningManager:
         learning_mode: str | None = None,
         actor: str = "env_auto_discovery",
         source: str = "passive_discovery",
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
+        tenant_scope: str | None = None,
+        force_pending: bool = False,
     ) -> SOCLearningEntry | None:
         """Persist a guard-checked human-readable discovery lesson (respecting learning_mode)."""
         clean_title = str(self._guard.redact_text(str(title or ""))).strip()
@@ -1586,6 +1696,17 @@ class SOCLearningManager:
         fp = _compute_fingerprint(eff_cat, fingerprint_key)
         stor = self._resolve_storage()
 
+        res_tid, res_tfield, res_tscope = self._resolve_tenant_for_entry(
+            stor=stor,
+            explicit_tenant_id=str(tenant_id or ""),
+            explicit_tenant_field=str(tenant_field or ""),
+            explicit_scope=str(tenant_scope or ""),
+            text=f"{clean_title}\n{clean_content}",
+            tags=clean_tags,
+            source=eff_source,
+            category=eff_cat,
+        )
+
         with self._lock:
             existing = stor.get_learning_by_fingerprint(fp)
             if existing is not None:
@@ -1596,7 +1717,7 @@ class SOCLearningManager:
                 new_conf = max(float(existing.get("confidence", 0.0)), eff_conf)
                 new_status = (
                     "active"
-                    if (prev_status == "pending" and eff_mode == "auto" and (new_conf >= 0.80 or new_seen >= 2))
+                    if (not force_pending and prev_status == "pending" and eff_mode == "auto" and (new_conf >= 0.80 or new_seen >= 2))
                     else prev_status
                 )
                 saved = stor.upsert_learning(
@@ -1612,6 +1733,9 @@ class SOCLearningManager:
                     use_count=int(existing.get("use_count", 0)),
                     pinned=False,
                     tags=clean_tags,
+                    tenant_id=res_tid or str(existing.get("tenant_id") or ""),
+                    tenant_field=res_tfield or str(existing.get("tenant_field") or ""),
+                    tenant_scope=res_tscope if (res_tid or res_tscope == "global") else str(existing.get("tenant_scope") or "unmapped"),
                     created_by=str(existing.get("created_by") or actor),
                     created_at=float(existing.get("created_at") or time.time()),
                 )
@@ -1621,7 +1745,7 @@ class SOCLearningManager:
                     else "passive_refresh"
                 )
             else:
-                initial_status = "active" if (eff_mode == "auto" and eff_conf >= 0.80) else "pending"
+                initial_status = "pending" if force_pending else ("active" if (eff_mode == "auto" and eff_conf >= 0.80) else "pending")
                 saved = stor.upsert_learning(
                     fingerprint=fp,
                     category=eff_cat,
@@ -1634,6 +1758,9 @@ class SOCLearningManager:
                     use_count=0,
                     pinned=False,
                     tags=clean_tags,
+                    tenant_id=res_tid,
+                    tenant_field=res_tfield,
+                    tenant_scope=res_tscope,
                     created_by=actor,
                     dedupe_by_fingerprint=True,
                 )
@@ -1660,12 +1787,19 @@ class SOCLearningManager:
         category_hint: str = "",
         refinement: str = "",
         previous_draft: Mapping[str, Any] | None = None,
+        tenant_fields: Sequence[str] | None = None,
         llm_client: Any = None,
         llm_client_factory: Callable[[], Any] | None = None,
         provider: str | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
         """Generate an AI-authored title, tags, category, and lesson body for analyst review."""
+        eff_tenants = tenant_fields
+        if eff_tenants is None:
+            try:
+                eff_tenants = list(getattr(self._resolve_policy_store().load(), "env_tenant_fields", ()))
+            except Exception:
+                eff_tenants = None
         return draft_lesson_with_ai(
             note=note,
             disposition=disposition,
@@ -1673,6 +1807,7 @@ class SOCLearningManager:
             category_hint=category_hint,
             refinement=refinement,
             previous_draft=previous_draft,
+            tenant_fields=eff_tenants,
             llm_client=llm_client,
             llm_client_factory=llm_client_factory,
             provider=provider,
@@ -1869,6 +2004,9 @@ class SOCLearningManager:
         actor: str = "ai_takeaway",
         event_context: str = "",
         observations: Sequence[str] = (),
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
+        tenant_fields: Sequence[str] | None = None,
         llm_client: Any = None,
         llm_client_factory: Callable[[], Any] | None = None,
         provider: str | None = None,
@@ -1930,6 +2068,16 @@ class SOCLearningManager:
         clean_content = str(self._guard.redact_text(content)).strip()
         fp = _compute_fingerprint(category, f"takeaway:{fp_key}")
         stor = self._resolve_storage()
+        res_tid, res_tfield, res_tscope = self._resolve_tenant_for_entry(
+            stor=stor,
+            explicit_tenant_id=str(tenant_id or ""),
+            explicit_tenant_field=str(tenant_field or ""),
+            text=f"{clean_title}\n{clean_content}\n{event_context}",
+            tags=tags,
+            source="ai_takeaway",
+            category=category,
+            tenant_fields=tenant_fields,
+        )
 
         with self._lock:
             existing = stor.get_learning_by_fingerprint(fp)
@@ -1953,6 +2101,9 @@ class SOCLearningManager:
                     use_count=int(existing.get("use_count", 0)),
                     pinned=False,
                     tags=tags,
+                    tenant_id=res_tid or str(existing.get("tenant_id") or ""),
+                    tenant_field=res_tfield or str(existing.get("tenant_field") or ""),
+                    tenant_scope=res_tscope if (res_tid or res_tscope == "global") else str(existing.get("tenant_scope") or "unmapped"),
                     created_by=actor,
                     created_at=float(existing.get("created_at") or time.time()),
                 )
@@ -1970,6 +2121,9 @@ class SOCLearningManager:
                     use_count=0,
                     pinned=False,
                     tags=tags,
+                    tenant_id=res_tid,
+                    tenant_field=res_tfield,
+                    tenant_scope=res_tscope,
                     created_by=actor,
                     dedupe_by_fingerprint=True,
                 )
@@ -2006,6 +2160,8 @@ class SOCLearningManager:
         answer_markdown: str,
         history: Sequence[Mapping[str, Any]] | None = None,
         attached_context: str = "",
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
         tenant_fields: Sequence[str] | None = None,
         learning_mode: str | None = None,
         actor: str = "ai_chat_learning",
@@ -2044,6 +2200,8 @@ class SOCLearningManager:
             learning_mode=learning_mode,
             actor=actor,
             source="ai_takeaway",
+            tenant_id=str(tenant_id or synthesized.get("tenant_id") or ""),
+            tenant_field=str(tenant_field or synthesized.get("tenant_field") or ""),
         )
         return saved
 
@@ -2054,6 +2212,9 @@ class SOCLearningManager:
         content: str,
         category: str = "environment_fact",
         tags: Sequence[str] = (),
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
+        tenant_scope: str | None = None,
         actor: str = "analyst",
         llm_client: Any = None,
         llm_client_factory: Callable[[], Any] | None = None,
@@ -2109,6 +2270,16 @@ class SOCLearningManager:
         )
         fp = _compute_fingerprint(eff_cat, f"{clean_title}:{clean_content}")
         stor = self._resolve_storage()
+        res_tid, res_tfield, res_tscope = self._resolve_tenant_for_entry(
+            stor=stor,
+            explicit_tenant_id=str(tenant_id or ""),
+            explicit_tenant_field=str(tenant_field or ""),
+            explicit_scope=str(tenant_scope or ""),
+            text=f"{clean_title}\n{clean_content}",
+            tags=clean_tags,
+            source="manual_learn",
+            category=eff_cat,
+        )
 
         with self._lock:
             existing = stor.get_learning_by_fingerprint(fp)
@@ -2126,6 +2297,9 @@ class SOCLearningManager:
                     use_count=int(existing.get("use_count", 0)),
                     pinned=bool(existing.get("pinned", False)),
                     tags=clean_tags,
+                    tenant_id=res_tid,
+                    tenant_field=res_tfield,
+                    tenant_scope=res_tscope,
                     created_by=actor or "analyst",
                     created_at=float(existing.get("created_at") or time.time()),
                 )
@@ -2143,6 +2317,9 @@ class SOCLearningManager:
                     use_count=0,
                     pinned=False,
                     tags=clean_tags,
+                    tenant_id=res_tid,
+                    tenant_field=res_tfield,
+                    tenant_scope=res_tscope,
                     created_by=actor or "analyst",
                 )
             stor.record_learning_revision(
@@ -2177,11 +2354,20 @@ class SOCLearningManager:
         status: str | None = None,
         category: str | None = None,
         source: str | None = None,
+        tenant_id: str | None = None,
+        tenant_scope: str | None = None,
         limit: int = 200,
     ) -> list[SOCLearningEntry]:
-        """List persisted learning entries with optional status/category/source filters."""
+        """List persisted learning entries with optional status/category/source/tenant filters."""
         stor = self._resolve_storage()
-        rows = stor.list_learnings(status=status, category=category, source=source, limit=limit)
+        rows = stor.list_learnings(
+            status=status,
+            category=category,
+            source=source,
+            tenant_id=tenant_id,
+            tenant_scope=tenant_scope,
+            limit=limit,
+        )
         return [SOCLearningEntry.from_dict(r) for r in rows]
 
     def get_entry(self, entry_id: str) -> SOCLearningEntry | None:
@@ -2253,6 +2439,9 @@ class SOCLearningManager:
         content: str | None = None,
         category: str | None = None,
         tags: Sequence[str] | None = None,
+        tenant_id: str | None = None,
+        tenant_field: str | None = None,
+        tenant_scope: str | None = None,
         actor: str = "analyst",
     ) -> SOCLearningEntry:
         """Edit an entry after guard scanning & redaction, recording a revision snapshot."""
@@ -2286,6 +2475,21 @@ class SOCLearningManager:
                 if tags is not None
                 else list(existing.get("tags") or [])
             )
+            if tenant_id is not None or tenant_scope is not None:
+                res_tid, res_tfield, res_tscope = self._resolve_tenant_for_entry(
+                    stor=stor,
+                    explicit_tenant_id=str(tenant_id if tenant_id is not None else existing.get("tenant_id") or ""),
+                    explicit_tenant_field=str(tenant_field if tenant_field is not None else existing.get("tenant_field") or ""),
+                    explicit_scope=str(tenant_scope if tenant_scope is not None else existing.get("tenant_scope") or ""),
+                    text=f"{clean_title}\n{clean_content}",
+                    tags=eff_tags,
+                    source=str(existing["source"]),
+                    category=eff_cat,
+                )
+            else:
+                res_tid = str(existing.get("tenant_id") or "")
+                res_tfield = str(existing.get("tenant_field") or "")
+                res_tscope = str(existing.get("tenant_scope") or "unmapped")
             saved = stor.upsert_learning(
                 entry_id=str(existing["id"]),
                 fingerprint=str(existing["fingerprint"]),
@@ -2299,6 +2503,9 @@ class SOCLearningManager:
                 use_count=int(existing.get("use_count", 0)),
                 pinned=bool(existing.get("pinned", False)),
                 tags=eff_tags,
+                tenant_id=res_tid,
+                tenant_field=res_tfield,
+                tenant_scope=res_tscope,
                 created_by=str(existing.get("created_by") or actor),
                 created_at=float(existing.get("created_at") or time.time()),
             )
@@ -2473,6 +2680,509 @@ class SOCLearningManager:
                     },
                 )
             return deleted
+
+    def _resolve_tenant_for_entry(
+        self,
+        *,
+        stor: Any,
+        explicit_tenant_id: str = "",
+        explicit_tenant_field: str = "",
+        explicit_scope: str = "",
+        data: Mapping[str, Any] | None = None,
+        text: str = "",
+        tags: Sequence[str] = (),
+        source: str = "",
+        category: str = "",
+        tenant_fields: Sequence[str] | None = None,
+        indexes: Sequence[str] = (),
+        hosts: Sequence[str] = (),
+        users: Sequence[str] = (),
+    ) -> tuple[str, str, str]:
+        """Resolve and register a tenant binding for a knowledge entry."""
+        eff_fields = tenant_fields
+        if eff_fields is None:
+            try:
+                eff_fields = list(getattr(self._resolve_policy_store().load(), "env_tenant_fields", ()))
+            except Exception:
+                eff_fields = None
+
+        try:
+            known_tenants = stor.list_discovered_tenants(limit=500) if hasattr(stor, "list_discovered_tenants") else []
+        except Exception:
+            known_tenants = []
+        try:
+            s1_maps = stor.list_s1_site_mappings(limit=500) if hasattr(stor, "list_s1_site_mappings") else []
+        except Exception:
+            s1_maps = []
+
+        tid, tfield, tscope = resolve_tenant_binding(
+            explicit_tenant_id=explicit_tenant_id,
+            explicit_tenant_field=explicit_tenant_field,
+            explicit_scope=explicit_scope,
+            data=data,
+            text=text,
+            tags=tags,
+            source=source,
+            category=category,
+            configured_fields=eff_fields,
+            known_tenants=known_tenants,
+            s1_site_mappings=s1_maps,
+        )
+        if tid and hasattr(stor, "upsert_discovered_tenant"):
+            try:
+                stor.upsert_discovered_tenant(
+                    tenant_id=tid,
+                    display_name=tid,
+                    tenant_field=tfield or "tenant",
+                    sources=[source] if source else (),
+                    indexes=indexes,
+                    hosts=hosts,
+                    users=users,
+                )
+            except Exception:
+                pass
+        return tid, tfield, tscope
+
+    def sync_discovered_tenants_from_sources(
+        self,
+        *,
+        tenant_fields: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Aggregate and persist discovered tenants from S1 site mappings, env scan, alerts, and learnings."""
+        stor = self._resolve_storage()
+        if not hasattr(stor, "upsert_discovered_tenant"):
+            return []
+        eff_fields = tenant_fields
+        if eff_fields is None:
+            try:
+                eff_fields = list(getattr(self._resolve_policy_store().load(), "env_tenant_fields", ()))
+            except Exception:
+                eff_fields = None
+
+        # 1. SentinelOne site mappings
+        try:
+            s1_maps = stor.list_s1_site_mappings(limit=500) if hasattr(stor, "list_s1_site_mappings") else []
+        except Exception:
+            s1_maps = []
+        for sm in s1_maps:
+            if not isinstance(sm, Mapping):
+                continue
+            tid = str(sm.get("tenant_id") or "").strip()
+            if not tid:
+                continue
+            sname = str(sm.get("site_name") or "").strip()
+            sid = str(sm.get("site_id") or "").strip()
+            stor.upsert_discovered_tenant(
+                tenant_id=tid,
+                display_name=tid,
+                tenant_field="s1_site",
+                aliases=[x for x in (sname,) if x],
+                sources=["s1_site_mapping"],
+                s1_sites=[x for x in (sname, sid) if x],
+            )
+
+        # 2. Last environment scan report
+        report = self.get_environment_scan_report() or {}
+        for ten in report.get("discovered_tenants") or ():
+            if not isinstance(ten, Mapping):
+                continue
+            tval = str(ten.get("value") or "").strip()
+            if not tval:
+                continue
+            stor.upsert_discovered_tenant(
+                tenant_id=tval,
+                display_name=tval,
+                tenant_field=str(ten.get("field") or "tenant"),
+                aliases=ten.get("aliases") or (),
+                sources=ten.get("sources") or ("env_scan",),
+                indexes=ten.get("indexes") or (),
+                s1_sites=ten.get("s1_sites") or (),
+                hosts=ten.get("hosts") or (),
+                users=ten.get("users") or (),
+                roles=ten.get("roles") or (),
+            )
+
+        # 3. Historical alerts
+        try:
+            alerts = stor.list_recent_alerts_history(limit=400) if hasattr(stor, "list_recent_alerts_history") else []
+        except Exception:
+            alerts = []
+        for al in alerts:
+            if not isinstance(al, Mapping):
+                continue
+            raw_obj = al.get("raw") if isinstance(al.get("raw"), Mapping) else al
+            tf, tv = extract_tenant_info(raw_obj, eff_fields)
+            if not (tf and tv):
+                tf, tv = extract_tenant_info(f"{al.get('title') or ''} {al.get('summary') or ''}", eff_fields)
+            if tf and tv:
+                src = str(al.get("source") or "alert").strip()
+                stor.upsert_discovered_tenant(
+                    tenant_id=tv,
+                    display_name=tv,
+                    tenant_field=tf,
+                    sources=[f"alert:{src}"],
+                )
+
+        # 4. Existing soc_learnings entries
+        try:
+            rows = stor.list_learnings(limit=1000)
+        except Exception:
+            rows = []
+        for row in rows:
+            tid = str(row.get("tenant_id") or "").strip()
+            tfield = str(row.get("tenant_field") or "tenant").strip()
+            if tid:
+                stor.upsert_discovered_tenant(
+                    tenant_id=tid,
+                    display_name=tid,
+                    tenant_field=tfield,
+                    sources=[f"knowledge:{row.get('source') or 'entry'}"],
+                )
+
+        return list(stor.list_discovered_tenants(limit=500))
+
+    def reconcile_tenant_knowledge(
+        self,
+        *,
+        actor: str = "tenant_mapper",
+        tenant_fields: Sequence[str] | None = None,
+        force_recheck: bool = False,
+        strip_speculation: bool = True,
+    ) -> dict[str, Any]:
+        """Map all knowledge entries back to discovered tenants (or global) and strip legacy speculation."""
+        stor = self._resolve_storage()
+        known_tenants = self.sync_discovered_tenants_from_sources(tenant_fields=tenant_fields)
+        try:
+            s1_maps = stor.list_s1_site_mappings(limit=500) if hasattr(stor, "list_s1_site_mappings") else []
+        except Exception:
+            s1_maps = []
+        eff_fields = tenant_fields
+        if eff_fields is None:
+            try:
+                eff_fields = list(getattr(self._resolve_policy_store().load(), "env_tenant_fields", ()))
+            except Exception:
+                eff_fields = None
+
+        rows = stor.list_learnings(limit=1000)
+        updated = 0
+        mapped_to_tenant = 0
+        marked_global = 0
+        still_unmapped = 0
+        stripped_spec = 0
+        changes: list[dict[str, Any]] = []
+
+        with self._lock:
+            for row in rows:
+                eid = str(row.get("id") or "")
+                cur_tid = str(row.get("tenant_id") or "").strip()
+                cur_tfield = str(row.get("tenant_field") or "").strip()
+                cur_scope = str(row.get("tenant_scope") or "unmapped").strip().lower()
+                cur_content = str(row.get("content") or "")
+                cur_cat = str(row.get("category") or "environment_fact")
+                cur_src = str(row.get("source") or "manual_learn")
+                is_pinned = bool(row.get("pinned"))
+
+                new_tid, new_tfield, new_scope = cur_tid, cur_tfield, cur_scope
+                if cur_scope == "unmapped" or force_recheck or (cur_src == "base_seed" and cur_scope != "global"):
+                    if not (is_pinned and cur_tid and not force_recheck):
+                        new_tid, new_tfield, new_scope = resolve_tenant_binding(
+                            explicit_tenant_id=cur_tid if is_pinned else "",
+                            explicit_tenant_field=cur_tfield if is_pinned else "",
+                            text=f"{row.get('title') or ''}\n{cur_content}",
+                            tags=row.get("tags") or (),
+                            source=cur_src,
+                            category=cur_cat,
+                            configured_fields=eff_fields,
+                            known_tenants=known_tenants,
+                            s1_site_mappings=s1_maps,
+                        )
+                        if not new_tid and cur_tid and is_pinned:
+                            new_tid, new_tfield, new_scope = cur_tid, cur_tfield, "tenant"
+
+                new_content = cur_content
+                if strip_speculation and not is_pinned and cur_src != "base_seed":
+                    cleaned = strip_speculative_recommendations(
+                        cur_content,
+                        preserve_playbook=(cur_cat in ("playbook", "escalation_rule")),
+                    )
+                    if cleaned and cleaned != cur_content:
+                        new_content = cleaned
+                        stripped_spec += 1
+
+                if new_scope == "tenant" and new_tid:
+                    mapped_to_tenant += 1
+                elif new_scope == "global":
+                    marked_global += 1
+                else:
+                    still_unmapped += 1
+
+                changed = (
+                    new_tid != cur_tid
+                    or new_tfield != cur_tfield
+                    or new_scope != cur_scope
+                    or new_content != cur_content
+                )
+                if not changed:
+                    continue
+
+                saved = stor.upsert_learning(
+                    entry_id=eid,
+                    fingerprint=str(row["fingerprint"]),
+                    category=cur_cat,
+                    title=str(row["title"]),
+                    content=new_content,
+                    source=cur_src,
+                    status=str(row["status"]),
+                    confidence=float(row.get("confidence", 1.0)),
+                    seen_count=int(row.get("seen_count", 1)),
+                    use_count=int(row.get("use_count", 0)),
+                    pinned=is_pinned,
+                    tags=list(row.get("tags") or []),
+                    tenant_id=new_tid,
+                    tenant_field=new_tfield,
+                    tenant_scope=new_scope,
+                    created_by=str(row.get("created_by") or actor),
+                    created_at=float(row.get("created_at") or time.time()),
+                )
+                stor.record_learning_revision(
+                    learning_id=eid,
+                    action="tenant_map",
+                    actor=actor,
+                    previous_content=cur_content,
+                    new_content=new_content,
+                    previous_status=str(row["status"]),
+                    new_status=str(saved["status"]),
+                    snapshot=saved,
+                )
+                updated += 1
+                if len(changes) < 50:
+                    changes.append(
+                        {
+                            "id": eid,
+                            "title": str(row.get("title") or ""),
+                            "previous_scope": cur_scope,
+                            "previous_tenant_id": cur_tid,
+                            "new_scope": new_scope,
+                            "new_tenant_id": new_tid,
+                        }
+                    )
+            self._frozen_entries = None
+
+        self._audit(
+            event_type="decision",
+            allowed=True,
+            tool_name="reconcile_tenant_knowledge",
+            reason=(
+                f"Tenant knowledge reconciliation complete: {updated}/{len(rows)} updated "
+                f"({mapped_to_tenant} tenant-mapped, {marked_global} global, {still_unmapped} unmapped)."
+            ),
+            actor=actor,
+            payload={
+                "action": "reconcile_tenant_knowledge",
+                "scanned": len(rows),
+                "updated": updated,
+                "mapped_to_tenant": mapped_to_tenant,
+                "marked_global": marked_global,
+                "still_unmapped": still_unmapped,
+                "stripped_speculation": stripped_spec,
+                "tenants_discovered": len(known_tenants),
+            },
+        )
+        return {
+            "ok": True,
+            "scanned": len(rows),
+            "updated": updated,
+            "mapped_to_tenant": mapped_to_tenant,
+            "marked_global": marked_global,
+            "still_unmapped": still_unmapped,
+            "stripped_speculation": stripped_spec,
+            "tenants_discovered": len(known_tenants),
+            "changes": changes,
+        }
+
+    def get_tenant_knowledge_overview(
+        self,
+        *,
+        tenant_fields: Sequence[str] | None = None,
+        stale_days: int = 90,
+    ) -> dict[str, Any]:
+        """Return macro + per-tenant knowledge overview across discovered tenants."""
+        stor = self._resolve_storage()
+        known_tenants = self.sync_discovered_tenants_from_sources(tenant_fields=tenant_fields)
+        rows = stor.list_learnings(limit=1000)
+        now = time.time()
+        stale_cutoff = now - (max(1, int(stale_days)) * 86400.0)
+
+        tenant_buckets: dict[str, dict[str, Any]] = {}
+        for t in known_tenants:
+            tid = str(t.get("tenant_id") or "").strip()
+            if not tid:
+                continue
+            tenant_buckets[tid.lower()] = {
+                **t,
+                "knowledge": {
+                    "total": 0,
+                    "active": 0,
+                    "pending": 0,
+                    "stale": 0,
+                    "by_category": {},
+                    "entries_preview": [],
+                },
+            }
+
+        global_stats = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
+        unmapped_stats = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
+        active_cnt = 0
+        pending_cnt = 0
+        pinned_cnt = 0
+        tenant_mapped_cnt = 0
+        global_cnt = 0
+        unmapped_cnt = 0
+        stale_cnt = 0
+
+        for r in rows:
+            st = str(r.get("status") or "pending")
+            cat = str(r.get("category") or "environment_fact")
+            tid = str(r.get("tenant_id") or "").strip()
+            scope = str(r.get("tenant_scope") or ("tenant" if tid else "unmapped")).lower()
+            is_stale = float(r.get("updated_at") or 0.0) > 0 and float(r.get("updated_at") or 0.0) < stale_cutoff
+
+            if st == "active":
+                active_cnt += 1
+            elif st == "pending":
+                pending_cnt += 1
+            if r.get("pinned"):
+                pinned_cnt += 1
+            if is_stale:
+                stale_cnt += 1
+
+            if scope == "tenant" and tid:
+                tenant_mapped_cnt += 1
+                key = tid.lower()
+                if key not in tenant_buckets:
+                    tenant_buckets[key] = {
+                        "tenant_id": tid,
+                        "display_name": tid,
+                        "tenant_field": str(r.get("tenant_field") or "tenant"),
+                        "aliases": [],
+                        "sources": [f"knowledge:{r.get('source') or 'entry'}"],
+                        "indexes": [],
+                        "s1_sites": [],
+                        "hosts": [],
+                        "users": [],
+                        "roles": [],
+                        "first_seen_at": float(r.get("created_at") or now),
+                        "last_seen_at": float(r.get("updated_at") or now),
+                        "updated_at": float(r.get("updated_at") or now),
+                        "knowledge": {
+                            "total": 0,
+                            "active": 0,
+                            "pending": 0,
+                            "stale": 0,
+                            "by_category": {},
+                            "entries_preview": [],
+                        },
+                    }
+                kn = tenant_buckets[key]["knowledge"]
+                kn["total"] += 1
+                if st == "active":
+                    kn["active"] += 1
+                elif st == "pending":
+                    kn["pending"] += 1
+                if is_stale:
+                    kn["stale"] += 1
+                kn["by_category"][cat] = kn["by_category"].get(cat, 0) + 1
+                if len(kn["entries_preview"]) < 8:
+                    kn["entries_preview"].append(
+                        {
+                            "id": r.get("id"),
+                            "title": r.get("title"),
+                            "category": cat,
+                            "status": st,
+                            "confidence": r.get("confidence"),
+                            "updated_at": r.get("updated_at"),
+                        }
+                    )
+            elif scope == "global":
+                global_cnt += 1
+                global_stats["total"] += 1
+                if st == "active":
+                    global_stats["active"] += 1
+                elif st == "pending":
+                    global_stats["pending"] += 1
+                global_stats["by_category"][cat] = global_stats["by_category"].get(cat, 0) + 1
+            else:
+                unmapped_cnt += 1
+                unmapped_stats["total"] += 1
+                if st == "active":
+                    unmapped_stats["active"] += 1
+                elif st == "pending":
+                    unmapped_stats["pending"] += 1
+                unmapped_stats["by_category"][cat] = unmapped_stats["by_category"].get(cat, 0) + 1
+
+        tenants_sorted = sorted(
+            tenant_buckets.values(),
+            key=lambda x: (-int(x["knowledge"]["total"]), -float(x.get("last_seen_at") or 0.0), str(x.get("tenant_id") or "")),
+        )
+        total_entries = len(rows)
+        mapped_pct = round(((tenant_mapped_cnt + global_cnt) / total_entries) * 100.0, 1) if total_entries > 0 else 100.0
+        report = self.get_environment_scan_report() or {}
+        try:
+            s1_sites_mapped = len(stor.list_s1_site_mappings(limit=500)) if hasattr(stor, "list_s1_site_mappings") else 0
+        except Exception:
+            s1_sites_mapped = 0
+
+        return {
+            "ok": True,
+            "summary": {
+                "total_entries": total_entries,
+                "active_entries": active_cnt,
+                "pending_entries": pending_cnt,
+                "pinned_entries": pinned_cnt,
+                "tenant_mapped_entries": tenant_mapped_cnt,
+                "global_entries": global_cnt,
+                "unmapped_entries": unmapped_cnt,
+                "mapped_pct": mapped_pct,
+                "stale_entries": stale_cnt,
+                "discovered_tenants_count": len(tenants_sorted),
+                "s1_sites_mapped": s1_sites_mapped,
+                "concrete_indexes_count": len(self.get_index_sourcetype_map()),
+                "last_scan_at": float(report.get("last_scan_at") or 0.0),
+            },
+            "tenants": tenants_sorted,
+            "global_knowledge": global_stats,
+            "unmapped_knowledge": unmapped_stats,
+        }
+
+    def get_tenant_detail(self, tenant_id: str) -> dict[str, Any] | None:
+        """Return full discovered profile and all mapped knowledge entries for ``tenant_id``."""
+        clean_tid = str(tenant_id or "").strip()
+        if not clean_tid:
+            return None
+        stor = self._resolve_storage()
+        tenant = stor.get_discovered_tenant(clean_tid) if hasattr(stor, "get_discovered_tenant") else None
+        entries = [e.to_dict() for e in self.list_entries(tenant_id=clean_tid, limit=500)]
+        if tenant is None and not entries:
+            return None
+        if tenant is None:
+            tenant = {
+                "tenant_id": clean_tid,
+                "display_name": clean_tid,
+                "tenant_field": entries[0].get("tenant_field") or "tenant",
+                "aliases": [],
+                "sources": [],
+                "indexes": [],
+                "s1_sites": [],
+                "hosts": [],
+                "users": [],
+                "roles": [],
+            }
+        return {
+            "ok": True,
+            "tenant": tenant,
+            "entries": entries,
+            "count": len(entries),
+        }
 
 
 __all__ = [

@@ -14,8 +14,14 @@ Follow this skill whenever adding a new security platform integration (EDR, SIEM
    - Read-only tool outputs (`PassiveEnvironmentDiscoverer`), post-investigation takeaways (`record_post_investigation_takeaway`), zero-tool chat Q&A turns (`record_chat_turn_learning` / `synthesize_chat_turn_lesson`), and ticket history mining remain active across **both** Free-Form Chat and Queue Triage Chats (staged as `pending` in `learning_mode="manual"`, auto-promoted in `learning_mode="auto"`).
 2. **Explicit Toggle for Background Integration Scanning**:
    - Autonomous background searches/API reviews against external systems MUST be gated by an explicit per-integration boolean toggle on `AIPolicyConfig` (e.g. `auto_splunk_learning_enabled`, `auto_s1_learning_enabled`, `auto_<platform>_learning_enabled`) alongside explicit manual Scan Now actions.
-3. **Human-Readable AI-First Knowledge**:
-   - Lessons must be clean, concise, human-readable prose with AI-generated titles/tags (`draft_lesson_with_ai`, `synthesize_takeaway_lesson`, `synthesize_chat_turn_lesson`), never raw tool execution dumps (`Corroborated via:...`) or internal tool names in tags.
+3. **Pure Factual AI-First Knowledge (No Speculation)**:
+   - Lessons must be pure, concise, human-readable factual observations tied to concrete scope and discovered tenants (`draft_lesson_with_ai`, `synthesize_takeaway_lesson`, `synthesize_chat_turn_lesson`, `strip_speculative_recommendations`).
+   - NEVER inject unsolicited `"Verification Check:"`, `"If unapproved..."`, `"Cross-reference..."` recommendations, raw tool execution dumps (`Corroborated via:...`), or internal tool names in tags.
+   - Non-alert observations discovered during scans (not matching existing local alert history) MUST be staged as `status="pending"` (`force_pending=True`, tagged `non_alert_observation` + `needs_review`) for analyst review.
+4. **Per-Tenant Knowledge Binding & Isolation**:
+   - Every `soc_learnings` entry carries `tenant_id`, `tenant_field`, and `tenant_scope` (`"tenant"`, `"global"`, or `"unmapped"`), backed by the persistent `discovered_tenants` registry (`storage.upsert_discovered_tenant`).
+   - Resolve bindings via `resolve_tenant_binding(...)` and backfill via `SOCLearningManager.reconcile_tenant_knowledge()`.
+   - AI retrieval (`match_relevant_entries(..., tenant_id=...)` and `build_frozen_snapshot(..., tenant_id=...)`) MUST enforce strict cross-tenant isolation: tenant-scoped queries return only that tenant's entries plus `global` / `base_seed` entries, never another tenant's baselines.
 
 ## Mandatory Checklist for Every Platform Integration
 

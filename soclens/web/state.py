@@ -5150,11 +5150,37 @@ class WebRuntimeState:
             auto_s1_learning_enabled = False
             env_tenant_fields = []
         pending_knowledge_count = 0
+        knowledge_overview: dict[str, Any] = {
+            "total_entries": 0,
+            "active_entries": 0,
+            "pending_entries": 0,
+            "tenant_mapped_entries": 0,
+            "global_entries": 0,
+            "unmapped_entries": 0,
+            "mapped_pct": 100.0,
+            "discovered_tenants_count": 0,
+        }
         if self.storage_error is None:
             try:
-                pending_knowledge_count = len(
-                    self.learning_manager.list_entries(status="pending", limit=500)
-                )
+                all_k = self.learning_manager.list_entries(limit=1000)
+                pending_knowledge_count = sum(1 for e in all_k if e.status == "pending")
+                active_k = sum(1 for e in all_k if e.status == "active")
+                tm_k = sum(1 for e in all_k if e.tenant_scope == "tenant" and e.tenant_id)
+                gl_k = sum(1 for e in all_k if e.tenant_scope == "global")
+                un_k = max(0, len(all_k) - tm_k - gl_k)
+                tot_k = len(all_k)
+                mapped_pct = round(((tm_k + gl_k) / tot_k) * 100.0, 1) if tot_k > 0 else 100.0
+                tenants_cnt = len(self.storage.list_discovered_tenants(limit=500)) if hasattr(self.storage, "list_discovered_tenants") else 0
+                knowledge_overview = {
+                    "total_entries": tot_k,
+                    "active_entries": active_k,
+                    "pending_entries": pending_knowledge_count,
+                    "tenant_mapped_entries": tm_k,
+                    "global_entries": gl_k,
+                    "unmapped_entries": un_k,
+                    "mapped_pct": mapped_pct,
+                    "discovered_tenants_count": tenants_cnt,
+                }
             except Exception:
                 pending_knowledge_count = 0
         from soclens.storage import normalize_ui_branding
@@ -5199,6 +5225,7 @@ class WebRuntimeState:
             "env_tenant_fields": env_tenant_fields,
             "env_scan_running": bool(self._env_scan_inflight),
             "pending_knowledge_count": pending_knowledge_count,
+            "knowledge_overview": knowledge_overview,
             "brand_watch_running": self.is_brand_watch_running(),
             "settings_locked": is_settings_locked(),
             "verify_ssl": self.get_effective_verify_ssl(),
