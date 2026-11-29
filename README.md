@@ -22,9 +22,14 @@ Triage **Splunk ES**, **SentinelOne**, and **Recorded Future** alerts in one OCS
 ![SOCLens Unified Security Queue & Closeout](docs/screenshots/01_queue_closeout_dark.png)
 
 ### Free-Form AI Threat Hunt (`Alt+1`)
-Run strictly read-only, multi-source threat hunts across local alert history, Splunk, SentinelOne, Recorded Future, and 16 passive OSINT feeds with full tool-call visibility, Raw I/O inspection, and team-shareable threads.
+Run strictly read-only, multi-source threat hunts across local alert history, Splunk, SentinelOne, Recorded Future, and 16 passive OSINT feeds with a live **Knowledge & Tenants** sidebar overview, full tool-call visibility, Raw I/O inspection, and team-shareable threads.
 
 ![SOCLens AI Threat Hunt](docs/screenshots/02_ai_threat_hunt_dark.png)
+
+### Per-Tenant SOC Knowledge Base & Environment Map (`Alt+6`)
+Build durable, prompt-injection-guarded institutional memory with **Per-Tenant Knowledge Overview** KPIs and interactive tenant filter cards, pure factual synthesis, strict cross-tenant AI retrieval isolation, one-click **Map All to Tenants**, **Tab 5: Env Map (Splunk, S1 & Tenants)**, Admin-locked self-learning/scan controls, and cooperative Global AI Kill Switch (`F12`) abort.
+
+![SOCLens Per-Tenant Knowledge Base & Environment Map](docs/screenshots/03_knowledge_base_dark.png)
 
 ### 32 WCAG AA Themes — Including 6 Retro Themes!
 SOCLens ships with 26 modern dark/light themes plus **6 retro themes** (`Windows 98 Classic`, `Pip-Boy 3000`, `Green Phosphor CRT`, `Amber VT220 CRT`, `DOS / QBasic Blue`, and `Commodore 64`). Here is the Unified Queue in **Windows 98 Classic** — see **[docs/WEB_UI_GUIDE.md](docs/WEB_UI_GUIDE.md)** for all 6 views and the Pip-Boy 3000 showcase:

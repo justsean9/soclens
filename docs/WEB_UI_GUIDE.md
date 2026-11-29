@@ -54,9 +54,10 @@ The **Grounded SOC Knowledge & Self-Learning Engine** turns everyday investigati
 ![SOCLens Knowledge Base & Self-Learning Engine (Default Dark Theme)](screenshots/03_knowledge_base_dark.png)
 
 Key capabilities:
-- **AI-First Knowledge Capture:** Post-investigation takeaways are synthesized into clean, human-readable lessons (`synthesize_takeaway_lesson`) and staged for analyst review (`Pending`) or auto-approved based on governance policy.
+- **Per-Tenant Knowledge Overview & Cross-Tenant Isolation:** Interactive tenant cards and KPIs (`Tenants`, `Mapped %`, `Global`, `Unmapped`, `Pending`), one-click **Map All to Tenants**, and strict cross-tenant AI retrieval isolation so one tenant's baselines never bleed into another's triage.
+- **Pure Factual AI-First Capture & Non-Alert Staging:** Post-investigation takeaways are synthesized into clean, factual lessons (`synthesize_takeaway_lesson`), while non-alert telemetry is staged in `Pending` for analyst review before activation.
 - **Tiered Prompt Injection & Budget Control:** Pin critical runbooks to Tier 1 Frozen Prefix (with live character budget meter) while dynamically retrieving Tier 2 FTS5 lessons per investigation.
-- **Passive Environment Discovery:** Opt-in Splunk (`index -> sourcetype` mapping) and SentinelOne inventory scans plus configurable `Tenant Fields` (`env_tenant_fields`) with unmapped grouping-field candidate detection.
+- **Admin-Locked Self-Learning & Tab 5 Env Map:** Admin-gated Self-Learning Mode, Auto-Learn Splunk/S1 toggles, configurable `Tenant Fields` (`env_tenant_fields`), cooperative AI Kill Switch (`F12`) scan abort, and **Tab 5: Env Map (Splunk, S1 & Tenants)** showing per-tenant indexes, SentinelOne sites, hosts, and knowledge entries.
 - **Revisions, Rollback & Retrieval Simulator:** Edit any lesson with full revision tracking, roll back changes, or test how the AI retrieval engine scores lessons against sample queries.
 
 ---
