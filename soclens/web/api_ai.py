@@ -758,7 +758,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                 if (
                     template_key in ("concise_ticket_note", "draft_closing_note")
                     or include_short_note
-                ) and getattr(res, "content", ""):
+                ) and bool(getattr(res, "content", "")):
                     short_note = str(
                         redact_web_payload(normalize_concise_ticket_note(str(res.content)))
                     )
@@ -1412,7 +1412,7 @@ async def ai_panels_endpoint(request: Request) -> JSONResponse:
             }
 
         events = runtime.event_ai_store.list_events(investigated_only=investigated_only)
-        all_panels: list[dict[str, Any]] = []
+        all_panel_dicts: list[dict[str, Any]] = []
         event_rows: list[dict[str, Any]] = []
         for ev in events:
             ev_dict = _entry_to_dict(ev)
@@ -1420,11 +1420,11 @@ async def ai_panels_endpoint(request: Request) -> JSONResponse:
             p_dicts = [_entry_to_dict(p) for p in panels]
             ev_dict["panels"] = p_dicts
             event_rows.append(ev_dict)
-            all_panels.extend(p_dicts)
+            all_panel_dicts.extend(p_dicts)
         return {
             "ok": True,
             "events": event_rows,
-            "panels": all_panels,
+            "panels": all_panel_dicts,
         }
 
     return JSONResponse(await anyio.to_thread.run_sync(_run))

@@ -10017,29 +10017,29 @@ def _handle_mock_api(args: argparse.Namespace, *, use_json: bool = False) -> int
             return 0
 
         if sub == "serve":
-            rf_upd: dict[str, Any] = {}
-            s1_upd: dict[str, Any] = {}
+            serve_rf_upd: dict[str, Any] = {}
+            serve_s1_upd: dict[str, Any] = {}
             if getattr(args, "rf_port", None) is not None:
-                rf_upd["port"] = int(args.rf_port)
+                serve_rf_upd["port"] = int(args.rf_port)
             elif mgr.rf_config.port == 0:
-                rf_upd["port"] = 18443
+                serve_rf_upd["port"] = 18443
             if getattr(args, "s1_port", None) is not None:
-                s1_upd["port"] = int(args.s1_port)
+                serve_s1_upd["port"] = int(args.s1_port)
             elif mgr.s1_config.port == 0:
-                s1_upd["port"] = 18444
+                serve_s1_upd["port"] = 18444
             if getattr(args, "rf_token", None):
-                rf_upd["api_token"] = str(args.rf_token).strip()
+                serve_rf_upd["api_token"] = str(args.rf_token).strip()
             if getattr(args, "s1_token", None):
-                s1_upd["api_token"] = str(args.s1_token).strip()
+                serve_s1_upd["api_token"] = str(args.s1_token).strip()
             if bool(getattr(args, "no_auth", False)):
-                rf_upd["require_auth"] = False
-                s1_upd["require_auth"] = False
+                serve_rf_upd["require_auth"] = False
+                serve_s1_upd["require_auth"] = False
             if getattr(args, "latency_ms", None) is not None:
-                rf_upd["latency_ms"] = int(args.latency_ms)
-                s1_upd["latency_ms"] = int(args.latency_ms)
+                serve_rf_upd["latency_ms"] = int(args.latency_ms)
+                serve_s1_upd["latency_ms"] = int(args.latency_ms)
             mgr.configure_endpoints(
-                rf=rf_upd or None,
-                s1=s1_upd or None,
+                rf=serve_rf_upd or None,
+                s1=serve_s1_upd or None,
                 shift_timestamps_to_now=getattr(args, "live_shift", None),
                 force_open_statuses=getattr(args, "force_open", None),
             )

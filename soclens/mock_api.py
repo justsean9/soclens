@@ -68,6 +68,25 @@ def _normalize_playbook_category_slug(value: str) -> str:
     clean = str(value or "").strip().lower()
     return PLAYBOOK_CATEGORY_PATH_MAP.get(clean, clean)
 
+
+def _apply_scrub_batches(
+    text: str,
+    batches: Sequence[tuple[re.Pattern[str], Mapping[str, str]]],
+    *,
+    fallback_token: str | None = None,
+) -> str:
+    """Replace matched literals across compiled regex batches using lowercase lookup maps."""
+    out = text
+    for pat, mapping in batches:
+        def _replace(m: re.Match[str], _mp: Mapping[str, str] = mapping) -> str:
+            return _mp.get(
+                m.group(0).lower(),
+                fallback_token if fallback_token is not None else m.group(0),
+            )
+
+        out = pat.sub(_replace, out)
+    return out
+
 _GENERIC_EXCLUSION_WORDS: frozenset[str] = frozenset(
     {
         "none",
@@ -1085,11 +1104,7 @@ class _EntityPseudonymizer:
         text = _HASH_HEX_RE.sub(_replace_hash, text)
 
         # Pass 3: Replace known real org/site/tenant/host/domain/user/id strings via cached batches
-        for pat, mapping in self._get_scrub_batches():
-            text = pat.sub(
-                lambda m, _mp=mapping: _mp.get(m.group(0).lower(), m.group(0)),
-                text,
-            )
+        text = _apply_scrub_batches(text, self._get_scrub_batches())
 
         # Pass 4: Catch any leftover external domain literals in free text
         def _replace_residual_domain(m: re.Match[str]) -> str:
@@ -1607,21 +1622,17 @@ class MockDataSynthesizer:
             ]
         if isinstance(node, str):
             if strict and strict_batches is not None:
-                out = node
-                for pat, mapping in strict_batches:
-                    out = pat.sub(
-                        lambda m, _mp=mapping: _mp.get(m.group(0).lower(), "[SIM-REDACTED]"),
-                        out,
-                    )
-                return out
+                return _apply_scrub_batches(
+                    node, strict_batches, fallback_token="[SIM-REDACTED]"
+                )
             out = self.pseudo.scrub_text(node)
             if strict:
                 # Extra fallback when called directly without precompiled strict_batches
-                for pat, mapping in self.pseudo._get_strict_batches():
-                    out = pat.sub(
-                        lambda m, _mp=mapping: _mp.get(m.group(0).lower(), "[SIM-REDACTED]"),
-                        out,
-                    )
+                out = _apply_scrub_batches(
+                    out,
+                    self.pseudo._get_strict_batches(),
+                    fallback_token="[SIM-REDACTED]",
+                )
             return out
         return node
 
@@ -2068,7 +2079,7 @@ class MockDataSynthesizer:
         clean_indicators: list[dict[str, Any]] = []
         for ind in _safe_list(raw.get("indicators")):
             if isinstance(ind, Mapping):
-                clean_ind = {
+                clean_ind: dict[str, Any] = {
                     "category": str(ind.get("category") or "Behavioral"),
                     "description": self.pseudo.scrub_text(ind.get("description") or "Simulated behavioral detection indicator"),
                     "ids": [],
@@ -2422,7 +2433,7 @@ class MockDataSynthesizer:
                         links.append({"source": h_cid, "target": ip_cid, "section": "Technical", "event_type": "EndpointHostConnection", "rule": tname})
 
         # Build watchlists for core list types
-        list_specs = (
+        list_specs: tuple[tuple[str, str, str, Any], ...] = (
             ("sim-list-domain", "Simulated Monitored Domains", "domain", watchlist_entities["domain"]),
             ("sim-list-ip", "Simulated Threat IPs", "ip", watchlist_entities["ip"]),
             ("sim-list-hash", "Simulated Threat Hashes", "hash", watchlist_entities["hash"]),
@@ -3371,12 +3382,12 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
                 if action_or_id == "riskrules":
                     return 200, {"data": {"results": [{"name": "simulatedThreatRule", "criticality": 3}]}}, {}
                 if action_or_id == "risklist":
-                    rows = ["Name,Risk,RiskString,EvidenceDetails"]
+                    csv_rows: list[str] = ["Name,Risk,RiskString,EvidenceDetails"]
                     for ent in (self.state.get("v2_entities") or {}).values():
                         if ent.get("entity_type") == norm_t:
                             r = ent["record"]
-                            rows.append(f"{ent['value']},{r['risk']['score']},{r['risk']['riskString']},Simulated")
-                    return 200, "\n".join(rows).encode("utf-8"), {"Content-Type": "text/csv; charset=utf-8"}
+                            csv_rows.append(f"{ent['value']},{r['risk']['score']},{r['risk']['riskString']},Simulated")
+                    return 200, "\n".join(csv_rows).encode("utf-8"), {"Content-Type": "text/csv; charset=utf-8"}
                 if action_or_id == "search":
                     q_text = ((query.get("freetext") or [""])[0] or (query.get("name") or [""])[0]).strip().lower()
                     limit = max(1, min(int((query.get("limit") or ["25"])[0] or 25), 100))
@@ -3418,7 +3429,7 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
         # --- SOAR v3 ---
         if path == "/soar/v3/enrichment" and method == "POST":
             body = json_body if isinstance(json_body, dict) else {}
-            results: list[dict[str, Any]] = []
+            enrichment_results: list[dict[str, Any]] = []
             for ioc_type, values in body.items():
                 if not isinstance(values, list):
                     continue
@@ -3433,7 +3444,7 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
                         evidence = [e.get("rule", "Simulated Sighting") for e in _safe_list(rec_risk.get("evidenceDetails"))]
                     else:
                         score, level, crit, evidence = 10, 1, "Benign / Unobserved in Mock", []
-                    results.append(
+                    enrichment_results.append(
                         {
                             "entity": {"id": f"{ioc_type}:{s_val}", "name": s_val, "type": ioc_type},
                             "risk": {
@@ -3444,7 +3455,7 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
                             },
                         }
                     )
-            return 200, {"data": {"results": results}}, {}
+            return 200, {"data": {"results": enrichment_results}}, {}
 
         if path == "/soar/v3/triage/contexts" and method == "GET":
             return 200, {"contexts": copy.deepcopy(list((self.state.get("soar_triage_contexts") or {}).values()))}, {}
@@ -3551,14 +3562,14 @@ class MockRFHTTPServer(_ConfigurableMockHTTPServer):
         if path == "/case/update" and method in ("PUT", "POST"):
             body = json_body if isinstance(json_body, dict) else {}
             cid = str(body.get("id") or "").strip()
-            cobj = (self.state.get("cases") or {}).get(cid)
-            if cobj is None:
+            existing_case = (self.state.get("cases") or {}).get(cid)
+            if existing_case is None:
                 return 404, _rf_error(404, f"Case {cid} not found", "Not Found"), {}
             for k in ("status", "priority", "title", "name", "description", "assignee"):
                 if k in body:
-                    cobj[k] = body[k]
-            cobj["updated"] = _now_iso()
-            return 200, {"data": copy.deepcopy(cobj), "status": {"status_code": "Ok"}, **copy.deepcopy(cobj)}, {}
+                    existing_case[k] = body[k]
+            existing_case["updated"] = _now_iso()
+            return 200, {"data": copy.deepcopy(existing_case), "status": {"status_code": "Ok"}, **copy.deepcopy(existing_case)}, {}
 
         if path == "/detection-rule/search" and method in ("GET", "POST"):
             rules = copy.deepcopy(self.state.get("detection_rules") or [])
@@ -4923,8 +4934,8 @@ class MockAPIManager:
             s1_raw = list(self.s1_server.state.get("threats") or self.bundle.get("s1", {}).get("threats") or [])
             v2_raw = list((self.rf_server.state.get("v2_entities") or self.bundle.get("rf", {}).get("v2_entities") or {}).values())
 
-            rf_v3_sample = [normalize_alert_v3(copy.deepcopy(a)) for a in rf_v3_raw[:eff] if isinstance(a, Mapping)]
-            pb_sample = [normalize_playbook_alert(copy.deepcopy(p)) for p in pb_raw[:eff] if isinstance(p, Mapping)]
+            rf_v3_sample = [normalize_alert_v3(copy.deepcopy(dict(a))) for a in rf_v3_raw[:eff] if isinstance(a, Mapping)]
+            pb_sample = [normalize_playbook_alert(copy.deepcopy(dict(p))) for p in pb_raw[:eff] if isinstance(p, Mapping)]
             s1_sample = [
                 {
                     "id": t.get("id"),

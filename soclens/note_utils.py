@@ -405,15 +405,24 @@ def extract_item_notes(
     author_resolver: Callable[..., str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract unified platform notes from a normalized/raw alert and optional cached detail."""
-    raw = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
-    det = cached_detail if isinstance(cached_detail, Mapping) else {}
+    raw_obj = item.get("raw")
+    raw: Mapping[Any, Any] = raw_obj if isinstance(raw_obj, Mapping) else {}
+    det: Mapping[Any, Any] = cached_detail if isinstance(cached_detail, Mapping) else {}
     eff_src = source_kind or str(item.get("_source") or "").strip()
     buckets: list[Any] = [item.get("notes"), raw.get("notes"), det.get("notes")]
 
-    if eff_src in ("rf_alert", "classic") or isinstance(item.get("review"), Mapping) or isinstance(raw.get("review"), Mapping):
-        review = raw.get("review") if isinstance(raw.get("review"), Mapping) else (item.get("review") if isinstance(item.get("review"), Mapping) else {})
-        log_obj = raw.get("log") if isinstance(raw.get("log"), Mapping) else {}
-        det_review = det.get("review") if isinstance(det.get("review"), Mapping) else {}
+    raw_item_review = item.get("review")
+    raw_review = raw.get("review")
+    if eff_src in ("rf_alert", "classic") or isinstance(raw_item_review, Mapping) or isinstance(raw_review, Mapping):
+        review: Mapping[Any, Any] = (
+            raw_review
+            if isinstance(raw_review, Mapping)
+            else (raw_item_review if isinstance(raw_item_review, Mapping) else {})
+        )
+        raw_log = raw.get("log")
+        log_obj: Mapping[Any, Any] = raw_log if isinstance(raw_log, Mapping) else {}
+        raw_det_review = det.get("review")
+        det_review: Mapping[Any, Any] = raw_det_review if isinstance(raw_det_review, Mapping) else {}
         for rev in (review, det_review):
             note_txt = _clean_text(rev.get("note"))
             if note_txt:
@@ -457,9 +466,11 @@ def extract_item_notes(
                         }
                     )
 
-    if eff_src in ("s1_threat", "s1_cloud_alert", "sentinelone") or isinstance(item.get("threatInfo"), Mapping):
-        tinfo = item.get("threatInfo") if isinstance(item.get("threatInfo"), Mapping) else {}
-        rtinfo = raw.get("threatInfo") if isinstance(raw.get("threatInfo"), Mapping) else {}
+    raw_item_ti = item.get("threatInfo")
+    if eff_src in ("s1_threat", "s1_cloud_alert", "sentinelone") or isinstance(raw_item_ti, Mapping):
+        tinfo: Mapping[Any, Any] = raw_item_ti if isinstance(raw_item_ti, Mapping) else {}
+        raw_raw_ti = raw.get("threatInfo")
+        rtinfo: Mapping[Any, Any] = raw_raw_ti if isinstance(raw_raw_ti, Mapping) else {}
         buckets.extend([tinfo.get("notes"), rtinfo.get("notes"), det.get("data")])
 
     if eff_src in ("splunk_es", "") or "finding_id" in item or "event_id" in item or "investigation_guid" in item:

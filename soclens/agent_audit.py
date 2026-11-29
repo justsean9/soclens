@@ -11,7 +11,7 @@ import string
 import threading
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -3889,7 +3889,7 @@ def _is_obfuscating_unicode_char(ch: str, *, include_latin_nfc: bool = False) ->
         return False
     if _is_obf_invisible_or_mark(ch) or (0x1E00 <= cp <= 0x1EFF):
         return True
-    form = "NFKD" if include_latin_nfc else "NFKC"
+    form: Literal["NFKD", "NFKC"] = "NFKD" if include_latin_nfc else "NFKC"
     norm = unicodedata.normalize(form, ch)
     if norm != ch:
         for sub_ch in norm:
@@ -4106,7 +4106,7 @@ def _emit_gap_opcodes(
 
 def _bounded_diff_opcodes(
     s_mid: list[str], r_mid: list[str]
-) -> list[tuple[str, int, int, int, int]]:
+) -> Sequence[tuple[str, int, int, int, int]]:
     if len(s_mid) <= 512 and len(r_mid) <= 512:
         return difflib.SequenceMatcher(None, s_mid, r_mid, autojunk=False).get_opcodes()
 
@@ -4773,7 +4773,9 @@ def _redact_string(text: str, *, preserve_env_var_refs: bool = False) -> str:
                     out, preserve_env_var_refs=preserve_env_var_refs
                 )
             if stage1_edits:
-                ranges = _shift_ranges(ranges, stage1_edits, len(out))
+                shifted_ranges = _shift_ranges(ranges, stage1_edits, len(out))
+                if shifted_ranges is not None:
+                    ranges = shifted_ranges
             if not ranges:
                 return out
 
@@ -4853,7 +4855,7 @@ def _redact_recursive(
                     )
         return redacted
 
-    if t is list or isinstance(value, list):
+    if isinstance(value, list):
         next_depth = _depth + 1
         if next_depth >= _MAX_REDACT_DEPTH:
             return ["<REDACTED_MAX_DEPTH>" for _ in value]
