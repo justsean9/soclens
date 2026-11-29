@@ -93,6 +93,7 @@ def record_ui_audit_entry(
     allowed: bool | None = True,
     payload: Mapping[str, Any] | None = None,
     provider: str = "web_ui",
+    analyst_id: str = "",
 ) -> AuditEntry | None:
     """Persist a UI/API audit entry to ``runtime.ai_audit_store`` (Postgres/SQLite/JSONL)."""
     audit_store = getattr(runtime, "ai_audit_store", None)
@@ -113,6 +114,7 @@ def record_ui_audit_entry(
         allowed=allowed,
         reason=_safe_str(reason, 1000),
         payload=clean_payload,
+        analyst_id=_safe_str(analyst_id, 128),
     )
     try:
         return audit_store.append(entry)
@@ -251,7 +253,8 @@ async def ui_audit_ingest_endpoint(request: Request) -> JSONResponse:
                 "admin" if (view == "admin" or admin_enabled) else "analyst"
             )
 
-            extra_details = ev.get("details") if isinstance(ev.get("details"), Mapping) else {}
+            raw_details = ev.get("details")
+            extra_details: Mapping[Any, Any] = raw_details if isinstance(raw_details, Mapping) else {}
             payload = redact_web_payload(
                 {
                     "source": "web_ui_telemetry",

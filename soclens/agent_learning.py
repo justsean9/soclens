@@ -478,12 +478,8 @@ class PassiveEnvironmentDiscoverer:
 
     def _extract_splunk_indexes(self, tool_output: Any, outer_conf: Any) -> list[dict[str, Any]]:
         items = self._unwrap_items(tool_output, "indexes", "results", "data")
-        raw_st_map = (
-            tool_output.get("index_sourcetype_map")
-            if isinstance(tool_output, Mapping)
-            and isinstance(tool_output.get("index_sourcetype_map"), Mapping)
-            else {}
-        )
+        raw_st_val = tool_output.get("index_sourcetype_map") if isinstance(tool_output, Mapping) else None
+        raw_st_map: Mapping[Any, Any] = raw_st_val if isinstance(raw_st_val, Mapping) else {}
         candidates: list[dict[str, Any]] = []
         seen_names: set[str] = set()
         for idx in items[:30]:
@@ -3032,8 +3028,8 @@ class SOCLearningManager:
                 },
             }
 
-        global_stats = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
-        unmapped_stats = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
+        global_stats: dict[str, Any] = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
+        unmapped_stats: dict[str, Any] = {"total": 0, "active": 0, "pending": 0, "by_category": {}}
         active_cnt = 0
         pending_cnt = 0
         pinned_cnt = 0

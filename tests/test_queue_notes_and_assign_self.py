@@ -1048,3 +1048,22 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
     thr_after_poll = s1_ent_repolled.items[0]
     assert thr_after_poll["notes_count"] >= 2
     assert thr_after_poll["assignedTo"] == "Alice Tester"
+
+    # 3H. Verify queue note & assign-self actions persist structured UI audit entries
+    ui_audits = runtime.ai_audit_store.query(event_type="ui_action", limit=200)
+    note_audits = [e for e in ui_audits if e.tool_name == "queue_note_added"]
+    assign_audits = [e for e in ui_audits if e.tool_name == "queue_assign_self"]
+    assert any(
+        e.provider == "queue"
+        and e.analyst_id == "alice"
+        and e.payload.get("action") == "add_note"
+        and e.payload.get("native_id") == "es-note-1"
+        for e in note_audits
+    )
+    assert any(
+        e.provider == "queue"
+        and e.analyst_id == "alice"
+        and e.payload.get("action") == "assign_self"
+        and e.payload.get("native_id") == "es-note-1"
+        for e in assign_audits
+    )

@@ -1562,7 +1562,7 @@ class S1SiteResolver:
         )
 
         # Also proactively pull S1 sites/agents if live API enabled
-        live_sites_collected: list[dict[str, Any]] = list(s1_sites_meta)
+        live_sites_collected: list[dict[str, Any]] = [dict(st) for st in s1_sites_meta]
         if allow_live_api and callable(self._s1_clients_fn):
             for inst_id, _lbl, cli in self._s1_clients_fn():
                 fetched = self._fetch_live_s1_sites(inst_id, cli)

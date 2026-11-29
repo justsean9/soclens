@@ -804,13 +804,13 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
                     brand_err = _validate_brand_hash_inputs(entity, entity_id, entity_type)
                     if brand_err:
                         return {"ok": False, "error": brand_err}, 400
-                ctx: dict[str, Any] | None = None
+                add_ctx: dict[str, Any] | None = None
                 if isinstance(body.get("context"), dict):
-                    ctx = dict(body["context"])
+                    add_ctx = dict(body["context"])
                 elif "annotation" in body and body.get("annotation") is not None:
-                    ctx = {"annotation": str(body["annotation"])}
+                    add_ctx = {"annotation": str(body["annotation"])}
                 raw_body_tags = body.get("tags")
-                raw_ctx_tags = ctx.get("tags") if isinstance(ctx, dict) else None
+                raw_ctx_tags = add_ctx.get("tags") if isinstance(add_ctx, dict) else None
                 valid_tags: list[str] | None = None
                 for candidate_tags in (raw_body_tags, raw_ctx_tags):
                     if candidate_tags is not None:
@@ -831,7 +831,7 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
                         "entity": target_val,
                         "entity_type": resolved_type,
                         "is_id": use_id,
-                        "context": ctx,
+                        "context": add_ctx,
                     }
                     if valid_tags is not None:
                         planned_payload["tags"] = valid_tags
@@ -846,7 +846,7 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
                     list_id,
                     resolved_type or "",
                     target_val,
-                    context=ctx,
+                    context=add_ctx,
                     is_id=use_id,
                     resolve=parse_strict_bool(body.get("resolve"), field_name="resolve", default=False),
                 )
@@ -1007,9 +1007,9 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
                         "ok": False,
                         "error": "Entity tag replacement is supported exclusively on 'company' watchlists.",
                     }, 400
-                entity_id = str(body.get("entity_id") or body.get("entity") or "").strip()
-                entity_type = str(body.get("entity_type") or "").strip() or None
-                if not entity_id:
+                replace_entity_id = str(body.get("entity_id") or body.get("entity") or "").strip()
+                replace_entity_type: str | None = str(body.get("entity_type") or "").strip() or None
+                if not replace_entity_id:
                     return {"ok": False, "error": "entity_id is required for replace_tags."}, 400
                 raw_tags = body.get("tags")
                 if not isinstance(raw_tags, list):
@@ -1033,14 +1033,14 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
                         "ok": True,
                         "dry_run": True,
                         "action": action,
-                        "planned": {"list_id": list_id, "entity": entity_id, "tags": clean_tags},
+                        "planned": {"list_id": list_id, "entity": replace_entity_id, "tags": clean_tags},
                         "message": "Dry-run: replace_tags skipped.",
                     }, 200
                 res = rf.replace_entity_tags(
                     list_id,
-                    entity_id,
+                    replace_entity_id,
                     clean_tags,
-                    entity_type=entity_type,
+                    entity_type=replace_entity_type,
                     validate_tags=True,
                 )
                 return {"ok": True, "result": redact_web_payload(res)}, 200
@@ -1651,8 +1651,8 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"ok": False, "error": "list_id is required to start continuous watch."}, status_code=400)
         if not effective_dry_run and not double_confirmed:
             return JSONResponse({"ok": False, "error": "Double confirmation required to start continuous brand watch."}, status_code=400)
-        if "interval_seconds" in body and body.get("interval_seconds") is not None:
-            raw_interval = body.get("interval_seconds")
+        raw_interval = body.get("interval_seconds")
+        if raw_interval is not None:
             if isinstance(raw_interval, bool):
                 return JSONResponse(
                     {"ok": False, "error": "interval_seconds must be a positive finite number."},
@@ -3686,6 +3686,7 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
                     pass
 
         existing = runtime.storage.get_user_profile(analyst_id)
+        dek: bytes | None = None
         if existing and existing.get("password_configured"):
             verified = runtime.storage.verify_and_unlock_user(analyst_id, password)
             if verified is None:

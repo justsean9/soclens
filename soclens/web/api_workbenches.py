@@ -84,6 +84,7 @@ from soclens.web.security import (
     redact_web_payload,
 )
 from soclens.web.state import WebRuntimeState, resolve_queue_timeframe
+from soclens.web.ui_audit import record_ui_audit_entry
 
 
 def _supports_step_through_kwarg(fn: Any) -> bool:
@@ -518,7 +519,7 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
 
 def _serialize_rf_presets() -> list[dict[str, Any]]:
     return [
-        p.to_dict() if hasattr(p, "to_dict") else dict(p)
+        dict(p) if isinstance(p, Mapping) else p.to_dict()
         for p in BUILTIN_RF_PRESETS
     ]
 
@@ -1296,8 +1297,8 @@ async def s1_threats_endpoint(request: Request) -> JSONResponse:
                 if entry_covered_seconds(cached) > 86400.0:
                     sliced_items: list[dict[str, Any]] = []
                     for x in cached_items:
-                        ti = x.get("threatInfo") if isinstance(x.get("threatInfo"), dict) else {}
-                        ai = x.get("alertInfo") if isinstance(x.get("alertInfo"), dict) else {}
+                        ti = _as_map(x.get("threatInfo"))
+                        ai = _as_map(x.get("alertInfo"))
                         ts_val = (
                             x.get("createdAt")
                             or ti.get("createdAt")
@@ -2541,15 +2542,16 @@ def _build_queue_detail_sections(
         return str(author_resolver(text) or text).strip() or text
 
     if source_kind == "rf_alert":
-        raw_inner = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
+        raw_inner = _as_map(item.get("raw"))
         norm = normalize_alert_v3(dict(raw_inner) if raw_inner else dict(item))
         for k in ("id", "title", "status", "priority", "assignee", "note", "rule_name", "type", "triggered", "status_date", "portal_url", "org_name", "primary_entity", "ai_insights"):
             if not norm.get(k) and item.get(k) not in ("", None, "-"):
                 norm[k] = item.get(k)
         if not norm.get("hits") and isinstance(item.get("hits"), list):
             norm["hits"] = list(item.get("hits") or [])
-        raw = norm.get("raw") if isinstance(norm.get("raw"), Mapping) else (raw_inner or item)
-        log_obj = raw.get("log") if isinstance(raw.get("log"), Mapping) else {}
+        raw_norm_raw = norm.get("raw")
+        raw: Mapping[Any, Any] = raw_norm_raw if isinstance(raw_norm_raw, Mapping) else (raw_inner or item)
+        log_obj = _as_map(raw.get("log"))
         status_by = _map_actor(log_obj.get("status_change_by"))
         status_upd = " ".join(
             p
@@ -2599,8 +2601,8 @@ def _build_queue_detail_sections(
             for h in hits[:25]:
                 if not isinstance(h, Mapping):
                     continue
-                doc = h.get("document") if isinstance(h.get("document"), Mapping) else {}
-                src = doc.get("source") if isinstance(doc.get("source"), Mapping) else {}
+                doc = _as_map(h.get("document"))
+                src = _as_map(doc.get("source"))
                 doc_label = str(doc.get("title") or src.get("name") or doc.get("url") or h.get("id") or "-")
                 if doc.get("url") and doc.get("title"):
                     doc_label = f"{doc['title']} ({doc['url']})"
@@ -2628,7 +2630,8 @@ def _build_queue_detail_sections(
                     }
                 )
         else:
-            trig_by = raw.get("triggered_by") if isinstance(raw.get("triggered_by"), list) else []
+            raw_trig_by = raw.get("triggered_by")
+            trig_by = raw_trig_by if isinstance(raw_trig_by, list) else []
             if trig_by:
                 refs = [
                     str(t.get("reference_id") or "")
@@ -2644,23 +2647,24 @@ def _build_queue_detail_sections(
                             "text": "References: " + ", ".join(refs),
                         }
                     )
-        enriched = raw.get("enriched_entities") if isinstance(raw.get("enriched_entities"), list) else []
+        raw_enriched = raw.get("enriched_entities")
+        enriched = raw_enriched if isinstance(raw_enriched, list) else []
         if enriched:
             enr_rows: list[list[str]] = []
             for ent_item in enriched[:15]:
                 if not isinstance(ent_item, Mapping):
                     continue
-                ent = ent_item.get("entity") if isinstance(ent_item.get("entity"), Mapping) else {}
+                ent = _as_map(ent_item.get("entity"))
                 ent_name = strip_rf_prefix(ent.get("name") or ent.get("id") or "")
                 ent_type = str(ent.get("type") or "-")
                 ev_list = [e for e in (ent_item.get("evidence") or []) if isinstance(e, Mapping)]
-                refs = [r for r in (ent_item.get("references") or []) if isinstance(r, Mapping)]
+                ent_refs = [r for r in (ent_item.get("references") or []) if isinstance(r, Mapping)]
                 parts: list[str] = []
                 if ev_list:
                     parts.append(", ".join(str(e.get("rule") or _plain_detail_str(e)) for e in ev_list[:3]))
-                if refs:
+                if ent_refs:
                     ref_ents: list[str] = []
-                    for r in refs[:3]:
+                    for r in ent_refs[:3]:
                         for re_it in (r.get("entities") or [])[:4]:
                             if isinstance(re_it, Mapping):
                                 rn = strip_rf_prefix(re_it.get("name") or re_it.get("id"))
@@ -2682,18 +2686,19 @@ def _build_queue_detail_sections(
         return sections, screenshots_out
 
     if source_kind == "rf_playbook":
-        raw_inner = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
+        raw_inner = _as_map(item.get("raw"))
         norm = normalize_playbook_alert(dict(raw_inner) if raw_inner else dict(item))
         for k in ("id", "category", "status", "priority", "title", "rule_name", "assignee", "created", "updated", "risk_score", "entity_name", "targets", "attackers", "actions_taken", "logo_hashes", "logotypes", "screenshot_ids", "screenshots_meta"):
             if (not norm.get(k) or norm.get(k) == "-") and item.get(k) not in ("", None, "-", []):
                 norm[k] = item.get(k)
-        raw = norm.get("raw") if isinstance(norm.get("raw"), Mapping) else (raw_inner or item)
-        pstatus = raw.get("panel_status") if isinstance(raw.get("panel_status"), Mapping) else {}
-        ev = raw.get("panel_evidence_summary") if isinstance(raw.get("panel_evidence_summary"), Mapping) else {}
-        dns = raw.get("panel_evidence_dns") if isinstance(raw.get("panel_evidence_dns"), Mapping) else {}
-        whois = raw.get("panel_evidence_whois") if isinstance(raw.get("panel_evidence_whois"), Mapping) else {}
-        triage = raw.get("panel_triage") if isinstance(raw.get("panel_triage"), Mapping) else {}
-        cached_content = raw.get("panel_cached_content") if isinstance(raw.get("panel_cached_content"), Mapping) else {}
+        raw_pb_norm = norm.get("raw")
+        raw = raw_pb_norm if isinstance(raw_pb_norm, Mapping) else (raw_inner or item)
+        pstatus = _as_map(raw.get("panel_status"))
+        ev = _as_map(raw.get("panel_evidence_summary"))
+        dns = _as_map(raw.get("panel_evidence_dns"))
+        whois = _as_map(raw.get("panel_evidence_whois"))
+        triage = _as_map(raw.get("panel_triage"))
+        cached_content = _as_map(raw.get("panel_cached_content"))
 
         ctx_tags = [str(c) for c in (pstatus.get("context_list") or raw.get("context_list") or []) if c]
         ov = _kv_section(
@@ -2724,8 +2729,8 @@ def _build_queue_detail_sections(
         matched_assets = [m for m in (ev.get("matched_assets") or []) if isinstance(m, Mapping)]
         if triage or assessments or matched_assets:
             t_pairs: list[tuple[str, Any]] = []
-            t_assess = triage.get("assessment") if isinstance(triage.get("assessment"), Mapping) else {}
-            first_a = t_assess or (assessments[0] if assessments else {})
+            t_assess = _as_map(triage.get("assessment"))
+            first_a: Mapping[Any, Any] = t_assess or (assessments[0] if assessments else {})
             if first_a:
                 aname = str(first_a.get("name") or "").strip()
                 acrit = str(first_a.get("criticality") or "").strip()
@@ -2750,7 +2755,7 @@ def _build_queue_detail_sections(
             ("Logo Hashes", [strip_rf_prefix(h) for h in norm.get("logo_hashes") or []]),
             ("Logotypes", norm.get("logotypes")),
         ]
-        ev_details = ev.get("details") if isinstance(ev.get("details"), Mapping) else {}
+        ev_details = _as_map(ev.get("details"))
         for dk, dv in list(ev_details.items())[:8]:
             ev_pairs.append((pretty_s1_label(str(dk)), dv))
         evsec = _kv_section("rf_pb_evidence", "Evidence & Brand Logo Matches", ev_pairs)
@@ -2824,9 +2829,10 @@ def _build_queue_detail_sections(
                         break
             if not chosen_key and provided_keys:
                 chosen_key = cand_safe if callable(cached_check_fn) and cached_check_fn(cand_safe) else cand_raw
+            image_key_val = chosen_key or cand_safe
             entry = {
                 "image_id": img_id,
-                "image_key": chosen_key or cand_safe,
+                "image_key": image_key_val,
                 "description": str(sc.get("description") or ""),
                 "created": rf_format_timestamp(sc.get("created")),
                 "availability": str(sc.get("availability") or ""),
@@ -2834,7 +2840,7 @@ def _build_queue_detail_sections(
                 "available_in_cache": bool(chosen_key),
                 "url": f"/api/alerts/image/{quote(chosen_key, safe='')}" if chosen_key else "",
             }
-            seen_sc_keys.add(entry["image_key"])
+            seen_sc_keys.add(image_key_val)
             screenshots_out.append(entry)
         for pk in provided_keys:
             if pk not in seen_sc_keys:
@@ -2969,7 +2975,7 @@ def _build_queue_detail_sections(
         if mit_list:
             m_rows: list[list[str]] = []
             for m in mit_list[:15]:
-                counters = m.get("actionsCounters") if isinstance(m.get("actionsCounters"), Mapping) else {}
+                counters = _as_map(m.get("actionsCounters"))
                 c_parts: list[str] = []
                 if counters.get("success") is not None and counters.get("total") is not None:
                     c_parts.append(f"{counters['success']}/{counters['total']} succeeded")
@@ -3612,26 +3618,10 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 logger.debug("Skipping unnormalizable %s item: %s", source_kind, exc)
                 return
             meta = ev.metadata if isinstance(ev.metadata, dict) else {}
-            agent_rt = (
-                raw_item.get("agentRealtimeInfo")
-                if isinstance(raw_item.get("agentRealtimeInfo"), dict)
-                else {}
-            )
-            agent_det = (
-                raw_item.get("agentDetectionInfo")
-                if isinstance(raw_item.get("agentDetectionInfo"), dict)
-                else {}
-            )
-            threat_info = (
-                raw_item.get("threatInfo")
-                if isinstance(raw_item.get("threatInfo"), dict)
-                else {}
-            )
-            cloud_info = (
-                raw_item.get("cloudAlertInfo")
-                if isinstance(raw_item.get("cloudAlertInfo"), dict)
-                else {}
-            )
+            agent_rt = _as_map(raw_item.get("agentRealtimeInfo"))
+            agent_det = _as_map(raw_item.get("agentDetectionInfo"))
+            threat_info = _as_map(raw_item.get("threatInfo"))
+            cloud_info = _as_map(raw_item.get("cloudAlertInfo"))
             tenant = (
                 tenant_override
                 or str(raw_item.get("tenant") or raw_item.get("tenant_id") or "").strip()
@@ -3735,12 +3725,14 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 or tenant
                 or ""
             ).strip()
+            raw_site_mapping = raw_item.get("_site_mapping")
+            meta_site_mapping = meta.get("site_mapping")
             site_mapping_val = (
-                dict(raw_item.get("_site_mapping"))
-                if isinstance(raw_item.get("_site_mapping"), Mapping)
+                dict(raw_site_mapping)
+                if isinstance(raw_site_mapping, Mapping)
                 else (
-                    dict(meta.get("site_mapping"))
-                    if isinstance(meta.get("site_mapping"), Mapping)
+                    dict(meta_site_mapping)
+                    if isinstance(meta_site_mapping, Mapping)
                     else None
                 )
             )
@@ -3937,10 +3929,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             )
             for item in s1_items:
                 s1_kind = infer_s1_source_kind(item)
-                threat_info = (
-                    item.get("threatInfo") if isinstance(item.get("threatInfo"), dict) else {}
-                )
-                ainfo = item.get("alertInfo") if isinstance(item.get("alertInfo"), dict) else {}
+                threat_info = _as_map(item.get("threatInfo"))
+                ainfo = _as_map(item.get("alertInfo"))
                 if filter_s1_ts:
                     ts_val = (
                         item.get("createdAt")
@@ -5103,19 +5093,25 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
-        with contextlib.suppress(Exception):
-            runtime.audit_store.record(
-                event_type="queue_note_added",
-                action="add_note",
-                target=f"{eff_kind}:{eff_nid}",
-                analyst_id=analyst_id,
-                details={
-                    "source_kind": eff_kind,
-                    "native_id": eff_nid,
-                    "credential_scope": credential_scope,
-                    "instance_id": inst_cache,
-                },
-            )
+        record_ui_audit_entry(
+            runtime,
+            event_type="ui_action",
+            tool_name="queue_note_added",
+            reason=f"Added note to {eff_kind}:{eff_nid}",
+            event_key=event_key,
+            mode="analyst",
+            allowed=True,
+            analyst_id=analyst_id,
+            payload={
+                "action": "add_note",
+                "target": f"{eff_kind}:{eff_nid}",
+                "source_kind": eff_kind,
+                "native_id": eff_nid,
+                "credential_scope": credential_scope,
+                "instance_id": inst_cache,
+            },
+            provider="queue",
+        )
 
         return redact_web_payload(
             {
@@ -5549,22 +5545,28 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
-        with contextlib.suppress(Exception):
-            runtime.audit_store.record(
-                event_type="queue_assign_self",
-                action="assign_self",
-                target=f"{eff_kind}:{eff_nid}",
-                analyst_id=analyst_id,
-                details={
-                    "source_kind": eff_kind,
-                    "native_id": eff_nid,
-                    "assigned_to": assigned_to,
-                    "status": status_label,
-                    "credential_scope": credential_scope,
-                    "mapping_source": mapping_source,
-                    "instance_id": inst_cache,
-                },
-            )
+        record_ui_audit_entry(
+            runtime,
+            event_type="ui_action",
+            tool_name="queue_assign_self",
+            reason=f"Assigned {eff_kind}:{eff_nid} to {assigned_to}",
+            event_key=event_key,
+            mode="analyst",
+            allowed=True,
+            analyst_id=analyst_id,
+            payload={
+                "action": "assign_self",
+                "target": f"{eff_kind}:{eff_nid}",
+                "source_kind": eff_kind,
+                "native_id": eff_nid,
+                "assigned_to": assigned_to,
+                "status": status_label,
+                "credential_scope": credential_scope,
+                "mapping_source": mapping_source,
+                "instance_id": inst_cache,
+            },
+            provider="queue",
+        )
 
         return redact_web_payload(
             {

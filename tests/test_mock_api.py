@@ -1142,3 +1142,58 @@ def test_mock_api_security_hardening_encrypted_config_host_check_and_cli_redacti
     assert out_obj["s1_token_configured"] is True
     assert "rf_api_token" not in out_obj
     assert "s1_api_token" not in out_obj
+
+
+def test_mock_isolation_splunk_es_client_host_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_get_splunk_es_client checks SplunkESClient.host/client.config without AttributeError."""
+    from soclens.splunk_es import SplunkESClient
+
+    monkeypatch.setattr(
+        "soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
+        tmp_path / "settings.json",
+    )
+    runtime = WebRuntimeState(workspace_dir=tmp_path, session_state={"preload_alerts": False})
+    try:
+        save_profile_settings(
+            {"mock_ai_real_data_isolation": "true"},
+            profile="default",
+            replace=False,
+        )
+        runtime.mock_api_manager.generate_from_db(storage=runtime.storage)
+        runtime.mock_api_manager.start(service="both", storage=runtime.storage)
+        assert runtime.is_mock_isolation_active() is True
+
+        remote_es = SplunkESClient(
+            host="https://splunk-prod.example.com:8089",
+            token="remote-tok",
+        )
+        monkeypatch.setattr(runtime, "get_splunk_es_client", lambda **kw: remote_es)
+        pol = runtime.ai_policy_store.load()
+        res = runtime.ai_tool_registry.execute(
+            "splunk_es_list_notables",
+            {"limit": 5},
+            mode="full_investigation",
+            policy=pol,
+        )
+        assert res["ok"] is False
+        assert "not configured" in str(res.get("error") or "").lower()
+
+        loopback_es = SplunkESClient(
+            host="https://127.0.0.1:8089",
+            token="loop-tok",
+        )
+        monkeypatch.setattr(loopback_es, "list_notables", lambda **kw: [{"event_id": "es-sim-1"}])
+        monkeypatch.setattr(runtime, "get_splunk_es_client", lambda **kw: loopback_es)
+        res_ok = runtime.ai_tool_registry.execute(
+            "splunk_es_list_notables",
+            {"limit": 5},
+            mode="full_investigation",
+            policy=pol,
+        )
+        assert res_ok["ok"] is True
+        assert res_ok["result"][0]["event_id"] == "es-sim-1"
+    finally:
+        runtime.mock_api_manager.stop()
+        runtime.cleanup()
