@@ -5973,7 +5973,9 @@ class WebRuntimeState:
         return {**info, "persisted": persisted}
 
     def stop_live_sync_if_idle(self, *, join_timeout: float = 0.0) -> None:
-        """Stop the DB sync watcher when no SSE subscribers remain."""
+        """Stop the DB sync watcher when no SSE subscribers remain outside headless mode."""
+        if self.headless_backend and not self.shutdown_event.is_set():
+            return
         with self._live_sync_lock:
             self._live_sync_stop_event.set()
             th = self._live_sync_thread
@@ -5986,9 +5988,11 @@ class WebRuntimeState:
             th.join(timeout=join_timeout)
 
     def ensure_live_sync_started(self) -> None:
-        """Start the lightweight DB change watcher only while SSE subscribers are active."""
+        """Start the lightweight DB change watcher while SSE subscribers or headless mode are active."""
         with self._live_sync_lock:
-            if self.shutdown_event.is_set() or self.sse_bus.subscriber_count() <= 0:
+            if self.shutdown_event.is_set() or (
+                self.sse_bus.subscriber_count() <= 0 and not self.headless_backend
+            ):
                 return
             if self._live_sync_thread is not None and self._live_sync_thread.is_alive():
                 return

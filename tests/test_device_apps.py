@@ -11,7 +11,6 @@ import socket
 import struct
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 import urllib.request
@@ -362,15 +361,15 @@ class TestAppIconsAndDeviceAppPackager:
     def test_build_device_apps_specs_and_cross_platform_verification(self, tmp_path: Path) -> None:
         mod = _load_script("build_device_apps.py", "soclens_test_build_device_apps")
 
-        assert mod.app_archive_filename("3.0.0", "win_amd64") == "soclens-v3.0.0-app-win_amd64.zip"
-        assert mod.app_archive_filename("3.0.0", "linux_x86_64") == "soclens-v3.0.0-app-linux_x86_64.tar.gz"
+        assert mod.app_archive_filename("3.0.0", "win_amd64") == "soclens-v3.0.0-app-win_amd64.exe"
+        assert mod.app_archive_filename("3.0.0", "linux_x86_64") == "soclens-v3.0.0-app-linux_x86_64"
         assert mod.app_archive_filename("3.0.0", "macosx_arm64") == "soclens-v3.0.0-app-macosx_arm64.dmg"
         assert (
             mod.app_archive_filename("3.0.0", "macosx_arm64", macos_format="zip")
             == "soclens-v3.0.0-app-macosx_arm64.zip"
         )
 
-        # Spec generation parses cleanly as Python across all 3 platforms
+        # Spec generation parses cleanly as Python across all 3 platforms (single-file for Win/Linux)
         for plat in ("win_amd64", "linux_x86_64", "macosx_arm64"):
             spec_text = mod._generate_spec_content(
                 repo_root=REPO_ROOT,
@@ -380,74 +379,122 @@ class TestAppIconsAndDeviceAppPackager:
                 ico_path=tmp_path / "app.ico",
                 icns_path=tmp_path / "app.icns",
                 win_gui_ver_path=tmp_path / "gui.txt",
-                win_cli_ver_path=tmp_path / "cli.txt",
+                linux_webview_path=tmp_path / "soclens-webview",
+                png_path=tmp_path / "soclens.png",
             )
             ast.parse(spec_text)
             assert "NOTICE" in spec_text
             if plat == "win_amd64":
                 assert "name='SOCLens'" in spec_text
-                assert "name='soclens-cli'" in spec_text
                 assert "console=False" in spec_text
+                assert "COLLECT(" not in spec_text
+            elif plat == "linux_x86_64":
+                assert "name='SOCLens'" in spec_text
                 assert "console=True" in spec_text
+                assert "COLLECT(" not in spec_text
+                assert "soclens-webview" in spec_text
             elif plat == "macosx_arm64":
                 assert "BUNDLE(" in spec_text
                 assert "SOCLens.app" in spec_text
                 assert "target_arch='arm64'" in spec_text
 
-        # Synthetic Windows archive verification + forbidden-file rejection
-        win_dir = tmp_path / "win_stage" / "SOCLens"
-        (win_dir / "_internal" / "soclens" / "web" / "static").mkdir(parents=True)
-        (win_dir / "SOCLens.exe").write_bytes(b"MZ-gui")
-        (win_dir / "soclens-cli.exe").write_bytes(b"MZ-cli")
-        (win_dir / "_internal" / "soclens" / "web" / "static" / "index.html").write_text(
-            "<html><body>SOCLens</body></html>", encoding="utf-8"
-        )
-        win_zip = tmp_path / "soclens-v3.0.0-app-win_amd64.zip"
-        mod._build_windows_zip(win_dir, win_zip)
-        win_info = mod.verify_device_app(
-            archive_path=win_zip,
-            target_platform="win_amd64",
-            expected_version="3.0.0",
-            run_smoke=False,
-        )
-        assert win_info["target_platform"] == "win_amd64"
+        # Synthetic Windows single-file EXE verification + bad header / external-URL / forbidden checks
+        win_exe = tmp_path / "soclens-v3.0.0-app-win_amd64.exe"
+        win_exe.write_bytes(b"MZ-stub-pyinstaller-onefile")
+        good_entries = {
+            "LICENSE": b"PolyForm-Noncommercial-1.0.0",
+            "NOTICE": b"Required Notice",
+            "soclens/web/static/index.html": b"<html><body>SOCLens</body></html>",
+        }
+        with patch.object(
+            mod,
+            "_read_onefile_entries",
+            return_value=(list(good_entries), lambda name: good_entries[name]),
+        ):
+            win_info = mod.verify_device_app(
+                archive_path=win_exe,
+                target_platform="win_amd64",
+                expected_version="3.0.0",
+                run_smoke=False,
+            )
+            assert win_info["target_platform"] == "win_amd64"
 
-        # Inject external CDN URL -> must fail offline asset check
-        (win_dir / "_internal" / "soclens" / "web" / "static" / "bad.js").write_text(
-            "fetch('https://cdn.example/app.js');\n", encoding="utf-8"
-        )
-        bad_zip = tmp_path / "bad_win.zip"
-        mod._build_windows_zip(win_dir, bad_zip)
-        with pytest.raises(RuntimeError, match="External URL"):
+        bad_url_entries = {
+            **good_entries,
+            "soclens\\web\\static\\bad.js": b"fetch('https://cdn.example/app.js');\n",
+        }
+        with patch.object(
+            mod,
+            "_read_onefile_entries",
+            return_value=(list(bad_url_entries), lambda name: bad_url_entries[name]),
+        ):
+            with pytest.raises(RuntimeError, match="External URL"):
+                mod.verify_device_app(
+                    archive_path=win_exe,
+                    target_platform="win_amd64",
+                    expected_version="3.0.0",
+                    run_smoke=False,
+                )
+
+        bad_secret_entries = {**good_entries, "settings.json": b"{}"}
+        with patch.object(
+            mod,
+            "_read_onefile_entries",
+            return_value=(list(bad_secret_entries), lambda name: bad_secret_entries[name]),
+        ):
+            with pytest.raises(RuntimeError, match="Forbidden file"):
+                mod.verify_device_app(
+                    archive_path=win_exe,
+                    target_platform="win_amd64",
+                    expected_version="3.0.0",
+                    run_smoke=False,
+                )
+
+        not_mz = tmp_path / "not_pe.exe"
+        not_mz.write_bytes(b"NOTPE")
+        with pytest.raises(RuntimeError, match="MZ header"):
             mod.verify_device_app(
-                archive_path=bad_zip,
+                archive_path=not_mz,
                 target_platform="win_amd64",
                 expected_version="3.0.0",
                 run_smoke=False,
             )
 
-        # Synthetic Linux archive verification
-        lin_dir = tmp_path / "lin_stage" / "SOCLens"
-        (lin_dir / "_internal").mkdir(parents=True)
-        (lin_dir / "SOCLens").write_text("#!/bin/sh\n", encoding="utf-8")
-        (lin_dir / "SOCLens").chmod(0o755)
-        (lin_dir / "soclens-webview").write_text("#!/bin/sh\n", encoding="utf-8")
-        (lin_dir / "soclens-webview").chmod(0o755)
-        (lin_dir / "soclens").symlink_to("SOCLens")
-        desktop_sh = mod._linux_install_desktop_script()
-        assert "StartupWMClass=SOCLens" in desktop_sh
-        (lin_dir / "install-desktop.sh").write_bytes(desktop_sh.encode("utf-8"))
-        (lin_dir / "install-desktop.sh").chmod(0o755)
-        lin_tar = tmp_path / "soclens-v3.0.0-app-linux_x86_64.tar.gz"
-        mod._build_linux_tarball(lin_dir, lin_tar)
+        # Synthetic Linux single-file executable verification (requires +x + bundled webview/icon)
+        lin_bin = tmp_path / "soclens-v3.0.0-app-linux_x86_64"
+        lin_bin.write_bytes(b"\x7fELF-stub")
+        lin_bin.chmod(0o755)
+        lin_entries = {
+            **good_entries,
+            "soclens-webview": b"\x7fELF-wv",
+            "soclens.png": b"\x89PNG",
+        }
         with patch.object(mod, "detect_host_target", return_value="win_amd64"):
-            lin_info = mod.verify_device_app(
-                archive_path=lin_tar,
-                target_platform="linux_x86_64",
-                expected_version="3.0.0",
-                run_smoke=False,
-            )
-            assert lin_info["target_platform"] == "linux_x86_64"
+            with patch.object(
+                mod,
+                "_read_onefile_entries",
+                return_value=(list(lin_entries), lambda name: lin_entries[name]),
+            ):
+                lin_info = mod.verify_device_app(
+                    archive_path=lin_bin,
+                    target_platform="linux_x86_64",
+                    expected_version="3.0.0",
+                    run_smoke=False,
+                )
+                assert lin_info["target_platform"] == "linux_x86_64"
+
+            with patch.object(
+                mod,
+                "_read_onefile_entries",
+                return_value=(list(good_entries), lambda name: good_entries[name]),
+            ):
+                with pytest.raises(RuntimeError, match="soclens-webview"):
+                    mod.verify_device_app(
+                        archive_path=lin_bin,
+                        target_platform="linux_x86_64",
+                        expected_version="3.0.0",
+                        run_smoke=False,
+                    )
 
     def test_release_workflow_and_finalize_release_include_compiled_apps(
         self, tmp_path: Path
@@ -458,6 +505,7 @@ class TestAppIconsAndDeviceAppPackager:
         jobs = release_yml["jobs"]
         assert "build-offline-bundles" in jobs
         assert "build-device-apps" in jobs
+        assert "publish-container" in jobs
         assert "publish-release" in jobs
         matrix_entries = jobs["build-device-apps"]["strategy"]["matrix"]["include"]
         assert {(item["target"], item["os"]) for item in matrix_entries} == {
@@ -465,6 +513,41 @@ class TestAppIconsAndDeviceAppPackager:
             ("win_amd64", "windows-latest"),
             ("macosx_arm64", "macos-latest"),
         }
+        upload_step = next(
+            step
+            for step in jobs["build-device-apps"]["steps"]
+            if "Upload compiled app artifact" in str(step.get("name") or "")
+        )
+        assert upload_step["with"]["path"].endswith("app-${{ matrix.target }}*")
+
+        container_job = jobs["publish-container"]
+        assert container_job["permissions"]["packages"] == "write"
+        assert any(
+            str(step.get("uses") or "").startswith("docker/build-push-action@")
+            for step in container_job["steps"]
+        )
+        assert "publish-container" in jobs["publish-release"]["needs"]
+
+        cosign_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Sign release artifacts with Cosign" in str(step.get("name") or "")
+        )
+        cosign_run = str(cosign_step.get("run") or "")
+        assert "app-win_amd64.exe" in cosign_run
+        assert "app-linux_x86_64" in cosign_run
+        assert "app-macosx_arm64.dmg" in cosign_run
+
+        attest_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Attest SLSA build provenance" in str(step.get("name") or "")
+        )
+        attest_subjects = str(attest_step["with"]["subject-path"])
+        assert "app-win_amd64.exe" in attest_subjects
+        assert "app-linux_x86_64" in attest_subjects
+        assert "app-macosx_arm64.dmg" in attest_subjects
+
         publish_steps = jobs["publish-release"]["steps"]
         install_idx = next(
             idx
@@ -572,10 +655,11 @@ class TestAppIconsAndDeviceAppPackager:
         with pytest.raises(FileNotFoundError, match="missing for targets"):
             rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
 
-        # Add synthetic compiled app archives for all 3 targets and finalize release directory
-        (wh_dir / "soclens-v1.0.0-app-win_amd64.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
-        with tarfile.open(wh_dir / "soclens-v1.0.0-app-linux_x86_64.tar.gz", "w:gz"):
-            pass
+        # Add synthetic compiled app deliverables for all 3 targets and finalize release directory
+        (wh_dir / "soclens-v1.0.0-app-win_amd64.exe").write_bytes(b"MZ-stub")
+        lin_app = wh_dir / "soclens-v1.0.0-app-linux_x86_64"
+        lin_app.write_bytes(b"\x7fELF-stub")
+        lin_app.chmod(0o755)
         (wh_dir / "soclens-v1.0.0-app-macosx_arm64.dmg").write_bytes(b"dmg-stub")
 
         summary = rel_mod.finalize_release_directory(repo_root=ws, output_dir=wh_dir)
@@ -584,14 +668,16 @@ class TestAppIconsAndDeviceAppPackager:
 
         rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
         sums_text = (wh_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
-        assert "soclens-v1.0.0-app-win_amd64.zip" in sums_text
-        assert "soclens-v1.0.0-app-linux_x86_64.tar.gz" in sums_text
+        assert "soclens-v1.0.0-app-win_amd64.exe" in sums_text
+        assert "soclens-v1.0.0-app-linux_x86_64" in sums_text
         assert "soclens-v1.0.0-app-macosx_arm64.dmg" in sums_text
 
         readme_text = (wh_dir / "README.md").read_text(encoding="utf-8")
         assert "Compiled Standalone Device Apps" in readme_text
-        assert "SOCLens.exe" in readme_text
+        assert "soclens-v1.0.0-app-win_amd64.exe" in readme_text
+        assert "soclens-v1.0.0-app-linux_x86_64" in readme_text
         assert "SOCLens.app" in readme_text
+        assert "ghcr.io/justsean9/soclens:v1.0.0" in readme_text
 
 
 def test_clean_subprocess_env_restores_frozen_library_paths(
@@ -870,3 +956,31 @@ def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
     assert by_lang["c-cpp"]["build-mode"] == "manual"
     assert by_lang["swift"]["build-mode"] == "manual"
     assert by_lang["swift"]["os"] == "macos-latest"
+
+
+def test_meipass_onefile_webview_lookup_and_dockerfile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Onefile _MEIPASS lookup finds bundled webview/icon, and Dockerfile defaults to headless scanner."""
+    fake_meipass = tmp_path / "_MEI999"
+    fake_meipass.mkdir()
+    wv_name = "soclens-webview.exe" if sys.platform == "win32" else "soclens-webview"
+    (fake_meipass / wv_name).write_text("stub", encoding="utf-8")
+    (fake_meipass / "soclens.png").write_bytes(b"\x89PNG")
+
+    monkeypatch.delenv("SOCLENS_WEBVIEW_BIN", raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "app"), raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
+
+    assert launcher_mod._find_native_webview_executable() == str(fake_meipass / wv_name)
+    assert launcher_mod._find_native_app_icon() == str(fake_meipass / "soclens.png")
+    assert "mock-api" in app_entry.CLI_SUBCOMMANDS
+
+    dockerfile_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "@sha256:" in dockerfile_text
+    assert "AGPL-3.0-only" in dockerfile_text
+    assert "--no-index --find-links=/tmp/wheelhouse" in dockerfile_text
+    assert "--headless-backend" in dockerfile_text
+    assert "HEALTHCHECK" in dockerfile_text
+    assert "USER 10001:10001" in dockerfile_text

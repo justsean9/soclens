@@ -1757,3 +1757,33 @@ def test_independent_splunk_s1_learning_toggles_and_tenant_fields_policy(tmp_pat
     finally:
         app.state.runtime.cleanup()
 
+
+def test_headless_backend_keeps_live_sync_running_without_sse_subscribers(tmp_path: Path) -> None:
+    app = create_app(
+        workspace_dir=tmp_path,
+        admin_enabled=True,
+        headless_backend=True,
+        bootstrap_token="headless-tok",
+        session_state={"preload_alerts": True},
+    )
+    rt = app.state.runtime
+    try:
+        assert rt.headless_backend is True
+        assert rt.sse_bus.subscriber_count() == 0
+
+        rt.ensure_live_sync_started()
+        th = rt._live_sync_thread
+        assert th is not None and th.is_alive()
+
+        # Disconnecting the last browser tab (or 0 subscribers) must not stop headless polling.
+        rt.stop_live_sync_if_idle(join_timeout=0.2)
+        assert rt._live_sync_stop_event.is_set() is False
+        assert th.is_alive()
+
+        rt.request_shutdown()
+        rt.stop_live_sync_if_idle(join_timeout=2.0)
+        assert rt._live_sync_stop_event.is_set() is True
+        assert not th.is_alive()
+    finally:
+        rt.cleanup()
+
