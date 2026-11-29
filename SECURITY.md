@@ -28,4 +28,12 @@ Please include:
 - **TLS Verification:** Keep `SOCLENS_INSECURE_SSL` disabled unless you are intentionally operating behind an internal SSL-inspecting proxy and understand the trade-offs (prefer `SOCLENS_CA_BUNDLE` with your organization's root CA when possible).
 - **Leak Guardrails for Contributors:** Enable repository hooks (`git config core.hooksPath .githooks`) and run `python3 scripts/check_leaks.py` before committing or pushing so organizational identifiers, internal domains, and credentials are never committed.
 
+## Automated Repository Security Checks
+
+- **CodeQL Multi-Language SAST (`.github/workflows/codeql.yml`):** Continuously analyzes `python`, `javascript-typescript`, `c-cpp`, `swift`, and `actions` on push, PR, and weekly schedule.
+- **Dependabot Alerts & Version Updates (`.github/dependabot.yml`):** GitHub Dependabot Security Updates and weekly `uv` / `github-actions` dependency monitoring.
+- **Secret Scanning & Leak Guard (`.github/workflows/leak-guard.yml`):** GitHub Secret Scanning with push protection plus automated `scripts/check_leaks.py` verification on tracked files and commit diffs.
+- **OpenSSF Scorecard (`.github/workflows/scorecard.yml`):** Supply-chain security posture checks published to [Scorecard](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens).
+- **Live Telemetry Endpoints (`badges` branch):** [`.github/workflows/security-badges.yml`](.github/workflows/security-badges.yml) publishes live CodeQL and Dependabot alert counts to the [`badges`](https://github.com/justsean9/soclens/tree/badges) branch for the README status badges.
+
 For full security architecture and configuration details, see [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md).

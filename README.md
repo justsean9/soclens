@@ -7,6 +7,15 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-blue.svg)](https://mypy-lang.org/)
+[![Last Commit](https://img.shields.io/github/last-commit/justsean9/soclens)](https://github.com/justsean9/soclens/commits/main)
+
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/justsean9/soclens/codeql.yml?branch=main&label=CodeQL&logo=github)](https://github.com/justsean9/soclens/actions/workflows/codeql.yml)
+[![CodeQL Alerts](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/justsean9/soclens/badges/codeql-alerts.json)](https://github.com/justsean9/soclens/tree/badges)
+[![CodeQL Languages](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/justsean9/soclens/badges/codeql-coverage.json)](https://github.com/justsean9/soclens/actions/workflows/codeql.yml)
+[![Dependabot](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/justsean9/soclens/badges/dependabot-updates.json)](https://github.com/justsean9/soclens/pulls?q=is%3Apr+author%3Aapp%2Fdependabot)
+[![Dependabot Alerts](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/justsean9/soclens/badges/dependabot-alerts.json)](https://github.com/justsean9/soclens/tree/badges)
+[![Leak Guard](https://img.shields.io/github/actions/workflow/status/justsean9/soclens/leak-guard.yml?branch=main&label=Leak%20Guard&logo=github)](https://github.com/justsean9/soclens/actions/workflows/leak-guard.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/justsean9/soclens/badge)](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens)
 
 **SOCLens** is a local-first, **decentralized agentic SOC workbench** (standalone 6-view Web UI + full-featured CLI) that puts security analysts and defenders directly in control of enterprise security software — **Splunk & Splunk Enterprise Security**, **SentinelOne**, **Recorded Future**, **16 built-in passive OSINT feeds**, **5 PAM/Secret Managers**, and **7 local or cloud LLM / Microsoft Copilot providers** — without SaaS middlemen, cloud vendor lock-in, or giving external AI inbound access to internal tools.
 

@@ -1,0 +1,84 @@
+name: Security Telemetry Badges
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/security-badges.yml"
+      - ".github/workflows/codeql.yml"
+      - ".github/dependabot.yml"
+      - "scripts/update_security_badges.py"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_run:
+    workflows:
+      - "CodeQL"
+      - "Leak Guard"
+      - "Scorecard supply-chain security"
+    types: [completed]
+    branches: ["main"]
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: security-badges
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  update-badges:
+    name: Update live security badge endpoints
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      security-events: read
+      vulnerability-alerts: read
+      actions: read
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Generate live security badge JSONs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BADGES_OUT_DIR: ${{ runner.temp }}/badges
+        run: |
+          python3 scripts/update_security_badges.py --output-dir "$BADGES_OUT_DIR"
+
+      - name: Publish updated endpoints to badges branch
+        env:
+          BADGES_OUT_DIR: ${{ runner.temp }}/badges
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
+            git fetch --depth=1 origin badges
+            git checkout -B badges FETCH_HEAD
+          else
+            git checkout --orphan badges
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cp "$BADGES_OUT_DIR"/*.json "$BADGES_OUT_DIR/README.md" .
+          git add codeql-alerts.json codeql-coverage.json dependabot-alerts.json dependabot-updates.json README.md
+
+          if git diff --cached --quiet; then
+            echo "Security badge endpoints unchanged; skipping push."
+            exit 0
+          fi
+
+          git commit -m "chore(badges): update live security badge endpoints"
+          git push origin HEAD:refs/heads/badges
