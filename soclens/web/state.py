@@ -1615,6 +1615,178 @@ class WebRuntimeState:
         with self._user_cred_lock:
             return bool(self._active_user_analyst_id)
 
+    def get_active_user_analyst_id(self) -> str:
+        """Return the analyst ID currently unlocked in runtime memory (empty if locked)."""
+        with self._user_cred_lock:
+            return str(self._active_user_analyst_id or "").strip()
+
+    def _service_aliases(self, service: str) -> tuple[str, ...]:
+        svc = str(service or "").strip().lower()
+        if svc in ("splunk", "splunk_es"):
+            return ("splunk", "splunk_es")
+        return (svc,) if svc else ()
+
+    def _get_splunk_personal_auth(
+        self, instance_id: str = "primary"
+    ) -> tuple[str | None, str | None, str | None]:
+        """Resolve ``(token, username, password)`` for personal Splunk/ES access."""
+        for svc in ("splunk", "splunk_es"):
+            cred = self._get_user_cred(svc, instance_id)
+            tok = (
+                self._get_user_secret(svc, instance_id, "token")
+                or self._get_user_secret(svc, instance_id, "api_token")
+            )
+            pwd = self._get_user_secret(svc, instance_id, "password")
+            user = (str(cred.get("username") or "").strip() if cred else "") or None
+            if tok or (user and pwd):
+                return tok, user, pwd
+        return None, None, None
+
+    def get_personal_credentials_summary(self) -> dict[str, bool]:
+        """Return ``{service: bool}`` indicating which personal clients have active credentials."""
+        rf_active = self.rf_client is not None
+        if not rf_active:
+            primary_rf_url = get_rf_base_url("core")
+            if self.mock_api_manager.is_url_targeting_rf_mock(primary_rf_url) or bool(
+                self._get_user_secret("recorded_future", "primary", "api_token")
+            ):
+                rf_active = True
+            else:
+                for inst in get_rf_token_instances(include_unauthenticated=True):
+                    if inst.is_primary:
+                        continue
+                    if self.mock_api_manager.is_url_targeting_rf_mock(inst.base_url) or bool(
+                        self._get_user_secret("recorded_future", inst.instance_id, "api_token")
+                    ):
+                        rf_active = True
+                        break
+
+        s1_active = self.s1_client is not None
+        if not s1_active:
+            verify_ssl = self.get_effective_verify_ssl()
+            for inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
+                if self.mock_api_manager.is_url_targeting_s1_mock(inst.config.console_url) or bool(
+                    self._get_user_secret("sentinelone", inst.instance_id, "api_token")
+                ):
+                    s1_active = True
+                    break
+
+        es_active = self.splunk_es_client is not None
+        if not es_active:
+            for inst in get_splunk_instances(include_unauthenticated=True, app=SPLUNK_ES_APP):
+                tok, user, pwd = self._get_splunk_personal_auth(inst.instance_id)
+                if inst.config.host and (tok or (user and pwd)):
+                    es_active = True
+                    break
+
+        return {
+            "splunk_es": es_active,
+            "sentinelone": s1_active,
+            "recorded_future": rf_active,
+        }
+
+    def describe_missing_personal_credential_payload(
+        self,
+        service_label: str,
+        *,
+        service: str | None = None,
+        instance_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return structured 400 payload and message when a mutating action lacks a personal token."""
+        clean_inst = str(instance_id or "").strip()
+        inst_hint = f" for instance '{clean_inst}'" if clean_inst and clean_inst != "primary" else ""
+        norm_svc = str(service or service_label or "").strip().lower().replace(" ", "_")
+        if norm_svc in ("splunk", "splunk_es"):
+            canonical_svc = "splunk"
+        elif norm_svc in ("s1", "sentinelone"):
+            canonical_svc = "sentinelone"
+        elif norm_svc in ("rf", "recorded_future"):
+            canonical_svc = "recorded_future"
+        else:
+            canonical_svc = norm_svc
+
+        unlocked = self.is_user_session_unlocked()
+        active_uid = self.get_active_user_analyst_id()
+        cur_prof = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
+
+        if not unlocked:
+            has_pw = False
+            if self.storage_error is None:
+                with contextlib.suppress(Exception):
+                    has_pw = self.storage.has_user_profile()
+            if has_pw:
+                msg = (
+                    f"{service_label} actions require an unlocked personal token{inst_hint}: "
+                    "unlock your User Profile to activate your saved personal credentials (or configure in User Settings Alt+3)."
+                )
+            else:
+                msg = (
+                    f"{service_label} actions require a personal token{inst_hint}: "
+                    "unlock your User Profile and configure your personal credential in User Settings (Alt+3)."
+                )
+            return {
+                "ok": False,
+                "error": msg,
+                "requires_user_unlock": True,
+                "requires_personal_credential": True,
+                "user_unlocked": False,
+                "service": canonical_svc,
+                "instance_id": clean_inst or "primary",
+                "profile_name": cur_prof,
+            }
+
+        extra_hints: list[str] = []
+        aliases = self._service_aliases(canonical_svc)
+        with self._user_cred_lock:
+            configured_insts = sorted(
+                {
+                    inst_k
+                    for (svc_k, inst_k), rec in self._active_user_creds.items()
+                    if svc_k in aliases and bool(rec.get("secrets"))
+                }
+            )
+            pam_insts = sorted(
+                {
+                    inst_k
+                    for (svc_k, inst_k), rec in self._user_pam_creds.items()
+                    if svc_k in aliases and bool(rec.get("secrets"))
+                }
+            )
+        all_other_insts = sorted(
+            i for i in (set(configured_insts) | set(pam_insts)) if i != (clean_inst or "primary")
+        )
+        if all_other_insts:
+            extra_hints.append(f"configured on instance(s): {', '.join(all_other_insts)}")
+
+        if not configured_insts and active_uid and self.storage_error is None:
+            with contextlib.suppress(Exception):
+                prof_rows = self.storage.list_user_credential_profiles(active_uid)
+                other_profs = [
+                    str(r["profile_name"])
+                    for r in prof_rows
+                    if str(r.get("profile_name") or "") != cur_prof
+                    and any(s in aliases for s in (r.get("services") or []))
+                ]
+                if other_profs:
+                    extra_hints.append(
+                        f"saved under profile(s): {', '.join(other_profs)}; active profile is '{cur_prof}'"
+                    )
+
+        hint_suffix = f" ({'; '.join(extra_hints)})" if extra_hints else ""
+        return {
+            "ok": False,
+            "error": (
+                f"Personal {service_label} token{inst_hint} is not configured{hint_suffix}: "
+                "add your personal API token in User Settings (Alt+3) before taking action."
+            ),
+            "requires_user_unlock": False,
+            "requires_personal_credential": True,
+            "user_unlocked": True,
+            "service": canonical_svc,
+            "instance_id": clean_inst or "primary",
+            "profile_name": cur_prof,
+        }
+
     def describe_missing_personal_credential_error(
         self,
         service_label: str,
@@ -1622,17 +1794,10 @@ class WebRuntimeState:
         instance_id: str | None = None,
     ) -> str:
         """Return an actionable message when a mutating action lacks a personal token."""
-        clean_inst = str(instance_id or "").strip()
-        inst_hint = f" for instance '{clean_inst}'" if clean_inst and clean_inst != "primary" else ""
-        if not self.is_user_session_unlocked():
-            return (
-                f"{service_label} actions require a personal token{inst_hint}: "
-                "unlock your User Profile and configure your personal credential in User Settings (Alt+3)."
-            )
-        return (
-            f"Personal {service_label} token{inst_hint} is not configured: "
-            "add your personal API token in User Settings (Alt+3) before taking action."
+        payload = self.describe_missing_personal_credential_payload(
+            service_label, instance_id=instance_id
         )
+        return str(payload["error"])
 
     def _select_instance_client(
         self,
@@ -1644,10 +1809,14 @@ class WebRuntimeState:
     ) -> Any:
         clean_inst = str(instance_id or "").strip() or None
         if clean_inst is not None:
-            if clean_inst == "primary" and injected_client is not None:
+            if clean_inst.lower() == "primary" and injected_client is not None:
                 return self._attach_wire_hook(injected_client, service=service)
             for cid, _lbl, cli in clients:
                 if cid == clean_inst:
+                    return cli
+            low_inst = clean_inst.lower()
+            for cid, _lbl, cli in clients:
+                if str(cid).strip().lower() == low_inst:
                     return cli
             return None
         if injected_client is not None:
@@ -1687,7 +1856,16 @@ class WebRuntimeState:
                 try:
                     cli = RecordedFutureClient(
                         api_token=primary_tok,
-                        sandbox_token=primary_sbx,
+                        sandbox_token=(primary_sbx or "") if eff_scope == "personal" else primary_sbx,
+                        **(
+                            {
+                                "asi_api_key": "",
+                                "pfi_token": "",
+                                "riskrecon_token": "",
+                            }
+                            if eff_scope == "personal"
+                            else {}
+                        ),
                         error_log_dir=self.workspace_dir / "logs",
                         verify_ssl=verify_ssl,
                         stop_event=self.shutdown_event,
@@ -1720,7 +1898,16 @@ class WebRuntimeState:
             try:
                 client = RecordedFutureClient(
                     api_token=eff_inst_tok,
-                    sandbox_token=eff_inst_sbx,
+                    sandbox_token=(eff_inst_sbx or "") if eff_scope == "personal" else eff_inst_sbx,
+                    **(
+                        {
+                            "asi_api_key": "",
+                            "pfi_token": "",
+                            "riskrecon_token": "",
+                        }
+                        if eff_scope == "personal"
+                        else {}
+                    ),
                     base_url=inst.base_url,
                     error_log_dir=self.workspace_dir / "logs",
                     verify_ssl=verify_ssl,
@@ -1996,10 +2183,7 @@ class WebRuntimeState:
             if inst.is_primary and injected_client is not None:
                 continue
             if eff_scope == "personal":
-                cred = self._get_user_cred("splunk", inst.instance_id)
-                eff_tok = self._get_user_secret("splunk", inst.instance_id, "token")
-                eff_pwd = self._get_user_secret("splunk", inst.instance_id, "password")
-                eff_user = (str(cred.get("username") or "").strip() if cred else "") or None
+                eff_tok, eff_user, eff_pwd = self._get_splunk_personal_auth(inst.instance_id)
             else:
                 eff_tok = inst.config.token
                 eff_user = inst.config.username
@@ -2009,9 +2193,9 @@ class WebRuntimeState:
             try:
                 client = client_cls(
                     host=inst.config.host,
-                    token=eff_tok,
-                    username=eff_user,
-                    password=eff_pwd,
+                    token=(eff_tok or "") if eff_scope == "personal" else eff_tok,
+                    username=(eff_user or "") if eff_scope == "personal" else eff_user,
+                    password=(eff_pwd or "") if eff_scope == "personal" else eff_pwd,
                     app=(inst.config.app or app_override) if app_override else inst.config.app,
                     verify_ssl=inst.config.verify_ssl,
                     stop_event=self.shutdown_event,
@@ -5196,6 +5380,35 @@ class WebRuntimeState:
                 branding = normalize_ui_branding(None)
         else:
             branding = normalize_ui_branding(None)
+        runtime_uid = self.get_active_user_analyst_id()
+        runtime_unlocked = bool(runtime_uid)
+        any_user_pw = False
+        known_profiles: list[dict[str, Any]] = []
+        user_cred_db_count = 0
+        if self.storage_error is None:
+            with contextlib.suppress(Exception):
+                any_user_pw = self.storage.has_user_profile()
+                known_profiles = [
+                    {
+                        "analyst_id": str(p.get("analyst_id") or ""),
+                        "display_name": str(p.get("display_name") or ""),
+                        "password_configured": bool(p.get("password_configured")),
+                    }
+                    for p in self.storage.list_user_profiles()
+                    if p.get("analyst_id")
+                ]
+                lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
+                if lookup_uid:
+                    user_cred_db_count = sum(
+                        1
+                        for c in self.storage.get_user_credentials(
+                            lookup_uid,
+                            profile_name=self.storage.config.profile_name,
+                            dek=None,
+                        )
+                        if c.get("cred_configured")
+                    )
+        personal_active = self.get_personal_credentials_summary()
         return {
             "ok": True,
             "admin_enabled": self.admin_enabled,
@@ -5213,6 +5426,12 @@ class WebRuntimeState:
             "analyst_auto_id": id_info["auto_detected_id"],
             "analyst_auto_source": id_info["auto_source"],
             "analyst_needs_setup": bool(id_info["needs_manual_config"]),
+            "runtime_user_unlocked": runtime_unlocked,
+            "runtime_user_analyst_id": runtime_uid,
+            "any_user_password_configured": any_user_pw,
+            "known_user_profiles": known_profiles,
+            "user_cred_db_count": user_cred_db_count,
+            "personal_credentials_active": personal_active,
             "web_layout_profile": self.web_layout_profile,
             "dialect": self.storage.dialect,
             "storage_ok": self.storage_error is None,

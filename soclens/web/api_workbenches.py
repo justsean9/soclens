@@ -200,6 +200,37 @@ def _apply_s1_incident_status(
     return fn(target_ids, inc_status)
 
 
+def _merge_action_note_into_updates(
+    item_updates: dict[str, Any],
+    existing_item: Mapping[str, Any] | None,
+    *,
+    note_text: str,
+    author: str,
+    cache_source: str,
+    source_kind: EventSourceKind,
+) -> None:
+    """Populate normalized ``notes``, ``notes_count``, and ``latest_note`` on cached updates."""
+    added = {
+        "id": "",
+        "text": note_text,
+        "author": author,
+        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": "",
+        "source": cache_source,
+        "kind": "note",
+    }
+    cur_notes = (
+        extract_item_notes(existing_item, source_kind=source_kind)
+        if existing_item is not None
+        else []
+    )
+    merged = merge_normalized_notes([added], cur_notes, default_source=cache_source)
+    cnt, latest = summarize_notes(merged)
+    item_updates["notes"] = merged
+    item_updates["notes_count"] = cnt
+    item_updates["latest_note"] = latest
+
+
 logger = logging.getLogger("soclens.web")
 
 _CACHE_SOURCE_TO_GROUP: dict[str, str] = {
@@ -946,12 +977,9 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
         else:
             es = runtime.get_personal_splunk_es_client(instance_id=inst_id)
             if es is None:
-                return {
-                    "ok": False,
-                    "error": runtime.describe_missing_personal_credential_error(
-                        "Splunk ES", instance_id=inst_id
-                    ),
-                }, 400
+                return runtime.describe_missing_personal_credential_payload(
+                    "Splunk ES", service="splunk", instance_id=inst_id
+                ), 400
         try:
             if action in ("action", "triage"):
                 assert es is not None
@@ -1041,9 +1069,56 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                                     "error": str(redact_web_payload(str(note_exc))),
                                 }
                             )
+                es_cache_updated = False
+                cached_es = runtime.alert_cache.get(CACHE_SOURCE_ES)
+                if cached_es is not None:
+                    _aid_es, actor_lbl_es = _resolve_actor_labels(runtime, request)
+                    es_by_id: dict[str, dict[str, Any]] = {}
+                    for it in cached_es.items:
+                        if isinstance(it, dict):
+                            for k_id in (it.get("event_id"), it.get("finding_id"), it.get("id")):
+                                sv = str(k_id or "").strip()
+                                if sv and sv not in es_by_id:
+                                    es_by_id[sv] = it
+                    st_val_in = body.get("status")
+                    disp_val_in = body.get("disposition")
+                    own_val_in = body.get("owner")
+                    urg_val_in = body.get("urgency")
+                    for rid in record_ids:
+                        upd_es: dict[str, Any] = {}
+                        if st_val_in is not None and str(st_val_in).strip() != "":
+                            _ic, _ip, tgt_lbl = _resolve_es_status_workflow(
+                                runtime, instance_id=inst_id, status_val=st_val_in, es=es
+                            )
+                            upd_es["status"] = st_val_in
+                            if tgt_lbl:
+                                upd_es["status_label"] = tgt_lbl
+                        if disp_val_in is not None and str(disp_val_in).strip() != "":
+                            upd_es["disposition"] = str(disp_val_in).strip()
+                        if own_val_in is not None and str(own_val_in).strip() != "":
+                            upd_es["owner"] = str(own_val_in).strip()
+                        if urg_val_in is not None and str(urg_val_in).strip() != "":
+                            upd_es["urgency"] = str(urg_val_in).strip().lower()
+                        if comment_val:
+                            upd_es["comment"] = comment_val
+                            _merge_action_note_into_updates(
+                                upd_es,
+                                es_by_id.get(rid),
+                                note_text=comment_val,
+                                author=str(own_val_in or actor_lbl_es).strip() or actor_lbl_es,
+                                cache_source=CACHE_SOURCE_ES,
+                                source_kind="splunk_es",
+                            )
+                        if upd_es and runtime.alert_cache.update_cached_item(
+                            CACHE_SOURCE_ES, rid, item_updates=upd_es
+                        ):
+                            es_cache_updated = True
+                    if es_cache_updated:
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_ES)
                 return {
                     "ok": True,
                     "action": action,
+                    "cache_updated": es_cache_updated,
                     "result": redact_web_payload(res),
                     "notes": redact_web_payload(notes_created),
                 }, 200
@@ -1481,12 +1556,9 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
         inst_id = str(body.get("instance_id") or "").strip() or None
         s1 = runtime.get_personal_s1_client(instance_id=inst_id)
         if s1 is None:
-            return {
-                "ok": False,
-                "error": runtime.describe_missing_personal_credential_error(
-                    "SentinelOne", instance_id=inst_id
-                ),
-            }, 400
+            return runtime.describe_missing_personal_credential_payload(
+                "SentinelOne", service="sentinelone", instance_id=inst_id
+            ), 400
         try:
             res: Any
             if action == "close_case":
@@ -1585,6 +1657,17 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             if note and not is_cloud:
                 item_updates["latest_note"] = note
             existing_item = items_by_id.get(tid)
+            if note and not is_cloud and existing_item is not None:
+                _aid, actor_lbl = _resolve_actor_labels(runtime, request)
+                _merge_action_note_into_updates(
+                    item_updates,
+                    existing_item,
+                    note_text=note,
+                    author=actor_lbl,
+                    cache_source=CACHE_SOURCE_S1,
+                    source_kind=infer_s1_source_kind(existing_item),
+                )
+                item_updates["noteExists"] = True
             if existing_item is not None:
                 sub_key = (
                     "alertInfo"
@@ -1604,6 +1687,8 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                 CACHE_SOURCE_S1, tid, item_updates=item_updates
             ):
                 cache_updated = True
+        if cache_updated:
+            _publish_queue_cache_update(runtime, CACHE_SOURCE_S1)
 
         return {
             "ok": True,
@@ -2946,12 +3031,9 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
         inst_id = str(body.get("instance_id") or "").strip() or None
         rf = runtime.get_personal_rf_client(instance_id=inst_id)
         if rf is None:
-            return {
-                "ok": False,
-                "error": runtime.describe_missing_personal_credential_error(
-                    "Recorded Future", instance_id=inst_id
-                ),
-            }, 400
+            return runtime.describe_missing_personal_credential_payload(
+                "Recorded Future", service="recorded_future", instance_id=inst_id
+            ), 400
         try:
             cache_updated = False
             if alert_kind == "playbook":
@@ -2985,12 +3067,34 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["status"] = status_val
                 if priority_val is not None:
                     item_updates["priority"] = priority_val
+                if note_val is not None:
+                    pb_cache = runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
+                    existing_pb = next(
+                        (
+                            it
+                            for it in (pb_cache.items if pb_cache else [])
+                            if isinstance(it, dict)
+                            and str(it.get("playbook_alert_id") or it.get("id") or "").strip() == alert_id
+                        ),
+                        None,
+                    )
+                    _aid_pb, actor_lbl_pb = _resolve_actor_labels(runtime, request)
+                    _merge_action_note_into_updates(
+                        item_updates,
+                        existing_pb,
+                        note_text=note_val,
+                        author=str(assignee_val or actor_lbl_pb).strip() or actor_lbl_pb,
+                        cache_source=CACHE_SOURCE_RF_PLAYBOOK,
+                        source_kind="rf_playbook",
+                    )
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF_PLAYBOOK,
                         alert_id,
                         item_updates=item_updates,
                     )
+                    if cache_updated:
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
             elif alert_kind == "classic":
                 v2_fn = rf.update_alerts_v2
                 if _supports_step_through_kwarg(v2_fn):
@@ -3008,12 +3112,32 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["review_status"] = status_val
                 if note_val is not None:
                     item_updates["note"] = note_val
+                    rf_cache = runtime.alert_cache.get(CACHE_SOURCE_RF)
+                    existing_rf = next(
+                        (
+                            it
+                            for it in (rf_cache.items if rf_cache else [])
+                            if isinstance(it, dict) and str(it.get("id") or "").strip() == alert_id
+                        ),
+                        None,
+                    )
+                    _aid_rf, actor_lbl_rf = _resolve_actor_labels(runtime, request)
+                    _merge_action_note_into_updates(
+                        item_updates,
+                        existing_rf,
+                        note_text=note_val,
+                        author=str(assignee_val or actor_lbl_rf).strip() or actor_lbl_rf,
+                        cache_source=CACHE_SOURCE_RF,
+                        source_kind="rf_alert",
+                    )
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF,
                         alert_id,
                         item_updates=item_updates,
                     )
+                    if cache_updated:
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
             else:
                 case_fn = rf.update_case
                 if _supports_step_through_kwarg(case_fn):
@@ -4368,12 +4492,9 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
         if eff_kind == "splunk_es":
             es = runtime.get_personal_splunk_es_client(instance_id=inst_id)
             if es is None:
-                return {
-                    "ok": False,
-                    "error": runtime.describe_missing_personal_credential_error(
-                        "Splunk ES", instance_id=inst_id
-                    ),
-                }, 400
+                return runtime.describe_missing_personal_credential_payload(
+                    "Splunk ES", service="splunk", instance_id=inst_id
+                ), 400
             if dry_run:
                 planned_calls.append(
                     {
@@ -4415,12 +4536,9 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 }, 400
             s1 = runtime.get_personal_s1_client(instance_id=inst_id)
             if s1 is None:
-                return {
-                    "ok": False,
-                    "error": runtime.describe_missing_personal_credential_error(
-                        "SentinelOne", instance_id=inst_id
-                    ),
-                }, 400
+                return runtime.describe_missing_personal_credential_payload(
+                    "SentinelOne", service="sentinelone", instance_id=inst_id
+                ), 400
             if dry_run:
                 planned_calls.append(
                     {
@@ -4589,6 +4707,17 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 "ok": True,
                 "dry_run": False,
                 "auth_scope": credential_scope,
+                **(
+                    {
+                        "credential_fallback_reason": (
+                            "user_locked"
+                            if not runtime.is_user_session_unlocked()
+                            else "no_personal_rf_key"
+                        )
+                    }
+                    if credential_scope == "global"
+                    else {}
+                ),
                 "event_key": event_key,
                 "source_kind": eff_kind,
                 "native_id": eff_nid,
@@ -4640,12 +4769,9 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
         if eff_kind == "splunk_es":
             es = runtime.get_personal_splunk_es_client(instance_id=inst_id)
             if es is None:
-                return {
-                    "ok": False,
-                    "error": runtime.describe_missing_personal_credential_error(
-                        "Splunk ES", instance_id=inst_id
-                    ),
-                }, 400
+                return runtime.describe_missing_personal_credential_payload(
+                    "Splunk ES", service="splunk", instance_id=inst_id
+                ), 400
             assigned_to = runtime.resolve_personal_es_owner(
                 analyst_id, es=es, instance_id=inst_id
             )
@@ -4723,12 +4849,9 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
         elif eff_kind in ("s1_threat", "s1_cloud_alert"):
             s1 = runtime.get_personal_s1_client(instance_id=inst_id)
             if s1 is None:
-                return {
-                    "ok": False,
-                    "error": runtime.describe_missing_personal_credential_error(
-                        "SentinelOne", instance_id=inst_id
-                    ),
-                }, 400
+                return runtime.describe_missing_personal_credential_payload(
+                    "SentinelOne", service="sentinelone", instance_id=inst_id
+                ), 400
             is_cloud = eff_kind == "s1_cloud_alert"
             status_value = "IN_PROGRESS" if is_cloud else "in_progress"
             status_label = "In Progress"
@@ -4820,6 +4943,9 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                 return {
                     "ok": False,
                     "requires_rf_user_mapping": True,
+                    "requires_user_unlock": not runtime.is_user_session_unlocked(),
+                    "service": "recorded_future",
+                    "instance_id": inst_cache,
                     "auth_scope": "global",
                     "analyst_id": analyst_id,
                     "error": (
@@ -5002,6 +5128,17 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                 "ok": True,
                 "dry_run": False,
                 "auth_scope": credential_scope,
+                **(
+                    {
+                        "credential_fallback_reason": (
+                            "user_locked"
+                            if not runtime.is_user_session_unlocked()
+                            else "no_personal_rf_key"
+                        )
+                    }
+                    if credential_scope == "global"
+                    else {}
+                ),
                 "mapping_source": mapping_source,
                 "event_key": event_key,
                 "source_kind": eff_kind,

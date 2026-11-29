@@ -927,9 +927,45 @@
     return resolvedId;
   }
 
+  function renderTopbarUserKeyPill(status) {
+    const btn = document.getElementById("topbarUserKeyBtn");
+    const txt = document.getElementById("topbarUserKeyText");
+    if (!btn || !txt) return;
+    const st = status || shellState.status || {};
+    const unlocked = Boolean(st.user_unlocked);
+    const runtimeUnlocked = Boolean(st.runtime_user_unlocked);
+    const hasProfiles = Boolean(st.any_user_password_configured) || (Array.isArray(st.known_user_profiles) && st.known_user_profiles.length > 0);
+    const uid = String(st.user_analyst_id || st.runtime_user_analyst_id || st.analyst_id || "").trim();
+    const credsActive = st.personal_credentials_active || {};
+    const activeCount = ["splunk_es", "sentinelone", "recorded_future"].filter(function (k) {
+      return Boolean(credsActive[k]);
+    }).length;
+
+    btn.classList.remove("sl-hidden", "unlocked");
+    if (unlocked || runtimeUnlocked) {
+      btn.classList.add("unlocked");
+      if (activeCount > 0) {
+        txt.textContent = "Keys Active" + (uid ? (" (" + uid + ")") : "");
+        btn.title = "Personal API keys unlocked and active (" + activeCount + "/3 platforms ready) — click to manage in User Settings (Alt+3).";
+      } else {
+        txt.textContent = "Profile Unlocked (0 Keys)";
+        btn.title = "User Profile unlocked, but no personal API keys are active for this profile — click to add keys in User Settings (Alt+3).";
+      }
+      return;
+    }
+    if (hasProfiles) {
+      txt.textContent = "Keys Locked • Unlock";
+      btn.title = "Personal Splunk ES, SentinelOne, and Recorded Future keys are encrypted in DB. Click to unlock for this session.";
+      return;
+    }
+    txt.textContent = "Set Personal Keys";
+    btn.title = "Configure a User Profile and personal API keys for Assign to Self, Notes & Closing.";
+  }
+
   function applyStatusPayload(status) {
     if (!status || typeof status !== "object") return;
     shellState.status = Object.assign({}, shellState.status, status);
+    try { renderTopbarUserKeyPill(shellState.status); } catch (_err) {}
 
     if (typeof status.admin_enabled === "boolean") {
       shellState.adminEnabled = status.admin_enabled;
@@ -1323,6 +1359,197 @@
     }
   }
 
+  let _userUnlockPendingSuccess = null;
+  let _userUnlockPendingDismiss = null;
+  let _userUnlockWired = false;
+
+  function closeUserUnlockModal(dismissed) {
+    const bd = document.getElementById("userUnlockBackdrop");
+    if (bd) bd.classList.remove("open");
+    const errEl = document.getElementById("userUnlockErrMsg");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("sl-hidden");
+    }
+    const pwInp = document.getElementById("userUnlockPassInp");
+    if (pwInp) pwInp.value = "";
+    const cb = _userUnlockPendingDismiss;
+    _userUnlockPendingSuccess = null;
+    _userUnlockPendingDismiss = null;
+    if (dismissed && typeof cb === "function") {
+      try { cb(); } catch (_err) {}
+    }
+  }
+
+  async function submitUserUnlockModal() {
+    const idInp = document.getElementById("userUnlockAnalystInp");
+    const pwInp = document.getElementById("userUnlockPassInp");
+    const errEl = document.getElementById("userUnlockErrMsg");
+    const subBtn = document.getElementById("userUnlockSubmitBtn");
+    const aid = String(idInp ? idInp.value : "").trim();
+    const pw = String(pwInp ? pwInp.value : "");
+    if (!aid || !pw) {
+      if (errEl) {
+        errEl.textContent = "Analyst ID and user password are required.";
+        errEl.classList.remove("sl-hidden");
+      }
+      return;
+    }
+    if (subBtn) subBtn.disabled = true;
+    if (errEl) errEl.classList.add("sl-hidden");
+    try {
+      const profRes = await API.apiFetch("/api/user/auth/unlock", {
+        method: "POST",
+        body: { analyst_id: aid, password: pw },
+      });
+      if (pwInp) pwInp.value = "";
+      try {
+        window.sessionStorage && window.sessionStorage.removeItem("soclens_user_unlock_dismissed");
+      } catch (_err) {}
+      let st = null;
+      try {
+        st = await API.apiFetch("/api/status");
+        applyStatusPayload(st);
+      } catch (_err) {
+        applyStatusPayload({
+          user_unlocked: true,
+          user_analyst_id: aid,
+          runtime_user_unlocked: true,
+          runtime_user_analyst_id: aid,
+          personal_credentials_active: profRes && profRes.personal_credentials_active ? profRes.personal_credentials_active : undefined,
+        });
+      }
+      try {
+        window.dispatchEvent(new CustomEvent("soclens:user_unlocked", { detail: { analyst_id: aid, profile: profRes, status: st } }));
+      } catch (_err) {}
+      const activeCnt = profRes && profRes.personal_credentials_active
+        ? Object.values(profRes.personal_credentials_active).filter(Boolean).length
+        : 0;
+      showToast("Unlocked personal keys for '" + aid + "'" + (activeCnt ? (" (" + activeCnt + " platform(s) active)") : "") + ".");
+      const okCb = _userUnlockPendingSuccess;
+      closeUserUnlockModal(false);
+      if (typeof okCb === "function") {
+        await okCb(profRes, st);
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = (err && err.message) ? err.message : "Failed to unlock User Profile.";
+        errEl.classList.remove("sl-hidden");
+      }
+    } finally {
+      if (subBtn) subBtn.disabled = false;
+    }
+  }
+
+  function ensureUserUnlockModalWired() {
+    if (_userUnlockWired) return;
+    _userUnlockWired = true;
+    const closeBtn = document.getElementById("userUnlockCloseBtn");
+    const skipBtn = document.getElementById("userUnlockSkipBtn");
+    const settingsBtn = document.getElementById("userUnlockOpenSettingsBtn");
+    const subBtn = document.getElementById("userUnlockSubmitBtn");
+    const pwInp = document.getElementById("userUnlockPassInp");
+    const idInp = document.getElementById("userUnlockAnalystInp");
+    const profSel = document.getElementById("userUnlockProfileSel");
+    const bd = document.getElementById("userUnlockBackdrop");
+
+    if (closeBtn) closeBtn.addEventListener("click", function () { closeUserUnlockModal(true); });
+    if (skipBtn) skipBtn.addEventListener("click", function () { closeUserUnlockModal(true); });
+    if (bd) {
+      bd.addEventListener("click", function (ev) {
+        if (ev.target === bd) closeUserUnlockModal(true);
+      });
+    }
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", function () {
+        closeUserUnlockModal(false);
+        switchView("settings", { category: "user_credentials" });
+      });
+    }
+    if (profSel && idInp) {
+      profSel.addEventListener("change", function () {
+        if (profSel.value) idInp.value = profSel.value;
+      });
+    }
+    if (subBtn) subBtn.addEventListener("click", submitUserUnlockModal);
+    [idInp, pwInp].forEach(function (elItem) {
+      if (elItem) {
+        elItem.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            submitUserUnlockModal();
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeUserUnlockModal(true);
+          }
+        });
+      }
+    });
+  }
+
+  function promptUserUnlock(opts) {
+    const o = opts || {};
+    ensureUserUnlockModalWired();
+    const st = shellState.status || {};
+    const bd = document.getElementById("userUnlockBackdrop");
+    if (!bd) {
+      switchView("settings", { category: "user_credentials" });
+      return;
+    }
+    _userUnlockPendingSuccess = typeof o.onSuccess === "function" ? o.onSuccess : null;
+    _userUnlockPendingDismiss = typeof o.onDismiss === "function" ? o.onDismiss : null;
+
+    const msgEl = document.getElementById("userUnlockContextMsg");
+    if (msgEl) {
+      msgEl.textContent = o.message
+        || "Your personal Splunk ES, SentinelOne, and Recorded Future API tokens are encrypted in the database per session. Enter your user password to unlock and activate them for Assign to Self, Notes, and Closing.";
+    }
+    const errEl = document.getElementById("userUnlockErrMsg");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("sl-hidden");
+    }
+
+    const profiles = Array.isArray(st.known_user_profiles) ? st.known_user_profiles : [];
+    const pickWrap = document.getElementById("userUnlockProfilePickerWrap");
+    const profSel = document.getElementById("userUnlockProfileSel");
+    const idInp = document.getElementById("userUnlockAnalystInp");
+    const pwInp = document.getElementById("userUnlockPassInp");
+
+    const curId = String(o.analystId || st.user_analyst_id || st.runtime_user_analyst_id || st.analyst_id || "").trim();
+    const matchingCur = profiles.find(function (p) {
+      return String(p.analyst_id || "").toLowerCase() === curId.toLowerCase();
+    });
+    const pwProfiles = profiles.filter(function (p) { return Boolean(p.password_configured); });
+    const defaultId = (matchingCur && matchingCur.analyst_id)
+      || (pwProfiles.length === 1 ? pwProfiles[0].analyst_id : "")
+      || curId;
+
+    if (pickWrap && profSel) {
+      if (profiles.length > 0) {
+        profSel.innerHTML = "";
+        profiles.forEach(function (p) {
+          const opt = document.createElement("option");
+          opt.value = p.analyst_id;
+          opt.textContent = p.analyst_id + (p.display_name ? (" — " + p.display_name) : "") + (p.password_configured ? "" : " (no password)");
+          if (String(p.analyst_id || "").toLowerCase() === String(defaultId || "").toLowerCase()) {
+            opt.selected = true;
+          }
+          profSel.appendChild(opt);
+        });
+        pickWrap.classList.remove("sl-hidden");
+      } else {
+        pickWrap.classList.add("sl-hidden");
+      }
+    }
+    if (idInp) idInp.value = defaultId;
+    if (pwInp) pwInp.value = "";
+    bd.classList.add("open");
+    setTimeout(function () {
+      if (pwInp) pwInp.focus();
+    }, 30);
+  }
+
   function registerCloseModalHandler(fn) {
     closeModalHandler = typeof fn === "function" ? fn : null;
   }
@@ -1570,6 +1797,7 @@
     confirmDouble: confirmDouble,
     openCloseModal: openCloseModal,
     registerCloseModalHandler: registerCloseModalHandler,
+    promptUserUnlock: promptUserUnlock,
     setQueueItems: setQueueItems,
     getQueueItems: getQueueItems,
     findQueueItem: findQueueItem,
@@ -1669,7 +1897,46 @@
       showToast("Status load warning: " + err.message);
     }
 
+    const userKeyBtn = document.getElementById("topbarUserKeyBtn");
+    if (userKeyBtn) {
+      userKeyBtn.addEventListener("click", function () {
+        const st = shellState.status || {};
+        if (st.user_unlocked || st.runtime_user_unlocked) {
+          switchView("settings", { category: "user_credentials" });
+          return;
+        }
+        const hasProfiles = Boolean(st.any_user_password_configured) || (Array.isArray(st.known_user_profiles) && st.known_user_profiles.length > 0);
+        if (hasProfiles) {
+          promptUserUnlock();
+        } else {
+          switchView("settings", { category: "user_credentials" });
+        }
+      });
+    }
     await checkAndLaunchOnboardingWizard();
+    try {
+      const st = shellState.status || {};
+      renderTopbarUserKeyPill(st);
+      const needsAutoUnlock = Boolean(
+        st.storage_ok
+        && st.any_user_password_configured
+        && !st.user_unlocked
+        && !st.runtime_user_unlocked
+      );
+      let dismissedOnce = false;
+      try {
+        dismissedOnce = window.sessionStorage && window.sessionStorage.getItem("soclens_user_unlock_dismissed") === "1";
+      } catch (_err) {}
+      if (needsAutoUnlock && !dismissedOnce) {
+        promptUserUnlock({
+          onDismiss: function () {
+            try {
+              window.sessionStorage && window.sessionStorage.setItem("soclens_user_unlock_dismissed", "1");
+            } catch (_err) {}
+          },
+        });
+      }
+    } catch (_err) {}
     checkExpiringUserTokens();
 
     for (const viewId of registry.keys()) {
@@ -2305,6 +2572,8 @@
                 admin_enabled: Boolean(res.admin_enabled),
                 user_unlocked: Boolean(res.user_unlocked),
                 user_analyst_id: res.analyst_id,
+                runtime_user_unlocked: Boolean(res.user_unlocked),
+                runtime_user_analyst_id: res.analyst_id,
               });
               try {
                 state.userProfilePayload = await API.apiFetch("/api/user/profile");
@@ -2411,13 +2680,21 @@
                 uI.placeholder = "Username";
                 uI.value = d.username || (sl.credential && sl.credential.username) || "";
                 uI.addEventListener("input", function () { d.username = uI.value; });
-                const pI = document.createElement("input");
-                pI.type = "password";
-                pI.className = "input";
-                pI.placeholder = "Password or Bearer Token";
-                pI.addEventListener("input", function () { d.token = pI.value; });
+                const tI = document.createElement("input");
+                tI.type = "password";
+                tI.className = "input";
+                tI.placeholder = "Bearer Token (opt.)";
+                tI.value = d.token || "";
+                tI.addEventListener("input", function () { d.token = tI.value; });
+                const pwI = document.createElement("input");
+                pwI.type = "password";
+                pwI.className = "input";
+                pwI.placeholder = "Password (opt. if no token)";
+                pwI.value = d.password || "";
+                pwI.addEventListener("input", function () { d.password = pwI.value; });
                 row.appendChild(uI);
-                row.appendChild(pI);
+                row.appendChild(tI);
+                row.appendChild(pwI);
               } else {
                 const tI = document.createElement("input");
                 tI.type = "password";
@@ -2460,14 +2737,25 @@
               let savedCnt = 0;
               for (const k of Object.keys(state.credDrafts)) {
                 const d = state.credDrafts[k];
-                const hasAny = Boolean((d.api_token && d.api_token.trim()) || (d.token && d.token.trim()) || (d.username && d.username.trim()));
+                const hasAny = Boolean(
+                  (d.api_token && d.api_token.trim())
+                  || (d.token && d.token.trim())
+                  || (d.password && d.password.trim())
+                  || (d.username && d.username.trim())
+                );
                 if (!hasAny) continue;
                 const payload = { service: d.service, instance_id: d.instance_id };
                 if (d.api_token && d.api_token.trim()) payload.api_token = d.api_token.trim();
                 if (d.token && d.token.trim()) payload.token = d.token.trim();
+                if (d.password && d.password.trim()) payload.password = d.password.trim();
                 if (d.username && d.username.trim()) payload.username = d.username.trim();
                 if (d.expires_at) payload.expires_at = d.expires_at;
-                await API.apiFetch("/api/user/credentials", { method: "POST", body: payload });
+                const credRes = await API.apiFetch("/api/user/credentials", { method: "POST", body: payload });
+                if (credRes && credRes.personal_credentials_active) {
+                  state.pendingStatusPatch = Object.assign({}, state.pendingStatusPatch || {}, {
+                    personal_credentials_active: credRes.personal_credentials_active,
+                  });
+                }
                 savedCnt += 1;
               }
               showToast("Setup complete! Saved " + savedCnt + " personal credential(s).");

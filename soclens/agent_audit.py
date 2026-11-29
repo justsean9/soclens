@@ -83,6 +83,17 @@ _NON_SECRET_METADATA_KEYS: frozenset[str] = frozenset(
         "auth_mode",
         "auth_method",
         "token_type",
+        "other_profiles_with_credentials",
+        "personal_credentials_active",
+        "requires_personal_credential",
+        "credential_fallback_reason",
+        "credential_scope",
+        "credential_execution_scope",
+        "sync_credential_scope",
+        "action_credential_scope",
+        "user_cred_db_count",
+        "any_user_password_configured",
+        "password_configured",
     }
 )
 

@@ -673,14 +673,11 @@ async def admin_watchlists_endpoint(request: Request) -> JSONResponse:
         )
         rf = runtime.get_personal_rf_client() if is_mutating else runtime.get_rf_client()
         if rf is None:
-            return {
-                "ok": False,
-                "error": (
-                    runtime.describe_missing_personal_credential_error("Recorded Future")
-                    if is_mutating
-                    else "Recorded Future token is not configured."
-                ),
-            }, 400
+            if is_mutating:
+                return runtime.describe_missing_personal_credential_payload(
+                    "Recorded Future", service="recorded_future"
+                ), 400
+            return {"ok": False, "error": "Recorded Future token is not configured."}, 400
         try:
             if action == "match_entity":
                 name = str(body.get("name") or body.get("query") or "").strip()
@@ -1714,14 +1711,11 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
         is_mutating = action in ("sync", "sync_all", "sync_scoped", "sync_single")
         rf = runtime.get_personal_rf_client() if is_mutating else runtime.get_rf_client()
         if rf is None:
-            return {
-                "ok": False,
-                "error": (
-                    runtime.describe_missing_personal_credential_error("Recorded Future")
-                    if is_mutating
-                    else "Recorded Future token is not configured."
-                ),
-            }, 400
+            if is_mutating:
+                return runtime.describe_missing_personal_credential_payload(
+                    "Recorded Future", service="recorded_future"
+                ), 400
+            return {"ok": False, "error": "Recorded Future token is not configured."}, 400
         _, ext_cfg = _load_brand_extractor_config(overrides_path)
         source_list_id = str(body.get("source_list_id") or "").strip()
         effective_domains = list(domains)
@@ -2532,10 +2526,9 @@ async def admin_es_detections_endpoint(request: Request) -> JSONResponse:
     def _post() -> tuple[dict[str, Any], int]:
         es = runtime.get_personal_splunk_es_client()
         if es is None:
-            return {
-                "ok": False,
-                "error": runtime.describe_missing_personal_credential_error("Splunk ES"),
-            }, 400
+            return runtime.describe_missing_personal_credential_payload(
+                "Splunk ES", service="splunk"
+            ), 400
         try:
             if action == "set_mode":
                 mode_val = str(body.get("mode") or "").strip()

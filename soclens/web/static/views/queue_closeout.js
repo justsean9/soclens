@@ -218,6 +218,7 @@
   const activeQueueChatByEventKey = new Map();
   const liveStatesByQueueScope = new Map();
   let editingQueueChatId = "";
+  let _lastQueueStatusSig = "";
   let qTypingClearTimer = null;
   let qLastTypingPingAt = 0;
   let qLastTypingScope = "";
@@ -2646,6 +2647,24 @@
     }, 60);
   }
 
+  function _handlePersonalCredError(err, opts) {
+    const payload = (err && err.payload && typeof err.payload === "object") ? err.payload : null;
+    if (!payload) return false;
+    const o = opts || {};
+    if (payload.requires_user_unlock && shell && typeof shell.promptUserUnlock === "function") {
+      shell.promptUserUnlock({
+        message: (o.actionLabel ? (o.actionLabel + ": ") : "") + String(payload.error || err.message || "Unlock your User Profile to activate personal API keys."),
+        onSuccess: typeof o.onRetry === "function" ? o.onRetry : null,
+      });
+      return true;
+    }
+    if ((payload.requires_rf_user_mapping || payload.requires_personal_credential) && shell) {
+      shell.switchView("settings", { category: "user_credentials" });
+      return true;
+    }
+    return false;
+  }
+
   async function assignQueueItemToSelf(item) {
     if (!item || assigningItemKeys.has(item.event_key)) return;
     assigningItemKeys.add(item.event_key);
@@ -2682,7 +2701,10 @@
       }
       if (shell) {
         const dryTag = res.dry_run ? " [DRY-RUN]" : "";
-        const scopeTag = res.auth_scope ? (" via " + res.auth_scope + " token") : "";
+        let scopeTag = res.auth_scope ? (" via " + res.auth_scope + " token") : "";
+        if (res.auth_scope === "global" && res.credential_fallback_reason === "user_locked") {
+          scopeTag = " via Global RF key (User Profile locked — unlock in topbar for personal RF key)";
+        }
         shell.showToast(
           "Assigned " + item.native_id + " to " + (res.assigned_to || "you") + " (" + (res.status_label || "In Progress") + ")" + scopeTag + dryTag
         );
@@ -2692,9 +2714,10 @@
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
       if (shell) shell.showToast("Assign to Self failed: " + msg);
-      if (err && err.payload && err.payload.requires_rf_user_mapping && shell) {
-        shell.switchView("settings", { category: "user_credentials" });
-      }
+      _handlePersonalCredError(err, {
+        actionLabel: "Assign to Self (" + item.source + ")",
+        onRetry: function () { return assignQueueItemToSelf(item); },
+      });
     } finally {
       assigningItemKeys.delete(item.event_key);
       renderQueue();
@@ -2739,13 +2762,28 @@
       }
       if (shell) {
         const dryTag = res.dry_run ? " [DRY-RUN]" : "";
-        shell.showToast("Note posted to " + item.source + " (" + item.native_id + ")" + dryTag + ".");
+        const fbNote = (res.auth_scope === "global" && res.credential_fallback_reason === "user_locked")
+          ? " via Global RF key (User Profile locked — unlock in topbar for personal RF key)"
+          : "";
+        shell.showToast("Note posted to " + item.source + " (" + item.native_id + ")" + fbNote + dryTag + ".");
       }
       renderQueue();
       if (detailsDrawerOpen && focusedItemId === item.id) renderInspector();
       return true;
     } catch (err) {
       if (shell) shell.showToast("Add Note failed: " + ((err && err.message) ? err.message : String(err)));
+      _handlePersonalCredError(err, {
+        actionLabel: "Add Note (" + item.source + ")",
+        onRetry: async function () {
+          const retryOk = await addDirectQueueNote(item, clean, titleText);
+          if (retryOk) {
+            const ta = document.getElementById("qdNoteTextArea");
+            if (ta) ta.value = "";
+            const tInp = document.getElementById("qdNoteTitleInput");
+            if (tInp) tInp.value = "";
+          }
+        },
+      });
       return false;
     } finally {
       addingNoteKeys.delete(item.event_key);
@@ -3099,10 +3137,32 @@
       postRow.style.gap = "8px";
       const tokenHint = document.createElement("span");
       tokenHint.style.fontSize = "10.5px";
-      tokenHint.style.color = "var(--text-dim)";
-      tokenHint.textContent = a.source === "RF"
-        ? "Uses personal RF token (or global token fallback)"
-        : ("Requires personal " + a.source + " token");
+      const curSt = (shell && typeof shell.getState === "function") ? (shell.getState().status || {}) : {};
+      const stActiveMap = curSt.personal_credentials_active || {};
+      const stKey = a.source === "RF" ? "recorded_future" : (a.source === "S1" ? "sentinelone" : "splunk_es");
+      const hasPersonalNow = Boolean(stActiveMap[stKey]);
+      const isAnyUnlocked = Boolean(curSt.user_unlocked || curSt.runtime_user_unlocked);
+      if (hasPersonalNow) {
+        tokenHint.style.color = "var(--ok-bright)";
+        tokenHint.textContent = "Uses unlocked personal " + a.source + " token";
+      } else if (!isAnyUnlocked && curSt.any_user_password_configured) {
+        tokenHint.style.color = "var(--warn-bright)";
+        tokenHint.textContent = a.source === "RF"
+          ? "Profile locked — Global RF fallback (Unlock for personal key)"
+          : ("User Profile locked — unlock to use personal " + a.source + " token");
+        tokenHint.style.cursor = "pointer";
+        tokenHint.title = "Click to unlock User Profile & personal API keys";
+        tokenHint.addEventListener("click", function () {
+          if (shell && typeof shell.promptUserUnlock === "function") shell.promptUserUnlock();
+        });
+      } else {
+        tokenHint.style.color = "var(--text-dim)";
+        tokenHint.textContent = a.source === "RF"
+          ? "Uses personal RF token (or global token fallback)"
+          : ("Requires personal " + a.source + " token");
+      }
+      if (!noteTa.id) noteTa.id = "qdNoteTextArea";
+      if (titleInp && !titleInp.id) titleInp.id = "qdNoteTitleInput";
       const postBtn = document.createElement("button");
       postBtn.id = "qdAddNoteBtn";
       postBtn.type = "button";
@@ -5102,6 +5162,10 @@
       renderQueue();
     } catch (err) {
       if (shell) shell.showToast("Closeout failed: " + err.message);
+      _handlePersonalCredError(err, {
+        actionLabel: "Closing " + primary.source,
+        onRetry: submitCloseModal,
+      });
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -5607,6 +5671,11 @@
 
     const cmSubmit = document.getElementById("cmSubmitBtn");
     if (cmSubmit) cmSubmit.addEventListener("click", submitCloseModal);
+
+    window.addEventListener("soclens:user_unlocked", function () {
+      renderQueue();
+      if (detailsDrawerOpen && focusedItemId) renderInspector();
+    });
   }
 
   Views.register("queue-chat", {
@@ -5689,6 +5758,20 @@
       const mockBadge = document.getElementById("qMockIsolationBadge");
       if (mockBadge && status && typeof status.mock_isolation_active === "boolean") {
         mockBadge.classList.toggle("sl-hidden", !status.mock_isolation_active);
+      }
+      if (initialized && detailsDrawerOpen && focusedItemId && status) {
+        const activeCreds = status.personal_credentials_active || {};
+        const sig = [
+          Boolean(status.user_unlocked),
+          Boolean(status.runtime_user_unlocked),
+          Boolean(activeCreds.splunk_es),
+          Boolean(activeCreds.sentinelone),
+          Boolean(activeCreds.recorded_future),
+        ].join("|");
+        if (sig !== _lastQueueStatusSig) {
+          _lastQueueStatusSig = sig;
+          renderInspector();
+        }
       }
     },
     onStreamEvent: function (eventType, data) {
