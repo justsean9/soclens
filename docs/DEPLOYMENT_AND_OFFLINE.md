@@ -4,13 +4,21 @@ SOCLens is built to deploy cleanly on **Windows, Linux, and macOS** — includin
 
 ---
 
-## 1. Quick Download: Pre-Packaged Offline Release Bundles
+## 1. Quick Download: Compiled Standalone Apps & Offline Bundles
 
-Pre-packaged air-gapped archives (source + offline installers + verified `wheelhouse/` for Python 3.12, 3.13, and 3.14) are published on the GitHub Releases page:
+Compiled standalone desktop/CLI packages (no Python installation required) and air-gapped Python source/wheelhouse bundles (Python 3.12, 3.13, and 3.14) are published on the GitHub Releases page:
 
 - **GitHub Releases:** [github.com/justsean9/soclens/releases](https://github.com/justsean9/soclens/releases)
 
-### Windows (PowerShell 5.1, PowerShell 7+, or `pwsh`)
+### Option A: Compiled Standalone Device Apps (No Python Required)
+
+- **Windows x64 (`soclens-v3.0.0-app-win_amd64.zip`):** Extract and double-click `SOCLens.exe` (or run `.\soclens-cli.exe --help` in PowerShell).
+- **Linux x64 (`soclens-v3.0.0-app-linux_x86_64.tar.gz`):** Extract with `tar -xzf soclens-v3.0.0-app-linux_x86_64.tar.gz` and launch `./SOCLens/SOCLens` (optional desktop shortcut: `./SOCLens/install-desktop.sh`; CLI: `./SOCLens/soclens --help`).
+- **macOS Apple Silicon (`soclens-v3.0.0-app-macosx_arm64.dmg`):** Open the DMG, drag `SOCLens.app` to `Applications`, and launch (CLI: `/Applications/SOCLens.app/Contents/Resources/bin/soclens --help`).
+
+### Option B: Air-Gapped Python Source & Wheelhouse Bundles
+
+#### Windows (PowerShell 5.1, PowerShell 7+, or `pwsh`)
 ```powershell
 Expand-Archive .\soclens-v3.0.0-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
@@ -20,7 +28,7 @@ cd .\soclens
 .\soclens.ps1 web
 ```
 
-### Linux / macOS (Bash / Zsh)
+#### Linux / macOS (Bash / Zsh)
 ```bash
 unzip soclens-v3.0.0-offline-linux_x86_64.zip -d soclens
 cd soclens

@@ -1058,3 +1058,87 @@ def test_mock_rf_playbook_category_alias_routes() -> None:
             rf.get_playbook_alert("domain_abuse", "sim-pb-vuln-1")
     finally:
         srv.stop()
+
+
+def test_mock_api_security_hardening_encrypted_config_host_check_and_cli_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify AES-256-GCM config persistence, exact RF host match, and non-secret CLI JSON."""
+    from soclens.mock_api import _EntityPseudonymizer
+
+    # 1. Exact domain/subdomain matching for recordedfuture.com (no substring bypass)
+    pseudo = _EntityPseudonymizer(seed="host-check-seed")
+    rf_mapped = pseudo.map_url("https://app.recordedfuture.com/live/sc/alerts/abc")
+    assert rf_mapped.startswith("https://rf-mock.local/live/alerts/")
+    spoofed_mapped = pseudo.map_url("https://recordedfuture.com.attacker.test/login")
+    assert not spoofed_mapped.startswith("https://rf-mock.local/")
+
+    # 2. Mock config.json is encrypted at rest and reloads cleanly across instances
+    ws_dir = tmp_path / "enc_cfg_ws"
+    mgr = MockAPIManager(ws_dir)
+    rf_tok = "synthetic-rf-mock-secret-987"
+    s1_tok = "synthetic-s1-mock-secret-654"
+    mgr.configure_endpoints(rf={"api_token": rf_tok}, s1={"api_token": s1_tok})
+
+    raw_cfg_text = mgr.config_path.read_text(encoding="utf-8")
+    assert rf_tok not in raw_cfg_text
+    assert s1_tok not in raw_cfg_text
+    outer = json.loads(raw_cfg_text)
+    assert outer["format"] == "soclens-mock-config-v1"
+    assert outer["cipher"] == "AES-256-GCM"
+
+    reloaded = MockAPIManager(ws_dir)
+    assert reloaded.rf_config.api_token == rf_tok
+    assert reloaded.s1_config.api_token == s1_tok
+
+    # 3. Legacy plaintext config.json remains readable and upgrades on next save
+    legacy_ws = tmp_path / "legacy_cfg_ws"
+    legacy_mgr = MockAPIManager(legacy_ws)
+    legacy_mgr.mock_dir.mkdir(parents=True, exist_ok=True)
+    legacy_mgr.config_path.write_text(
+        json.dumps({"rf": {"api_token": "legacy-rf-tok"}, "s1": {"api_token": "legacy-s1-tok"}}),
+        encoding="utf-8",
+    )
+    legacy_loaded = MockAPIManager(legacy_ws)
+    assert legacy_loaded.rf_config.api_token == "legacy-rf-tok"
+    assert legacy_loaded.s1_config.api_token == "legacy-s1-tok"
+
+    # 4. CLI apply-profile --json omits raw tokens & pg password
+    monkeypatch.setattr(
+        "soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
+        tmp_path / "cli_settings.json",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "soclens",
+            "mock-api",
+            "apply-profile",
+            "--workspace",
+            str(ws_dir),
+            "--profile",
+            "mock-cli-safe",
+            "--rf-token",
+            rf_tok,
+            "--s1-token",
+            s1_tok,
+            "--pg-db",
+            "soclens_mock",
+            "--pg-password",
+            "synthetic-cli-pg-secret",
+            "--json",
+        ],
+    )
+    cli_main()
+    out_raw = capsys.readouterr().out
+    assert rf_tok not in out_raw
+    assert s1_tok not in out_raw
+    assert "synthetic-cli-pg-secret" not in out_raw
+    out_obj = json.loads(out_raw)
+    assert out_obj["rf_token_configured"] is True
+    assert out_obj["s1_token_configured"] is True
+    assert "rf_api_token" not in out_obj
+    assert "s1_api_token" not in out_obj

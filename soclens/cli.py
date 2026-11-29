@@ -9968,6 +9968,8 @@ def _handle_mock_api(args: argparse.Namespace, *, use_json: bool = False) -> int
                     pg_cfg["ssl_mode"] = str(args.pg_ssl_mode).strip()
             isolate_db = bool(pg_cfg) or not bool(getattr(args, "no_isolate_db", False))
             switch_prof = not bool(getattr(args, "no_switch", False))
+            rf_url_override = f"http://{mgr.rf_config.host}:{rf_port}"
+            s1_url_override = f"http://{mgr.s1_config.host}:{s1_port}"
             mgr.configure_endpoints(rf=rf_upd, s1=s1_upd)
             payload = mgr.apply_to_profile(
                 None,
@@ -9977,16 +9979,32 @@ def _handle_mock_api(args: argparse.Namespace, *, use_json: bool = False) -> int
                 switch_profile=switch_prof,
                 start_servers=False,
                 auto_start=getattr(args, "auto_start", None),
-                rf_url_override=f"http://{mgr.rf_config.host}:{rf_port}",
-                s1_url_override=f"http://{mgr.s1_config.host}:{s1_port}",
+                rf_url_override=rf_url_override,
+                s1_url_override=s1_url_override,
+                include_tokens=False,
             )
+            isolated_mode = "postgres" if pg_db else ("sqlite" if isolate_db else "shared")
+            safe_out = {
+                "ok": bool(payload.get("ok")),
+                "profile_name": prof,
+                "previous_profile_name": str(payload.get("previous_profile_name") or ""),
+                "isolated_db": isolate_db,
+                "isolated_db_mode": isolated_mode,
+                "isolated_db_path": str(mgr.isolated_db_path) if (isolate_db and not pg_db) else None,
+                "isolated_pg_db_name": pg_db or None,
+                "auto_start": bool(payload.get("auto_start")),
+                "rf_base_url": rf_url_override,
+                "s1_console_url": s1_url_override,
+                "rf_token_configured": bool(payload.get("rf_token_configured")),
+                "s1_token_configured": bool(payload.get("s1_token_configured")),
+            }
             if use_json:
-                print(json.dumps(payload, indent=2))
+                print(json.dumps(safe_out, indent=2))
             else:
                 print(
                     f"[+] Configured isolated profile '{prof}' -> "
-                    f"RF={payload['rf_base_url']}, S1={payload['s1_console_url']} "
-                    f"(db_mode={payload.get('isolated_db_mode')}, auto_start={payload.get('auto_start')})"
+                    f"RF={rf_url_override}, S1={s1_url_override} "
+                    f"(db_mode={isolated_mode}, auto_start={safe_out['auto_start']})"
                 )
             return 0
 
@@ -10036,18 +10054,26 @@ def _handle_mock_api(args: argparse.Namespace, *, use_json: bool = False) -> int
             finally:
                 if stor is not None:
                     stor.dispose()
-            st = mgr.start(service="both")
+            st = mgr.start(service="both", include_tokens=False)
             apply_prof = str(getattr(args, "apply_profile", None) or "").strip()
             if apply_prof:
-                mgr.apply_to_profile(None, profile_name=apply_prof, isolate_db=True, switch_profile=True)
+                mgr.apply_to_profile(
+                    None,
+                    profile_name=apply_prof,
+                    isolate_db=True,
+                    switch_profile=True,
+                    include_tokens=False,
+                )
 
             if use_json:
                 print(json.dumps(st, indent=2), flush=True)
             else:
                 meta = st.get("meta") or {}
                 audit = meta.get("audit") or {}
-                print(f"RF Fake API     : {st['rf']['base_url']} (token={st['rf']['api_token']}, auth={st['rf']['require_auth']})")
-                print(f"S1 Fake API v2.1: {st['s1']['api_v21_url']} (token={st['s1']['api_token']}, auth={st['s1']['require_auth']})")
+                rf_tok_state = "configured" if st["rf"].get("token_configured") else "unset"
+                s1_tok_state = "configured" if st["s1"].get("token_configured") else "unset"
+                print(f"RF Fake API     : {st['rf']['base_url']} (token={rf_tok_state}, auth={st['rf']['require_auth']})")
+                print(f"S1 Fake API v2.1: {st['s1']['api_v21_url']} (token={s1_tok_state}, auth={st['s1']['require_auth']})")
                 print(f"Leak Check      : clean={audit.get('verified_clean')} (leaks={audit.get('leaks_detected')})")
                 print("Press Ctrl+C to stop mock endpoints.", flush=True)
 

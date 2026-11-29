@@ -26,6 +26,7 @@ import http.server
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import struct
@@ -39,6 +40,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from soclens.alert_cache import (
     CACHE_SOURCE_RF,
@@ -498,12 +501,14 @@ class MockEndpointConfig:
             page_size_cap=cap_val,
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_token: bool = True) -> dict[str, Any]:
+        has_tok = bool(self.api_token)
         return {
             "enabled": bool(self.enabled),
             "host": self.host,
             "port": int(self.port),
-            "api_token": self.api_token,
+            "api_token": self.api_token if include_token else ("********" if has_tok else ""),
+            "token_configured": has_tok,
             "require_auth": bool(self.require_auth),
             "latency_ms": int(self.latency_ms),
             "page_size_cap": self.page_size_cap,
@@ -830,7 +835,7 @@ class _EntityPseudonymizer:
         if cached is not None and not mapped_alert_id:
             return cached
         self.register_literal("url", raw)
-        if "recordedfuture.com" in host or mapped_alert_id:
+        if host == "recordedfuture.com" or host.endswith(".recordedfuture.com") or mapped_alert_id:
             aid = mapped_alert_id or self.map_id("sim-rf", parsed.path.rsplit("/", 1)[-1] or raw)
             mapped = f"https://rf-mock.local/live/alerts/{aid}"
         else:
@@ -3978,6 +3983,7 @@ class MockAPIManager:
         self.workspace_dir = Path(workspace_dir)
         self.mock_dir = self.workspace_dir / ".soclens_cache" / "mock_api"
         self.config_path = self.mock_dir / "config.json"
+        self.mock_key_path = self.mock_dir / ".mock_api.key"
         self.bundle_path = self.mock_dir / "bundle.json"
         self.isolated_db_path = self.mock_dir / "mock_soclens.db"
 
@@ -3998,10 +4004,47 @@ class MockAPIManager:
         self.rf_server = MockRFHTTPServer(self.rf_config, self.bundle.get("rf"))
         self.s1_server = MockS1HTTPServer(self.s1_config, self.bundle.get("s1"))
 
+    def _get_or_create_mock_key_locked(self) -> bytes:
+        self.mock_dir.mkdir(parents=True, exist_ok=True)
+        if self.mock_key_path.is_file():
+            try:
+                raw_b64 = self.mock_key_path.read_text(encoding="utf-8").strip()
+                key = base64.b64decode(raw_b64.encode("ascii"))
+                if len(key) == 32:
+                    return key
+            except Exception:
+                pass
+        key = os.urandom(32)
+        self.mock_key_path.write_text(base64.b64encode(key).decode("ascii") + "\n", encoding="utf-8")
+        if os.name != "nt":
+            try:
+                os.chmod(self.mock_key_path, 0o600)
+            except OSError:
+                pass
+        return key
+
+    def _decrypt_config_envelope(self, raw_cfg: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if raw_cfg.get("format") != "soclens-mock-config-v1":
+            return raw_cfg
+        if not self.mock_key_path.is_file():
+            return None
+        key_b64 = self.mock_key_path.read_text(encoding="utf-8").strip()
+        key = base64.b64decode(key_b64.encode("ascii"))
+        nonce = base64.b64decode(str(raw_cfg.get("nonce") or "").encode("ascii"))
+        ciphertext = base64.b64decode(str(raw_cfg.get("ciphertext") or "").encode("ascii"))
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, b"soclens-mock-config-v1")
+        parsed = json.loads(plaintext.decode("utf-8"))
+        return parsed if isinstance(parsed, Mapping) else None
+
     def _load_persisted_state(self) -> None:
         if self.config_path.is_file():
             try:
-                raw_cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+                raw_outer = json.loads(self.config_path.read_text(encoding="utf-8"))
+                raw_cfg = (
+                    self._decrypt_config_envelope(raw_outer)
+                    if isinstance(raw_outer, Mapping)
+                    else None
+                )
                 if isinstance(raw_cfg, Mapping):
                     self.rf_config = MockEndpointConfig.from_mapping(raw_cfg.get("rf"), service="rf")
                     self.s1_config = MockEndpointConfig.from_mapping(raw_cfg.get("s1"), service="s1")
@@ -4043,7 +4086,25 @@ class MockAPIManager:
             "isolated_pg_db_name": self.isolated_pg_db_name,
             "seed": self.seed,
         }
-        self.config_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        key = self._get_or_create_mock_key_locked()
+        nonce = os.urandom(12)
+        encrypted = AESGCM(key).encrypt(
+            nonce,
+            json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            b"soclens-mock-config-v1",
+        )
+        envelope = {
+            "format": "soclens-mock-config-v1",
+            "cipher": "AES-256-GCM",
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ciphertext": base64.b64encode(encrypted).decode("ascii"),
+        }
+        self.config_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
+        if os.name != "nt":
+            try:
+                os.chmod(self.config_path, 0o600)
+            except OSError:
+                pass
 
     def _persist_bundle_locked(self) -> None:
         self.mock_dir.mkdir(parents=True, exist_ok=True)
@@ -4168,7 +4229,13 @@ class MockAPIManager:
             self._persist_config_locked()
         return self.get_status()
 
-    def start(self, *, service: str = "both", storage: Any = None) -> dict[str, Any]:
+    def start(
+        self,
+        *,
+        service: str = "both",
+        storage: Any = None,
+        include_tokens: bool = True,
+    ) -> dict[str, Any]:
         """Start RF and/or S1 mock HTTP server(s)."""
         self.ensure_generated(storage=storage)
         svc = service.strip().lower()
@@ -4180,7 +4247,7 @@ class MockAPIManager:
                 self.s1_server.load_state(self.bundle.get("s1") or {})
                 self.s1_server.start()
             self._persist_config_locked()
-        return self.get_status()
+        return self.get_status(include_tokens=include_tokens)
 
     def start_if_configured(self, *, service: str = "both", storage: Any = None) -> dict[str, Any] | None:
         """Auto-start configured mock HTTP server(s) when enabled, tolerating external listeners."""
@@ -4489,6 +4556,7 @@ class MockAPIManager:
         auto_start: bool | None = None,
         rf_url_override: str | None = None,
         s1_url_override: str | None = None,
+        include_tokens: bool = True,
     ) -> dict[str, Any]:
         """Configure an isolated SOCLens profile pointing RF & S1 at the live fake endpoints."""
         from soclens.settings import (
@@ -4699,7 +4767,7 @@ class MockAPIManager:
                 runtime.reload_clients()
                 runtime.start_alert_preloader(force=True)
 
-        return {
+        result: dict[str, Any] = {
             "ok": True,
             "profile_name": profile_name,
             "previous_profile_name": self.previous_profile_name,
@@ -4709,11 +4777,15 @@ class MockAPIManager:
             "isolated_pg_db_name": pg_db_name or None,
             "auto_start": self.auto_start,
             "rf_base_url": rf_url,
-            "rf_api_token": rf_tok,
             "s1_console_url": s1_url,
-            "s1_api_token": s1_tok,
-            "status": self.get_status(runtime=runtime),
+            "rf_token_configured": bool(rf_tok),
+            "s1_token_configured": bool(s1_tok),
+            "status": self.get_status(runtime=runtime, include_tokens=include_tokens),
         }
+        if include_tokens:
+            result["rf_api_token"] = rf_tok
+            result["s1_api_token"] = s1_tok
+        return result
 
     def restore_previous_profile(self, runtime: Any = None, *, target_profile: str | None = None) -> dict[str, Any]:
         """Switch back from the isolated mock test profile and clear temporary session overrides."""
@@ -4903,11 +4975,8 @@ class MockAPIManager:
             s1_match = s1_running and self.is_url_targeting_s1_mock(cur_s1_url)
             meta = copy.deepcopy(self.bundle.get("meta") or {})
 
-            rf_cfg = self.rf_config.to_dict()
-            s1_cfg = self.s1_config.to_dict()
-            if not include_tokens:
-                rf_cfg["api_token"] = "********" if rf_cfg.get("api_token") else ""
-                s1_cfg["api_token"] = "********" if s1_cfg.get("api_token") else ""
+            rf_cfg = self.rf_config.to_dict(include_token=include_tokens)
+            s1_cfg = self.s1_config.to_dict(include_token=include_tokens)
 
             return {
                 "ok": True,

@@ -271,7 +271,7 @@ VSVersionInfo(
             StringStruct('FileDescription', {description!r}),
             StringStruct('FileVersion', {clean_ver!r}),
             StringStruct('InternalName', {internal_name!r}),
-            StringStruct('LegalCopyright', 'MIT License'),
+            StringStruct('LegalCopyright', 'Copyright (c) 2026 Sean (justsean9). PolyForm-Noncommercial-1.0.0'),
             StringStruct('OriginalFilename', {original_filename!r}),
             StringStruct('ProductName', 'SOCLens'),
             StringStruct('ProductVersion', {clean_ver!r})

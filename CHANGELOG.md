@@ -8,10 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.0.0] - 2026-11-29
 
-### Changed
-- **SOCLens v3.0.0 Standalone Web UI & Native Desktop Apps**:
-  - Removed legacy TUI (`textual`/`rich` dependencies) in favor of the standalone 6-view Web UI and native WKWebView (macOS) / WebKitGTK (Linux) desktop shells (`scripts/build_device_apps.py`).
-  - Added top-right Force Refresh button and global keyboard shortcuts across all views, configurable tenant detection and SOC FP baselines, multi-day alert cache, DB-derived mock RF & SentinelOne API lab, and PolyForm Noncommercial License 1.0.0.
+### Breaking / Architectural Changes
+- **Standalone 6-View Web UI & Compiled Native Desktop Apps (`soclens/web/`, `soclens/app_entry.py`, `scripts/build_device_apps.py`)**:
+  - Removed the legacy Textual/Rich TUI in favor of the standalone, zero-CDN 6-view Web UI (**AI Threat Hunt** `Alt+1`, **Unified Queue & Closeout** `Alt+2`, **User Settings** `Alt+3`, **Admin Workbench** `Alt+4`, **Expanded Logs & Forensic Audit** `Alt+5`, and **SOC Knowledge Base** `Alt+6`) with **32 WCAG AA themes** (including 6 retro themes) and multi-window `BroadcastChannel` sync.
+  - Added compiled standalone desktop & CLI application packaging (`scripts/build_device_apps.py`) with bundled Python runtime and native desktop shells for **Windows x64** (`SOCLens.exe` + `soclens-cli.exe`), **Linux x64** (`SOCLens` + `soclens-webview` GTK3/WebKitGTK + `install-desktop.sh`), and **macOS Apple Silicon** (`SOCLens.app` Cocoa/WKWebView `.dmg`).
+- **PolyForm Noncommercial License 1.0.0 (`LICENSE`, `NOTICE`)**:
+  - Adopted `PolyForm-Noncommercial-1.0.0` with binding `Required Notice:` preservation across source, offline bundles, and compiled desktop packages.
+
+### Added
+- **Per-Tenant SOC Knowledge Base, Cross-Tenant Isolation & Environment Map (`soclens.agent_learning`, `soclens.knowledge_ai`, `soclens.web.api_ai`)**:
+  - Added **Per-Tenant Knowledge Overview** KPIs (`Tenants`, `Mapped %`, `Global`, `Unmapped`, `Pending`), interactive tenant filter cards, one-click **Map All to Tenants**, **Tab 5: Env Map (Splunk, S1 & Tenants)**, pure factual AI takeaway synthesis (`synthesize_takeaway_lesson`), non-alert `Pending` staging, and strict cross-tenant AI retrieval isolation.
+  - Locked Self-Learning Mode, Auto-Learn Splunk/S1 toggles, configurable `env_tenant_fields`, and environment scans behind Admin Mode, and added cooperative **Global AI Kill Switch (`F12`)** abort for in-flight environment scans plus full Knowledge Base reset.
+- **DB-Derived Pseudonymized Mock RF & SentinelOne API Lab (`soclens.mock_api`, `soclens.web.api_mock`, `launch_postgres_mock_lab.sh`)**:
+  - Added one-command PostgreSQL + pseudonymized mock Recorded Future & SentinelOne HTTP API lab (`Admin Tab 7` and `soclens mock-api`) with AES-256-GCM encrypted mock config storage and strict AI/DB real-data isolation.
+- **Unified Queue Closeout, Personal Credentials & Factual Note Grounding (`soclens.web`, `soclens.note_utils`, `soclens.agent_orchestrator`)**:
+  - Added top-right Force Refresh button, global keyboard shortcuts, multi-day alert cache, personal credential unlock modal with strict dual-scope token isolation (no global fallback for analyst write actions), deduplicated closeout/platform notes mapped directly to SOCLens user identities, and strict Option A factual note grounding + full multi-tool investigation support for Detailed Reports across both Free-Form Chat and Queue Triage Chats.
+
+### Security & Verification
+- Updated `SECURITY.md` for v3.0.0, hardened URL host checks and sensitive-data logging/storage across `soclens.mock_api` and `soclens.cli`, added explicit multi-language **CodeQL** workflow (`.github/workflows/codeql.yml` covering Python, JS/TS, Actions, C/C++, and Swift), refreshed v3.0.0 screenshots (`docs/screenshots/`), and verified the 78-wheel multi-platform offline `wheelhouse/`.
 
 ## [2.3.2] - 2026-11-25
 

@@ -616,6 +616,8 @@ class TestReleaseBundlesAndLaunchers:
         with zipfile.ZipFile(win_zip, "r") as zf:
             names = set(zf.namelist())
         assert "soclens.ps1" in names
+        assert "LICENSE" in names
+        assert "NOTICE" in names
         assert "soclens/__main__.py" in names
         assert "soclens/web/__init__.py" in names
         assert "soclens/web/app.py" in names

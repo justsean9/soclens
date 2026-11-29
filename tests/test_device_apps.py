@@ -357,6 +357,7 @@ class TestAppIconsAndDeviceAppPackager:
         ast.parse(ver_text)
         assert "(3, 0, 0, 0)" in ver_text
         assert "SOCLens.exe" in ver_text
+        assert "PolyForm-Noncommercial-1.0.0" in ver_text
 
     def test_build_device_apps_specs_and_cross_platform_verification(self, tmp_path: Path) -> None:
         mod = _load_script("build_device_apps.py", "soclens_test_build_device_apps")
@@ -382,6 +383,7 @@ class TestAppIconsAndDeviceAppPackager:
                 win_cli_ver_path=tmp_path / "cli.txt",
             )
             ast.parse(spec_text)
+            assert "NOTICE" in spec_text
             if plat == "win_amd64":
                 assert "name='SOCLens'" in spec_text
                 assert "name='soclens-cli'" in spec_text
@@ -841,3 +843,18 @@ def test_desktop_main_url_stdout_mode(
     assert called["auto_exit_on_idle"] is False
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload == {"url": "http://127.0.0.1:43210/#token=xyz", "port": 43210}
+
+
+def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
+    """Verify CodeQL workflow disables autobuild for Swift/C and uses manual builds."""
+    codeql_yml = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
+    )
+    entries = codeql_yml["jobs"]["analyze"]["strategy"]["matrix"]["include"]
+    by_lang = {item["language"]: item for item in entries}
+    assert by_lang["python"]["build-mode"] == "none"
+    assert by_lang["javascript-typescript"]["build-mode"] == "none"
+    assert by_lang["actions"]["build-mode"] == "none"
+    assert by_lang["c-cpp"]["build-mode"] == "manual"
+    assert by_lang["swift"]["build-mode"] == "manual"
+    assert by_lang["swift"]["os"] == "macos-latest"

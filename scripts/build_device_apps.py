@@ -289,6 +289,7 @@ from PyInstaller.utils.hooks import (
 
 datas = [
     ({(repo_posix + '/LICENSE')!r}, '.'),
+    ({(repo_posix + '/NOTICE')!r}, '.'),
     ({(repo_posix + '/docs')!r}, 'docs'),
     ({(repo_posix + '/soclens/web/static')!r}, 'soclens/web/static'),
 ]
