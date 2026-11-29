@@ -12,7 +12,7 @@ Pre-packaged air-gapped archives (source + offline installers + verified `wheelh
 
 ### Windows (PowerShell 5.1, PowerShell 7+, or `pwsh`)
 ```powershell
-Expand-Archive .\soclens-v2.3.2-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.0.0-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -22,7 +22,7 @@ cd .\soclens
 
 ### Linux / macOS (Bash / Zsh)
 ```bash
-unzip soclens-v2.3.2-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.0.0-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 

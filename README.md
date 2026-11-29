@@ -111,18 +111,18 @@ Download the compiled app for your device, extract/install, and launch the SOCLe
 
 ```powershell
 # Windows x64: extract and double-click SOCLens.exe (or run CLI in PowerShell)
-Expand-Archive .\soclens-v2.3.2-app-win_amd64.zip -DestinationPath .\SOCLens
+Expand-Archive .\soclens-v3.0.0-app-win_amd64.zip -DestinationPath .\SOCLens
 .\SOCLens\SOCLens.exe
 .\SOCLens\soclens-cli.exe --help
 ```
 ```bash
 # Linux x64: extract and run ./SOCLens/SOCLens (optional desktop menu install: ./SOCLens/install-desktop.sh)
-tar -xzf soclens-v2.3.2-app-linux_x86_64.tar.gz
+tar -xzf soclens-v3.0.0-app-linux_x86_64.tar.gz
 ./SOCLens/SOCLens
 ./SOCLens/soclens --help
 ```
 ```bash
-# macOS Apple Silicon: open soclens-v2.3.2-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
+# macOS Apple Silicon: open soclens-v3.0.0-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
 open /Applications/SOCLens.app
 # Optional CLI usage:
 /Applications/SOCLens.app/Contents/Resources/bin/soclens --help
@@ -133,7 +133,7 @@ open /Applications/SOCLens.app
 Can also be built locally with `python scripts/build_release_bundles.py`:
 ```powershell
 # Windows PowerShell (5.1, 7+, or pwsh)
-Expand-Archive .\soclens-v2.3.2-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.0.0-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -143,7 +143,7 @@ cd .\soclens
 
 ```bash
 # Linux / macOS
-unzip soclens-v2.3.2-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.0.0-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 ```

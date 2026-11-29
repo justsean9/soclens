@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-29
+
+### Changed
+- **SOCLens v3.0.0 Standalone Web UI & Native Desktop Apps**:
+  - Removed legacy TUI (`textual`/`rich` dependencies) in favor of the standalone 6-view Web UI and native WKWebView (macOS) / WebKitGTK (Linux) desktop shells (`scripts/build_device_apps.py`).
+  - Added top-right Force Refresh button and global keyboard shortcuts across all views, configurable tenant detection and SOC FP baselines, multi-day alert cache, DB-derived mock RF & SentinelOne API lab, and PolyForm Noncommercial License 1.0.0.
+
 ## [2.3.2] - 2026-11-25
 
 ### Fixed

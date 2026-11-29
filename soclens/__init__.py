@@ -4,4 +4,4 @@ Required Notice: Copyright (c) 2026 Sean (justsean9). All rights reserved. (http
 Licensed under the PolyForm Noncommercial License 1.0.0 (SPDX: PolyForm-Noncommercial-1.0.0).
 """
 
-__version__ = "2.3.2"
+__version__ = "3.0.0"

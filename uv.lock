@@ -1306,7 +1306,7 @@ wheels = [
 
 [[package]]
 name = "soclens"
-version = "2.3.2"
+version = "3.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

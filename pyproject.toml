@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soclens"
-version = "2.3.2"
+version = "3.0.0"
 description = "SOCLens — Source-available decentralized agentic SOC workbench (Web UI & CLI) giving analysts local-first control over Splunk ES, SentinelOne, Recorded Future, 16 passive OSINT feeds, read-only AI investigation, and PAM secret stores"
 readme = "README.md"
 license = { file = "LICENSE" }
