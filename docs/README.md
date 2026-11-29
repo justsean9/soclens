@@ -1,6 +1,6 @@
 # SOCLens Documentation Hub
 
-Welcome to the **SOCLens** documentation. SOCLens is a **source-available, decentralized agentic SOC workbench** (Web UI + CLI) built to put security analysts and defenders in direct, local-first control of enterprise security stacks — without SaaS middlemen, cloud vendor lock-in, or handing external AI inbound access to internal tools.
+Welcome to the **SOCLens** documentation. SOCLens is an **open-source (`AGPL-3.0-only`), decentralized agentic SOC workbench** (Web UI + CLI) built to put security analysts and defenders in direct, local-first control of enterprise security stacks — without SaaS middlemen, cloud vendor lock-in, or handing external AI inbound access to internal tools.
 
 ---
 
@@ -15,7 +15,7 @@ Welcome to the **SOCLens** documentation. SOCLens is a **source-available, decen
 | **[Agentic AI & SOC Knowledge Base](AGENTIC_AI_AND_KNOWLEDGE.md)** | Analysts, AI Governance, SOC Leads | Strictly read-only 32-tool allowlist, deterministic SPL lexer, Global AI Kill Switch, 7 LLM & Copilot providers, Dual-Chat feature parity, and AI-first SOC self-learning. |
 | **[CLI Reference](CLI_REFERENCE.md)** | Automation Engineers, Power Users | Complete reference for CLI subcommands (`web`, `watchlist`, `rf`, `research`, `splunk`, `s1`, `llm`, `settings`, `secrets`, `db`, `mock-api`, `bundle`) and 16 passive OSINT feeds. |
 | **[Configuration, Encryption & Security](CONFIGURATION_AND_SECURITY.md)** | Security Engineers, Admins | Settings precedence, AES-256-GCM encryption at rest (`os_keystore` vs. Scrypt `passphrase`), 5 zero-dependency PAM/Secret Managers, corporate SSL proxies, database setup, and anti-leak guardrails. |
-| **[Deployment, Air-Gapped & Offline Bundles](DEPLOYMENT_AND_OFFLINE.md)** | Operations, Air-Gapped Teams | Zero-internet installation (`install_offline.ps1` / `install_offline.sh`), 78-wheel offline `wheelhouse/`, custom bundle builds, multi-analyst PostgreSQL deployment, and unattended scheduled automation. |
+| **[Deployment, Air-Gapped & Offline Bundles](DEPLOYMENT_AND_OFFLINE.md)** | Operations, Air-Gapped Teams | Zero-internet installation (`install_offline.ps1` / `install_offline.sh`), reproducible offline `wheelhouse/`, custom bundle builds, multi-analyst PostgreSQL deployment, and unattended scheduled automation. |
 
 ### Specialized Integration & Lab Guides
 
@@ -32,8 +32,8 @@ Welcome to the **SOCLens** documentation. SOCLens is a **source-available, decen
 - **[CHANGELOG.md](../CHANGELOG.md)** — Versioned release notes
 - **[SECURITY.md](../SECURITY.md)** — Vulnerability reporting, encryption guarantees, and credential handling
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Development setup, testing, and leak-guardrail workflow
-- **[LICENSE](../LICENSE)** — PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)
-- **[NOTICE](../NOTICE)** — Copyright, binding `Required Notice:` lines, commercial licensing & vendor non-affiliation notice
+- **[LICENSE](../LICENSE)** — GNU Affero General Public License v3.0 (`AGPL-3.0-only`)
+- **[NOTICE](../NOTICE)** — Copyright, AGPL-3.0 summary & vendor non-affiliation notice
 
 ---
 

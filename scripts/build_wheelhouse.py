@@ -521,6 +521,7 @@ def verify_wheelhouse(
     *,
     repo_root: Path,
     wheelhouse_dir: Path,
+    require_wheels: bool = True,
 ) -> dict[str, Any]:
     """Verify local wheelhouse integrity and lockfile completeness completely offline."""
     if not wheelhouse_dir.is_dir():
@@ -561,30 +562,31 @@ def verify_wheelhouse(
             raise RuntimeError("WHEELHOUSE_MANIFEST.json contains an entry without filename")
         manifest_by_name[fname] = entry
 
-    disk_wheels = sorted(p.name for p in wheelhouse_dir.glob("*.whl"))
-    manifest_names = sorted(manifest_by_name)
-    if disk_wheels != manifest_names:
-        missing = sorted(set(manifest_names) - set(disk_wheels))
-        extra = sorted(set(disk_wheels) - set(manifest_names))
-        raise RuntimeError(
-            f"Wheelhouse disk/manifest mismatch (missing={missing}, extra={extra})"
-        )
+    if require_wheels:
+        disk_wheels = sorted(p.name for p in wheelhouse_dir.glob("*.whl"))
+        manifest_names = sorted(manifest_by_name)
+        if disk_wheels != manifest_names:
+            missing = sorted(set(manifest_names) - set(disk_wheels))
+            extra = sorted(set(disk_wheels) - set(manifest_names))
+            raise RuntimeError(
+                f"Wheelhouse disk/manifest mismatch (missing={missing}, extra={extra})"
+            )
 
-    for fname, entry in manifest_by_name.items():
-        whl_path = wheelhouse_dir / fname
-        actual_size = whl_path.stat().st_size
-        expected_size = int(entry["size"])
-        if actual_size != expected_size:
-            raise RuntimeError(
-                f"Size mismatch for {fname}: manifest={expected_size}, disk={actual_size}"
-            )
-        actual_hash = _sha256_file(whl_path)
-        expected_hash = str(entry["sha256"]).lower()
-        if actual_hash != expected_hash:
-            raise RuntimeError(
-                f"SHA-256 mismatch for {fname}: manifest={expected_hash}, disk={actual_hash}"
-            )
-        _verify_wheel_zip(whl_path)
+        for fname, entry in manifest_by_name.items():
+            whl_path = wheelhouse_dir / fname
+            actual_size = whl_path.stat().st_size
+            expected_size = int(entry["size"])
+            if actual_size != expected_size:
+                raise RuntimeError(
+                    f"Size mismatch for {fname}: manifest={expected_size}, disk={actual_size}"
+                )
+            actual_hash = _sha256_file(whl_path)
+            expected_hash = str(entry["sha256"]).lower()
+            if actual_hash != expected_hash:
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {fname}: manifest={expected_hash}, disk={actual_hash}"
+                )
+            _verify_wheel_zip(whl_path)
 
     # Confirm every lockfile-derived runtime wheel is present with exact hash and size.
     for spec in expected_runtime:

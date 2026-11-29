@@ -363,9 +363,11 @@ class TestBundler:
         sys.modules[spec.name] = mod
         spec.loader.exec_module(mod)
 
+        has_local_wheels = any((REPO_ROOT / "wheelhouse").glob("*.whl"))
         manifest = mod.verify_wheelhouse(
             repo_root=REPO_ROOT,
             wheelhouse_dir=REPO_ROOT / "wheelhouse",
+            require_wheels=has_local_wheels,
         )
         assert manifest["wheel_count"] >= 60
         assert (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8") == (

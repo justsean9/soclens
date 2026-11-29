@@ -288,7 +288,7 @@ ensure_python_env() {
         echo "${py_cmd}"
         return 0
     fi
-    if [[ "${SKIP_INSTALL}" -eq 0 && -x "${SCRIPT_DIR}/install_offline.sh" && -d "${SCRIPT_DIR}/wheelhouse" ]]; then
+    if [[ "${SKIP_INSTALL}" -eq 0 && -x "${SCRIPT_DIR}/install_offline.sh" ]] && compgen -G "${SCRIPT_DIR}/wheelhouse/*.whl" >/dev/null; then
         echo "[*] Initializing Python virtual environment from offline wheelhouse..." >&2
         "${SCRIPT_DIR}/install_offline.sh" --venv "${SCRIPT_DIR}/.venv" --skip-verify >&2
         if py_cmd="$(find_python_cmd)"; then

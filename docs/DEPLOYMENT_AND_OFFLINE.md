@@ -40,11 +40,15 @@ soclens web
 
 ---
 
-## 2. Offline Installation from the Repository `wheelhouse/`
+## 2. Building & Installing from a Local `wheelhouse/`
 
-This repository includes a self-contained `wheelhouse/` directory containing **78 verified wheels** covering all runtime dependencies, platform-compiled native wheels (`win_amd64`, `manylinux*_x86_64`, `macosx_*_arm64` for Python 3.12–3.14), and PEP 517 build backends (`setuptools`, `wheel`):
+The pre-packaged GitHub Release offline ZIPs already contain a populated, SHA-256-verified `wheelhouse/`. On a raw git clone (which omits binary `.whl` files from git history), populate `wheelhouse/` from `uv.lock` once on an internet-connected host and install offline:
 
 ```bash
+# Populate and verify wheelhouse/*.whl from uv.lock (stdlib-only builder)
+python3 scripts/build_wheelhouse.py
+python3 scripts/build_wheelhouse.py --verify
+
 # Offline pip install
 pip install --no-index --find-links wheelhouse -e .
 

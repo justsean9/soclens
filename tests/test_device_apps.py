@@ -357,7 +357,7 @@ class TestAppIconsAndDeviceAppPackager:
         ast.parse(ver_text)
         assert "(3, 0, 0, 0)" in ver_text
         assert "SOCLens.exe" in ver_text
-        assert "PolyForm-Noncommercial-1.0.0" in ver_text
+        assert "AGPL-3.0-only" in ver_text
 
     def test_build_device_apps_specs_and_cross_platform_verification(self, tmp_path: Path) -> None:
         mod = _load_script("build_device_apps.py", "soclens_test_build_device_apps")
