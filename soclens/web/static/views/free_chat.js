@@ -2057,7 +2057,7 @@
             if (box) box.classList.toggle("open");
           } else {
             const promptText = "Generate a detailed incident report for the previous hunt findings.";
-            sendMessage(promptText, "detailed_incident_report");
+            sendMessage(promptText, "detailed_incident_report", { forceTools: true });
           }
         });
         nRight.appendChild(detBtn);
@@ -2407,6 +2407,7 @@
     activeAbortController = new AbortController();
     setStreamingControls(true);
 
+    const useTools = (opts.forceTools !== undefined) ? Boolean(opts.forceTools) : isToolsEnabled();
     const payload = {
       prompt: text,
       thread_id: thread.id,
@@ -2415,8 +2416,8 @@
       provider: provider || undefined,
       model: model || undefined,
       template: template,
-      enable_tools: isToolsEnabled(),
-      mode: isToolsEnabled() ? "full_investigation" : "ask_only",
+      enable_tools: useTools,
+      mode: useTools ? "full_investigation" : "ask_only",
       lookback: lookback,
       history: history,
     };
@@ -2843,7 +2844,11 @@
         if (!prompt) return;
         const inp = document.getElementById("ffInput");
         if (inp) inp.value = prompt;
-        sendMessage(prompt);
+        if (key === "detailed-ir") {
+          sendMessage(prompt, "detailed_incident_report", { forceTools: true });
+        } else {
+          sendMessage(prompt);
+        }
       });
     });
   }

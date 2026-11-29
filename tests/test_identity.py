@@ -984,6 +984,17 @@ def test_multiuser_and_queue_multichat_frontend_contracts() -> None:
     assert "thinking_steps" in q_js
     assert "Live Reasoning (" in q_js
 
+    # Option A closing note grounding + Full Investigation Detailed Report across both surfaces
+    assert "runCloseModalDetailedInvestigation" in q_js
+    assert 'template: "detailed_incident_report"' in q_js
+    assert "No prior AI investigation or cross-tool log query has been run" in q_js
+    assert "Verified Prior AI Triage Output" in q_js
+    assert "Draft 3–4 Line Note" in q_js
+    assert "Re-Run Investigation" in q_js
+    assert 'sendMessage(promptText, "detailed_incident_report", { forceTools: true })' in free_js
+    assert "opts.forceTools" in free_js
+    assert "cm-detailed-report-box" in html_src and ".cm-detailed-report-box" in styles_src
+
     repo_root = Path(__file__).resolve().parents[1]
     agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
     skill_md = (repo_root / ".agents" / "skills" / "dual-chat-parity" / "SKILL.md").read_text(
