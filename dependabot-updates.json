@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "label": "Dependabot",
+  "message": "up to date",
+  "color": "brightgreen",
+  "namedLogo": "dependabot",
+  "logoColor": "white",
+  "cacheSeconds": 300
+}

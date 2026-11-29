@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "label": "Dependabot Alerts",
+  "message": "0 open",
+  "color": "brightgreen",
+  "namedLogo": "dependabot",
+  "logoColor": "white",
+  "cacheSeconds": 300
+}

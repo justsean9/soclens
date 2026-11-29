@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "label": "CodeQL Languages",
+  "message": "Python · JS/TS · C · Swift · Actions",
+  "color": "blue",
+  "namedLogo": "github",
+  "logoColor": "white",
+  "cacheSeconds": 300
+}
