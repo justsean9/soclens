@@ -709,6 +709,44 @@ class TestReleaseBundlesAndLaunchers:
         assert not any(n.startswith((".soclens_cache/", "cache/")) for n in names)
         assert not any(n.endswith((".exe", ".db", ".db-wal", ".db-shm")) and "/" not in n for n in names)
 
+    def test_stage_git_head_overlays_untracked_wheelhouse(self, tmp_path: Path) -> None:
+        script_path = REPO_ROOT / "scripts" / "build_release_bundles.py"
+        spec = importlib.util.spec_from_file_location("build_release_bundles_mod", script_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".gitignore").write_text("wheelhouse/*.whl\n", encoding="utf-8")
+        (repo / "pyproject.toml").write_text('[project]\nname = "soclens"\nversion = "1.0.0"\n', encoding="utf-8")
+        wh = repo / "wheelhouse"
+        wh.mkdir()
+        (wh / "requirements.txt").write_text("requests==2.34.2\n", encoding="utf-8")
+        (wh / "WHEELHOUSE_MANIFEST.json").write_text('{"wheel_count": 0}\n', encoding="utf-8")
+
+        subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+        # Without any .whl files, staging must fail clearly
+        with pytest.raises(RuntimeError, match="build_wheelhouse.py"):
+            mod._stage_git_head(repo, tmp_path / "stage_empty")
+
+        # With untracked .whl, refreshed manifests, and stray file, staging must overlay only wheelhouse artifacts
+        (wh / "requests-2.34.2-py3-none-any.whl").write_bytes(b"whl")
+        (wh / "WHEELHOUSE_MANIFEST.json").write_text('{"wheel_count": 1}\n', encoding="utf-8")
+        (wh / "requirements-hashes.txt").write_text("requests==2.34.2 --hash=sha256:" + ("0" * 64) + "\n", encoding="utf-8")
+        (wh / "settings.json").write_text('{"secret": 1}\n', encoding="utf-8")
+        staged = mod._stage_git_head(repo, tmp_path / "stage_ok")
+        assert (staged / "wheelhouse" / "requests-2.34.2-py3-none-any.whl").read_bytes() == b"whl"
+        assert (staged / "wheelhouse" / "WHEELHOUSE_MANIFEST.json").read_text(encoding="utf-8") == '{"wheel_count": 1}\n'
+        assert (staged / "wheelhouse" / "requirements-hashes.txt").is_file()
+        assert not (staged / "wheelhouse" / "settings.json").exists()
+
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not installed")
 class TestPowerShellLaunchers:

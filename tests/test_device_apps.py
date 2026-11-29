@@ -944,11 +944,12 @@ def test_desktop_main_url_stdout_mode(
 
 
 def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
-    """Verify CodeQL workflow disables autobuild for Swift/C and uses manual builds."""
+    """Verify CodeQL workflow disables autobuild for Swift/C and uploads all SARIFs together."""
     codeql_yml = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
     )
-    entries = codeql_yml["jobs"]["analyze"]["strategy"]["matrix"]["include"]
+    matrix_job = codeql_yml["jobs"]["analyze-language"]
+    entries = matrix_job["strategy"]["matrix"]["include"]
     by_lang = {item["language"]: item for item in entries}
     assert by_lang["python"]["build-mode"] == "none"
     assert by_lang["javascript-typescript"]["build-mode"] == "none"
@@ -956,6 +957,16 @@ def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
     assert by_lang["c-cpp"]["build-mode"] == "manual"
     assert by_lang["swift"]["build-mode"] == "manual"
     assert by_lang["swift"]["os"] == "macos-latest"
+    analyze_step = next(
+        step for step in matrix_job["steps"] if str(step.get("uses", "")).startswith("github/codeql-action/analyze@")
+    )
+    assert analyze_step["with"]["upload"] == "never"
+    upload_job = codeql_yml["jobs"]["analyze"]
+    assert upload_job["needs"] == "analyze-language"
+    assert any(
+        str(step.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
+        for step in upload_job["steps"]
+    )
 
 
 def test_meipass_onefile_webview_lookup_and_dockerfile(

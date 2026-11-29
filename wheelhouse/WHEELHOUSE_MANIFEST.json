@@ -95,7 +95,7 @@
     },
     {
       "name": "pysigma",
-      "version": "2.1.1"
+      "version": "2.1.2"
     },
     {
       "name": "pysigma-backend-splunk",
@@ -161,7 +161,7 @@
     }
   ],
   "wheel_count": 78,
-  "total_bytes": 33053674,
+  "total_bytes": 33054395,
   "wheels": [
     {
       "filename": "anyio-4.16.0-py3-none-any.whl",
@@ -596,12 +596,12 @@
       "size": 126420
     },
     {
-      "filename": "pysigma-2.1.1-py3-none-any.whl",
+      "filename": "pysigma-2.1.2-py3-none-any.whl",
       "package": "pysigma",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "role": "runtime",
-      "sha256": "468daab4d18699d49128a49983006d6bfed62ca2d53f8d6dd6052e7d82633ba8",
-      "size": 199633
+      "sha256": "ad37fa540c653bc571039b64d452942b70096fbdb1b5727401ccfbaa60b3ef60",
+      "size": 200354
     },
     {
       "filename": "pysigma_backend_splunk-3.0.1-py3-none-any.whl",
