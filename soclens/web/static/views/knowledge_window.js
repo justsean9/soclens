@@ -62,6 +62,7 @@
   let reconcileBusy = false;
   let simTenantId = "";
   let tenantOverview = null;
+  let lastStrictAdmin = false;
 
   let autoEnvDiscoveryEnabled = false;
   let autoSplunkLearningEnabled = false;
@@ -93,6 +94,12 @@
     if (!shell) return false;
     const st = shell.getState();
     return Boolean(st.adminEnabled || st.tier2Enabled);
+  }
+
+  function isStrictAdminMode() {
+    if (!shell) return false;
+    const st = shell.getState();
+    return Boolean(st.adminEnabled);
   }
 
   function formatEpochUtc(val) {
@@ -925,8 +932,19 @@
     const activeBadge = document.getElementById("knowActiveCountBadge");
     if (activeBadge) activeBadge.textContent = activeCnt + " Active";
 
+    const strictAdmin = isStrictAdminMode();
+    lastStrictAdmin = strictAdmin;
+    const lockTitle = "Admin mode is required to modify self-learning, auto-learn, or scan settings.";
+
     const modeSel = document.getElementById("knowLearningModeSel");
-    if (modeSel) modeSel.value = learningMode;
+    if (modeSel) {
+      modeSel.value = learningMode;
+      modeSel.disabled = !strictAdmin;
+      modeSel.title = strictAdmin ? "Select self-learning mode" : lockTitle;
+    }
+
+    const lockBadge = document.getElementById("knowAdminLockBadge");
+    if (lockBadge) lockBadge.classList.toggle("sl-hidden", strictAdmin);
 
     const used = Number(snapshotData.chars_used || 0);
     const maxC = Number(snapshotData.max_chars || 2500);
@@ -943,13 +961,32 @@
     }
 
     const autoSpChk = document.getElementById("chkAutoSplunkLearning");
-    if (autoSpChk) autoSpChk.checked = Boolean(autoSplunkLearningEnabled || autoEnvDiscoveryEnabled);
+    if (autoSpChk) {
+      autoSpChk.checked = Boolean(autoSplunkLearningEnabled || autoEnvDiscoveryEnabled);
+      autoSpChk.disabled = !strictAdmin;
+      autoSpChk.title = strictAdmin ? "" : lockTitle;
+    }
     const autoS1Chk = document.getElementById("chkAutoS1Learning");
-    if (autoS1Chk) autoS1Chk.checked = Boolean(autoS1LearningEnabled || autoEnvDiscoveryEnabled);
+    if (autoS1Chk) {
+      autoS1Chk.checked = Boolean(autoS1LearningEnabled || autoEnvDiscoveryEnabled);
+      autoS1Chk.disabled = !strictAdmin;
+      autoS1Chk.title = strictAdmin ? "" : lockTitle;
+    }
+    const tenInp = document.getElementById("inpEnvTenantFields");
+    if (tenInp) {
+      tenInp.disabled = !strictAdmin;
+      tenInp.title = strictAdmin ? "" : lockTitle;
+    }
+    const tenSaveBtn = document.getElementById("btnSaveEnvTenantFields");
+    if (tenSaveBtn) {
+      tenSaveBtn.disabled = !strictAdmin;
+      tenSaveBtn.title = strictAdmin ? "Save tenant fields" : lockTitle;
+    }
 
     const scanBtn = document.getElementById("btnScanSplunkEnv");
     if (scanBtn) {
-      scanBtn.disabled = envScanBusy;
+      scanBtn.disabled = !strictAdmin || envScanBusy;
+      scanBtn.title = strictAdmin ? "Run environment discovery scan across Splunk and SentinelOne" : lockTitle;
       scanBtn.textContent = envScanBusy ? "Scanning Env (Splunk + S1)..." : "Scan Env (Splunk + S1)";
     }
   }
@@ -992,12 +1029,15 @@
     hLeft.appendChild(kpiStrip);
 
     const hRight = el("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } });
+    const strictAdmin = isStrictAdminMode();
     const recBtn = el("button", {
       id: "btnReconcileTenants",
       type: "button",
       className: "btn btn-xs btn-cyan",
-      disabled: reconcileBusy,
-      title: "Map all unmapped knowledge entries to discovered tenants (or global playbooks) and clean legacy speculation",
+      disabled: !strictAdmin || reconcileBusy,
+      title: strictAdmin
+        ? "Map all unmapped knowledge entries to discovered tenants (or global playbooks) and clean legacy speculation"
+        : "Admin mode is required to map/reconcile tenant knowledge.",
     }, reconcileBusy ? "Mapping All..." : "Map All to Tenants");
     recBtn.addEventListener("click", reconcileTenantKnowledge);
     const togBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, overviewCollapsed ? "Expand" : "Collapse");
@@ -1487,7 +1527,8 @@
       const envScanBtn = el("button", {
         type: "button",
         className: "btn btn-xs btn-cyan",
-        disabled: envScanBusy,
+        disabled: !isStrictAdminMode() || envScanBusy,
+        title: isStrictAdminMode() ? "Run environment discovery scan" : "Admin mode is required to run environment discovery scans.",
       }, envScanBusy ? "Scanning Env (Splunk + S1)..." : "Scan Env Now (Splunk + S1)");
       envScanBtn.addEventListener("click", runEnvDiscoveryScan);
       topCard.appendChild(info);
@@ -1930,6 +1971,7 @@
     modeSel.appendChild(el("option", { value: "auto" }, "auto (Promote when conf >= 0.80 or seen >= 2)"));
     modeSel.addEventListener("change", function () { setLearningMode(modeSel.value); });
     modeBox.appendChild(modeSel);
+    modeBox.appendChild(el("span", { id: "knowAdminLockBadge", className: "kbd" + (isStrictAdminMode() ? " sl-hidden" : "") }, "ADMIN LOCKED"));
     cLeft.appendChild(modeBox);
 
     const meterBox = el("div", { style: { display: "inline-flex", alignItems: "center", gap: "7px", padding: "3.5px 9px", borderRadius: "5px", background: "var(--bg-deep)", border: "1px solid var(--border)" } });
@@ -2014,7 +2056,7 @@
         saveTenantFieldsConfig(tenantInp.value);
       }
     });
-    const tenantSaveBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, "Set");
+    const tenantSaveBtn = el("button", { id: "btnSaveEnvTenantFields", type: "button", className: "btn btn-xs btn-ghost" }, "Set");
     tenantSaveBtn.addEventListener("click", function () { saveTenantFieldsConfig(tenantInp.value); });
     tenantWrap.appendChild(tenantInp);
     tenantWrap.appendChild(tenantSaveBtn);
@@ -2485,7 +2527,15 @@
           changed = true;
         }
       }
-      if (changed) renderControlsBar();
+      const nextStrictAdmin = isStrictAdminMode();
+      if (nextStrictAdmin !== lastStrictAdmin) {
+        lastStrictAdmin = nextStrictAdmin;
+        renderControlsBar();
+        renderTenantOverview();
+        renderInspector();
+      } else if (changed) {
+        renderControlsBar();
+      }
     },
     onStreamEvent: function (eventType, data) {
       if (!initialized) return;

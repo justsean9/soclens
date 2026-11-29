@@ -450,3 +450,32 @@ def test_ai_kill_switch_aborts_inflight_env_scan_and_reset_all_knowledge(tmp_pat
     assert ov_st == 200
     assert ov_body["summary"]["total_entries"] == 0
     assert ov_body["summary"]["discovered_tenants_count"] == 0
+
+
+def test_learning_mode_autolearn_and_scan_locked_behind_admin(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("SOCLENS_CONFIG_DIR", str(tmp_path / "cfg"))
+    app = create_app(
+        workspace_dir=tmp_path / "non_admin_web",
+        admin_enabled=False,
+        bootstrap_token="tok-non-admin",
+    )
+    headers = _auth_headers(app, "tok-non-admin")
+
+    # Changing learning_mode, auto-learn toggles, or env_tenant_fields requires Admin mode
+    for payload in (
+        {"learning_mode": "auto"},
+        {"auto_splunk_learning_enabled": True},
+        {"auto_s1_learning_enabled": True},
+        {"auto_env_discovery_enabled": True},
+        {"env_tenant_fields": ["custom_fi"]},
+    ):
+        st, body, _ = asyncio.run(_call_asgi(app, "POST", "/api/ai/policy", headers=headers, json_body=payload))
+        assert st == 403, f"Expected 403 for {payload}, got {st}: {body}"
+
+    # POST /api/knowledge/discover-env and /reconcile require Admin mode, while GET remains readable
+    get_st, _get_body, _ = asyncio.run(_call_asgi(app, "GET", "/api/knowledge/discover-env", headers=headers))
+    assert get_st == 200
+    post_scan_st, _, _ = asyncio.run(_call_asgi(app, "POST", "/api/knowledge/discover-env", headers=headers, json_body={}))
+    assert post_scan_st == 403
+    rec_st, _, _ = asyncio.run(_call_asgi(app, "POST", "/api/knowledge/tenants/reconcile", headers=headers, json_body={}))
+    assert rec_st == 403

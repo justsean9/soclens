@@ -1479,6 +1479,20 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}, 400
         prev_policy = runtime.ai_policy_store.load()
+        admin_only_learning_fields = (
+            "learning_mode",
+            "auto_env_discovery_enabled",
+            "auto_splunk_learning_enabled",
+            "auto_s1_learning_enabled",
+            "env_tenant_fields",
+        )
+        for lk_field in admin_only_learning_fields:
+            if lk_field in updates and updates[lk_field] != getattr(prev_policy, lk_field, None):
+                if not is_request_admin(request):
+                    return {
+                        "ok": False,
+                        "error": "Admin mode is required to modify self-learning mode, auto-learn, or scan settings.",
+                    }, 403
         prev_auto_env = bool(getattr(prev_policy, "auto_env_discovery_enabled", False))
         prev_auto_sp = bool(getattr(prev_policy, "auto_splunk_learning_enabled", False))
         prev_auto_s1 = bool(getattr(prev_policy, "auto_s1_learning_enabled", False))
@@ -2512,6 +2526,12 @@ async def knowledge_discover_env_endpoint(request: Request) -> JSONResponse:
 
         return JSONResponse(await anyio.to_thread.run_sync(_get))
 
+    if not is_request_admin(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to run environment discovery scans."},
+            status_code=403,
+        )
+
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
@@ -2616,6 +2636,11 @@ async def knowledge_tenants_overview_endpoint(request: Request) -> JSONResponse:
 
 async def knowledge_tenants_reconcile_endpoint(request: Request) -> JSONResponse:
     """Map all unmapped/existing knowledge entries back to discovered tenants and strip legacy speculation."""
+    if not is_request_admin(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to map/reconcile tenant knowledge."},
+            status_code=403,
+        )
     runtime: WebRuntimeState = request.app.state.runtime
     if runtime.is_ai_killed():
         return JSONResponse(
