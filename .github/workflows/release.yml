@@ -40,7 +40,9 @@ jobs:
           python scripts/build_wheelhouse.py --verify
 
       - name: Install dependencies offline from wheelhouse
-        run: pip install --no-index --find-links wheelhouse -e .
+        run: |
+          pip install --no-index --find-links wheelhouse --require-hashes -r wheelhouse/requirements-hashes.txt
+          pip install --no-index --find-links wheelhouse --no-deps -e .
 
       - name: Upload wheelhouse artifact for downstream jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -50,6 +52,7 @@ jobs:
             wheelhouse/*.whl
             wheelhouse/WHEELHOUSE_MANIFEST.json
             wheelhouse/requirements.txt
+            wheelhouse/requirements-hashes.txt
 
       - name: Run Secrets & Leak Guardrail Scan
         run: python3 scripts/check_leaks.py
@@ -93,7 +96,9 @@ jobs:
           path: wheelhouse
 
       - name: Install dependencies offline from wheelhouse
-        run: pip install --no-index --find-links wheelhouse -e .
+        run: |
+          pip install --no-index --find-links wheelhouse --require-hashes -r wheelhouse/requirements-hashes.txt
+          pip install --no-index --find-links wheelhouse --no-deps -e .
 
       - name: Build and verify offline release bundles
         run: |
@@ -139,10 +144,14 @@ jobs:
           name: wheelhouse
           path: wheelhouse
 
-      - name: Install runtime offline from wheelhouse and PyInstaller
-        run: |
-          pip install --no-index --find-links wheelhouse -e .
-          pip install "pyinstaller>=6.10.0"
+      - name: Install runtime dependencies offline from wheelhouse
+        run: pip install --no-index --find-links wheelhouse --require-hashes -r wheelhouse/requirements-hashes.txt
+
+      - name: Install SOCLens package offline
+        run: pip install --no-index --find-links wheelhouse --no-deps -e .
+
+      - name: Install PyInstaller with hash verification
+        run: pip install --find-links wheelhouse --require-hashes -r .github/requirements/packaging.txt
 
       - name: Build and smoke-test compiled app for ${{ matrix.target }}
         run: |
@@ -221,7 +230,9 @@ jobs:
           path: wheelhouse
 
       - name: Install dependencies offline from wheelhouse
-        run: pip install --no-index --find-links wheelhouse -e .
+        run: |
+          pip install --no-index --find-links wheelhouse --require-hashes -r wheelhouse/requirements-hashes.txt
+          pip install --no-index --find-links wheelhouse --no-deps -e .
 
       - name: Download offline bundle artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2

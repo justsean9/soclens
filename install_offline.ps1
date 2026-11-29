@@ -251,17 +251,41 @@ if (-not $VenvPython) {
     Write-Host "[*] Reusing existing virtual environment at '$VenvDir'."
 }
 
-$TargetSpec = @()
-if (-not $NoEditable) {
-    $TargetSpec += "-e"
+$HashReqs = Join-Path $WheelhouseDir "requirements-hashes.txt"
+if (-not (Test-Path -Path $HashReqs -PathType Leaf)) {
+    throw "Hash-pinned requirements file not found at '$HashReqs'. Run 'python scripts/build_wheelhouse.py' to regenerate the offline wheelhouse."
 }
-$TargetSpec += $RepoRoot
 
 Write-Host "[*] Installing soclens offline..."
 if ($UvCmd) {
-    & $UvCmd.Source pip install --offline --no-index --find-links $WheelhouseDir --python $VenvPython @TargetSpec
+    & $UvCmd.Source pip install --offline --no-index --find-links $WheelhouseDir --require-hashes -r $HashReqs --python $VenvPython
     if ($LASTEXITCODE -ne 0) {
-        throw "uv offline install failed with exit code $LASTEXITCODE"
+        throw "uv offline dependency install failed with exit code $LASTEXITCODE"
+    }
+    if (-not $NoEditable) {
+        & $UvCmd.Source pip install --offline --no-index --find-links $WheelhouseDir --no-deps --python $VenvPython -e $RepoRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "uv offline package install failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        $BuildTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("soclens-whl-" + [System.Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $BuildTmp -Force | Out-Null
+        try {
+            & $UvCmd.Source build --wheel --offline --no-index --find-links $WheelhouseDir --no-create-gitignore --out-dir $BuildTmp $RepoRoot
+            if ($LASTEXITCODE -ne 0) {
+                throw "uv wheel build failed with exit code $LASTEXITCODE"
+            }
+            $BuiltWheels = @(Get-ChildItem -Path $BuildTmp -Filter "*.whl" -File | ForEach-Object { $_.FullName })
+            if ($BuiltWheels.Count -eq 0) {
+                throw "uv wheel build produced no .whl file."
+            }
+            & $UvCmd.Source pip install --offline --no-index --no-deps --python $VenvPython @BuiltWheels
+            if ($LASTEXITCODE -ne 0) {
+                throw "uv offline wheel install failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Remove-Item -Path $BuildTmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 } else {
     $PrevErr = $ErrorActionPreference
@@ -279,9 +303,34 @@ if ($UvCmd) {
             throw "ensurepip failed with exit code $LASTEXITCODE"
         }
     }
-    & $VenvPython -m pip install --no-index --find-links $WheelhouseDir @TargetSpec
+    & $VenvPython -m pip install --no-index --find-links $WheelhouseDir --require-hashes -r $HashReqs
     if ($LASTEXITCODE -ne 0) {
-        throw "pip offline install failed with exit code $LASTEXITCODE"
+        throw "pip offline dependency install failed with exit code $LASTEXITCODE"
+    }
+    if (-not $NoEditable) {
+        & $VenvPython -m pip install --no-index --find-links $WheelhouseDir --no-deps -e $RepoRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "pip offline package install failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        $BuildTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("soclens-whl-" + [System.Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $BuildTmp -Force | Out-Null
+        try {
+            & $VenvPython -m pip wheel --no-index --find-links $WheelhouseDir --no-deps --wheel-dir $BuildTmp $RepoRoot
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip wheel build failed with exit code $LASTEXITCODE"
+            }
+            $BuiltWheels = @(Get-ChildItem -Path $BuildTmp -Filter "*.whl" -File | ForEach-Object { $_.FullName })
+            if ($BuiltWheels.Count -eq 0) {
+                throw "pip wheel build produced no .whl file."
+            }
+            & $VenvPython -m pip install --no-index --no-deps @BuiltWheels
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip offline wheel install failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Remove-Item -Path $BuildTmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

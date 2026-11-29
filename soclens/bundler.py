@@ -471,6 +471,9 @@ def _build_wheelhouse_entries(
         entries.append(
             (local_reqs if local_reqs.is_file() else reqs_file, "wheelhouse/requirements.txt")
         )
+        local_hash_reqs = local_wh / "requirements-hashes.txt"
+        if local_hash_reqs.is_file():
+            entries.append((local_hash_reqs, "wheelhouse/requirements-hashes.txt"))
         local_manifest = local_wh / "WHEELHOUSE_MANIFEST.json"
         if local_manifest.is_file():
             manifest_src = local_manifest

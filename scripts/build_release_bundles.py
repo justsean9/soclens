@@ -199,7 +199,7 @@ def _stage_git_head(repo_root: Path, staging_dir: Path) -> Path:
     staged_wh.mkdir(parents=True, exist_ok=True)
     for whl in wheels:
         shutil.copy2(whl, staged_wh / whl.name)
-    for meta_name in ("WHEELHOUSE_MANIFEST.json", "requirements.txt"):
+    for meta_name in ("WHEELHOUSE_MANIFEST.json", "requirements.txt", "requirements-hashes.txt"):
         meta_path = local_wh / meta_name
         if meta_path.is_file():
             shutil.copy2(meta_path, staged_wh / meta_name)

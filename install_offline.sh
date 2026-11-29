@@ -149,21 +149,42 @@ else
     echo "[*] Reusing existing virtual environment at '${VENV_DIR}'."
 fi
 
-INSTALL_ARGS=()
-if [[ ${EDITABLE} -eq 1 ]]; then
-    INSTALL_ARGS+=("-e")
+HASH_REQS="${WHEELHOUSE_DIR}/requirements-hashes.txt"
+if [[ ! -f "${HASH_REQS}" ]]; then
+    echo "[-] Error: Hash-pinned requirements file not found at '${HASH_REQS}'." >&2
+    echo "    Run 'python3 scripts/build_wheelhouse.py' to regenerate the offline wheelhouse." >&2
+    exit 1
 fi
-INSTALL_ARGS+=("${SCRIPT_DIR}")
 
 echo "[*] Installing soclens offline..."
 if [[ -n "${UV_BIN}" ]]; then
-    "${UV_BIN}" pip install --offline --no-index --find-links "${WHEELHOUSE_DIR}" --python "${VENV_PYTHON}" "${INSTALL_ARGS[@]}"
+    "${UV_BIN}" pip install --offline --no-index --find-links "${WHEELHOUSE_DIR}" --require-hashes -r "${HASH_REQS}" --python "${VENV_PYTHON}"
+    if [[ ${EDITABLE} -eq 1 ]]; then
+        (cd "${SCRIPT_DIR}" && "${UV_BIN}" pip install --offline --no-index --find-links "${WHEELHOUSE_DIR}" --no-deps --python "${VENV_PYTHON}" -e .)
+    else
+        BUILD_TMP="$(mktemp -d)"
+        trap 'rm -rf "${BUILD_TMP}"' EXIT
+        "${UV_BIN}" build --wheel --offline --no-index --find-links "${WHEELHOUSE_DIR}" --no-create-gitignore --out-dir "${BUILD_TMP}" "${SCRIPT_DIR}"
+        (cd "${BUILD_TMP}" && "${UV_BIN}" pip install --offline --no-index --no-deps --python "${VENV_PYTHON}" ./*.whl)
+        rm -rf "${BUILD_TMP}"
+        trap - EXIT
+    fi
 else
     if ! "${VENV_PYTHON}" -m pip --version >/dev/null 2>&1; then
         echo "[*] Bootstrapping pip offline via ensurepip..."
         "${VENV_PYTHON}" -m ensurepip --default-pip
     fi
-    "${VENV_PYTHON}" -m pip install --no-index --find-links "${WHEELHOUSE_DIR}" "${INSTALL_ARGS[@]}"
+    "${VENV_PYTHON}" -m pip install --no-index --find-links "${WHEELHOUSE_DIR}" --require-hashes -r "${HASH_REQS}"
+    if [[ ${EDITABLE} -eq 1 ]]; then
+        (cd "${SCRIPT_DIR}" && "${VENV_PYTHON}" -m pip install --no-index --find-links "${WHEELHOUSE_DIR}" --no-deps -e .)
+    else
+        BUILD_TMP="$(mktemp -d)"
+        trap 'rm -rf "${BUILD_TMP}"' EXIT
+        "${VENV_PYTHON}" -m pip wheel --no-index --find-links "${WHEELHOUSE_DIR}" --no-deps --wheel-dir "${BUILD_TMP}" "${SCRIPT_DIR}"
+        (cd "${BUILD_TMP}" && "${VENV_PYTHON}" -m pip install --no-index --no-deps ./*.whl)
+        rm -rf "${BUILD_TMP}"
+        trap - EXIT
+    fi
 fi
 
 if [[ ${SKIP_VERIFY} -eq 0 ]]; then

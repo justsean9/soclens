@@ -27,11 +27,15 @@ COPY soclens/ /app/soclens/
 COPY wheelhouse/ /tmp/wheelhouse/
 
 RUN if ls /tmp/wheelhouse/*.whl >/dev/null 2>&1; then \
-        python -m pip install --no-cache-dir --no-index --find-links=/tmp/wheelhouse .; \
+        python -m pip install --no-cache-dir --no-index --find-links=/tmp/wheelhouse --require-hashes -r /tmp/wheelhouse/requirements-hashes.txt \
+        && python -m pip wheel --no-cache-dir --no-index --find-links=/tmp/wheelhouse --no-deps --wheel-dir=/tmp/soclens-whl . \
+        && python -m pip install --no-cache-dir --no-index --no-deps /tmp/soclens-whl/*.whl; \
     else \
-        python -m pip install --no-cache-dir .; \
+        python -m pip install --no-cache-dir --require-hashes -r /tmp/wheelhouse/requirements-hashes.txt \
+        && python -m pip wheel --no-cache-dir --no-deps --wheel-dir=/tmp/soclens-whl . \
+        && python -m pip install --no-cache-dir --no-deps /tmp/soclens-whl/*.whl; \
     fi \
-    && rm -rf /tmp/wheelhouse
+    && rm -rf /tmp/wheelhouse /tmp/soclens-whl
 
 USER 10001:10001
 WORKDIR /data/workspace
