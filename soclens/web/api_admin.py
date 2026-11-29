@@ -440,6 +440,8 @@ async def admin_dashboard_endpoint(request: Request) -> JSONResponse:
                     "platform": platform.platform(),
                     "workspace_dir": str(runtime.workspace_dir),
                     "storage_dialect": runtime.storage.dialect,
+                    "storage_ok": runtime.storage_error is None,
+                    "storage_error": runtime.storage_error,
                     "rf_configured": bool(get_rf_token(required=False)),
                     "splunk_configured": bool(sp_cfg.has_auth),
                     "sentinelone_configured": bool(s1_cfg.has_auth),
@@ -2602,8 +2604,11 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
         return {
             "ok": False,
             "self_instance_id": self_inst,
+            "storage_dialect": runtime.storage.dialect if getattr(runtime, "storage", None) is not None else "sqlite",
+            "max_cache_days": MAX_ALERT_CACHE_DAYS,
             "peers": [],
             "sync_leases": [],
+            "fast_poll_leases": [],
             "sources": [],
             "live_activity": [],
         }

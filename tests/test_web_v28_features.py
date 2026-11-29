@@ -2138,6 +2138,8 @@ def test_admin_dashboard_maintenance_and_diagnostics(tmp_path: Path) -> None:
         assert g.status == 200
         g_j = g.json()
         assert "diagnostics" in g_j
+        assert g_j["diagnostics"]["storage_ok"] is True
+        assert g_j["diagnostics"]["storage_error"] is None
         assert "watchlists" in g_j["api_access_denials"]
         assert CACHE_SOURCE_ES in g_j["alert_cache_ages"]
 
@@ -2174,6 +2176,29 @@ def test_admin_dashboard_maintenance_and_diagnostics(tmp_path: Path) -> None:
         )
         assert ok_clear.status == 200 and runtime.alert_cache.get(CACHE_SOURCE_ES) is None
 
+        # UI dropdown source aliases ("splunk_es", "s1", "rf") must clear canonical cache entries.
+        runtime.alert_cache.put(CACHE_SOURCE_ES, [{"event_id": "es-2"}])
+        runtime.alert_cache.put(CACHE_SOURCE_S1, [{"id": "s1-1"}])
+        runtime.alert_cache.put(CACHE_SOURCE_RF, [{"id": "rf-1"}])
+        runtime.alert_cache.put(CACHE_SOURCE_RF_PLAYBOOK, [{"id": "rf-pb-1"}])
+        for alias, expected_cleared in (
+            ("splunk_es", (CACHE_SOURCE_ES,)),
+            ("s1", (CACHE_SOURCE_S1,)),
+            ("rf", (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK)),
+        ):
+            res_alias = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/admin/dashboard",
+                    headers=hdrs,
+                    json_body={"action": "clear_cache", "source": alias},
+                )
+            )
+            assert res_alias.status == 200
+            for cache_key in expected_cleared:
+                assert runtime.alert_cache.get(cache_key) is None
+
         ok_dry = asyncio.run(
             _call_asgi(
                 app,
@@ -2184,6 +2209,15 @@ def test_admin_dashboard_maintenance_and_diagnostics(tmp_path: Path) -> None:
             )
         )
         assert ok_dry.status == 200 and ok_dry.json()["dry_run"] is True and runtime.dry_run is True
+
+        # Storage-error fallback still returns diagnostics & max_cache_days=30 cleanly.
+        runtime.storage_error = "simulated DB error"
+        g_err = asyncio.run(_call_asgi(app, "GET", "/api/admin/dashboard", headers=hdrs))
+        assert g_err.status == 200
+        g_err_j = g_err.json()
+        assert g_err_j["diagnostics"]["storage_ok"] is False
+        assert g_err_j["diagnostics"]["storage_error"] == "simulated DB error"
+        assert g_err_j["cluster_status"]["max_cache_days"] == 30
     finally:
         app.state.runtime.cleanup()
 
