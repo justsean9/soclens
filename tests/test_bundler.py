@@ -656,12 +656,14 @@ class TestReleaseBundlesAndLaunchers:
         with pytest.raises(RuntimeError, match="build_wheelhouse.py"):
             mod._stage_git_head(repo, tmp_path / "stage_empty")
 
-        # With untracked .whl and refreshed manifest, staging must overlay them
+        # With untracked .whl, refreshed manifest, and stray file, staging must overlay only wheelhouse artifacts
         (wh / "requests-2.34.2-py3-none-any.whl").write_bytes(b"whl")
         (wh / "WHEELHOUSE_MANIFEST.json").write_text('{"wheel_count": 1}\n', encoding="utf-8")
+        (wh / "settings.json").write_text('{"secret": 1}\n', encoding="utf-8")
         staged = mod._stage_git_head(repo, tmp_path / "stage_ok")
         assert (staged / "wheelhouse" / "requests-2.34.2-py3-none-any.whl").read_bytes() == b"whl"
         assert (staged / "wheelhouse" / "WHEELHOUSE_MANIFEST.json").read_text(encoding="utf-8") == '{"wheel_count": 1}\n'
+        assert not (staged / "wheelhouse" / "settings.json").exists()
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not installed")
