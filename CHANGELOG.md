@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-11-29
+
+### Security & Release Engineering
+- **Keyless Code Signing & SLSA Level 3 Provenance (`.github/workflows/release.yml`, `scripts/build_release_bundles.py`)**:
+  - Added SLSA Level 3 provenance generation via `slsa-framework/slsa-github-generator` (`generator_generic_slsa3.yml@v2.1.0`), attaching `soclens-v3.0.1-provenance.intoto.jsonl` alongside Sigstore Cosign `*.sigstore.json` bundles and GitHub Artifact Attestations (`actions/attest-build-provenance`) to satisfy OpenSSF Scorecard **Signed-Releases** (`10/10`).
+  - Added keyless OIDC Cosign container image signing (`cosign sign`) and registry-pushed SLSA build provenance attestation for `ghcr.io/justsean9/soclens` in `publish-container`.
+  - Documented `cosign`, `slsa-verifier`, and `gh attestation verify` verification commands in release notes and `SECURITY.md`.
+- **Supply-Chain Hardening & Build Fixes**:
+  - Hash-pinned all `pip` / `uv pip` installs across CI, release workflows, `Dockerfile`, and offline installers (`--require-hashes` + `--no-deps`, achieving Scorecard `Pinned-Dependencies` `10/10`).
+  - Fixed offline release bundle staging (`_stage_git_head`) to overlay untracked `wheelhouse/*.whl` and refreshed manifests (`WHEELHOUSE_MANIFEST.json`, `requirements.txt`, `requirements-hashes.txt`) synced with `pysigma==2.1.2`.
+  - Uploaded multi-language CodeQL SARIF results atomically after matrix completion.
+
 ## [3.0.0] - 2026-11-29
 
 ### Breaking / Architectural Changes

@@ -36,6 +36,7 @@ Please include:
 - **Dependabot Alerts & Version Updates (`.github/dependabot.yml`):** GitHub Dependabot Security Updates and weekly `uv` / `github-actions` dependency monitoring.
 - **Secret Scanning & Leak Guard (`.github/workflows/leak-guard.yml`):** GitHub Secret Scanning with push protection plus automated `scripts/check_leaks.py` verification on tracked files and commit diffs.
 - **OpenSSF Scorecard (`.github/workflows/scorecard.yml`):** Supply-chain security posture checks published to [Scorecard](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens).
+- **Signed Releases & SLSA Level 3 Provenance (`.github/workflows/release.yml`):** Every GitHub Release attaches keyless **Sigstore Cosign** (`*.sigstore.json`) signatures for all binaries/bundles/`SHA256SUMS.txt`, **SLSA Level 3** provenance (`*.intoto.jsonl` via `slsa-framework/slsa-github-generator`), and GitHub Artifact Attestations (`actions/attest-build-provenance`); the GHCR container image (`ghcr.io/justsean9/soclens`) is likewise signed with `cosign sign` and attested to the registry.
 - **Live Telemetry Endpoints (`badges` branch):** [`.github/workflows/security-badges.yml`](.github/workflows/security-badges.yml) publishes live CodeQL and Dependabot alert counts to the [`badges`](https://github.com/justsean9/soclens/tree/badges) branch for the README status badges.
 
 For full security architecture and configuration details, see [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md).

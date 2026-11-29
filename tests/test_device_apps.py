@@ -522,11 +522,30 @@ class TestAppIconsAndDeviceAppPackager:
 
         container_job = jobs["publish-container"]
         assert container_job["permissions"]["packages"] == "write"
+        assert container_job["permissions"]["id-token"] == "write"
+        assert container_job["permissions"]["attestations"] == "write"
         assert any(
             str(step.get("uses") or "").startswith("docker/build-push-action@")
             for step in container_job["steps"]
         )
+        assert any(
+            "cosign sign --yes" in str(step.get("run") or "")
+            for step in container_job["steps"]
+        )
+        assert any(
+            str(step.get("uses") or "").startswith("actions/attest-build-provenance@")
+            and bool((step.get("with") or {}).get("push-to-registry"))
+            for step in container_job["steps"]
+        )
         assert "publish-container" in jobs["publish-release"]["needs"]
+        assert "slsa-provenance" in jobs
+        slsa_job = jobs["slsa-provenance"]
+        assert slsa_job["needs"] == ["prepare", "publish-release"]
+        assert str(slsa_job.get("uses") or "").startswith(
+            "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@"
+        )
+        assert slsa_job["with"]["upload-assets"] is True
+        assert str(slsa_job["with"]["provenance-name"]).endswith(".intoto.jsonl")
 
         cosign_step = next(
             step
