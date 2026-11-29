@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SOCLens v2.8 — SOC Triage, Hunt &amp; Governance Workbench</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="slAppShell" class="app-shell">
+    <header id="sl-topbar" class="topbar">
+      <button id="navMenuToggleBtn" class="nav-menu-toggle-btn sl-hidden" type="button" aria-expanded="false" aria-controls="slMainNav" title="Expand or close navigation menu">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <span id="navMenuToggleLabel">Menu</span>
+      </button>
+      <div class="brand-group">
+        <span id="sl-brand-logo" class="brand-logo">SL</span>
+        <img id="sl-brand-logo-img" class="brand-logo-img sl-hidden" alt="Brand Logo" />
+        <span id="sl-brand-title" class="brand-title">SOCLens</span>
+        <span id="sl-version-badge" class="proto-pill">v2.8</span>
+        <span id="sl-profile-badge" class="status-pill" title="Active Profile and Database Dialect">default • sqlite</span>
+        <span id="sl-brand-banner" class="brand-banner-pill sl-hidden" data-tone="info"></span>
+        <span id="navActiveViewPill" class="nav-active-view-pill sl-hidden" title="Active View">AI Threat Hunt</span>
+      </div>
+
+      <nav id="slMainNav" class="main-nav" aria-label="Primary Views">
+        <div class="vertical-nav-header">
+          <span class="vertical-nav-title">Navigation</span>
+          <button id="navVerticalCloseBtn" class="btn btn-xs btn-ghost" type="button" title="Close navigation menu">×</button>
+        </div>
+        <button id="navFreeChat" class="nav-tab active" type="button" data-view="free-chat">
+          AI Threat Hunt <span class="new-badge">AD-HOC</span> <span class="kbd">Alt+1</span>
+        </button>
+        <button id="navQueueChat" class="nav-tab" type="button" data-view="queue-chat">
+          Queue &amp; Closeout <span class="kbd" id="queueTabCount">Alt+2</span>
+        </button>
+        <button id="navSettings" class="nav-tab" type="button" data-view="settings">
+          User Settings <span class="kbd" id="settingsTabCount">Alt+3</span>
+        </button>
+        <button id="navAdmin" class="nav-tab" type="button" data-view="admin">
+          Admin <span class="admin-pill-badge off" id="adminNavBadge">ADMIN LOCKED</span> <span class="kbd">Alt+4</span>
+        </button>
+        <button id="navLogs" class="nav-tab" type="button" data-view="logs">
+          Expanded Logs <span class="kbd" id="logsTabCount">Alt+5</span>
+        </button>
+        <button id="navKnowledge" class="nav-tab" type="button" data-view="knowledge">
+          Knowledge <span class="new-badge" id="knowPendingNavPill">0 PENDING</span> <span class="kbd" id="knowledgeTabCount">Alt+6</span>
+        </button>
+      </nav>
+
+      <button id="navOrientationToggleBtn" class="nav-orientation-btn" type="button" title="Switch navigation tabs between Horizontal Top Bar and Vertical Menu">
+        <svg id="navOrientationIcon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.5" y="2.5" width="13" height="11" rx="1.8" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M5.5 2.5v11" stroke="currentColor" stroke-width="1.4"/>
+        </svg>
+        <span id="navOrientationLabel">Vertical</span>
+      </button>
+
+      <div class="topbar-right">
+        <div id="topbarAnalystWrap" class="topbar-analyst-wrap">
+          <button id="topbarAnalystBtn" class="topbar-analyst-btn" type="button" title="Analyst identity (Windows AD auto-detected or manual user ID) — click to configure">
+            <span class="analyst-dot" aria-hidden="true"></span>
+            <span id="topbarAnalystText">Analyst: —</span>
+            <span id="topbarAnalystModeBadge" class="topbar-analyst-badge">AUTO</span>
+          </button>
+          <div id="topbarAnalystPopover" class="topbar-analyst-popover sl-hidden" role="dialog" aria-label="Analyst Identity Configuration">
+            <div class="tz-pop-head">
+              <strong>Analyst Identity</strong>
+              <span id="analystPopSourceBadge" class="tz-pop-badge">OS</span>
+            </div>
+            <div id="analystPopDetectNote" class="tz-pop-hint">Detecting analyst identity...</div>
+            <label for="analystPopInput" class="tz-pop-label">Analyst ID (Scopes Private Free-Form Chats)</label>
+            <input id="analystPopInput" class="input" type="text" maxlength="128" placeholder="e.g. CORP\\jsmith or jane.doe" autocomplete="off" />
+            <div id="analystPopError" class="tz-pop-error sl-hidden"></div>
+            <div class="tz-pop-actions">
+              <button id="analystPopResetBtn" class="btn btn-xs btn-ghost" type="button">Reset Auto</button>
+              <button id="analystPopSettingsBtn" class="btn btn-xs btn-ghost" type="button">Settings</button>
+              <button id="analystPopSaveBtn" class="btn btn-xs btn-primary" type="button">Save ID</button>
+            </div>
+          </div>
+        </div>
+        <div id="topbarClockWrap" class="topbar-clock-wrap">
+          <button id="topbarClockBtn" class="topbar-clock-btn" type="button" title="Active display timezone (default ET) — click to configure">
+            <span class="clock-dot"></span>
+            <span id="topbarClockTime" class="topbar-clock-time">--:--:-- --</span>
+            <span id="topbarClockTz" class="topbar-clock-tz">EST</span>
+          </button>
+          <div id="topbarTzPopover" class="topbar-tz-popover sl-hidden" role="dialog" aria-label="Display Timezone Settings">
+            <div class="tz-pop-head">
+              <strong>Display Timezone</strong>
+              <span id="tzPopCurrentBadge" class="tz-pop-badge">America/New_York</span>
+            </div>
+            <label for="tzPopSelect" class="tz-pop-label">Preset Timezone</label>
+            <select id="tzPopSelect" class="select"></select>
+            <label for="tzPopCustom" class="tz-pop-label">Custom IANA Zone / Offset (optional)</label>
+            <input id="tzPopCustom" class="input" type="text" placeholder="e.g. America/Chicago, UTC-05:00, UTC, local" autocomplete="off" />
+            <div id="tzPopError" class="tz-pop-error sl-hidden"></div>
+            <div class="tz-pop-actions">
+              <button id="tzPopEstBtn" class="btn btn-xs btn-ghost" type="button">US Eastern</button>
+              <button id="tzPopUtcBtn" class="btn btn-xs btn-ghost" type="button">UTC</button>
+              <button id="tzPopSettingsBtn" class="btn btn-xs btn-ghost" type="button">Settings</button>
+              <button id="tzPopApplyBtn" class="btn btn-xs btn-primary" type="button">Apply</button>
+            </div>
+          </div>
+        </div>
+        <button id="killSwitchBtn" class="btn btn-sm btn-danger" type="button">
+          AI Kill Switch: OFF
+        </button>
+        <button id="topbarRefreshBtn" class="topbar-refresh-btn" type="button" title="Force refresh active page data (F5 / Ctrl+R • Shift+Click for full UI reload)" aria-label="Force refresh current page">
+          <svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.65 6.35A5.8 5.8 0 0 0 2.5 5.6M2.35 9.65A5.8 5.8 0 0 0 13.5 10.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M11.2 6.5h2.9V3.6M4.8 9.5H1.9v2.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="topbarRefreshLabel">Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="slAppBody" class="app-body">
+      <div id="verticalNavBackdrop" class="vertical-nav-backdrop" aria-hidden="true"></div>
+      <div id="slAppContent" class="app-content">
+        <div id="killSwitchBanner" class="killswitch-banner" role="alert">
+      <span>EMERGENCY AI KILL SWITCH ENGAGED — Autonomous tool calls and chat completions halted. Manual Queue Closeout, Settings, Logs, and SOC Knowledge curation remain available.</span>
+      <button id="killSwitchResumeBtn" class="btn btn-xs" type="button">Resume AI</button>
+    </div>
+
+    <div id="authErrorBanner" class="auth-error-banner sl-hidden" role="alert">
+      <span id="authErrorText">Session authentication required.</span>
+    </div>
+
+    <div id="sseDisconnectBanner" class="sse-banner sl-hidden" role="status">
+      <span id="sseDisconnectText">Real-time event stream disconnected — attempting reconnect...</span>
+    </div>
+
+    <!-- VIEW 1 (Alt+1): FREE-FORM HUNT & RESEARCH CHAT -->
+    <main id="view-free-chat" class="view-page active" data-view="free-chat">
+      <div class="freeform-layout">
+        <aside class="ff-sidebar">
+          <div class="ff-sidebar-head">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="color:var(--text-bright);font-size:12.5px;">AI Threat Hunt Threads</strong>
+              <span id="ffScopeIdentityHint" style="font-size:10.5px;color:var(--text-dim);">Per-User • Shareable</span>
+            </div>
+            <div class="ff-scope-tabs" id="ffScopeTabs" role="tablist" aria-label="AI Threat Hunt Visibility Scope">
+              <button class="ff-scope-btn active" type="button" data-scope="all">All Visible</button>
+              <button class="ff-scope-btn" type="button" data-scope="mine">My Private</button>
+              <button class="ff-scope-btn" type="button" data-scope="shared">Shared Team</button>
+            </div>
+            <button id="ffNewThreadBtn" class="btn btn-primary" type="button" style="width:100%;">
+              + New AI Threat Hunt
+            </button>
+            <input id="ffThreadSearch" class="input" type="search" placeholder="Filter threads..." autocomplete="off" />
+          </div>
+          <div class="ff-thread-list" id="ffThreadList"></div>
+          <div class="ff-controls-card">
+            <div style="font-weight:700;color:var(--text-bright);display:flex;justify-content:space-between;align-items:center;">
+              <span>Execution Visibility</span>
+              <span class="readonly-badge" id="ffEnabledToolsBadge">32 / 32 TOOLS</span>
+            </div>
+            <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;">
+              <span style="color:var(--text-muted);">Show Thinking Steps</span>
+              <input type="checkbox" id="chkShowThinking" checked />
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;">
+              <span style="color:var(--text-muted);">Show All Tool Usage</span>
+              <input type="checkbox" id="chkShowTools" checked />
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" title="Show or hide Matched SOCLens Findings cards in chat">
+              <span style="color:var(--text-muted);">Show Matched Findings</span>
+              <input type="checkbox" id="chkShowMatchedFindings" checked />
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;">
+              <span style="color:var(--text-muted);">Enable 32 Read-Only Tools</span>
+              <input type="checkbox" id="chkEnableTools" checked />
+            </label>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span style="color:var(--text-muted);">Default Sweep:</span>
+              <select id="ffLookback" class="select" style="width:128px;padding:2px 6px;">
+                <option value="7d" selected>Last 7 Days (-7d)</option>
+                <option value="24h">Last 24 Hours (-24h)</option>
+                <option value="30d">Last 30 Days (-30d)</option>
+              </select>
+            </div>
+          </div>
+        </aside>
+
+        <section class="ff-main">
+          <div class="ff-main-header">
+            <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+              <strong style="font-size:13.5px;color:var(--text-bright);" id="ffActiveTitle">AI Threat Hunt</strong>
+              <span id="ffOwnershipBadge" class="ff-vis-badge private">PRIVATE</span>
+              <button id="ffShareToggleBtn" class="btn btn-xs btn-cyan" type="button" title="Share this AI Threat Hunt with specific users or everyone in the profile">Share...</button>
+              <span class="unbound-badge">AI THREAT HUNT</span>
+              <span class="readonly-badge">SPLUNK + ES + S1 + RF + OSINT</span>
+              <span id="ffMockIsolationBadge" class="status-pill sl-hidden" style="background:rgba(16,185,129,.18);color:#34d399;border:1px solid rgba(16,185,129,.4);" title="Mock RF/S1 Isolation Mode: AI searches fake endpoints only and cannot see real DB records or fallback credentials">MOCK LAB ISOLATED</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <select id="ffProviderSelect" class="select" style="width:auto;padding:3px 8px;" aria-label="LLM Provider"></select>
+              <select id="ffModelSelect" class="select" style="width:auto;padding:3px 8px;" aria-label="LLM Model"></select>
+              <input id="ffManualModelInput" class="input ff-manual-model-input sl-hidden" type="text" placeholder="Custom model ID..." autocomplete="off" aria-label="Manual LLM Model ID" />
+              <button id="ffRefreshModelsBtn" class="btn btn-xs btn-cyan" type="button" title="Probe available models for selected provider">Refresh Models</button>
+              <span id="ffModelStatusBadge" class="status-pill" title="AI model discovery status">Models: cached</span>
+              <button id="ffExpandTracesBtn" class="btn btn-xs btn-ghost" type="button">Expand Steps</button>
+              <button id="ffCollapseTracesBtn" class="btn btn-xs btn-ghost" type="button">Collapse</button>
+              <button id="ffInspectRunLogsBtn" class="btn btn-xs btn-purple" type="button">Inspect Run in Logs →</button>
+            </div>
+          </div>
+
+          <div class="ff-stream" id="ffStream"></div>
+          <div id="ffLivePresenceBar" class="live-presence-bar sl-hidden" aria-live="polite"></div>
+
+          <div class="ff-composer">
+            <div id="ffComposerResizer" class="ff-composer-resizer" title="Drag up to expand chat box (double-click to reset)"></div>
+            <div id="ffLearnConfirmBar" class="ff-learn-bar sl-hidden"></div>
+            <div class="ff-composer-controls">
+              <div style="display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px;flex:1 1 auto;">
+                <span style="font-size:10.5px;font-weight:700;color:var(--text-dim);white-space:nowrap;">TRY ASKING:</span>
+                <button class="preset-chip" type="button" data-preset="ioc-203">7d IOC Sweep (203.0.113.88)</button>
+                <button class="preset-chip" type="button" data-preset="find-spn">Find Open User/Service Findings</button>
+                <button class="preset-chip" type="button" data-preset="general-osint">General OSINT + 7d DNS</button>
+                <button class="preset-chip" type="button" data-preset="detailed-ir">Detailed Incident Report</button>
+                <button class="preset-chip" type="button" data-preset="slash-learn">/learn Benign Baseline</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <label for="ffTemplateSelect" style="font-size:10.5px;color:var(--text-dim);">Template:</label>
+                <select id="ffTemplateSelect" class="select" style="width:auto;padding:2px 7px;">
+                  <option value="freeform">AI Threat Hunt</option>
+                </select>
+                <span style="font-size:10.5px;color:var(--text-dim);">Tip: <code>/learn &lt;lesson&gt;</code></span>
+              </div>
+            </div>
+            <div class="ff-input-row">
+              <div class="ff-input-wrap">
+                <textarea id="ffInput" class="textarea" placeholder="Ask anything with 0 ticket context — sweep an IOC across the last 7 days, search open findings, run general OSINT research, or type /learn &lt;lesson&gt;... (Enter or Ctrl/Cmd+Enter to send)"></textarea>
+                <button id="ffExpandInputBtn" class="ff-input-expand-btn" type="button" title="Expand chat box to full height" aria-label="Expand chat box to full height" aria-pressed="false">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 2h4v4M14 2l-4.5 4.5M6 14H2v-4M2 14l4.5-4.5"/>
+                  </svg>
+                </button>
+              </div>
+              <button id="ffStopBtn" class="btn btn-danger sl-hidden" type="button" style="height:50px;padding:0 12px;">Stop</button>
+              <button id="ffSendBtn" class="btn btn-primary" type="button" style="height:50px;padding:0 18px;">
+                Run Hunt / Ask AI
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- VIEW 2 (Alt+2): UNIFIED QUEUE & CONTEXTUAL CLOSEOUT -->
+    <section id="view-queue-chat" class="view-page" data-view="queue-chat">
+      <div class="workspace-split" id="workspaceSplit">
+        <div class="pane pane-queue" id="leftQueuePane">
+          <div class="pane-header">
+            <div class="pane-title">
+              Unified Security Queue
+              <span class="count-badge" id="queueCountBadge">0 Visible</span>
+              <span style="font-size:11px;font-weight:400;color:var(--text-muted);">Close RF, S1 (Case-Only), &amp; Splunk ES (Custom Statuses)</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <div class="q-col-customizer-wrap">
+                <button class="btn btn-xs btn-ghost" id="qCustomizeTableBtn" type="button" aria-expanded="false" aria-controls="qTableCustomizerPopover">Columns &amp; View ▾</button>
+                <div id="qTableCustomizerPopover" class="q-table-customizer sl-hidden" role="dialog" aria-label="Customize Queue Table"></div>
+              </div>
+              <button class="btn btn-xs btn-cyan" id="qOpenChatPopoutBtn" type="button">Pop Out AI Chat</button>
+              <button class="btn btn-xs btn-ok" id="bulkCloseBtn" type="button">Close Selected / Focused</button>
+              <button class="btn btn-xs btn-cyan" id="qRefreshBtn" type="button">Refresh Queue</button>
+              <button class="btn btn-xs btn-ghost" id="qResetFiltersBtn" type="button">Reset Filters</button>
+            </div>
+          </div>
+
+          <div class="source-bar">
+            <div class="source-switches">
+              <span style="font-size:11px;font-weight:700;color:var(--text-muted);">SOURCES:</span>
+              <button id="qToggle-SPLUNK" class="src-toggle splunk on" type="button">
+                <span>Splunk ES</span><span class="src-state-txt" id="qState-SPLUNK">ON (0)</span>
+              </button>
+              <button id="qToggle-S1" class="src-toggle s1 on" type="button">
+                <span>SentinelOne</span><span class="src-state-txt" id="qState-S1">ON (0)</span>
+              </button>
+              <button id="qToggle-RF" class="src-toggle rf on" type="button">
+                <span>Recorded Future</span><span class="src-state-txt" id="qState-RF">ON (0)</span>
+              </button>
+              <div style="display:flex;gap:5px;">
+                <button class="btn btn-xs btn-ghost" id="qPresetEsS1Btn" type="button">RF Off / S1+ES On</button>
+                <button class="btn btn-xs btn-ghost" id="qPresetAll3Btn" type="button">All 3 On</button>
+              </div>
+            </div>
+            <div class="queue-time-controls">
+              <label for="qTimeframe" class="queue-time-label">WINDOW:</label>
+              <select id="qTimeframe" class="select queue-time-select" aria-label="Queue timeframe">
+                <option value="last_15m">Last 15m</option>
+                <option value="last_1h">Last 1h</option>
+                <option value="last_4h">Last 4h</option>
+                <option value="last_24h" selected>Last 24h</option>
+                <option value="last_48h">Last 48h</option>
+                <option value="last_7d">Last 7d</option>
+                <option value="last_14d">Last 14d</option>
+                <option value="last_30d">Last 30d</option>
+                <option value="any">All Time</option>
+                <option value="custom">Custom Range…</option>
+              </select>
+              <div id="qCustomTimeWrap" class="queue-custom-time sl-hidden">
+                <input id="qDateFrom" class="input queue-date-input" type="date" aria-label="From date" />
+                <span class="queue-time-sep">→</span>
+                <input id="qDateTo" class="input queue-date-input" type="date" aria-label="To date" />
+                <button class="btn btn-xs btn-cyan" id="qApplyTimeBtn" type="button">Apply</button>
+              </div>
+              <span id="qFetchScopeNote" class="queue-scope-note" title="Refreshing or switching the time window only queries currently enabled sources.">Pulls ES+S1+RF</span>
+            </div>
+          </div>
+
+          <div class="filter-grid">
+            <input id="qSearch" class="input" type="search" placeholder="Filter ID, host, user, IP, rule, tenant..." autocomplete="off" />
+            <select id="qTenant" class="select">
+              <option value="ALL">Tenant / FI: All</option>
+            </select>
+            <select id="qSeverity" class="select">
+              <option value="ALL">Severity: All</option>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
+            <select id="qStateFilter" class="select">
+              <option value="ALL">Lifecycle: All</option>
+              <option value="OPEN">Open / In Progress Only</option>
+              <option value="CLOSED">Closed / Resolved Only</option>
+            </select>
+            <select id="qVerdict" class="select">
+              <option value="ALL">AI Verdict: All</option>
+              <option value="Malicious">Malicious</option>
+              <option value="Suspicious">Suspicious</option>
+              <option value="Benign">Benign</option>
+              <option value="Untriaged">Untriaged</option>
+            </select>
+          </div>
+
+          <div id="queueStatusBanner" class="queue-status-banner sl-hidden" role="status"></div>
+
+          <div class="queue-table-wrap">
+            <table class="q-table density-comfortable borders-subtle" id="queueTable">
+              <thead>
+                <tr id="queueTableHeadRow">
+                  <th style="width:26px;" data-col-key="_select"><input type="checkbox" id="qMasterCheck" aria-label="Select all visible rows" /></th>
+                </tr>
+              </thead>
+              <tbody id="queueTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="split-gutter sl-hidden" id="splitGutter" title="Drag to resize Queue / Alert Details split"></div>
+
+        <aside class="pane pane-details sl-hidden" id="queueDetailsDrawer" aria-label="Alert Details Panel">
+          <div class="pane-header qd-pane-header">
+            <div class="qd-header-top">
+              <div class="pane-title qd-pane-title">
+                <span class="qd-heading">Alert Details</span>
+                <span class="count-badge" id="qdSourceBadge">Select Event</span>
+                <span id="qdHeaderTitle" class="qd-header-title"></span>
+              </div>
+              <button class="btn btn-xs btn-danger qd-close-btn" id="qdCloseBtn" type="button" title="Close Details Panel (Esc)" aria-label="Close Alert Details">Close ×</button>
+            </div>
+            <div class="qd-header-actions">
+              <button class="btn btn-xs btn-ok" id="qdAssignSelfBtn" type="button" title="Assign to yourself and set In Progress">Assign to Self</button>
+              <button class="btn btn-xs btn-accent-outline" id="qdTriageBtn" type="button">Triage with AI</button>
+              <button class="btn btn-xs btn-cyan" id="qdPopoutChatBtn" type="button">Pop Out AI Chat</button>
+              <button class="btn btn-xs btn-ghost" id="qdRefreshDetailBtn" type="button">Refresh Detail</button>
+              <button class="btn btn-xs btn-ghost" id="qdRawToggleBtn" type="button">Raw JSON</button>
+            </div>
+          </div>
+          <div class="inspector-scroll queue-detail-body" id="queueInspector"></div>
+        </aside>
+      </div>
+
+      <!-- FLOATING ON-TOP CONTEXTUAL QUEUE TRIAGE CHAT -->
+      <div id="queueChatPopoutBackdrop" class="chat-floating-dock">
+        <div id="queueChatWindow" class="chat-popout-window pane pane-chat" role="dialog" aria-modal="false" aria-label="Contextual Queue Triage Chat">
+          <div class="pane-header chat-float-header" id="queueChatDragHandle" title="Drag to move floating chat window">
+            <div class="chat-float-title-row">
+              <div class="pane-title chat-float-title">
+                <span class="chat-float-heading">Contextual Queue Triage Chat</span>
+                <span class="count-badge chat-float-badge" id="boundTicketBadge" title="No Finding Focused">No Finding Focused</span>
+                <span id="qMockIsolationBadge" class="status-pill sl-hidden" style="background:rgba(16,185,129,.18);color:#34d399;border:1px solid rgba(16,185,129,.4);" title="Mock RF/S1 Isolation Mode: AI searches fake endpoints only and cannot see real DB records or fallback credentials">MOCK LAB ISOLATED</span>
+              </div>
+              <div class="chat-float-win-btns">
+                <button class="btn btn-xs btn-ghost" id="qMinimizeChatBtn" type="button" title="Minimize / Restore floating chat">_</button>
+                <button class="btn btn-xs btn-ghost" id="qExpandChatBtn" type="button" title="Toggle compact / expanded chat size">⤢</button>
+                <button class="btn btn-xs btn-ghost" id="qCloseChatPopoutBtn" type="button" title="Hide floating chat">×</button>
+              </div>
+            </div>
+            <div class="chat-float-actions" id="queueChatActionsRow">
+              <select id="queueChatModeSelect" class="select chat-float-mode-select" aria-label="Investigation Mode">
+                <option value="full_investigation" selected>Full Investigation (Tools On)</option>
+                <option value="ask_only">Ask Only (No Extra Tools)</option>
+              </select>
+              <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
+              <button class="btn btn-xs btn-cyan" id="qOpenFreeChatBtn" type="button">Open AI Threat Hunt →</button>
+              <button class="btn btn-xs btn-ghost" id="qChatVisibilityBtn" type="button" aria-expanded="false" aria-controls="qChatVisibilityPopover" title="Toggle Thinking Steps, Tool Usage, and Matched Findings visibility in chat">Display ▾</button>
+            </div>
+          </div>
+          <div id="qChatVisibilityPopover" class="q-chat-vis-popover sl-hidden" role="region" aria-label="Chat Display Options">
+            <label class="q-chat-vis-item">
+              <span>Show Thinking Steps</span>
+              <input type="checkbox" id="qChkShowThinking" checked />
+            </label>
+            <label class="q-chat-vis-item">
+              <span>Show All Tool Usage</span>
+              <input type="checkbox" id="qChkShowTools" checked />
+            </label>
+            <label class="q-chat-vis-item" title="Show or hide Matched SOCLens Findings cards in chat">
+              <span>Show Matched Findings</span>
+              <input type="checkbox" id="qChkShowMatchedFindings" checked />
+            </label>
+          </div>
+          <div id="queueChatTabsBar" class="queue-chat-tabs-bar" aria-label="Unified Queue Item Chat Tabs"></div>
+          <div class="chat-stream" id="queueChatStream"></div>
+          <div id="queueChatLiveBar" class="live-presence-bar queue-live-bar sl-hidden" aria-live="polite"></div>
+          <div id="queueLearnConfirmBar" class="ff-learn-bar sl-hidden"></div>
+          <div class="chat-float-composer" id="queueChatComposerRow">
+            <textarea id="queueChatInput" class="textarea" rows="1" placeholder="Ask about focused queue finding, request 3-4 line close note, or type /learn &lt;good/bad lesson&gt;... (Enter to send, Shift+Enter for newline)"></textarea>
+            <button class="btn btn-sm btn-primary" id="queueChatSendBtn" type="button">Send</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3 (Alt+3): SETTINGS & AI POLICY (M4) -->
+    <section id="view-settings" class="view-page" data-view="settings"></section>
+
+    <!-- VIEW 4 (Alt+4): ADMIN WORKBENCH (M4) -->
+    <section id="view-admin" class="view-page" data-view="admin"></section>
+
+    <!-- VIEW 5 (Alt+5): EXPANDED FORENSIC LOGS (M4) -->
+    <section id="view-logs" class="view-page" data-view="logs"></section>
+
+    <!-- VIEW 6 (Alt+6): SOC KNOWLEDGE & SELF-LEARNING WINDOW (M4) -->
+    <section id="view-knowledge" class="view-page" data-view="knowledge"></section>
+      </div>
+    </div>
+
+    <!-- UNIFIED CLOSE FINDING MODAL -->
+    <div id="closeModalBackdrop" class="modal-backdrop">
+      <div class="close-modal" role="dialog" aria-modal="true" aria-labelledby="closeModalTitle">
+        <div class="close-modal-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="cmSourceBadge" class="src-badge src-SPLUNK">SPLUNK ES</span>
+            <strong id="closeModalTitle" style="font-size:13.5px;color:var(--text-bright);">Close Finding</strong>
+            <span id="cmEndpointHint" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);"></span>
+          </div>
+          <button id="cmCloseEscBtn" class="btn btn-xs btn-ghost" type="button">Close (Esc)</button>
+        </div>
+
+        <div class="close-modal-body">
+          <div id="cmDryRunBanner" class="dryrun-banner sl-hidden">
+            <strong>--dry-run SAFE SIMULATION ACTIVE — No external SOC console will be mutated.</strong>
+            <pre id="cmDryRunPreviewPre" class="dryrun-preview-pre sl-hidden"></pre>
+          </div>
+
+          <div id="cmPlatformControls"></div>
+
+          <div class="cm-analyst-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <label for="cmAnalystActionsInput" style="font-size:11.5px;font-weight:700;color:var(--text-bright);">
+                What did you do?
+                <span style="font-weight:400;color:var(--text-muted);">(Analyst actions, verification, or disposition context — AI only cites actions you enter)</span>
+              </label>
+            </div>
+            <textarea id="cmAnalystActionsInput" class="textarea" style="height:52px;font-size:11.8px;line-height:1.4;" placeholder="Describe what you checked or did (e.g., confirmed expected IT activity with user; notified client / no internal endpoint hits observed)..."></textarea>
+          </div>
+
+          <div class="note-snippet-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <strong style="color:var(--text-bright);font-size:12px;">Closing Note (Added to Platform Ticket)</strong>
+                <span class="unbound-badge" id="cmLineCountBadge">0 Lines</span>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-xs btn-accent-outline" id="cmRegenNoteBtn" type="button">Generate 3–4 Line Note</button>
+                <button class="btn btn-xs btn-cyan" id="cmDetailedBtn" type="button">Ask AI for Detailed Report</button>
+                <button class="btn btn-xs btn-ghost" id="cmCopyNoteBtn" type="button">Copy Note</button>
+              </div>
+            </div>
+            <div id="cmRegenPromptBox" class="cm-regen-prompt-box sl-hidden">
+              <label for="cmRegenReasonInput" style="font-size:11px;font-weight:600;color:var(--warn-bright);">
+                Why do you want to regenerate this note? (What changed or what should the note reflect?)
+              </label>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input id="cmRegenReasonInput" class="input" style="flex:1 1 240px;" placeholder="e.g., Reflect that we contacted owner and verified benign admin automation..." />
+                <button class="btn btn-xs btn-warn" id="cmConfirmRegenBtn" type="button">Confirm &amp; Regenerate</button>
+                <button class="btn btn-xs btn-ghost" id="cmCancelRegenBtn" type="button">Cancel</button>
+              </div>
+              <div id="cmRegenHint" class="sl-hidden" style="font-size:10.5px;color:var(--danger-bright);">Please explain why you want to regenerate this note first.</div>
+            </div>
+            <textarea id="cmTicketNote" class="textarea" style="height:86px;font-size:12px;line-height:1.45;" placeholder="No AI closing note yet — describe what you did above and click Generate 3–4 Line Note, or enter your closing note..."></textarea>
+            <div id="cmDetailedReportWrap" class="detailed-report-box"></div>
+          </div>
+        </div>
+
+        <div class="close-modal-foot">
+          <div style="display:flex;align-items:center;gap:10px;font-size:11px;color:var(--text-muted);">
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="cmProposeLearning" />
+              <span>Also queue benign pattern in <code>SOCLearningManager</code> (if False/Benign Positive)</span>
+            </label>
+          </div>
+          <div style="display:flex;gap:7px;">
+            <button class="btn btn-sm btn-ghost" id="cmCancelBtn" type="button">Cancel</button>
+            <button class="btn btn-sm btn-ok" id="cmSubmitBtn" type="button">Confirm Close &amp; Push 3–4 Line Note</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DOUBLE-CONFIRMATION DIALOG -->
+    <div id="slConfirmBackdrop" class="modal-backdrop">
+      <div class="sl-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="slConfirmTitle">
+        <div class="close-modal-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="sev-pill sev-Medium" id="slConfirmStepBadge">STEP 1 / 2</span>
+            <strong id="slConfirmTitle" style="font-size:13px;color:var(--text-bright);">Confirm Action</strong>
+          </div>
+          <button id="slConfirmCloseBtn" class="btn btn-xs btn-ghost" type="button">Close (Esc)</button>
+        </div>
+        <div class="close-modal-body">
+          <div id="slConfirmBody" style="font-size:12px;color:var(--text);line-height:1.5;"></div>
+        </div>
+        <div class="close-modal-foot">
+          <span style="font-size:11px;color:var(--text-muted);" id="slConfirmHint">High-impact actions require double confirmation.</span>
+          <div style="display:flex;gap:7px;">
+            <button class="btn btn-sm btn-ghost" id="slConfirmCancelBtn" type="button">Cancel</button>
+            <button class="btn btn-sm btn-danger" id="slConfirmActionBtn" type="button">Continue (Step 1)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EVIDENCE SCREENSHOT ZOOM MODAL -->
+    <div id="evidenceZoomBackdrop" class="modal-backdrop">
+      <div class="evidence-zoom-modal" role="dialog" aria-modal="true" aria-labelledby="ezTitle">
+        <div class="close-modal-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <strong id="ezTitle" style="font-size:13px;color:var(--text-bright);">Evidence Screenshot</strong>
+            <span id="ezMeta" style="font-size:11px;color:var(--text-muted);"></span>
+          </div>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+            <button id="ezZoomOutBtn" class="btn btn-xs btn-ghost" type="button" title="Zoom Out (-)">−</button>
+            <span class="count-badge" id="ezZoomPct">Fit</span>
+            <button id="ezZoomInBtn" class="btn btn-xs btn-ghost" type="button" title="Zoom In (+)">+</button>
+            <button id="ezZoomFitBtn" class="btn btn-xs btn-ghost" type="button">Fit</button>
+            <button id="ezZoom100Btn" class="btn btn-xs btn-ghost" type="button">100%</button>
+            <button id="ezZoom200Btn" class="btn btn-xs btn-ghost" type="button">200%</button>
+            <button id="ezBlurToggleBtn" class="btn btn-xs btn-accent-outline" type="button">Blur</button>
+            <button id="ezCloseBtn" class="btn btn-xs btn-ghost" type="button">Close (Esc)</button>
+          </div>
+        </div>
+        <div id="ezStage" class="ez-stage">
+          <img id="ezImage" class="ez-img" alt="Zoomed Evidence Screenshot" />
+        </div>
+      </div>
+    </div>
+
+    <div id="wlCtxMenu" class="ctx-menu" role="menu" aria-label="Contextual Actions"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/static/api.js"></script>
+  <script src="/static/ui_audit.js"></script>
+  <script src="/static/context_menu.js"></script>
+  <script src="/static/themes.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/views/free_chat.js"></script>
+  <script src="/static/views/queue_closeout.js"></script>
+  <script src="/static/views/settings_policy.js"></script>
+  <script src="/static/views/admin_workbench.js"></script>
+  <script src="/static/views/forensic_logs.js"></script>
+  <script src="/static/views/knowledge_window.js"></script>
+</body>
+</html>

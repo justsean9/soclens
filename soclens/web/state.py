@@ -1,0 +1,5520 @@
+"""Process-scoped runtime state container for the SOCLens Web backend."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import functools
+import inspect
+import json
+import logging
+import math
+import os
+import re
+import socket
+import threading
+import time
+import uuid
+import weakref
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from soclens import __version__
+from soclens.agent_audit import AuditLogStore
+from soclens.agent_learning import SOCLearningManager
+from soclens.agent_orchestrator import SocAgentOrchestrator
+from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
+from soclens.agent_tools import ReadOnlyToolRegistry, build_default_readonly_registry
+from soclens.alert_cache import (
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+    FAST_POLL_WINDOW_SECONDS,
+    MAX_ALERT_CACHE_DAYS,
+    MAX_ALERT_CACHE_SECONDS,
+    AlertCacheStore,
+    canonical_timeframe_for_seconds,
+    compute_delta_changes,
+    entry_covered_seconds,
+    entry_covered_timeframe,
+    entry_covers_timeframe,
+    filter_items_within_max_age,
+    get_source_fast_poll_seconds,
+    get_source_refresh_seconds,
+    is_uncacheable_beyond_30d,
+    merge_covered_range,
+    merge_delta_items,
+    timeframe_window_seconds,
+)
+from soclens.api_access import (
+    ApiAccessRegistry,
+    credential_fingerprint,
+    is_permanent_access_denial,
+)
+from soclens.client import RecordedFutureClient, RecordedFutureError
+from soclens.config import (
+    ConfigurationError,
+    SentinelOneConfig,
+    _normalize_llm_provider,
+    get_database_config,
+    get_local_llm_config,
+    get_rf_base_url,
+    get_rf_sandbox_token,
+    get_rf_token,
+    get_rf_token_instances,
+    get_rf_verify_ssl,
+    get_sentinelone_config,
+    get_sentinelone_instances,
+    get_splunk_config,
+    get_splunk_instances,
+    normalize_llm_model_name,
+    suppress_insecure_ssl_warnings,
+)
+from soclens.event_tracker import (
+    BackgroundTriageQueue,
+    EventAIStore,
+    InvestigationResult,
+    UniqueEvent,
+)
+from soclens.filters import (
+    build_alerts_v3_triggered_param,
+    build_playbook_date_range,
+    compute_timeframe_bounds,
+)
+from soclens.llm import LocalLLMClient, discover_available_ai_models
+from soclens.logging_bridge import AppLogHandler, AppLogStore, LogEntry
+from soclens.mock_api import MockAPIManager
+from soclens.note_utils import merge_normalized_notes, summarize_notes
+from soclens.osint import OSINTClient
+from soclens.s1_site_mapper import S1SiteResolver
+from soclens.sentinelone import SentinelOneClient
+from soclens.settings import (
+    LLM_PROVIDER_CHOICES,
+    clear_session_overrides,
+    clear_unlocked_keys,
+    get_effective_setting,
+    is_settings_locked,
+)
+from soclens.splunk import SplunkClient
+from soclens.splunk_es import (
+    MC_DISPOSITIONS,
+    MC_FINDING_STATUSES,
+    NOTABLE_STATUS_LABELS,
+    NOTABLE_STATUS_MAP,
+    SPLUNK_ES_APP,
+    SplunkESClient,
+)
+from soclens.storage import DatabaseConfig, StorageManager, _sanitize_db_error
+from soclens.web.security import WebAuthManager, parse_strict_bool, redact_web_payload
+from soclens.web.sse import SSEEventBus
+
+logger = logging.getLogger("soclens.web")
+
+_QUEUE_TF_ALIASES: dict[str, str] = {
+    "5m": "last_5m",
+    "-5m": "last_5m",
+    "last_5m": "last_5m",
+    "15m": "last_15m",
+    "-15m": "last_15m",
+    "last_15m": "last_15m",
+    "1h": "last_1h",
+    "-1h": "last_1h",
+    "last_1h": "last_1h",
+    "4h": "last_4h",
+    "-4h": "last_4h",
+    "last_4h": "last_4h",
+    "24h": "last_24h",
+    "-24h": "last_24h",
+    "last_24h": "last_24h",
+    "48h": "last_48h",
+    "-48h": "last_48h",
+    "last_48h": "last_48h",
+    "7d": "last_7d",
+    "-7d": "last_7d",
+    "last_7d": "last_7d",
+    "14d": "last_14d",
+    "-14d": "last_14d",
+    "last_14d": "last_14d",
+    "30d": "last_30d",
+    "-30d": "last_30d",
+    "last_30d": "last_30d",
+    "60d": "last_60d",
+    "-60d": "last_60d",
+    "last_60d": "last_60d",
+    "90d": "last_90d",
+    "-90d": "last_90d",
+    "last_90d": "last_90d",
+    "older_7d": "older_7d",
+    "older_14d": "older_14d",
+    "older_30d": "older_30d",
+    "older_60d": "older_60d",
+    "older_90d": "older_90d",
+    "any": "any",
+    "all": "any",
+    "all_time": "any",
+    "0": "any",
+    "custom": "custom",
+}
+
+_ES_REL_EARLIEST: dict[str, str] = {
+    "last_5m": "-5m",
+    "last_15m": "-15m",
+    "last_1h": "-1h",
+    "last_4h": "-4h",
+    "last_24h": "-24h",
+    "last_48h": "-48h",
+    "last_7d": "-7d",
+    "last_14d": "-14d",
+    "last_30d": "-30d",
+    "last_60d": "-60d",
+    "last_90d": "-90d",
+    "any": "0",
+}
+
+
+def resolve_queue_timeframe(
+    timeframe: str | None = None,
+    *,
+    date_from: str = "",
+    date_to: str = "",
+) -> tuple[str, str, str, str]:
+    """Normalize Queue timeframe inputs to ``(canon_tf, cache_key, date_from, date_to)``."""
+    clean_from = str(date_from or "").strip()
+    clean_to = str(date_to or "").strip()
+    raw = str(timeframe or "").strip().lower()
+    if not raw and (clean_from or clean_to):
+        canon_tf = "custom"
+    else:
+        canon_tf = _QUEUE_TF_ALIASES.get(raw, "last_24h")
+    if canon_tf == "custom":
+        if not clean_from and not clean_to:
+            canon_tf = "last_24h"
+        else:
+            return canon_tf, f"custom:{clean_from}:{clean_to}", clean_from, clean_to
+    return canon_tf, canon_tf, "", ""
+
+
+def _es_earliest_latest(
+    canon_tf: str,
+    *,
+    date_from: str = "",
+    date_to: str = "",
+) -> tuple[str, str]:
+    """Translate a canonical Queue timeframe into Splunk ES ``(earliest, latest)`` params."""
+    rel = _ES_REL_EARLIEST.get(canon_tf)
+    if rel is not None:
+        return rel, "now"
+    start_dt, end_dt = compute_timeframe_bounds(
+        canon_tf, date_from=date_from, date_to=date_to
+    )
+    earliest = str(int(start_dt.timestamp())) if start_dt is not None else "0"
+    latest = str(int(end_dt.timestamp())) if end_dt is not None else "now"
+    return earliest, latest
+
+
+def _get_session_override_obj(session_state: Any, key: str) -> Any:
+    if session_state is None:
+        return None
+    if isinstance(session_state, dict):
+        return session_state.get(key)
+    return getattr(session_state, key, None)
+
+
+_ES_CLOSING_SCHEMA_TTL_SECONDS = 300.0
+_WIRE_PREVIEW_MAX_CHARS = 2000
+_PRELOAD_SOURCES_DEFAULT: tuple[str, ...] = (
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_S1,
+)
+
+
+def _accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
+
+
+def _prebound_wire_value(
+    value: Any,
+    *,
+    max_raw_chars: int = 8192,
+    max_depth: int = 4,
+    max_items: int = 32,
+) -> tuple[Any, bool]:
+    budget = [max(256, int(max_raw_chars))]
+    truncated = False
+
+    def _walk(node: Any, depth: int) -> Any:
+        nonlocal truncated
+        if node is None or isinstance(node, (bool, int, float)):
+            return node
+        if isinstance(node, str):
+            cap = max(64, budget[0])
+            if len(node) > cap:
+                truncated = True
+                budget[0] = 0
+                return node[:cap]
+            budget[0] = max(0, budget[0] - len(node))
+            return node
+        if isinstance(node, (bytes, bytearray)):
+            cap = max(64, budget[0])
+            raw_slice = bytes(node[:cap])
+            if len(node) > cap:
+                truncated = True
+                budget[0] = 0
+            else:
+                budget[0] = max(0, budget[0] - len(raw_slice))
+            return raw_slice.decode("utf-8", errors="replace")
+        if depth >= max_depth:
+            truncated = True
+            return "...[truncated]"
+        if isinstance(node, Mapping):
+            out_dict: dict[str, Any] = {}
+            for idx, (raw_k, raw_v) in enumerate(node.items()):
+                if idx >= max_items or budget[0] <= 0:
+                    truncated = True
+                    break
+                k_str = str(raw_k)
+                if len(k_str) > 256:
+                    k_str = k_str[:256]
+                    truncated = True
+                budget[0] = max(0, budget[0] - len(k_str))
+                out_dict[k_str] = _walk(raw_v, depth + 1)
+            return out_dict
+        if isinstance(node, Sequence) and not isinstance(node, (str, bytes, bytearray)):
+            out_list: list[Any] = []
+            for idx, item in enumerate(node):
+                if idx >= max_items or budget[0] <= 0:
+                    truncated = True
+                    break
+                out_list.append(_walk(item, depth + 1))
+            return out_list
+        text = str(node)
+        cap = max(64, budget[0])
+        if len(text) > cap:
+            truncated = True
+            budget[0] = 0
+            return text[:cap]
+        budget[0] = max(0, budget[0] - len(text))
+        return text
+
+    return _walk(value, 0), truncated
+
+
+def _bounded_wire_preview(value: Any, max_chars: int = _WIRE_PREVIEW_MAX_CHARS) -> Any:
+    if value is None:
+        return None
+    prebounded, pre_truncated = _prebound_wire_value(
+        value, max_raw_chars=max(max_chars * 4, 8192), max_depth=4, max_items=32
+    )
+    safe = redact_web_payload(prebounded)
+    if isinstance(safe, str):
+        return (
+            safe[:max_chars]
+            + ("...[truncated]" if len(safe) > max_chars or pre_truncated else "")
+        )
+    try:
+        dumped = json.dumps(safe, ensure_ascii=False, default=str)
+    except Exception:
+        dumped = str(safe)
+    if len(dumped) > max_chars or pre_truncated:
+        return dumped[:max_chars] + "...[truncated]"
+    return safe
+
+
+def _normalize_wire_path(raw_path: Any) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return "/"
+    if text.lower().startswith(("http://", "https://")):
+        parts = urlsplit(text)
+        base = parts.path or "/"
+        if parts.query:
+            return f"{base}?{parts.query}"
+        return base
+    return text
+
+
+def _has_concrete_request(obj: Any) -> bool:
+    if obj is None:
+        return False
+    obj_dict = getattr(obj, "__dict__", None)
+    if isinstance(obj_dict, dict) and "_request" in obj_dict:
+        return callable(obj_dict["_request"])
+    for cls in type(obj).__mro__:
+        if "_request" in cls.__dict__:
+            return callable(getattr(obj, "_request", None))
+    return False
+
+
+def _detach_runtime_log_handler(
+    log_store: AppLogStore,
+    attached_logger: logging.Logger,
+    log_handler: AppLogHandler,
+    *,
+    saved_logger_level: int | None = None,
+    clear_file_sink: bool = False,
+) -> None:
+    """Idempotently detach the runtime AppLogHandler and clear its file sink."""
+    try:
+        if clear_file_sink:
+            log_store.set_file_sink(None)
+        log_store.set_on_entry(None)
+        attached_logger.removeHandler(log_handler)
+        log_handler.close()
+        if (
+            saved_logger_level is not None
+            and attached_logger.level == logging.DEBUG
+            and not any(isinstance(h, AppLogHandler) for h in attached_logger.handlers)
+        ):
+            attached_logger.setLevel(saved_logger_level)
+    except Exception:
+        pass
+
+
+def _describe_db_target(cfg: DatabaseConfig) -> str:
+    """Return a credential-free human summary of the target database."""
+    dialect = cfg.effective_dialect()
+    if dialect == "sqlite":
+        if cfg.sqlite_path is None or str(cfg.sqlite_path) == ":memory:":
+            return "sqlite (:memory:)"
+        return f"sqlite ({Path(cfg.sqlite_path).name})"
+    if cfg.host:
+        port_part = f":{cfg.port}" if cfg.port else ""
+        db_part = f"/{cfg.database}" if cfg.database else ""
+        return f"{dialect} ({cfg.host}{port_part}{db_part})"
+    if cfg.dsn:
+        try:
+            from sqlalchemy.engine import make_url
+
+            parsed = make_url(cfg.dsn)
+            host = parsed.host or "localhost"
+            port_part = f":{parsed.port}" if parsed.port else ""
+            db_part = f"/{parsed.database}" if parsed.database else ""
+            return f"{dialect} ({host}{port_part}{db_part})"
+        except Exception:
+            pass
+    return dialect
+
+
+def _log_source_fetch_start(
+    source: str,
+    query_tf: str,
+    instance_count: int,
+    *,
+    is_fast_poll: bool,
+) -> None:
+    log_fn = logger.debug if is_fast_poll else logger.info
+    verb = "Fast-polling" if is_fast_poll else "Fetching"
+    log_fn("%s %s (%s) from %d configured instance(s)...", verb, source, query_tf, instance_count)
+
+
+def _release_runtime_resources(
+    shutdown_event: threading.Event,
+    brand_watch_stop_event: threading.Event,
+    sse_bus: SSEEventBus,
+    log_store: AppLogStore,
+    attached_logger: logging.Logger,
+    log_handler: AppLogHandler,
+    background_triage_queue: BackgroundTriageQueue,
+    auth_manager: WebAuthManager,
+    storage: StorageManager,
+    *,
+    saved_logger_level: int | None = None,
+    clear_file_sink: bool = False,
+    preload_lock: threading.Lock | None = None,
+    preload_threads: dict[str, threading.Thread] | None = None,
+    fast_poll_threads: dict[str, threading.Thread] | None = None,
+    live_sync_stop_event: threading.Event | None = None,
+    mock_api_manager: MockAPIManager | None = None,
+) -> None:
+    """Idempotently detach logger handlers and dispose runtime resources."""
+    shutdown_event.set()
+    brand_watch_stop_event.set()
+    if live_sync_stop_event is not None:
+        live_sync_stop_event.set()
+    if mock_api_manager is not None:
+        try:
+            mock_api_manager.cleanup()
+        except Exception:
+            pass
+    if preload_lock is not None and (preload_threads is not None or fast_poll_threads is not None):
+        try:
+            threads: list[threading.Thread] = []
+            with preload_lock:
+                if preload_threads is not None:
+                    threads.extend(preload_threads.values())
+                    preload_threads.clear()
+                if fast_poll_threads is not None:
+                    threads.extend(fast_poll_threads.values())
+                    fast_poll_threads.clear()
+            for th in threads:
+                if th.is_alive():
+                    th.join(timeout=2.0)
+        except Exception:
+            pass
+    try:
+        sse_bus.close_all()
+    except Exception:
+        pass
+    _detach_runtime_log_handler(
+        log_store,
+        attached_logger,
+        log_handler,
+        saved_logger_level=saved_logger_level,
+        clear_file_sink=clear_file_sink,
+    )
+    try:
+        background_triage_queue.stop(timeout=2.0)
+    except Exception:
+        pass
+    try:
+        auth_manager.clear_sessions()
+    except Exception:
+        pass
+    try:
+        storage.dispose()
+    except Exception:
+        pass
+
+
+def _sync_watch_iteration_sleep(stop_evt: threading.Event, seconds: float) -> bool:
+    return stop_evt.wait(timeout=max(0.1, seconds))
+
+
+def _poll_live_sync_step(
+    rt_ref: weakref.ref[WebRuntimeState],
+    watch_state: dict[str, Any],
+) -> tuple[bool, float]:
+    """Execute one DB change-detection iteration without holding a runtime ref across sleeps."""
+    rt = rt_ref()
+    if rt is None or rt.shutdown_event.is_set() or rt._live_sync_stop_event.is_set():
+        return True, 0.0
+    if rt.sse_bus.subscriber_count() <= 0 and not rt.headless_backend:
+        return True, 0.0
+    if rt.storage_error is not None:
+        return False, 1.0
+
+    try:
+        viewer_id = str(rt.get_analyst_identity().get("analyst_id") or "").strip()
+        if viewer_id.lower() != str(watch_state.get("prev_viewer") or "").lower():
+            watch_state["prev_snap"] = None
+            watch_state["prev_viewer"] = viewer_id
+        snap = rt.storage.get_live_sync_watermark(viewer_id=viewer_id)
+    except Exception:
+        return False, 1.5
+
+    prev_snap = watch_state.get("prev_snap")
+    if prev_snap is None:
+        watch_state["prev_snap"] = snap
+        cur_snaps = snap.get("alert_snapshots", {})
+        stale_sources: list[str] = []
+        for src, sig in cur_snaps.items():
+            sig_tf = str(sig[0] or "last_24h") if isinstance(sig, (list, tuple)) and len(sig) >= 2 else "last_24h"
+            sig_fetched = float(sig[1] or 0.0) if isinstance(sig, (list, tuple)) and len(sig) >= 2 else 0.0
+            local_entry = rt.alert_cache.get(src)
+            if (
+                local_entry is None
+                or sig_fetched > (local_entry.fetched_at + 1e-6)
+                or (sig_tf != local_entry.timeframe and sig_fetched >= local_entry.fetched_at)
+            ):
+                stale_sources.append(src)
+        if stale_sources:
+            rt._sync_hydrate_from_storage(stale_sources, emit_sse=True)
+        cur_leases = snap.get("sync_leases", {})
+        if cur_leases:
+            rt.sse_bus.publish(
+                "sync_status",
+                {"leases": list(cur_leases.values()), "source": "db_sync"},
+            )
+        live_by_scope: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for st in snap.get("live_states", {}).values():
+            sk = (
+                str(st.get("scope_type") or ""),
+                str(st.get("scope_id") or ""),
+                str(st.get("sub_id") or ""),
+            )
+            live_by_scope.setdefault(sk, []).append(st)
+        for (st_type, st_id, sub_id), states in live_by_scope.items():
+            rt.sse_bus.publish(
+                "chat_live_state",
+                redact_web_payload(
+                    {
+                        "scope_type": st_type,
+                        "scope_id": st_id,
+                        "sub_id": sub_id,
+                        "states": states,
+                        "source": "db_sync",
+                    }
+                ),
+            )
+    else:
+        prev_threads = prev_snap.get("threads", {})
+        cur_threads = snap.get("threads", {})
+        for tid, sig in cur_threads.items():
+            if prev_threads.get(tid) != sig:
+                rt.sse_bus.publish(
+                    "freeform_thread_updated",
+                    redact_web_payload({"thread_id": tid, "action": "sync", "source": "db_sync"}),
+                )
+        for tid in prev_threads:
+            if tid not in cur_threads:
+                rt.sse_bus.publish(
+                    "freeform_thread_updated",
+                    redact_web_payload({"thread_id": tid, "action": "removed", "source": "db_sync"}),
+                )
+
+        prev_qc = prev_snap.get("queue_chats", {})
+        cur_qc = snap.get("queue_chats", {})
+        changed_ev_chats: set[tuple[str, str]] = set()
+        for cid, sig in cur_qc.items():
+            if prev_qc.get(cid) != sig:
+                changed_ev_chats.add((sig[0], cid))
+        for cid, sig in prev_qc.items():
+            if cid not in cur_qc:
+                changed_ev_chats.add((sig[0], cid))
+        for ev_k, cid in changed_ev_chats:
+            rt.sse_bus.publish(
+                "queue_chat_updated",
+                redact_web_payload({"event_key": ev_k, "chat_id": cid, "action": "sync", "source": "db_sync"}),
+            )
+
+        prev_panels = prev_snap.get("panels", {})
+        cur_panels = snap.get("panels", {})
+        for ev_k, sig in cur_panels.items():
+            if prev_panels.get(ev_k) != sig:
+                rt.sse_bus.publish(
+                    "triage_update",
+                    redact_web_payload({"event_key": ev_k, "source": "db_sync"}),
+                )
+
+        if prev_snap.get("ui_branding") != snap.get("ui_branding"):
+            rt.sse_bus.publish("status", rt.get_status_payload())
+
+        prev_live = prev_snap.get("live_states", {})
+        cur_live = snap.get("live_states", {})
+        dirty_scopes: set[tuple[str, str, str]] = set()
+        for lk, st in cur_live.items():
+            old = prev_live.get(lk)
+            if (
+                old is None
+                or old.get("updated_at") != st.get("updated_at")
+                or old.get("payload") != st.get("payload")
+            ):
+                dirty_scopes.add(
+                    (
+                        str(st.get("scope_type") or ""),
+                        str(st.get("scope_id") or ""),
+                        str(st.get("sub_id") or ""),
+                    )
+                )
+        for lk, old in prev_live.items():
+            if lk not in cur_live:
+                dirty_scopes.add(
+                    (
+                        str(old.get("scope_type") or ""),
+                        str(old.get("scope_id") or ""),
+                        str(old.get("sub_id") or ""),
+                    )
+                )
+        if dirty_scopes:
+            grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {
+                sk: [] for sk in dirty_scopes
+            }
+            for st in cur_live.values():
+                sk = (
+                    str(st.get("scope_type") or ""),
+                    str(st.get("scope_id") or ""),
+                    str(st.get("sub_id") or ""),
+                )
+                if sk in grouped:
+                    grouped[sk].append(st)
+            for (st_type, st_id, sub_id), states in grouped.items():
+                rt.sse_bus.publish(
+                    "chat_live_state",
+                    redact_web_payload(
+                        {
+                            "scope_type": st_type,
+                            "scope_id": st_id,
+                            "sub_id": sub_id,
+                            "states": states,
+                            "source": "db_sync",
+                        }
+                    ),
+                )
+
+        prev_snaps = prev_snap.get("alert_snapshots", {})
+        cur_snaps = snap.get("alert_snapshots", {})
+        changed_snap_sources = [
+            src for src, sig in cur_snaps.items() if prev_snaps.get(src) != sig
+        ]
+        if changed_snap_sources:
+            rt._sync_hydrate_from_storage(changed_snap_sources, emit_sse=True)
+
+        prev_leases = prev_snap.get("sync_leases", {})
+        cur_leases = snap.get("sync_leases", {})
+        if cur_leases != prev_leases:
+            rt.sse_bus.publish(
+                "sync_status",
+                {"leases": list(cur_leases.values()), "source": "db_sync"},
+            )
+
+        watch_state["prev_snap"] = snap
+
+    # Periodic peer heartbeat & dual-schedule background auto-refresh (15m fast poll + 24h refresh)
+    now_mono = time.monotonic()
+    last_hb = float(watch_state.get("last_heartbeat_mono") or 0.0)
+    if (now_mono - last_hb) >= 15.0:
+        watch_state["last_heartbeat_mono"] = now_mono
+        try:
+            ident = rt.get_analyst_identity()
+            rt.storage.upsert_sync_peer_heartbeat(
+                rt._instance_id,
+                holder_id=str(ident.get("analyst_id") or "").strip(),
+                workstation_id=str(ident.get("workstation_id") or "").strip(),
+                ttl_seconds=45.0,
+            )
+        except Exception:
+            pass
+
+    last_sched = float(watch_state.get("last_schedule_mono") or 0.0)
+    if (now_mono - last_sched) >= 5.0:
+        watch_state["last_schedule_mono"] = now_mono
+        try:
+            rt._maybe_trigger_fast_poll_refresh(snap)
+        except Exception:
+            pass
+        try:
+            rt._maybe_trigger_round_robin_refresh(snap)
+        except Exception:
+            pass
+
+    return False, (0.45 if snap.get("live_states") else 0.9)
+
+
+_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_UI_THEME_ID_RE = re.compile(r"^[a-z0-9-]{1,48}$")
+
+
+def _current_machine_name() -> str:
+    try:
+        return (socket.gethostname() or "").strip().lower() or "localhost"
+    except OSError:
+        return "localhost"
+
+
+def _resolve_or_create_instance_id(workspace_dir: Path) -> str:
+    """Return a persistent instance ID for ``(machine, workspace_dir)`` stored near the workspace."""
+    cache_dir = workspace_dir / ".soclens_cache"
+    id_file = cache_dir / "instance_identity.json"
+    machine = _current_machine_name()
+    ws_str = str(workspace_dir.resolve())
+
+    if id_file.is_file():
+        try:
+            raw = json.loads(id_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                saved_id = str(raw.get("instance_id") or "").strip()
+                saved_host = str(raw.get("hostname") or "").strip().lower()
+                saved_ws = str(raw.get("workspace_dir") or "").strip()
+                if (
+                    _INSTANCE_ID_RE.fullmatch(saved_id)
+                    and saved_host == machine
+                    and saved_ws == ws_str
+                ):
+                    return saved_id
+        except (OSError, ValueError):
+            pass
+
+    new_id = uuid.uuid4().hex[:12]
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        id_file.write_text(
+            json.dumps(
+                {
+                    "instance_id": new_id,
+                    "hostname": machine,
+                    "workspace_dir": ws_str,
+                    "created_at": time.time(),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with contextlib.suppress(OSError):
+            os.chmod(id_file, 0o600)
+    except OSError:
+        pass
+    return new_id
+
+
+def _rehydrate_startup_settings(workspace_dir: Path) -> None:
+    """Rehydrate persisted settings from the user store or a local settings.json near workspace_dir."""
+    from soclens import settings as settings_mod
+    from soclens.config import hydrate_secrets_from_store
+
+    if (
+        not os.environ.get("SOCLENS_SETTINGS_FILE")
+        and settings_mod._DEFAULT_SETTINGS_PATH_OVERRIDE is None
+    ):
+        user_path = settings_mod.get_settings_path()
+        if not user_path.is_file():
+            for candidate in (
+                workspace_dir / ".soclens_cache" / "settings.json",
+                workspace_dir / "settings.json",
+            ):
+                if candidate.is_file():
+                    os.environ["SOCLENS_SETTINGS_FILE"] = str(candidate)
+                    with contextlib.suppress(Exception):
+                        settings_mod.invalidate_settings_cache()
+                    break
+
+    with contextlib.suppress(Exception):
+        hydrate_secrets_from_store()
+
+
+class WebRuntimeState:
+    """Thread-safe runtime container mirroring ``SocLensApp`` backend stores for ASGI."""
+
+    def __init__(
+        self,
+        *,
+        workspace_dir: Path | str | None = None,
+        admin_enabled: bool = False,
+        headless_backend: bool | None = None,
+        bootstrap_token: str | None = None,
+        dry_run: bool = False,
+        session_state: Any = None,
+    ) -> None:
+        self.workspace_dir = (
+            Path(workspace_dir).expanduser().resolve()
+            if workspace_dir is not None
+            else Path.cwd().resolve()
+        )
+        self.admin_enabled = bool(admin_enabled)
+        if headless_backend is None:
+            env_hl = str(os.environ.get("SOCLENS_HEADLESS_BACKEND") or "").strip().lower()
+            self.headless_backend = env_hl in ("1", "true", "yes", "on")
+        else:
+            self.headless_backend = bool(headless_backend)
+        self.onboarding_completed = False
+        self.dry_run = bool(dry_run)
+        self.session_state = session_state
+        self.auth_manager = WebAuthManager(bootstrap_token=bootstrap_token)
+        self._instance_id = _resolve_or_create_instance_id(self.workspace_dir)
+        _rehydrate_startup_settings(self.workspace_dir)
+        self._live_sync_lock = threading.Lock()
+        self._live_sync_stop_event = threading.Event()
+        self._live_sync_thread: threading.Thread | None = None
+        rt_init_ref = weakref.ref(self)
+
+        def _on_sse_subscribe() -> None:
+            rt = rt_init_ref()
+            if rt is not None:
+                rt.ensure_live_sync_started()
+
+        def _on_sse_empty() -> None:
+            rt = rt_init_ref()
+            if rt is not None:
+                rt.stop_live_sync_if_idle(join_timeout=0.15)
+
+        self.sse_bus = SSEEventBus(on_subscribe=_on_sse_subscribe, on_empty=_on_sse_empty)
+        self.shutdown_event = threading.Event()
+        self.server_ref: Any = None
+        self._lock = threading.RLock()
+        self._verify_ssl_override: bool | str | None = None
+        self._cleaned_up = False
+        self._wire_lock = threading.Lock()
+        self.http_wire_buffer: deque[dict[str, Any]] = deque(maxlen=500)
+        self._ai_models_cache_lock = threading.Lock()
+        self._ai_models_cache: dict[str, dict[str, Any]] = {}
+        self._preload_lock = threading.Lock()
+        self._preload_inflight: set[str] = set()
+        self._preload_status: dict[str, str] = {}
+        self._preload_errors: dict[str, dict[str, Any]] = {}
+        self._preload_threads: dict[str, threading.Thread] = {}
+        self._preload_done_events: dict[str, threading.Event] = {}
+        self._fast_poll_inflight: set[str] = set()
+        self._fast_poll_threads: dict[str, threading.Thread] = {}
+        self._fast_poll_backoff: dict[str, tuple[int, float]] = {}
+        self._refresh_backoff: dict[str, tuple[int, float]] = {}
+        self._pb_updated_range_unsupported: set[str] = set()
+        self._uncached_live_lock = threading.Lock()
+        self._uncached_live_results: dict[tuple[str, str], tuple[float, list[dict[str, Any]], dict[str, Any]]] = {}
+        self._es_closing_schema_lock = threading.Lock()
+        self._es_closing_schema_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._user_cred_lock = threading.RLock()
+        self._active_user_analyst_id: str = ""
+        self._active_user_creds: dict[tuple[str, str], dict[str, Any]] = {}
+        self._user_pam_creds: dict[tuple[str, str], dict[str, Any]] = {}
+        self._user_pam_last_error: str = ""
+        self._db_controlled_override_keys: set[str] = set()
+        self._brand_watch_lock = threading.Lock()
+        self._brand_watch_stop_event = threading.Event()
+        self._brand_watch_thread: threading.Thread | None = None
+        self._brand_watch_status: dict[str, Any] = {
+            "running": False,
+            "list_id": "",
+            "runs": 0,
+            "last_run": None,
+            "last_error": None,
+        }
+        self._env_scan_lock = threading.Lock()
+        self._env_scan_inflight = False
+        self._env_scan_last_ts = 0.0
+
+        self.rf_client: RecordedFutureClient | None = _get_session_override_obj(
+            session_state, "rf_client"
+        )
+        self.s1_client: SentinelOneClient | None = _get_session_override_obj(
+            session_state, "s1_client"
+        )
+        self.splunk_client: SplunkClient | None = _get_session_override_obj(
+            session_state, "splunk_client"
+        )
+        self.splunk_es_client: SplunkESClient | None = _get_session_override_obj(
+            session_state, "splunk_es_client"
+        )
+        self.osint_client: OSINTClient | None = _get_session_override_obj(
+            session_state, "osint_client"
+        )
+        self.llm_client: LocalLLMClient | None = _get_session_override_obj(
+            session_state, "llm_client"
+        )
+        self._injected_clients: set[str] = {
+            slot
+            for slot in (
+                "rf_client",
+                "s1_client",
+                "splunk_client",
+                "splunk_es_client",
+                "osint_client",
+                "llm_client",
+            )
+            if getattr(self, slot) is not None
+        }
+
+        init_t0 = time.perf_counter()
+        runtime_ref = weakref.ref(self)
+
+        def _on_log_entry_cb(entry: LogEntry) -> None:
+            rt = runtime_ref()
+            if rt is not None:
+                rt._on_log_entry(entry)
+
+        injected_logs = _get_session_override_obj(session_state, "log_store")
+        self.log_store = injected_logs if isinstance(injected_logs, AppLogStore) else AppLogStore()
+        clear_file_sink = False
+        if getattr(self.log_store, "_file_sink_path", None) is None:
+            try:
+                self.log_store.set_file_sink(self.workspace_dir / "logs" / "soclens_debug.log")
+                clear_file_sink = True
+            except Exception:
+                clear_file_sink = False
+        self._clear_file_sink_on_cleanup = clear_file_sink
+        self.log_store.set_on_entry(_on_log_entry_cb)
+        self._log_handler = AppLogHandler(self.log_store, weak_store=True)
+        self._attached_logger = logging.getLogger("soclens")
+        self._saved_logger_level: int | None = None
+        prev_level = self._attached_logger.level
+        if prev_level == logging.NOTSET or prev_level > logging.DEBUG:
+            self._saved_logger_level = prev_level
+            self._attached_logger.setLevel(logging.DEBUG)
+        self._attached_logger.addHandler(self._log_handler)
+
+        try:
+            ai_cache_root = self.workspace_dir / ".soclens_cache"
+            injected_mock_mgr = _get_session_override_obj(session_state, "mock_api_manager")
+            self.mock_api_manager: MockAPIManager = (
+                injected_mock_mgr
+                if isinstance(injected_mock_mgr, MockAPIManager)
+                else MockAPIManager(self.workspace_dir)
+            )
+            self.storage_error: str | None = None
+            injected_storage = _get_session_override_obj(session_state, "storage")
+            if isinstance(injected_storage, StorageManager):
+                self.storage = injected_storage
+                logger.info(
+                    "Using injected %s storage backend (profile=%s).",
+                    _describe_db_target(self.storage.config),
+                    self.storage.config.profile_name,
+                )
+            else:
+                db_cfg: DatabaseConfig | None = None
+                try:
+                    db_cfg = get_database_config(workspace_dir=self.workspace_dir)
+                    logger.info(
+                        "Connecting to %s database (profile=%s)...",
+                        _describe_db_target(db_cfg),
+                        db_cfg.profile_name,
+                    )
+                    self.storage = StorageManager(db_cfg)
+                except Exception as exc:
+                    self.storage_error = str(redact_web_payload(_sanitize_db_error(exc)))
+                    logger.warning("Database config warning: %s", self.storage_error)
+                    self.storage = StorageManager(
+                        DatabaseConfig(sqlite_path=ai_cache_root / "soclens.db")
+                    )
+                else:
+                    db_existed_before = (
+                        db_cfg.effective_dialect() == "sqlite"
+                        and db_cfg.sqlite_path is not None
+                        and str(db_cfg.sqlite_path) != ":memory:"
+                        and Path(db_cfg.sqlite_path).is_file()
+                    )
+                    has_cache_dir = ai_cache_root.is_dir()
+                    try:
+                        self.storage.ensure_schema()
+                        if db_cfg.effective_dialect() == "sqlite" and not db_existed_before:
+                            logger.info(
+                                "Initialized empty %s database schema.",
+                                _describe_db_target(db_cfg),
+                            )
+                        else:
+                            logger.info(
+                                "Database schema verified (%s).",
+                                _describe_db_target(db_cfg),
+                            )
+                        migrated_any = False
+                        if has_cache_dir:
+                            mig_counts = self.storage.migrate_legacy_files(ai_cache_root)
+                            migrated_any = any(v > 0 for v in mig_counts.values())
+                            if migrated_any:
+                                summary = ", ".join(
+                                    f"{k}={v}" for k, v in mig_counts.items() if v > 0
+                                )
+                                logger.info("Migrated legacy cache records into DB: %s.", summary)
+                        if db_existed_before or migrated_any or db_cfg.effective_dialect() != "sqlite":
+                            prune_counts = self.storage.prune_expired(
+                                retention_days=db_cfg.retention_days,
+                                alert_max_days=MAX_ALERT_CACHE_DAYS,
+                            )
+                            total_pruned = sum(
+                                int(v) for v in prune_counts.values() if isinstance(v, int)
+                            )
+                            if total_pruned > 0:
+                                logger.info(
+                                    "Pruned %d expired DB record(s) (retention=%dd, alert_max=%dd).",
+                                    total_pruned,
+                                    db_cfg.retention_days,
+                                    MAX_ALERT_CACHE_DAYS,
+                                )
+                    except Exception as exc:
+                        self.storage_error = str(
+                            redact_web_payload(_sanitize_db_error(exc, db_cfg))
+                        )
+                        logger.warning("Storage initialization warning: %s", self.storage_error)
+
+            active_storage: StorageManager | None = (
+                None if self.storage_error is not None else self.storage
+            )
+
+            injected_alert_cache = _get_session_override_obj(session_state, "alert_cache")
+            if isinstance(injected_alert_cache, AlertCacheStore):
+                self.alert_cache = injected_alert_cache
+            else:
+                cache_dir = (
+                    (self.mock_api_manager.mock_dir / "alert_cache")
+                    if self.is_mock_db_isolated()
+                    else (ai_cache_root / "alerts")
+                )
+                cache_stor = None if self._is_real_db_blocked_for_ai() else active_storage
+                self.alert_cache = AlertCacheStore(
+                    cache_dir=cache_dir,
+                    load_on_init=False,
+                    storage=cache_stor,
+                )
+                try:
+                    disk_sources = self.alert_cache.load_from_disk_sources()
+                    if disk_sources:
+                        logger.info(
+                            "Loaded %d alert source(s) from local disk cache: %s.",
+                            len(disk_sources),
+                            ", ".join(disk_sources),
+                        )
+                    else:
+                        logger.info("Local alert disk cache is empty.")
+                except Exception:
+                    pass
+
+            self.api_access = ApiAccessRegistry(state_path=ai_cache_root / "api_access.json")
+            self._seed_api_access_from_error_log()
+            self.ai_policy_store = AIPolicyStore(
+                path=ai_cache_root / "ai_policy.json",
+                storage=active_storage,
+            )
+            self.ai_audit_store = AuditLogStore(
+                path=ai_cache_root / "ai_audit.jsonl",
+                storage=active_storage,
+            )
+            self.event_ai_store = EventAIStore(
+                path=ai_cache_root / "event_ai_panels.json",
+                storage=active_storage,
+            )
+
+            def _get_s1_clients_for_resolver() -> list[tuple[str, str, SentinelOneClient]]:
+                rt = runtime_ref()
+                return rt.get_s1_clients() if rt is not None else []
+
+            def _get_es_clients_for_resolver() -> list[tuple[str, str, SplunkESClient]]:
+                rt = runtime_ref()
+                return rt.get_splunk_es_clients() if rt is not None else []
+
+            def _is_resolver_isolated() -> bool:
+                rt = runtime_ref()
+                return bool(rt is not None and rt._is_real_db_blocked_for_ai())
+
+            self.s1_site_resolver = S1SiteResolver(
+                storage=active_storage,
+                alert_cache=self.alert_cache,
+                s1_clients_fn=_get_s1_clients_for_resolver,
+                es_clients_fn=_get_es_clients_for_resolver,
+                isolation_check_fn=_is_resolver_isolated,
+            )
+
+            self._ai_kill_event = threading.Event()
+            try:
+                initial_policy = self.ai_policy_store.load()
+            except Exception as exc:
+                self.storage_error = self.storage_error or str(
+                    redact_web_payload(_sanitize_db_error(exc, self.storage.config))
+                )
+                self.ai_policy_store.rebind_storage(None)
+                try:
+                    initial_policy = self.ai_policy_store.load()
+                except Exception:
+                    initial_policy = AIPolicyConfig()
+            if initial_policy.ai_kill_switch_active:
+                if initial_policy.kill_switch_persist_across_restarts:
+                    self._ai_kill_event.set()
+                else:
+                    try:
+                        self.ai_policy_store.update(ai_kill_switch_active=False)
+                    except Exception:
+                        pass
+
+            rehydrated_cnt = self.rehydrate_controlled_settings_from_db()
+            logger.info(
+                "Loaded AI policy (learning=%s, kill_switch=%s) and %d admin-controlled DB setting(s).",
+                initial_policy.learning_mode,
+                "active" if self._ai_kill_event.is_set() else "off",
+                rehydrated_cnt,
+            )
+            if (
+                injected_mock_mgr is None
+                and self.mock_api_manager.auto_start
+                and self.is_mock_isolation_active()
+            ):
+                try:
+                    self.mock_api_manager.start_if_configured(storage=active_storage)
+                except Exception as exc:
+                    logger.warning("Failed to auto-start mock API endpoints: %s", exc)
+
+            def _get_storage() -> StorageManager | None:
+                rt = runtime_ref()
+                return rt.storage if rt is not None else None
+
+            def _get_learning_manager() -> SOCLearningManager | None:
+                rt = runtime_ref()
+                return rt.learning_manager if rt is not None else None
+
+            def _get_rf_client() -> RecordedFutureClient | None:
+                rt = runtime_ref()
+                return rt.get_rf_client() if rt is not None else None
+
+            def _get_s1_client() -> SentinelOneClient | None:
+                rt = runtime_ref()
+                return rt.get_s1_client() if rt is not None else None
+
+            def _get_splunk_client() -> SplunkClient | None:
+                rt = runtime_ref()
+                if rt is None:
+                    return None
+                cli = rt.get_splunk_client()
+                if cli is not None and rt.is_mock_isolation_active() and rt.splunk_client is None:
+                    if not rt._is_loopback_url(
+                        getattr(cli.config, "host", None) or get_splunk_config(required=False).host
+                    ):
+                        return None
+                return cli
+
+            def _get_splunk_es_client() -> SplunkESClient | None:
+                rt = runtime_ref()
+                if rt is None:
+                    return None
+                cli = rt.get_splunk_es_client()
+                if cli is not None and rt.is_mock_isolation_active() and rt.splunk_es_client is None:
+                    if not rt._is_loopback_url(getattr(cli.config, "host", None)):
+                        return None
+                return cli
+
+            def _get_osint_client() -> OSINTClient | None:
+                rt = runtime_ref()
+                return rt.get_osint_client() if rt is not None else None
+
+            def _get_llm_client() -> LocalLLMClient:
+                rt = runtime_ref()
+                if rt is not None:
+                    return rt.get_llm_client()
+                return LocalLLMClient(get_local_llm_config())
+
+            def _on_bg_triage_complete(
+                event: UniqueEvent,
+                result: InvestigationResult,
+            ) -> None:
+                rt = runtime_ref()
+                if rt is not None:
+                    rt._on_background_triage_complete(event, result)
+
+            injected_lm = _get_session_override_obj(session_state, "learning_manager")
+            if isinstance(injected_lm, SOCLearningManager):
+                self.learning_manager = injected_lm
+            else:
+                self.learning_manager = SOCLearningManager(
+                    storage=_get_storage,
+                    workspace_dir=self.workspace_dir,
+                    policy_store=self.ai_policy_store,
+                    audit_store=self.ai_audit_store,
+                )
+            if self.storage_error is None:
+                try:
+                    base_entries = self.learning_manager.load_base_knowledge(self.workspace_dir)
+                    if base_entries:
+                        logger.info("Loaded %d base knowledge entry(ies).", len(base_entries))
+                except Exception:
+                    pass
+
+            def _is_ai_mock_isolated() -> bool:
+                rt = runtime_ref()
+                return bool(rt is not None and rt._is_real_db_blocked_for_ai())
+
+            def _mock_local_alerts(
+                query: str, *, source: str | None = None, limit: int = 25
+            ) -> list[dict[str, Any]]:
+                rt = runtime_ref()
+                if rt is None:
+                    return []
+                return rt.mock_api_manager.lookup_isolated_local_alerts(
+                    query, source=source, limit=limit
+                )
+
+            def _mock_local_iocs(indicator: str, *, limit: int = 50) -> list[dict[str, Any]]:
+                rt = runtime_ref()
+                if rt is None:
+                    return []
+                return rt.mock_api_manager.lookup_isolated_local_iocs(indicator, limit=limit)
+
+            self.ai_tool_registry: ReadOnlyToolRegistry = build_default_readonly_registry(
+                rf_client=_get_rf_client,
+                s1_client=_get_s1_client,
+                splunk_client=_get_splunk_client,
+                splunk_es_client=_get_splunk_es_client,
+                osint_client=_get_osint_client,
+                storage=_get_storage,
+                learning_manager=_get_learning_manager,
+                is_mock_isolated=_is_ai_mock_isolated,
+                mock_local_alerts_fn=_mock_local_alerts,
+                mock_local_iocs_fn=_mock_local_iocs,
+            )
+
+            injected_orch = _get_session_override_obj(session_state, "ai_orchestrator")
+            if isinstance(injected_orch, SocAgentOrchestrator):
+                self.ai_orchestrator = injected_orch
+            else:
+                llm_factory = _get_session_override_obj(session_state, "llm_client_factory")
+                self.ai_orchestrator = SocAgentOrchestrator(
+                    registry=self.ai_tool_registry,
+                    policy_store=self.ai_policy_store,
+                    audit_store=self.ai_audit_store,
+                    llm_client_factory=llm_factory if callable(llm_factory) else _get_llm_client,
+                    storage=_get_storage,
+                    learning_manager=_get_learning_manager,
+                    local_db_isolated=_is_ai_mock_isolated,
+                )
+
+            self.background_triage_queue = BackgroundTriageQueue(
+                orchestrator=self.ai_orchestrator,
+                policy_store=self.ai_policy_store,
+                event_store=self.event_ai_store,
+                on_complete=_on_bg_triage_complete,
+            )
+
+            self._finalizer = weakref.finalize(
+                self,
+                _release_runtime_resources,
+                self.shutdown_event,
+                self._brand_watch_stop_event,
+                self.sse_bus,
+                self.log_store,
+                self._attached_logger,
+                self._log_handler,
+                self.background_triage_queue,
+                self.auth_manager,
+                self.storage,
+                saved_logger_level=self._saved_logger_level,
+                clear_file_sink=self._clear_file_sink_on_cleanup,
+                preload_lock=self._preload_lock,
+                preload_threads=self._preload_threads,
+                fast_poll_threads=self._fast_poll_threads,
+                live_sync_stop_event=self._live_sync_stop_event,
+                mock_api_manager=self.mock_api_manager,
+            )
+            logger.info(
+                "SOCLens runtime initialized in %.2fs (storage=%s).",
+                time.perf_counter() - init_t0,
+                "ok" if self.storage_error is None else "degraded",
+            )
+        except BaseException:
+            _detach_runtime_log_handler(
+                self.log_store,
+                self._attached_logger,
+                self._log_handler,
+                saved_logger_level=self._saved_logger_level,
+                clear_file_sink=self._clear_file_sink_on_cleanup,
+            )
+            raise
+
+    @staticmethod
+    def _is_loopback_url(url: str | None) -> bool:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        parsed = urlsplit(raw if "://" in raw else f"https://{raw}")
+        host = (parsed.hostname or "").strip().lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def is_mock_db_isolated(self) -> bool:
+        """Return True when active storage is a dedicated isolated mock DB (SQLite or Postgres)."""
+        if self.storage_error is not None:
+            return False
+        cfg = getattr(self.storage, "config", None)
+        if cfg is None:
+            return False
+        try:
+            dialect = cfg.effective_dialect()
+            if dialect == "sqlite" and cfg.sqlite_path is not None:
+                return Path(cfg.sqlite_path).resolve() == self.mock_api_manager.isolated_db_path.resolve()
+            if dialect == "postgres":
+                iso_pg = str(getattr(self.mock_api_manager, "isolated_pg_db_name", "") or "").strip()
+                if not iso_pg:
+                    return False
+                db_name = str(cfg.database or "").strip()
+                if not db_name and cfg.dsn:
+                    from sqlalchemy.engine import make_url
+
+                    db_name = str(make_url(cfg.dsn).database or "").strip()
+                return db_name == iso_pg
+            return False
+        except Exception:
+            return False
+
+    def is_mock_isolation_active(self) -> bool:
+        """Return True when strict mock isolation mode is active via setting or active mock URLs."""
+        flag = str(get_effective_setting("mock_ai_real_data_isolation") or "").strip().lower()
+        if flag in ("1", "true", "yes", "on"):
+            return True
+        if self.is_mock_db_isolated():
+            return True
+        try:
+            rf_url = get_rf_base_url("core")
+            if self.mock_api_manager.is_url_targeting_rf_mock(rf_url):
+                return True
+        except Exception:
+            pass
+        try:
+            s1_url = get_sentinelone_config(required=False).console_url
+            if self.mock_api_manager.is_url_targeting_s1_mock(s1_url):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _is_real_db_blocked_for_ai(self) -> bool:
+        """Return True when mock isolation is on and active DB could contain real historical data."""
+        return self.is_mock_isolation_active() and not self.is_mock_db_isolated()
+
+    @property
+    def web_layout_profile(self) -> str:
+        """Return the isolated workspace layout profile key for the Web UI."""
+        return f"{self.storage.config.profile_name}::web"
+
+    def get_effective_verify_ssl(self) -> bool | str:
+        """Return the active SSL verification mode."""
+        if self._verify_ssl_override is not None:
+            return self._verify_ssl_override
+        if self.rf_client is not None:
+            cv = getattr(self.rf_client, "verify_ssl", None)
+            if isinstance(cv, (bool, str)):
+                return cv
+        return get_rf_verify_ssl()
+
+    def set_insecure_ssl(self, insecure: bool) -> bool | str:
+        """Toggle session SSL verification mode."""
+        target: bool | str = False if insecure else True
+        if self.rf_client is not None:
+            set_fn = getattr(self.rf_client, "set_verify_ssl", None)
+            if callable(set_fn):
+                set_fn(target)
+        if target is False:
+            suppress_insecure_ssl_warnings()
+        self._verify_ssl_override = target
+        self.sse_bus.publish("status", self.get_status_payload())
+        return target
+
+    def record_http_wire(
+        self,
+        *,
+        service: str,
+        method: str,
+        path: str,
+        status_code: int | None,
+        duration_ms: float | None = None,
+        request_preview: Any = None,
+        response_preview: Any = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        """Append a redacted outbound HTTP wire metadata record to the ring buffer."""
+        clean_path = str(redact_web_payload(_normalize_wire_path(path)[:2048]))
+        entry: dict[str, Any] = {
+            "id": f"wire-{uuid.uuid4().hex[:10]}",
+            "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "stream": "HTTP_WIRE",
+            "service": str(service or "http"),
+            "method": str(method or "GET").upper(),
+            "path": clean_path,
+            "status_code": status_code,
+            "duration_ms": round(float(duration_ms), 2) if duration_ms is not None else None,
+            "request_preview": _bounded_wire_preview(request_preview),
+            "response_preview": _bounded_wire_preview(response_preview),
+            "error": _bounded_wire_preview(error, 500) if error else "",
+        }
+        with self._wire_lock:
+            self.http_wire_buffer.append(entry)
+        return entry
+
+    def get_http_wire_entries(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Return a snapshot of recent redacted HTTP wire records."""
+        safe_limit = max(1, min(int(limit), 500))
+        with self._wire_lock:
+            items = list(self.http_wire_buffer)
+        return items[-safe_limit:]
+
+    def clear_http_wire(self) -> None:
+        """Clear the in-memory HTTP wire ring buffer."""
+        with self._wire_lock:
+            self.http_wire_buffer.clear()
+
+    def _attach_wire_hook(self, client_obj: Any, *, service: str) -> Any:
+        """Attach a weakref-safe HTTP wire recorder to concrete client ``_request``."""
+        if client_obj is None:
+            return None
+        target = client_obj
+        if not _has_concrete_request(target):
+            inner = getattr(client_obj, "client", None)
+            if _has_concrete_request(inner):
+                target = inner
+            else:
+                return client_obj
+
+        orig_fn = getattr(target, "_request", None)
+        if not callable(orig_fn) or getattr(orig_fn, "__soclens_wire_wrapped__", False):
+            return client_obj
+
+        rt_ref = weakref.ref(self)
+
+        @functools.wraps(orig_fn)
+        def _wrapped_request(*args: Any, **kwargs: Any) -> Any:
+            t0 = time.perf_counter()
+            method = str(args[0] if len(args) >= 1 else kwargs.get("method") or "GET")
+            raw_path = (
+                args[1]
+                if len(args) >= 2
+                else (kwargs.get("endpoint") or kwargs.get("url") or kwargs.get("path") or "/")
+            )
+            req_preview: Any = None
+            for key in ("json_data", "json_body", "json", "json_payload", "data", "params"):
+                if kwargs.get(key) is not None:
+                    req_preview = kwargs[key]
+                    break
+            if req_preview is None and len(args) >= 3 and args[2] is not None:
+                req_preview = args[2]
+
+            try:
+                res = orig_fn(*args, **kwargs)
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                rt = rt_ref()
+                if rt is not None:
+                    try:
+                        sc = getattr(exc, "status_code", None)
+                        rt.record_http_wire(
+                            service=service,
+                            method=method,
+                            path=str(raw_path),
+                            status_code=sc if isinstance(sc, int) else None,
+                            duration_ms=elapsed_ms,
+                            request_preview=req_preview,
+                            response_preview=None,
+                            error=str(exc),
+                        )
+                    except Exception:
+                        pass
+                raise
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            rt = rt_ref()
+            if rt is not None:
+                try:
+                    if isinstance(res, dict):
+                        sc_val: int | None = 200
+                        resp_preview: Any = res
+                    elif bool(kwargs.get("stream")):
+                        raw_sc = getattr(res, "status_code", None)
+                        sc_val = raw_sc if isinstance(raw_sc, int) else None
+                        resp_preview = "<streaming response>"
+                    else:
+                        raw_sc = getattr(res, "status_code", None)
+                        sc_val = raw_sc if isinstance(raw_sc, int) else None
+                        raw_content = getattr(res, "_content", None)
+                        if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > 16384:
+                            resp_preview = bytes(raw_content[:16384]).decode(
+                                "utf-8", errors="replace"
+                            )
+                        else:
+                            raw_text = getattr(res, "text", None)
+                            resp_preview = raw_text if isinstance(raw_text, str) else None
+                    rt.record_http_wire(
+                        service=service,
+                        method=method,
+                        path=str(raw_path),
+                        status_code=sc_val,
+                        duration_ms=elapsed_ms,
+                        request_preview=req_preview,
+                        response_preview=resp_preview,
+                    )
+                except Exception:
+                    pass
+            return res
+
+        _wrapped_request.__soclens_wire_wrapped__ = True  # type: ignore[attr-defined]
+        try:
+            setattr(target, "_request", _wrapped_request)
+        except Exception:
+            pass
+
+        def _reattach(new_client: Any) -> Any:
+            rt = rt_ref()
+            return rt._attach_wire_hook(new_client, service=service) if rt is not None else new_client
+
+        try:
+            setattr(client_obj, "_soclens_wire_attach", _reattach)
+        except Exception:
+            pass
+        return client_obj
+
+    def set_active_user_session(
+        self,
+        analyst_id: str,
+        creds: list[dict[str, Any]] | None = None,
+        *,
+        pam_creds: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Hydrate decrypted personal user credentials in memory for the active analyst session."""
+        clean_id = str(analyst_id or "").strip()
+        cred_map: dict[tuple[str, str], dict[str, Any]] = {}
+        for item in creds or []:
+            if not isinstance(item, dict):
+                continue
+            svc = str(item.get("service") or "").strip().lower()
+            inst = str(item.get("instance_id") or "").strip() or "primary"
+            if svc:
+                cred_map[(svc, inst)] = dict(item)
+        with self._user_cred_lock:
+            self._active_user_analyst_id = clean_id
+            self._active_user_creds = cred_map
+            if pam_creds is not None:
+                pam_map: dict[tuple[str, str], dict[str, Any]] = {}
+                for item in pam_creds:
+                    if not isinstance(item, dict):
+                        continue
+                    svc = str(item.get("service") or "").strip().lower()
+                    inst = str(item.get("instance_id") or "").strip() or "primary"
+                    if svc:
+                        pam_map[(svc, inst)] = dict(item)
+                self._user_pam_creds = pam_map
+                self._user_pam_last_error = ""
+        for svc_name in ("recorded_future", "recorded_future_sandbox", "sentinelone", "splunk", "splunk_es"):
+            self.clear_service_denials(svc_name)
+        self.reload_clients()
+
+    def clear_active_user_session(self) -> None:
+        """Purge in-memory decrypted personal & PAM-hydrated user credentials on lock."""
+        with self._user_cred_lock:
+            self._active_user_analyst_id = ""
+            self._active_user_creds.clear()
+            self._user_pam_creds.clear()
+            self._user_pam_last_error = ""
+        self.reload_clients()
+
+    def get_user_pam_status(self) -> dict[str, Any]:
+        with self._user_cred_lock:
+            return {
+                "hydrated": bool(self._user_pam_creds),
+                "hydrated_slots": sorted(f"{svc}:{inst}" for svc, inst in self._user_pam_creds),
+                "last_error": self._user_pam_last_error,
+            }
+
+    def _get_user_cred(self, service: str, instance_id: str = "primary") -> dict[str, Any] | None:
+        svc = str(service or "").strip().lower()
+        inst = str(instance_id or "").strip() or "primary"
+        with self._user_cred_lock:
+            pam_rec = self._user_pam_creds.get((svc, inst))
+            db_rec = self._active_user_creds.get((svc, inst))
+            if pam_rec is not None:
+                merged = dict(db_rec or {})
+                merged.update(pam_rec)
+                if db_rec and isinstance(db_rec.get("secrets"), dict) and isinstance(pam_rec.get("secrets"), dict):
+                    s = dict(db_rec["secrets"])
+                    s.update(pam_rec["secrets"])
+                    merged["secrets"] = s
+                return merged
+            return dict(db_rec) if db_rec is not None else None
+
+    def _get_user_secret(self, service: str, instance_id: str, secret_key: str) -> str | None:
+        rec = self._get_user_cred(service, instance_id)
+        if not rec:
+            return None
+        secrets_dict = rec.get("secrets")
+        if not isinstance(secrets_dict, dict):
+            return None
+        val = str(secrets_dict.get(secret_key) or "").strip()
+        return val or None
+
+    @staticmethod
+    def _normalize_credential_scope(scope: str | None) -> Literal["global", "personal"]:
+        clean = str(scope or "global").strip().lower()
+        if clean not in ("global", "personal"):
+            raise ValueError(f"Unsupported credential scope: {scope!r}")
+        return clean  # type: ignore[return-value]
+
+    def is_user_session_unlocked(self) -> bool:
+        """Return True if an individual user session is unlocked in memory."""
+        with self._user_cred_lock:
+            return bool(self._active_user_analyst_id)
+
+    def describe_missing_personal_credential_error(
+        self,
+        service_label: str,
+        *,
+        instance_id: str | None = None,
+    ) -> str:
+        """Return an actionable message when a mutating action lacks a personal token."""
+        clean_inst = str(instance_id or "").strip()
+        inst_hint = f" for instance '{clean_inst}'" if clean_inst and clean_inst != "primary" else ""
+        if not self.is_user_session_unlocked():
+            return (
+                f"{service_label} actions require a personal token{inst_hint}: "
+                "unlock your User Profile and configure your personal credential in User Settings (Alt+3)."
+            )
+        return (
+            f"Personal {service_label} token{inst_hint} is not configured: "
+            "add your personal API token in User Settings (Alt+3) before taking action."
+        )
+
+    def _select_instance_client(
+        self,
+        clients: list[tuple[str, str, Any]],
+        *,
+        service: str,
+        injected_client: Any = None,
+        instance_id: str | None = None,
+    ) -> Any:
+        clean_inst = str(instance_id or "").strip() or None
+        if clean_inst is not None:
+            if clean_inst == "primary" and injected_client is not None:
+                return self._attach_wire_hook(injected_client, service=service)
+            for cid, _lbl, cli in clients:
+                if cid == clean_inst:
+                    return cli
+            return None
+        if injected_client is not None:
+            return self._attach_wire_hook(injected_client, service=service)
+        return clients[0][2] if clients else None
+
+    def get_rf_clients(
+        self, *, scope: Literal["global", "personal"] = "global"
+    ) -> list[tuple[str, str, RecordedFutureClient]]:
+        """Return configured Recorded Future clients for ``scope`` (``global`` or ``personal``)."""
+        eff_scope = self._normalize_credential_scope(scope)
+        clients: list[tuple[str, str, RecordedFutureClient]] = []
+        verify_ssl = self.get_effective_verify_ssl()
+        mock_isolated = self.is_mock_isolation_active()
+        primary_url = get_rf_base_url("core")
+        primary_is_mock = self.mock_api_manager.is_url_targeting_rf_mock(primary_url)
+        if self.rf_client is not None:
+            clients.append(
+                ("primary", "Primary RF Token", self._attach_wire_hook(self.rf_client, service="recorded_future"))
+            )
+        else:
+            if eff_scope == "personal":
+                if primary_is_mock:
+                    primary_tok = self.mock_api_manager.rf_config.api_token
+                    primary_sbx = primary_tok
+                else:
+                    primary_tok = self._get_user_secret("recorded_future", "primary", "api_token")
+                    primary_sbx = self._get_user_secret("recorded_future", "primary", "sandbox_token")
+            else:
+                primary_tok = get_rf_token(required=False)
+                primary_sbx = (
+                    get_rf_sandbox_token(required=False, default_core_token=primary_tok)
+                    if primary_tok
+                    else None
+                )
+            if primary_tok and (not mock_isolated or primary_is_mock or self._is_loopback_url(primary_url)):
+                try:
+                    cli = RecordedFutureClient(
+                        api_token=primary_tok,
+                        sandbox_token=primary_sbx,
+                        error_log_dir=self.workspace_dir / "logs",
+                        verify_ssl=verify_ssl,
+                        stop_event=self.shutdown_event,
+                    )
+                    if primary_is_mock or self._is_loopback_url(primary_url):
+                        cli.session.trust_env = False
+                    clients.append(
+                        ("primary", "Primary RF Token", self._attach_wire_hook(cli, service="recorded_future"))
+                    )
+                except ConfigurationError:
+                    pass
+        for inst in get_rf_token_instances(include_unauthenticated=True):
+            if inst.is_primary:
+                continue
+            inst_is_mock = self.mock_api_manager.is_url_targeting_rf_mock(inst.base_url)
+            if mock_isolated and not inst_is_mock and not self._is_loopback_url(inst.base_url):
+                continue
+            if eff_scope == "personal":
+                if inst_is_mock:
+                    eff_inst_tok = self.mock_api_manager.rf_config.api_token
+                    eff_inst_sbx = eff_inst_tok
+                else:
+                    eff_inst_tok = self._get_user_secret("recorded_future", inst.instance_id, "api_token")
+                    eff_inst_sbx = self._get_user_secret("recorded_future", inst.instance_id, "sandbox_token")
+            else:
+                eff_inst_tok = inst.api_token or None
+                eff_inst_sbx = None
+            if not eff_inst_tok:
+                continue
+            try:
+                client = RecordedFutureClient(
+                    api_token=eff_inst_tok,
+                    sandbox_token=eff_inst_sbx,
+                    base_url=inst.base_url,
+                    error_log_dir=self.workspace_dir / "logs",
+                    verify_ssl=verify_ssl,
+                    stop_event=self.shutdown_event,
+                )
+                if inst_is_mock or self._is_loopback_url(inst.base_url):
+                    client.session.trust_env = False
+                clients.append(
+                    (inst.instance_id, inst.label, self._attach_wire_hook(client, service="recorded_future"))
+                )
+            except ConfigurationError:
+                continue
+        return clients
+
+    def get_rf_client(
+        self,
+        *,
+        instance_id: str | None = None,
+        scope: Literal["global", "personal"] = "global",
+    ) -> RecordedFutureClient | None:
+        return self._select_instance_client(
+            self.get_rf_clients(scope=scope),
+            service="recorded_future",
+            injected_client=self.rf_client,
+            instance_id=instance_id,
+        )
+
+    def get_personal_rf_clients(self) -> list[tuple[str, str, RecordedFutureClient]]:
+        """Return Recorded Future clients backed strictly by personal tokens (or injected test client)."""
+        return self.get_rf_clients(scope="personal")
+
+    def get_personal_rf_client(self, *, instance_id: str | None = None) -> RecordedFutureClient | None:
+        """Return a personal-credential Recorded Future client for mutating actions."""
+        return self._select_instance_client(
+            self.get_personal_rf_clients(),
+            service="recorded_future",
+            injected_client=self.rf_client,
+            instance_id=instance_id,
+        )
+
+    def get_rf_research_client(self) -> RecordedFutureClient | None:
+        """Return the active tenant's global RF client, or fall back to the 'default' profile's global RF key."""
+        cli = self.get_rf_client()
+        if cli is not None:
+            return cli
+        if self.is_mock_isolation_active():
+            # Never fall back to the default profile's real RF credentials in mock isolation mode
+            return None
+        fallback_tok: str | None = None
+        try:
+            from soclens.settings import get_profile_settings
+
+            def_settings = get_profile_settings(profile="default")
+            cand = str(def_settings.get("rf_api_token") or "").strip()
+            if cand:
+                fallback_tok = cand
+        except Exception:
+            pass
+        if not fallback_tok and self.storage_error is None:
+            try:
+                db_def = self.storage.get_admin_controlled_setting_map(profile_name="default")
+                cand = str(db_def.get("rf_api_token") or "").strip()
+                if cand:
+                    fallback_tok = cand
+            except Exception:
+                pass
+        if not fallback_tok:
+            fallback_tok = str(os.environ.get("RF_API_TOKEN") or "").strip() or None
+        if not fallback_tok:
+            return None
+        try:
+            fb_cli = RecordedFutureClient(
+                api_token=fallback_tok,
+                error_log_dir=self.workspace_dir / "logs",
+                verify_ssl=self.get_effective_verify_ssl(),
+                stop_event=self.shutdown_event,
+            )
+            return self._attach_wire_hook(fb_cli, service="recorded_future")
+        except ConfigurationError:
+            return None
+
+    def require_rf_client(self) -> RecordedFutureClient:
+        if self.rf_client is not None:
+            return self._attach_wire_hook(self.rf_client, service="recorded_future")
+        client = RecordedFutureClient(
+            error_log_dir=self.workspace_dir / "logs",
+            verify_ssl=self.get_effective_verify_ssl(),
+            stop_event=self.shutdown_event,
+        )
+        return self._attach_wire_hook(client, service="recorded_future")
+
+    def get_service_credential_fp(
+        self,
+        service: str,
+        *,
+        scope: Literal["global", "personal"] = "global",
+        instance_id: str | None = None,
+    ) -> str:
+        eff_scope = self._normalize_credential_scope(scope)
+        inst = str(instance_id or "").strip() or "primary"
+        svc = str(service or "").strip().lower()
+        if eff_scope == "personal":
+            with self._user_cred_lock:
+                uid = self._active_user_analyst_id or "anonymous"
+            if svc in ("recorded_future", "recorded_future_sandbox"):
+                key_name = "sandbox_token" if svc == "recorded_future_sandbox" else "api_token"
+                tok = self._get_user_secret("recorded_future", inst, key_name)
+                if not tok and svc == "recorded_future_sandbox":
+                    tok = self._get_user_secret("recorded_future", inst, "api_token")
+                return credential_fingerprint("personal", uid, svc, inst, tok)
+            if svc == "sentinelone":
+                tok = self._get_user_secret("sentinelone", inst, "api_token")
+                return credential_fingerprint("personal", uid, svc, inst, tok)
+            if svc in ("splunk", "splunk_es"):
+                cred = self._get_user_cred("splunk", inst)
+                p_tok = self._get_user_secret("splunk", inst, "token")
+                p_user = str(cred.get("username") or "").strip() if cred else ""
+                p_pwd = self._get_user_secret("splunk", inst, "password")
+                return credential_fingerprint("personal", uid, svc, inst, p_tok or p_user, p_pwd)
+            return credential_fingerprint("personal", uid, svc or "default", inst)
+
+        if svc == "sentinelone":
+            if self.s1_client is not None or "s1_client" in self._injected_clients:
+                return credential_fingerprint("injected-s1")
+            cfg = get_sentinelone_config(required=False)
+            return credential_fingerprint(cfg.console_url, cfg.api_token)
+        if svc == "recorded_future":
+            if self.rf_client is not None or "rf_client" in self._injected_clients:
+                tok = getattr(self.rf_client, "api_token", None)
+                return credential_fingerprint(tok if isinstance(tok, str) else "injected-rf")
+            return credential_fingerprint(get_rf_token(required=False))
+        if svc == "recorded_future_sandbox":
+            if self.rf_client is not None or "rf_client" in self._injected_clients:
+                tok = getattr(self.rf_client, "sandbox_token", None) or getattr(
+                    self.rf_client, "api_token", None
+                )
+                return credential_fingerprint(
+                    tok if isinstance(tok, str) else "injected-rf-sandbox"
+                )
+            core_tok = get_rf_token(required=False)
+            return credential_fingerprint(
+                get_rf_sandbox_token(required=False, default_core_token=core_tok)
+            )
+        if svc == "splunk_es":
+            if self.splunk_es_client is not None or "splunk_es_client" in self._injected_clients:
+                return credential_fingerprint("injected-es")
+            cfg = get_splunk_config(app=SPLUNK_ES_APP, required=False)
+            return credential_fingerprint(cfg.host, cfg.token or cfg.username)
+        if svc == "splunk":
+            if self.splunk_client is not None or "splunk_client" in self._injected_clients:
+                return credential_fingerprint("injected-splunk")
+            cfg = get_splunk_config(required=False)
+            return credential_fingerprint(cfg.host, cfg.token or cfg.username)
+        return credential_fingerprint(svc or "default")
+
+    def record_service_access_denial(
+        self,
+        service: str,
+        exc: Exception,
+        *,
+        capability: str | None = None,
+        scope: Literal["global", "personal"] = "global",
+        instance_id: str | None = None,
+    ) -> bool:
+        raw_sc = getattr(exc, "status_code", None)
+        sc: int | None = raw_sc if isinstance(raw_sc, int) else None
+        perm_type = str(getattr(exc, "permission_type", "") or "")
+        msg = str(redact_web_payload(str(exc)))
+        if sc is None:
+            m = re.search(r"(?:http\s+|status[=:\s]+)(401|403)\b", msg, re.IGNORECASE)
+            if m:
+                sc = int(m.group(1))
+        if not is_permanent_access_denial(sc, permission_type=perm_type, message=msg):
+            return False
+        cap = str(capability or service or "api_access").strip()
+        fp = self.get_service_credential_fp(service, scope=scope, instance_id=instance_id)
+        self.api_access.record_denial(
+            cap,
+            credential_fp=fp,
+            status_code=sc,
+            reason=msg,
+            permission_type=perm_type,
+        )
+        return True
+
+    def get_s1_clients(
+        self, *, scope: Literal["global", "personal"] = "global"
+    ) -> list[tuple[str, str, SentinelOneClient]]:
+        """Return configured SentinelOne clients for ``scope`` (``global`` or ``personal``)."""
+        eff_scope = self._normalize_credential_scope(scope)
+        clients: list[tuple[str, str, SentinelOneClient]] = []
+        if self.s1_client is not None:
+            clients.append(
+                ("primary", "Primary SentinelOne", self._attach_wire_hook(self.s1_client, service="sentinelone"))
+            )
+        verify_ssl = self.get_effective_verify_ssl()
+        mock_isolated = self.is_mock_isolation_active()
+        for inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
+            if inst.is_primary and self.s1_client is not None:
+                continue
+            inst_is_mock = self.mock_api_manager.is_url_targeting_s1_mock(inst.config.console_url)
+            if mock_isolated and not inst_is_mock and not self._is_loopback_url(inst.config.console_url):
+                continue
+            if eff_scope == "personal":
+                if inst_is_mock:
+                    eff_tok = self.mock_api_manager.s1_config.api_token
+                else:
+                    eff_tok = self._get_user_secret("sentinelone", inst.instance_id, "api_token") or ""
+            else:
+                eff_tok = inst.config.api_token or ""
+            if not eff_tok:
+                continue
+            eff_cfg = SentinelOneConfig(
+                console_url=inst.config.console_url,
+                api_token=eff_tok,
+                account_id=inst.config.account_id,
+                site_id=inst.config.site_id,
+                verify_ssl=inst.config.verify_ssl,
+                timeout=inst.config.timeout,
+            )
+            try:
+                client = SentinelOneClient(config=eff_cfg, stop_event=self.shutdown_event)
+                if inst_is_mock or self._is_loopback_url(inst.config.console_url):
+                    client.session.trust_env = False
+                clients.append(
+                    (inst.instance_id, inst.label, self._attach_wire_hook(client, service="sentinelone"))
+                )
+            except ConfigurationError:
+                continue
+        return clients
+
+    def get_s1_client(self, *, instance_id: str | None = None) -> SentinelOneClient | None:
+        return self._select_instance_client(
+            self.get_s1_clients(),
+            service="sentinelone",
+            injected_client=self.s1_client,
+            instance_id=instance_id,
+        )
+
+    def get_personal_s1_clients(self) -> list[tuple[str, str, SentinelOneClient]]:
+        """Return SentinelOne clients backed strictly by personal tokens (or injected test client)."""
+        return self.get_s1_clients(scope="personal")
+
+    def get_personal_s1_client(self, *, instance_id: str | None = None) -> SentinelOneClient | None:
+        """Return a personal-credential SentinelOne client for mutating actions."""
+        return self._select_instance_client(
+            self.get_personal_s1_clients(),
+            service="sentinelone",
+            injected_client=self.s1_client,
+            instance_id=instance_id,
+        )
+
+    def _build_splunk_family_clients(
+        self,
+        *,
+        app_override: str | None,
+        service_name: str,
+        injected_client: Any,
+        client_cls: type[Any],
+        default_label: str,
+        scope: Literal["global", "personal"],
+    ) -> list[tuple[str, str, Any]]:
+        eff_scope = self._normalize_credential_scope(scope)
+        clients: list[tuple[str, str, Any]] = []
+        if injected_client is not None:
+            clients.append(
+                ("primary", default_label, self._attach_wire_hook(injected_client, service=service_name))
+            )
+        inst_kw: dict[str, Any] = {"include_unauthenticated": True}
+        if app_override is not None:
+            inst_kw["app"] = app_override
+        for inst in get_splunk_instances(**inst_kw):
+            if inst.is_primary and injected_client is not None:
+                continue
+            if eff_scope == "personal":
+                cred = self._get_user_cred("splunk", inst.instance_id)
+                eff_tok = self._get_user_secret("splunk", inst.instance_id, "token")
+                eff_pwd = self._get_user_secret("splunk", inst.instance_id, "password")
+                eff_user = (str(cred.get("username") or "").strip() if cred else "") or None
+            else:
+                eff_tok = inst.config.token
+                eff_user = inst.config.username
+                eff_pwd = inst.config.password
+            if not inst.config.host or (not eff_tok and not (eff_user and eff_pwd)):
+                continue
+            try:
+                client = client_cls(
+                    host=inst.config.host,
+                    token=eff_tok,
+                    username=eff_user,
+                    password=eff_pwd,
+                    app=(inst.config.app or app_override) if app_override else inst.config.app,
+                    verify_ssl=inst.config.verify_ssl,
+                    stop_event=self.shutdown_event,
+                )
+                clients.append(
+                    (inst.instance_id, inst.label, self._attach_wire_hook(client, service=service_name))
+                )
+            except ConfigurationError:
+                continue
+        return clients
+
+    def get_splunk_clients(
+        self, *, scope: Literal["global", "personal"] = "global"
+    ) -> list[tuple[str, str, SplunkClient]]:
+        """Return configured Splunk Core clients for ``scope`` (``global`` or ``personal``)."""
+        return self._build_splunk_family_clients(
+            app_override=None,
+            service_name="splunk",
+            injected_client=self.splunk_client,
+            client_cls=SplunkClient,
+            default_label="Primary Splunk",
+            scope=scope,
+        )
+
+    def get_splunk_client(self, *, instance_id: str | None = None) -> SplunkClient | None:
+        return self._select_instance_client(
+            self.get_splunk_clients(),
+            service="splunk",
+            injected_client=self.splunk_client,
+            instance_id=instance_id,
+        )
+
+    def get_personal_splunk_clients(self) -> list[tuple[str, str, SplunkClient]]:
+        """Return Splunk Core clients backed strictly by personal credentials (or injected test client)."""
+        return self.get_splunk_clients(scope="personal")
+
+    def get_personal_splunk_client(self, *, instance_id: str | None = None) -> SplunkClient | None:
+        """Return a personal-credential Splunk Core client."""
+        return self._select_instance_client(
+            self.get_personal_splunk_clients(),
+            service="splunk",
+            injected_client=self.splunk_client,
+            instance_id=instance_id,
+        )
+
+    def get_splunk_es_clients(
+        self, *, scope: Literal["global", "personal"] = "global"
+    ) -> list[tuple[str, str, SplunkESClient]]:
+        """Return configured Splunk ES clients for ``scope`` (``global`` or ``personal``)."""
+        return self._build_splunk_family_clients(
+            app_override=SPLUNK_ES_APP,
+            service_name="splunk_es",
+            injected_client=self.splunk_es_client,
+            client_cls=SplunkESClient,
+            default_label="Primary Splunk ES",
+            scope=scope,
+        )
+
+    def get_splunk_es_client(self, *, instance_id: str | None = None) -> SplunkESClient | None:
+        return self._select_instance_client(
+            self.get_splunk_es_clients(),
+            service="splunk_es",
+            injected_client=self.splunk_es_client,
+            instance_id=instance_id,
+        )
+
+    def get_personal_splunk_es_clients(self) -> list[tuple[str, str, SplunkESClient]]:
+        """Return Splunk ES clients backed strictly by personal credentials (or injected test client)."""
+        return self.get_splunk_es_clients(scope="personal")
+
+    def get_personal_splunk_es_client(self, *, instance_id: str | None = None) -> SplunkESClient | None:
+        """Return a personal-credential Splunk ES client for mutating actions."""
+        return self._select_instance_client(
+            self.get_personal_splunk_es_clients(),
+            service="splunk_es",
+            injected_client=self.splunk_es_client,
+            instance_id=instance_id,
+        )
+
+    def get_osint_client(self) -> OSINTClient | None:
+        if self.osint_client is not None:
+            return self.osint_client
+        return OSINTClient()
+
+    def get_llm_client(self) -> LocalLLMClient:
+        if self.llm_client is not None:
+            return self._attach_wire_hook(self.llm_client, service="ai")
+        cfg = get_local_llm_config()
+        return self._attach_wire_hook(LocalLLMClient(cfg), service="ai")
+
+    def _seed_api_access_from_error_log(self) -> int:
+        logs_dir = self.workspace_dir / "logs"
+        path = logs_dir / "rf_api_errors.jsonl"
+        if not path.is_file():
+            fallback = logs_dir / "rf_api_errors.log"
+            if fallback.is_file():
+                path = fallback
+            else:
+                return 0
+        try:
+            seeded = self.api_access.seed_from_error_log(
+                path,
+                rf_core_fp=self.get_service_credential_fp("recorded_future"),
+                rf_sandbox_fp=self.get_service_credential_fp("recorded_future_sandbox"),
+                require_credential_fp=True,
+            )
+        except Exception as exc:
+            logger.debug("Unable to seed API access from %s: %s", path, exc)
+            return 0
+        if seeded:
+            logger.info("Seeded %d API access denial(s) from %s.", seeded, path)
+        return seeded
+
+    def clear_service_denials(
+        self,
+        service: str | None = None,
+        *,
+        status_codes: Iterable[int] | None = None,
+    ) -> int:
+        """Clear cached ``api_access`` denials and preload errors for ``service`` (or all)."""
+        svc = str(service or "").strip().lower()
+        rf_caps = {
+            "recorded_future",
+            "alerts_v3",
+            "playbook_alerts",
+            "cases",
+            "watchlists",
+            "collective_insights",
+            "risk_history",
+            "identity",
+            "v2_company",
+            "malware_intel",
+            "detection_rules",
+            "analyst_notes",
+            "links",
+            "threat_maps",
+            "soar_v3",
+            "ato",
+            "fusion",
+            "taxii2",
+        }
+        snap_caps = set(self.api_access.snapshot().keys())
+        if not svc:
+            target_caps: set[str] | None = None
+            target_sources: tuple[str, ...] = (
+                CACHE_SOURCE_RF,
+                CACHE_SOURCE_RF_PLAYBOOK,
+                CACHE_SOURCE_ES,
+                CACHE_SOURCE_S1,
+            )
+        elif svc == "recorded_future":
+            dynamic_rf = {
+                c
+                for c in snap_caps
+                if c != "sandbox_v0"
+                and not (
+                    c in ("splunk", "splunk_es", "sentinelone", "database", "db", "storage", "ai", "llm")
+                    or c.startswith("splunk")
+                    or c.startswith("s1_")
+                )
+            }
+            target_caps = rf_caps | dynamic_rf
+            target_sources = (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK)
+        elif svc == "recorded_future_sandbox":
+            target_caps = {"sandbox_v0"}
+            target_sources = ()
+        elif svc == "splunk_es":
+            target_caps = {c for c in snap_caps if c == "splunk_es" or c.startswith("splunk_es_")} | {"splunk_es"}
+            target_sources = (CACHE_SOURCE_ES,)
+        elif svc == "splunk":
+            target_caps = {
+                c for c in snap_caps if c == "splunk" or (c.startswith("splunk_") and not c.startswith("splunk_es"))
+            } | {"splunk"}
+            target_sources = ()
+        elif svc == "sentinelone":
+            target_caps = {c for c in snap_caps if c == "sentinelone" or c.startswith("s1_")} | {"sentinelone"}
+            target_sources = (CACHE_SOURCE_S1,)
+        else:
+            target_caps = {svc}
+            target_sources = ()
+
+        removed = self.api_access.clear_capabilities(target_caps, status_codes=status_codes)
+        with self._preload_lock:
+            for src in target_sources:
+                if status_codes is None:
+                    self._preload_errors.pop(src, None)
+                else:
+                    err_rec = self._preload_errors.get(src)
+                    if err_rec and err_rec.get("status_code") in set(status_codes):
+                        self._preload_errors.pop(src, None)
+        if removed:
+            logger.info(
+                "Cleared %d cached API denial(s) for service=%s (status_codes=%s).",
+                removed,
+                svc or "all",
+                sorted(status_codes) if status_codes is not None else "all",
+            )
+        return removed
+
+    def get_cached_ai_models(self, provider: str | None = None) -> list[dict[str, Any]]:
+        """Return redacted copies of cached per-provider AI model discovery results."""
+        norm_provider: str | None = None
+        if provider is not None and str(provider).strip():
+            try:
+                norm_provider = _normalize_llm_provider(str(provider))
+            except ConfigurationError:
+                return []
+        with self._ai_models_cache_lock:
+            if norm_provider is not None:
+                entry = self._ai_models_cache.get(norm_provider)
+                return [copy.deepcopy(entry)] if isinstance(entry, dict) else []
+            ordered: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for prov in LLM_PROVIDER_CHOICES:
+                if prov in self._ai_models_cache:
+                    ordered.append(copy.deepcopy(self._ai_models_cache[prov]))
+                    seen.add(prov)
+            for prov, entry in self._ai_models_cache.items():
+                if prov not in seen:
+                    ordered.append(copy.deepcopy(entry))
+            return ordered
+
+    def clear_ai_models_cache(self, provider: str | None = None) -> None:
+        """Clear cached AI model discovery results (all or a single provider)."""
+        if provider is not None and str(provider).strip():
+            try:
+                norm_provider = _normalize_llm_provider(str(provider))
+            except ConfigurationError:
+                return
+            with self._ai_models_cache_lock:
+                self._ai_models_cache.pop(norm_provider, None)
+            return
+        with self._ai_models_cache_lock:
+            self._ai_models_cache.clear()
+
+    def discover_and_cache_ai_models(
+        self,
+        *,
+        provider: str | None = None,
+        probe: bool = True,
+        discover_fn: Callable[..., Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return cached or freshly probed AI models per provider."""
+        norm_provider: str | None = None
+        if provider is not None and str(provider).strip():
+            try:
+                norm_provider = _normalize_llm_provider(str(provider))
+            except ConfigurationError as exc:
+                return [
+                    {
+                        "provider": str(provider).strip().lower(),
+                        "ok": False,
+                        "models": [],
+                        "base_url": "",
+                        "error": str(exc),
+                        "checked_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                ]
+        if not probe:
+            return self.get_cached_ai_models(provider=norm_provider)
+
+        probe_fn = discover_fn or discover_available_ai_models
+        probe_kwargs: dict[str, Any] = {
+            "selected_provider": norm_provider,
+            "stop_event": self.shutdown_event,
+        }
+        if _accepts_kwarg(probe_fn, "providers"):
+            probe_kwargs["providers"] = [norm_provider] if norm_provider else None
+        raw_results = probe_fn(**probe_kwargs)
+        checked_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entries: dict[str, dict[str, Any]] = {}
+        for item in raw_results or ():
+            if isinstance(item, Mapping):
+                raw_entry = dict(item)
+            else:
+                raw_entry = {
+                    "provider": getattr(item, "provider", ""),
+                    "ok": bool(getattr(item, "ok", False)),
+                    "models": list(getattr(item, "models", ()) or ()),
+                    "base_url": getattr(item, "base_url", "") or "",
+                    "error": getattr(item, "error", None),
+                }
+            prov_name = str(raw_entry.get("provider") or "").strip().lower()
+            if not prov_name:
+                continue
+            safe_raw = redact_web_payload(
+                {
+                    "provider": prov_name,
+                    "ok": bool(raw_entry.get("ok", False)),
+                    "models": [
+                        str(m)
+                        for m in (raw_entry.get("models") or ())
+                        if normalize_llm_model_name(m) is not None
+                    ],
+                    "base_url": str(raw_entry.get("base_url") or ""),
+                    "error": str(raw_entry.get("error")) if raw_entry.get("error") else None,
+                    "checked_at": str(raw_entry.get("checked_at") or checked_at),
+                }
+            )
+            clean_entry = dict(safe_raw) if isinstance(safe_raw, dict) else raw_entry
+            entries[prov_name] = clean_entry
+            if clean_entry.get("ok"):
+                logger.info(
+                    "Cached AI model discovery %s (%s): %d model(s)",
+                    prov_name,
+                    clean_entry.get("base_url") or "",
+                    len(clean_entry.get("models") or ()),
+                )
+            else:
+                logger.warning(
+                    "AI model discovery %s failed: %s",
+                    prov_name,
+                    clean_entry.get("error") or "unknown error",
+                )
+
+        if norm_provider and norm_provider not in entries:
+            entries[norm_provider] = {
+                "provider": norm_provider,
+                "ok": False,
+                "models": [],
+                "base_url": "",
+                "error": f"No probe result returned for {norm_provider}.",
+                "checked_at": checked_at,
+            }
+
+        with self._ai_models_cache_lock:
+            self._ai_models_cache.update(entries)
+
+        return self.get_cached_ai_models(provider=norm_provider)
+
+    def get_source_errors(self) -> dict[str, dict[str, Any]]:
+        """Return redacted per-source preload/fetch errors."""
+        with self._preload_lock:
+            return {k: dict(v) for k, v in self._preload_errors.items()}
+
+    def _record_source_error(
+        self,
+        source: str,
+        message: str,
+        *,
+        status_code: int | None = None,
+        category: str = "api_error",
+    ) -> dict[str, Any]:
+        safe_msg = str(redact_web_payload(message))
+        err_obj: dict[str, Any] = {
+            "source": source,
+            "message": safe_msg,
+            "status_code": status_code,
+            "category": category,
+            "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        with self._preload_lock:
+            self._preload_errors[source] = err_obj
+        return err_obj
+
+    def _clear_source_error(self, source: str) -> None:
+        with self._preload_lock:
+            self._preload_errors.pop(source, None)
+
+    @staticmethod
+    def _classify_source_exception(exc: Exception) -> tuple[int | None, str]:
+        raw_sc = getattr(exc, "status_code", None)
+        sc: int | None = raw_sc if isinstance(raw_sc, int) else None
+        msg = str(exc)
+        if sc is None:
+            m = re.search(r"(?:http\s+|status[=:\s]+)(\d{3})\b", msg, re.IGNORECASE)
+            if m:
+                sc = int(m.group(1))
+        if sc in (401, 403):
+            return sc, "auth"
+        if sc == 429:
+            return sc, "rate_limit"
+        name_low = type(exc).__name__.lower()
+        if "timeout" in name_low:
+            return sc, "timeout"
+        if "connection" in name_low:
+            return sc, "connection"
+        if "auth" in name_low:
+            return sc, "auth"
+        return sc, "api_error"
+
+    def _store_transient_live_items(
+        self,
+        source: str,
+        scope_key: str,
+        items: Sequence[Mapping[str, Any]],
+        meta: Mapping[str, Any] | None = None,
+    ) -> None:
+        now = time.time()
+        clean_items = [dict(x) for x in items if isinstance(x, Mapping)]
+        clean_meta = dict(meta) if isinstance(meta, Mapping) else {}
+        with self._uncached_live_lock:
+            stale_keys = [
+                k for k, (ts, _it, _m) in self._uncached_live_results.items() if (now - ts) > 300.0
+            ]
+            for sk in stale_keys:
+                self._uncached_live_results.pop(sk, None)
+            self._uncached_live_results[(source, scope_key)] = (now, clean_items, clean_meta)
+            while len(self._uncached_live_results) > 32:
+                oldest_k = next(iter(self._uncached_live_results))
+                self._uncached_live_results.pop(oldest_k, None)
+
+    def get_transient_live_items(
+        self,
+        source: str,
+        scope_key: str,
+        *,
+        max_age_seconds: float = 120.0,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+        """Return recent uncached live items (e.g., >30d queries) without persisting them to DB."""
+        now = time.time()
+        with self._uncached_live_lock:
+            rec = self._uncached_live_results.get((source, scope_key))
+            if rec is None:
+                return None
+            ts, items, meta = rec
+            if (now - ts) > float(max_age_seconds):
+                self._uncached_live_results.pop((source, scope_key), None)
+                return None
+            return [dict(x) for x in items], dict(meta)
+
+    @staticmethod
+    def _carry_forward_cached_enrichments(
+        prev_items: Sequence[Mapping[str, Any]] | None,
+        target_items: list[dict[str, Any]],
+        *,
+        source: str,
+    ) -> None:
+        """Preserve previously hydrated notes (and S1 local attribution) across snapshot refreshes."""
+        if not prev_items or not target_items:
+            return
+        prev_by_id: dict[str, Mapping[str, Any]] = {}
+        for pit in prev_items:
+            if not isinstance(pit, Mapping):
+                continue
+            pid = str(
+                pit.get("id")
+                or pit.get("playbook_alert_id")
+                or pit.get("event_id")
+                or pit.get("finding_id")
+                or ""
+            ).strip()
+            if pid:
+                prev_by_id[pid] = pit
+        if not prev_by_id:
+            return
+        for item in target_items:
+            iid = str(
+                item.get("id")
+                or item.get("playbook_alert_id")
+                or item.get("event_id")
+                or item.get("finding_id")
+                or ""
+            ).strip()
+            if not iid:
+                continue
+            prev = prev_by_id.get(iid)
+            if prev is None:
+                continue
+            prev_notes = prev.get("notes")
+            cur_notes = item.get("notes")
+            if isinstance(prev_notes, Sequence) and not isinstance(prev_notes, (str, bytes, bytearray)) and prev_notes:
+                merged = merge_normalized_notes(cur_notes or [], prev_notes, default_source=source)
+                item["notes"] = merged
+                cnt, latest = summarize_notes(merged)
+                item["notes_count"] = cnt
+                item["latest_note"] = latest
+            if source == CACHE_SOURCE_S1:
+                if not str(item.get("assignedTo") or "").strip() and str(prev.get("assignedTo") or "").strip():
+                    item["assignedTo"] = str(prev.get("assignedTo") or "").strip()
+
+    @staticmethod
+    def _merge_meta_dicts(
+        base_meta: Mapping[str, Any] | None,
+        extra_meta: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        merged_meta = dict(base_meta) if isinstance(base_meta, Mapping) else {}
+        if extra_meta:
+            for mk, mv in extra_meta.items():
+                if (
+                    mk == "details"
+                    and isinstance(mv, Mapping)
+                    and isinstance(merged_meta.get("details"), Mapping)
+                ):
+                    det = dict(merged_meta["details"])
+                    det.update(mv)
+                    merged_meta["details"] = det
+                else:
+                    merged_meta[mk] = mv
+        return merged_meta
+
+    def _store_merged_snapshot_items(
+        self,
+        source: str,
+        new_items: Sequence[Mapping[str, Any]],
+        *,
+        canon_tf: str,
+        cache_tf: str,
+        date_from: str = "",
+        date_to: str = "",
+        meta: Mapping[str, Any] | None = None,
+        delta_base_entry: Any = None,
+        poll_kind: str = "full",
+        truncated: bool = False,
+        skip_if_unchanged: bool = False,
+    ) -> tuple[list[dict[str, Any]], str, bool]:
+        """Persist alert updates while preserving up to 30d DB cache across narrower refreshes."""
+        now = time.time()
+        incoming = [dict(x) for x in new_items if isinstance(x, Mapping)]
+        beyond_30d = is_uncacheable_beyond_30d(
+            canon_tf, date_from=date_from, date_to=date_to, now=now
+        )
+
+        if beyond_30d:
+            self._store_transient_live_items(source, cache_tf, incoming, meta)
+            cacheable = filter_items_within_max_age(
+                incoming, max_age_seconds=MAX_ALERT_CACHE_SECONDS, now=now
+            )
+            req_start, req_end = compute_timeframe_bounds(
+                canon_tf,
+                date_from=date_from,
+                date_to=date_to,
+                now_utc=datetime.fromtimestamp(now, tz=UTC),
+            )
+            if canon_tf.startswith("older_") or (
+                req_end is not None and req_end.timestamp() < (now - MAX_ALERT_CACHE_SECONDS)
+            ):
+                return incoming, cache_tf, False
+
+            prev_entry = delta_base_entry or self.alert_cache.get(source)
+            prev_cov_secs = min(MAX_ALERT_CACHE_SECONDS, entry_covered_seconds(prev_entry))
+            if prev_entry is None and not cacheable:
+                return incoming, cache_tf, False
+
+            can_promote_30d = (
+                canon_tf in ("last_60d", "last_90d", "any")
+                and not truncated
+            ) or (
+                canon_tf == "custom"
+                and not truncated
+                and (req_end is None or req_end.timestamp() >= (now - 3600.0))
+            )
+            eff_cov_secs = (
+                MAX_ALERT_CACHE_SECONDS
+                if can_promote_30d
+                else min(MAX_ALERT_CACHE_SECONDS, max(prev_cov_secs, 86400.0 if cacheable else 0.0))
+            )
+            stored_tf = (
+                "last_30d"
+                if can_promote_30d
+                else (
+                    entry_covered_timeframe(prev_entry)
+                    if prev_entry is not None
+                    else canonical_timeframe_for_seconds(eff_cov_secs)
+                )
+            )
+            prev_items = prev_entry.items if prev_entry is not None else []
+            keep_secs = max(eff_cov_secs, MAX_ALERT_CACHE_SECONDS if can_promote_30d else 86400.0)
+            merged_items = merge_delta_items(
+                prev_items, cacheable, max_age_seconds=keep_secs, now=now
+            )
+            merged_meta = self._merge_meta_dicts(
+                prev_entry.meta if prev_entry is not None else None, meta
+            )
+            merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
+            if eff_cov_secs > 0:
+                merged_meta["covered_seconds"] = eff_cov_secs
+                merged_meta["covered_timeframe"] = stored_tf
+                prev_since = merged_meta.get("covered_since")
+                if prev_since is not None and not can_promote_30d:
+                    try:
+                        merged_meta["covered_since"] = max(
+                            float(prev_since), now - MAX_ALERT_CACHE_SECONDS
+                        )
+                    except (TypeError, ValueError):
+                        merged_meta["covered_since"] = now - eff_cov_secs
+                else:
+                    merged_meta["covered_since"] = now - eff_cov_secs
+            merged_meta["last_24h_refreshed_at"] = now
+            if can_promote_30d:
+                merged_meta["last_full_refresh_at"] = now
+            self.alert_cache.put(
+                source, merged_items, timeframe=stored_tf, meta=merged_meta, fetched_at=now
+            )
+            return incoming, stored_tf, True
+
+        req_secs_raw = timeframe_window_seconds(canon_tf)
+        req_secs = (
+            min(MAX_ALERT_CACHE_SECONDS, float(req_secs_raw))
+            if req_secs_raw is not None
+            else None
+        )
+        prev_entry = delta_base_entry or self.alert_cache.get(source)
+        prev_cov_secs = min(MAX_ALERT_CACHE_SECONDS, entry_covered_seconds(prev_entry))
+        prev_meta = (
+            dict(prev_entry.meta)
+            if (prev_entry is not None and isinstance(prev_entry.meta, Mapping))
+            else {}
+        )
+
+        is_partial_merge = (
+            poll_kind in ("15m", "delta", "workbench")
+            or delta_base_entry is not None
+            or (
+                canon_tf != "custom"
+                and req_secs is not None
+                and prev_entry is not None
+                and prev_cov_secs > req_secs
+            )
+            or (
+                canon_tf == "custom"
+                and prev_entry is not None
+                and (prev_cov_secs >= 86400.0 or bool(prev_meta.get("covered_ranges")))
+            )
+        )
+
+        if is_partial_merge:
+            if skip_if_unchanged and prev_entry is not None:
+                new_cnt, upd_cnt = compute_delta_changes(prev_entry.items, incoming)
+                if new_cnt == 0 and upd_cnt == 0:
+                    existing_tf = entry_covered_timeframe(prev_entry)
+                    return [dict(x) for x in prev_entry.items], existing_tf, False
+
+            if prev_entry is not None:
+                keep_secs = min(
+                    MAX_ALERT_CACHE_SECONDS,
+                    max(prev_cov_secs, float(req_secs or FAST_POLL_WINDOW_SECONDS)),
+                )
+            elif poll_kind == "15m":
+                keep_secs = float(req_secs or FAST_POLL_WINDOW_SECONDS)
+            else:
+                keep_secs = float(req_secs or 86400.0)
+
+            stored_items = merge_delta_items(
+                prev_entry.items if prev_entry is not None else [],
+                incoming,
+                max_age_seconds=keep_secs,
+                now=now,
+            )
+            eff_cov_secs = (
+                min(MAX_ALERT_CACHE_SECONDS, max(prev_cov_secs, float(req_secs or 0.0)))
+                if canon_tf != "custom"
+                else prev_cov_secs
+            )
+            if eff_cov_secs <= 0 and canon_tf != "custom":
+                eff_cov_secs = float(req_secs or FAST_POLL_WINDOW_SECONDS)
+
+            if prev_entry is not None and str(prev_entry.timeframe or "").startswith("custom:") and eff_cov_secs <= 0:
+                stored_tf = str(prev_entry.timeframe)
+            elif eff_cov_secs > 0:
+                stored_tf = canonical_timeframe_for_seconds(eff_cov_secs)
+            else:
+                stored_tf = cache_tf
+
+            merged_meta = self._merge_meta_dicts(prev_meta, meta)
+            merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
+            if canon_tf == "custom":
+                req_start, req_end = compute_timeframe_bounds(
+                    "custom",
+                    date_from=date_from,
+                    date_to=date_to,
+                    now_utc=datetime.fromtimestamp(now, tz=UTC),
+                )
+                if req_start is not None:
+                    start_ep = max(now - MAX_ALERT_CACHE_SECONDS, req_start.timestamp())
+                    end_ep = min(now, req_end.timestamp()) if req_end is not None else now
+                    merged_meta["covered_ranges"] = merge_covered_range(
+                        prev_meta.get("covered_ranges"), start_ep, end_ep, now=now
+                    )
+            if eff_cov_secs > 0:
+                merged_meta["covered_seconds"] = eff_cov_secs
+                merged_meta["covered_timeframe"] = stored_tf
+                prev_since = prev_meta.get("covered_since")
+                if prev_since is not None:
+                    try:
+                        merged_meta["covered_since"] = max(
+                            float(prev_since), now - keep_secs
+                        )
+                    except (TypeError, ValueError):
+                        merged_meta["covered_since"] = now - eff_cov_secs
+                else:
+                    merged_meta["covered_since"] = now - eff_cov_secs
+            if prev_entry is not None and prev_entry.items:
+                self._carry_forward_cached_enrichments(prev_entry.items, stored_items, source=source)
+
+        else:
+            eff_cov_secs = float(req_secs or 0.0)
+            prev_details_carry: dict[str, Any] = {}
+            if isinstance(prev_meta.get("details"), Mapping):
+                prev_details_carry = {"details": dict(prev_meta["details"])}
+            if canon_tf == "custom":
+                req_start, req_end = compute_timeframe_bounds(
+                    "custom",
+                    date_from=date_from,
+                    date_to=date_to,
+                    now_utc=datetime.fromtimestamp(now, tz=UTC),
+                )
+                stored_items = filter_items_within_max_age(
+                    incoming, max_age_seconds=MAX_ALERT_CACHE_SECONDS, now=now
+                )
+                stored_tf = cache_tf
+                merged_meta = self._merge_meta_dicts(prev_details_carry or None, meta)
+                merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
+                if req_start is not None:
+                    start_ep = max(now - MAX_ALERT_CACHE_SECONDS, req_start.timestamp())
+                    end_ep = min(now, req_end.timestamp()) if req_end is not None else now
+                    merged_meta["covered_ranges"] = merge_covered_range(
+                        None, start_ep, end_ep, now=now
+                    )
+                merged_meta["covered_seconds"] = 0.0
+                merged_meta["covered_timeframe"] = cache_tf
+            else:
+                eff_cov_secs = min(MAX_ALERT_CACHE_SECONDS, eff_cov_secs or 86400.0)
+                stored_items = filter_items_within_max_age(
+                    incoming, max_age_seconds=eff_cov_secs, now=now
+                )
+                stored_tf = canonical_timeframe_for_seconds(eff_cov_secs)
+                base_meta_full = dict(prev_details_carry)
+                if prev_meta.get("last_15m_poll_at"):
+                    base_meta_full["last_15m_poll_at"] = prev_meta.get("last_15m_poll_at")
+                merged_meta = self._merge_meta_dicts(
+                    base_meta_full or None,
+                    meta,
+                )
+                merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
+                merged_meta["covered_seconds"] = eff_cov_secs
+                merged_meta["covered_timeframe"] = stored_tf
+                merged_meta["covered_since"] = now - eff_cov_secs
+            if prev_entry is not None and prev_entry.items:
+                self._carry_forward_cached_enrichments(prev_entry.items, stored_items, source=source)
+
+        if poll_kind == "15m":
+            merged_meta["last_15m_poll_at"] = now
+        elif (req_secs is not None and req_secs >= 86400.0) or canon_tf == "last_24h":
+            merged_meta["last_24h_refreshed_at"] = now
+            if (req_secs is not None and req_secs > 86400.0):
+                merged_meta["last_full_refresh_at"] = now
+        elif canon_tf == "custom":
+            merged_meta["last_full_refresh_at"] = now
+
+        self.alert_cache.put(
+            source, stored_items, timeframe=stored_tf, meta=merged_meta, fetched_at=now
+        )
+        return stored_items, stored_tf, True
+
+    def store_workbench_24h_items(
+        self,
+        source: str,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        meta: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Persist fresh 24h workbench items while preserving any wider multi-day DB cache."""
+        stored, _tf, _changed = self._store_merged_snapshot_items(
+            source,
+            items,
+            canon_tf="last_24h",
+            cache_tf="last_24h",
+            meta=meta,
+            poll_kind="workbench",
+        )
+        return stored
+
+    def _fetch_source_items(
+        self,
+        source: str,
+        *,
+        limit: int = 100,
+        force_refresh: bool = False,
+        query_tf: str = "last_24h",
+        query_from: str = "",
+        query_to: str = "",
+        is_fast_poll: bool = False,
+    ) -> tuple[str, list[dict[str, Any]], dict[str, Any], bool, Exception | None]:
+        """Fetch raw/normalized alerts for ``source`` with pagination support.
+
+        Returns ``(status, items, meta, truncated, last_exc)``.
+        """
+        req_secs = timeframe_window_seconds(query_tf)
+        multi_day = (
+            query_tf in ("custom", "any")
+            or query_tf.startswith("older_")
+            or (req_secs is not None and req_secs > 86400.0)
+        )
+        want_paginate = is_fast_poll or multi_day
+        max_pages = 20 if is_fast_poll else (30 if multi_day else 1)
+
+        if source == CACHE_SOURCE_RF:
+            rf_clients = self.get_rf_clients()
+            if not rf_clients:
+                return "unconfigured", [], {}, False, None
+            core_fp = self.get_service_credential_fp("recorded_future")
+            denial = None if force_refresh else self.api_access.get_denial("alerts_v3", credential_fp=core_fp)
+            if denial is not None and denial.get("status_code") != 401 and len(rf_clients) == 1:
+                reason = str(denial.get("reason") or "Recorded Future alerts_v3 access denied")
+                sc = denial.get("status_code") if isinstance(denial.get("status_code"), int) else 403
+                self._record_source_error(source, reason, status_code=sc, category="denied")
+                return "denied", [], {}, False, None
+            if denial is not None and denial.get("status_code") == 401:
+                logger.info("Re-probing %s live after prior 401 denial (fp=%s).", source, core_fp)
+            _log_source_fetch_start(source, query_tf, len(rf_clients), is_fast_poll=is_fast_poll)
+            from soclens.rf_formatters import extract_alerts_v3, normalize_alert_v3
+
+            page_limit = (
+                min(1000, max(int(limit or 100), 500))
+                if want_paginate
+                else int(limit or 100)
+            )
+            all_items: list[dict[str, Any]] = []
+            total_v3 = 0
+            truncated = False
+            last_exc: Exception | None = None
+            any_ok = False
+            for inst_id, inst_label, rf in rf_clients:
+                try:
+                    search_v3 = rf.search_alerts_v3
+                    accepts_triggered = _accepts_kwarg(search_v3, "triggered")
+                    accepts_offset = _accepts_kwarg(search_v3, "offset")
+                    triggered = (
+                        build_alerts_v3_triggered_param(
+                            query_tf, date_from=query_from, date_to=query_to
+                        )
+                        if accepts_triggered
+                        else None
+                    )
+                    offset = 0
+                    inst_items: list[dict[str, Any]] = []
+                    seen_ids: set[str] = set()
+                    inst_total = 0
+                    for page_idx in range(max_pages):
+                        if self.shutdown_event.is_set() or self._cleaned_up:
+                            return "cancelled", [], {}, truncated, None
+                        call_kw: dict[str, Any] = {"limit": page_limit}
+                        if triggered:
+                            call_kw["triggered"] = triggered
+                        if accepts_offset and offset > 0:
+                            call_kw["offset"] = offset
+                        raw_resp = search_v3(**call_kw)
+                        raw_v3, page_total = extract_alerts_v3(raw_resp)
+                        if page_total:
+                            inst_total = int(page_total)
+                        new_added = 0
+                        for x in raw_v3:
+                            norm = normalize_alert_v3(x)
+                            norm["_instance_id"] = inst_id
+                            norm["_instance_label"] = inst_label
+                            aid = str(norm.get("id") or "")
+                            if aid and aid in seen_ids:
+                                continue
+                            if aid:
+                                seen_ids.add(aid)
+                            inst_items.append(norm)
+                            new_added += 1
+                        if (
+                            not want_paginate
+                            or not accepts_offset
+                            or len(raw_v3) < page_limit
+                            or new_added == 0
+                            or (inst_total > 0 and len(inst_items) >= inst_total)
+                        ):
+                            break
+                        if page_idx + 1 >= max_pages:
+                            truncated = True
+                            break
+                        offset += len(raw_v3)
+                    total_v3 += int(inst_total or len(inst_items))
+                    all_items.extend(inst_items)
+                    any_ok = True
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
+            if not any_ok:
+                return "error", [], {}, False, last_exc
+            return "ok", all_items, {"total": total_v3}, truncated, None
+
+        if source == CACHE_SOURCE_RF_PLAYBOOK:
+            rf_clients = self.get_rf_clients()
+            if not rf_clients:
+                return "unconfigured", [], {}, False, None
+            core_fp = self.get_service_credential_fp("recorded_future")
+            denial = None if force_refresh else self.api_access.get_denial("playbook_alerts", credential_fp=core_fp)
+            if denial is not None and denial.get("status_code") != 401 and len(rf_clients) == 1:
+                reason = str(denial.get("reason") or "Recorded Future playbook_alerts access denied")
+                sc = denial.get("status_code") if isinstance(denial.get("status_code"), int) else 403
+                self._record_source_error(source, reason, status_code=sc, category="denied")
+                return "denied", [], {}, False, None
+            if denial is not None and denial.get("status_code") == 401:
+                logger.info("Re-probing %s live after prior 401 denial (fp=%s).", source, core_fp)
+            if not any(callable(getattr(cli, "search_playbook_alerts", None)) for _, _, cli in rf_clients):
+                return "unavailable", [], {}, False, None
+            _log_source_fetch_start(source, query_tf, len(rf_clients), is_fast_poll=is_fast_poll)
+            from soclens.rf_formatters import (
+                extract_playbook_alerts,
+                normalize_playbook_alert,
+            )
+
+            page_limit = (
+                min(500, max(int(limit or 100), 250))
+                if want_paginate
+                else int(limit or 100)
+            )
+            all_pb_items: list[dict[str, Any]] = []
+            total_pb = 0
+            truncated = False
+            last_exc = None
+            any_ok = False
+            for inst_id, inst_label, rf in rf_clients:
+                search_pb = getattr(rf, "search_playbook_alerts", None)
+                if not callable(search_pb):
+                    continue
+                inst_key = str(inst_id or inst_label or "default")
+                try:
+                    accepts_updated = _accepts_kwarg(search_pb, "updated_range")
+                    accepts_offset = _accepts_kwarg(search_pb, "offset")
+                    pb_range = (
+                        build_playbook_date_range(
+                            query_tf, date_from=query_from, date_to=query_to
+                        )
+                        if accepts_updated and inst_key not in self._pb_updated_range_unsupported
+                        else None
+                    )
+                    next_offset: str | None = None
+                    seen_offsets: set[str] = set()
+                    seen_ids: set[str] = set()
+                    inst_items: list[dict[str, Any]] = []
+                    inst_total_pb = 0
+                    for page_idx in range(max_pages):
+                        if self.shutdown_event.is_set() or self._cleaned_up:
+                            return "cancelled", [], {}, truncated, None
+                        call_kw: dict[str, Any] = {"limit": page_limit}
+                        if pb_range:
+                            call_kw["updated_range"] = pb_range
+                        if accepts_offset and next_offset:
+                            call_kw["offset"] = next_offset
+                        try:
+                            raw_resp = search_pb(**call_kw)
+                        except RecordedFutureError as exc:
+                            if exc.status_code not in (400, 422) or "updated_range" not in call_kw:
+                                raise
+                            logger.info(
+                                "Alert fetch %s (%s) retrying without updated_range after HTTP %s.",
+                                source,
+                                inst_label,
+                                exc.status_code,
+                            )
+                            self._pb_updated_range_unsupported.add(inst_key)
+                            pb_range = None
+                            fallback_kw: dict[str, Any] = {"limit": page_limit}
+                            if accepts_offset and next_offset:
+                                fallback_kw["offset"] = next_offset
+                            raw_resp = search_pb(**fallback_kw)
+                        raw_pb, page_total_pb = extract_playbook_alerts(raw_resp)
+                        if page_total_pb:
+                            inst_total_pb = int(page_total_pb)
+                        new_added = 0
+                        for x in raw_pb:
+                            norm = normalize_playbook_alert(x)
+                            norm["_instance_id"] = inst_id
+                            norm["_instance_label"] = inst_label
+                            aid = str(norm.get("id") or norm.get("playbook_alert_id") or "")
+                            if aid and aid in seen_ids:
+                                continue
+                            if aid:
+                                seen_ids.add(aid)
+                            inst_items.append(norm)
+                            new_added += 1
+                        resp_next = (
+                            str(raw_resp.get("next_offset") or "")
+                            if isinstance(raw_resp, Mapping)
+                            else ""
+                        )
+                        if (
+                            not want_paginate
+                            or not accepts_offset
+                            or not resp_next
+                            or resp_next in seen_offsets
+                            or new_added == 0
+                        ):
+                            break
+                        if page_idx + 1 >= max_pages:
+                            truncated = True
+                            break
+                        seen_offsets.add(resp_next)
+                        next_offset = resp_next
+                    total_pb += int(inst_total_pb or len(inst_items))
+                    all_pb_items.extend(inst_items)
+                    any_ok = True
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
+            if not any_ok:
+                return "error", [], {}, False, last_exc
+            return "ok", all_pb_items, {"total": total_pb}, truncated, None
+
+        if source == CACHE_SOURCE_ES:
+            es_clients = self.get_splunk_es_clients()
+            if not es_clients:
+                return "unconfigured", [], {}, False, None
+            es_fp = self.get_service_credential_fp("splunk_es")
+            denial = None if force_refresh else self.api_access.get_denial("splunk_es", credential_fp=es_fp)
+            if denial is not None and denial.get("status_code") != 401 and len(es_clients) == 1:
+                reason = str(denial.get("reason") or "Splunk ES access denied")
+                sc = denial.get("status_code") if isinstance(denial.get("status_code"), int) else 403
+                self._record_source_error(source, reason, status_code=sc, category="denied")
+                return "denied", [], {}, False, None
+            es_earliest, es_latest = _es_earliest_latest(
+                query_tf, date_from=query_from, date_to=query_to
+            )
+            _log_source_fetch_start(source, query_tf, len(es_clients), is_fast_poll=is_fast_poll)
+            page_limit = min(100, max(1, int(limit or 100)))
+            all_es_items: list[dict[str, Any]] = []
+            truncated = False
+            last_exc = None
+            any_ok = False
+            for inst_id, inst_label, es in es_clients:
+                try:
+                    inst_items: list[dict[str, Any]] = []
+                    seen_ids: set[str] = set()
+                    hybrid_fn = getattr(es, "query_findings_hybrid", None)
+                    if callable(hybrid_fn):
+                        accepts_earliest = _accepts_kwarg(hybrid_fn, "earliest")
+                        accepts_latest = _accepts_kwarg(hybrid_fn, "latest")
+                        accepts_item_type = _accepts_kwarg(hybrid_fn, "item_type")
+                        accepts_offset = _accepts_kwarg(hybrid_fn, "offset")
+                        offset = 0
+                        for page_idx in range(max_pages):
+                            if self.shutdown_event.is_set() or self._cleaned_up:
+                                return "cancelled", [], {}, truncated, None
+                            es_kw: dict[str, Any] = {"limit": page_limit}
+                            if accepts_earliest:
+                                es_kw["earliest"] = es_earliest
+                            if accepts_latest:
+                                es_kw["latest"] = es_latest
+                            if accepts_item_type:
+                                es_kw["item_type"] = "all"
+                            if accepts_offset and offset > 0:
+                                es_kw["offset"] = offset
+                            hres = hybrid_fn(**es_kw)
+                            if isinstance(hres, dict):
+                                batch = [
+                                    dict(x) for x in (hres.get("items") or []) if isinstance(x, Mapping)
+                                ]
+                                total_hint = int(hres.get("total") or 0)
+                            elif isinstance(hres, list):
+                                batch = [dict(x) for x in hres if isinstance(x, Mapping)]
+                                total_hint = 0
+                            else:
+                                batch = []
+                                total_hint = 0
+                            new_added = 0
+                            for item in batch:
+                                item["_instance_id"] = inst_id
+                                item["_instance_label"] = inst_label
+                                eid = str(item.get("id") or item.get("event_id") or "")
+                                if eid and eid in seen_ids:
+                                    continue
+                                if eid:
+                                    seen_ids.add(eid)
+                                inst_items.append(item)
+                                new_added += 1
+                            if (
+                                not want_paginate
+                                or not accepts_offset
+                                or len(batch) < page_limit
+                                or new_added == 0
+                                or (total_hint > 0 and len(inst_items) >= total_hint)
+                            ):
+                                break
+                            if page_idx + 1 >= max_pages:
+                                truncated = True
+                                break
+                            offset += len(batch)
+                    else:
+                        list_fn = es.list_notables
+                        es_kw = {"limit": max(int(limit or 100), 1000) if want_paginate else int(limit or 100)}
+                        if _accepts_kwarg(list_fn, "earliest"):
+                            es_kw["earliest"] = es_earliest
+                        if _accepts_kwarg(list_fn, "latest"):
+                            es_kw["latest"] = es_latest
+                        for item in list_fn(**es_kw):
+                            if isinstance(item, Mapping):
+                                row = dict(item)
+                                row["_instance_id"] = inst_id
+                                row["_instance_label"] = inst_label
+                                inst_items.append(row)
+                    list_notes_fn = getattr(es, "list_notes_hybrid", None) or getattr(es, "list_notes", None)
+                    if callable(list_notes_fn):
+                        hyd_cnt = 0
+                        for item in inst_items:
+                            if hyd_cnt >= 20 or self.shutdown_event.is_set() or self._cleaned_up:
+                                break
+                            raw_sub = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
+                            expect_notes = bool(
+                                item.get("has_notes")
+                                or raw_sub.get("has_notes")
+                                or int(item.get("note_count") or raw_sub.get("note_count") or raw_sub.get("count_notes") or 0) > 0
+                            )
+                            if not expect_notes or item.get("notes"):
+                                continue
+                            eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
+                            if not eid:
+                                continue
+                            try:
+                                notes_res = list_notes_fn(eid)
+                                raw_notes = notes_res.get("items") if isinstance(notes_res, Mapping) else []
+                                merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="splunk_es")
+                                if merged:
+                                    item["notes"] = merged
+                                    cnt, latest = summarize_notes(merged)
+                                    item["notes_count"] = cnt
+                                    item["latest_note"] = latest
+                                hyd_cnt += 1
+                            except Exception:
+                                break
+                    all_es_items.extend(inst_items)
+                    any_ok = True
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
+            if not any_ok:
+                return "error", [], {}, False, last_exc
+            return "ok", all_es_items, {"earliest": es_earliest}, truncated, None
+
+        if source == CACHE_SOURCE_S1:
+            s1_clients = self.get_s1_clients()
+            if not s1_clients:
+                return "unconfigured", [], {}, False, None
+            s1_fp = self.get_service_credential_fp("sentinelone")
+            denial = None if force_refresh else self.api_access.get_denial("sentinelone", credential_fp=s1_fp)
+            if denial is not None and denial.get("status_code") != 401 and len(s1_clients) == 1:
+                reason = str(denial.get("reason") or "SentinelOne access denied")
+                sc = denial.get("status_code") if isinstance(denial.get("status_code"), int) else 403
+                self._record_source_error(source, reason, status_code=sc, category="denied")
+                return "denied", [], {}, False, None
+            _log_source_fetch_start(source, query_tf, len(s1_clients), is_fast_poll=is_fast_poll)
+            s1_limit = (
+                max(int(limit or 100), 2000 if is_fast_poll else 1000)
+                if want_paginate
+                else int(limit or 100)
+            )
+            all_s1_items: list[dict[str, Any]] = []
+            truncated = False
+            last_exc = None
+            any_ok = False
+            for inst_id, inst_label, s1 in s1_clients:
+                try:
+                    s1_fn = s1.list_unified_alerts
+                    s1_kw: dict[str, Any] = {"limit": s1_limit}
+                    if _accepts_kwarg(s1_fn, "created_after") or _accepts_kwarg(s1_fn, "created_before"):
+                        start_dt, end_dt = compute_timeframe_bounds(
+                            query_tf, date_from=query_from, date_to=query_to
+                        )
+                        if start_dt and _accepts_kwarg(s1_fn, "created_after"):
+                            s1_kw["created_after"] = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if end_dt and _accepts_kwarg(s1_fn, "created_before"):
+                            s1_kw["created_before"] = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if want_paginate and _accepts_kwarg(s1_fn, "max_pages"):
+                        s1_kw["max_pages"] = max_pages
+                    inst_items = [dict(x) for x in s1_fn(**s1_kw) if isinstance(x, Mapping)]
+                    if len(inst_items) >= s1_limit:
+                        truncated = True
+                    for item in inst_items:
+                        item["_instance_id"] = inst_id
+                        item["_instance_label"] = inst_label
+                        all_s1_items.append(item)
+                    list_s1_notes = getattr(s1, "list_threat_notes", None)
+                    if callable(list_s1_notes):
+                        s1_note_fetches = 0
+                        for item in inst_items:
+                            if s1_note_fetches >= 25 or self.shutdown_event.is_set() or self._cleaned_up:
+                                break
+                            if str(item.get("recordType") or "") == "cloud_alert":
+                                continue
+                            tinfo = item.get("threatInfo") if isinstance(item.get("threatInfo"), Mapping) else {}
+                            if not (item.get("noteExists") or tinfo.get("noteExists")):
+                                continue
+                            tid = str(item.get("id") or "").strip()
+                            if not tid or item.get("notes"):
+                                continue
+                            try:
+                                raw_notes = list_s1_notes(tid, limit=50, max_pages=2)
+                                merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="sentinelone")
+                                if merged:
+                                    item["notes"] = merged
+                                    cnt, latest = summarize_notes(merged)
+                                    item["notes_count"] = cnt
+                                    item["latest_note"] = latest
+                                s1_note_fetches += 1
+                            except Exception:
+                                break
+                    any_ok = True
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
+            if not any_ok:
+                return "error", [], {}, False, last_exc
+            return "ok", all_s1_items, {}, truncated, None
+
+        return "unknown_source", [], {}, False, None
+
+    def _preload_single_source(
+        self,
+        source: str,
+        *,
+        limit: int = 100,
+        force_refresh: bool = False,
+        timeframe: str = "last_24h",
+        date_from: str = "",
+        date_to: str = "",
+        delta_only: bool = False,
+    ) -> str:
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return "cancelled"
+        started = time.perf_counter()
+        canon_tf, cache_tf, clean_from, clean_to = resolve_queue_timeframe(
+            timeframe, date_from=date_from, date_to=date_to
+        )
+        delta_base_entry: Any = None
+        query_tf = canon_tf
+        query_from = clean_from
+        query_to = clean_to
+        if (
+            delta_only
+            and canon_tf == "last_24h"
+            and not clean_from
+            and not clean_to
+        ):
+            cand = self.alert_cache.get(source)
+            if (
+                cand is not None
+                and entry_covered_seconds(cand) >= 86400.0
+                and cand.fetched_at > 0
+                and (time.time() - cand.fetched_at) < 43200.0
+            ):
+                delta_base_entry = cand
+                delta_since = max(0.0, cand.fetched_at - 60.0)
+                query_tf = "custom"
+                query_from = datetime.fromtimestamp(delta_since, tz=UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+                query_to = ""
+
+        status, fetched_items, fetch_meta, truncated, last_exc = self._fetch_source_items(
+            source,
+            limit=limit,
+            force_refresh=force_refresh,
+            query_tf=query_tf,
+            query_from=query_from,
+            query_to=query_to,
+            is_fast_poll=False,
+        )
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return "cancelled"
+        if status != "ok":
+            if status in ("unconfigured", "denied", "unavailable", "cancelled", "unknown_source"):
+                return status
+            assert last_exc is not None
+            cap_by_source = {
+                CACHE_SOURCE_RF: ("recorded_future", "alerts_v3"),
+                CACHE_SOURCE_RF_PLAYBOOK: ("recorded_future", "playbook_alerts"),
+                CACHE_SOURCE_ES: ("splunk_es", "splunk_es"),
+                CACHE_SOURCE_S1: ("sentinelone", "sentinelone"),
+            }
+            svc_name, cap_name = cap_by_source.get(source, ("", ""))
+            denied = (
+                self.record_service_access_denial(svc_name, last_exc, capability=cap_name)
+                if svc_name
+                else False
+            )
+            sc, cat = self._classify_source_exception(last_exc)
+            err_obj = self._record_source_error(
+                source, str(last_exc), status_code=sc, category="denied" if denied else cat
+            )
+            logger.warning("Alert preload %s failed: %s", source, err_obj["message"])
+            return "denied" if denied else "error"
+
+        if source == CACHE_SOURCE_S1:
+            try:
+                fetched_items = self.s1_site_resolver.resolve_items(
+                    fetched_items,
+                    allow_live_api=True,
+                    include_es_assets=False,
+                    persist=True,
+                )
+            except Exception as exc:
+                logger.debug("S1 site resolution during preload skipped: %s", exc)
+
+        stored_items, stored_tf, _written = self._store_merged_snapshot_items(
+            source,
+            fetched_items,
+            canon_tf=canon_tf,
+            cache_tf=cache_tf,
+            date_from=clean_from,
+            date_to=clean_to,
+            meta=fetch_meta,
+            delta_base_entry=delta_base_entry,
+            poll_kind="24h" if (canon_tf == "last_24h" and delta_base_entry is None) else ("delta" if delta_base_entry is not None else "full"),
+            truncated=truncated,
+        )
+
+        self._clear_source_error(source)
+        avail_cap = {
+            CACHE_SOURCE_RF: ("recorded_future", "alerts_v3"),
+            CACHE_SOURCE_RF_PLAYBOOK: ("recorded_future", "playbook_alerts"),
+            CACHE_SOURCE_ES: ("splunk_es", "splunk_es"),
+            CACHE_SOURCE_S1: ("sentinelone", "sentinelone"),
+        }.get(source)
+        if avail_cap is not None:
+            cred_fp = self.get_service_credential_fp(avail_cap[0])
+            self.api_access.record_available(avail_cap[1], credential_fp=cred_fp)
+
+        entry = self.alert_cache.get(source)
+        cov_tf = entry_covered_timeframe(entry) if entry is not None else stored_tf
+        cov_secs = entry_covered_seconds(entry) if entry is not None else 0.0
+        logger.info(
+            "Alert preload %s complete: %d fetched (%d stored) in %.2fs (requested=%s, cached=%s, delta=%s).",
+            source,
+            len(fetched_items),
+            len(stored_items),
+            time.perf_counter() - started,
+            cache_tf,
+            cov_tf,
+            delta_base_entry is not None,
+        )
+        if not self.shutdown_event.is_set():
+            self.sse_bus.publish(
+                "cache_updated",
+                {
+                    "source": source,
+                    "count": len(stored_items),
+                    "timeframe": stored_tf,
+                    "covered_timeframe": cov_tf,
+                    "covered_seconds": cov_secs,
+                    "poll": "24h" if canon_tf == "last_24h" else "full",
+                },
+            )
+        if source == CACHE_SOURCE_ES:
+            try:
+                refresh_res = self.s1_site_resolver.refresh_cached_s1_items(
+                    es_items=stored_items,
+                    persist=True,
+                )
+                if refresh_res.get("cache_updated") and not self.shutdown_event.is_set():
+                    self.sse_bus.publish(
+                        "cache_updated",
+                        {
+                            "source": CACHE_SOURCE_S1,
+                            "count": int(refresh_res.get("cache_count") or 0),
+                            "timeframe": str(refresh_res.get("timeframe") or stored_tf),
+                        },
+                    )
+            except Exception as exc:
+                logger.debug("S1 site re-enrichment after ES preload skipped: %s", exc)
+        return "done"
+
+    def _run_fast_poll_source(self, source: str) -> str:
+        """Poll the last 15 minutes (with gap-recovery lookback) under a distributed lease."""
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return "cancelled"
+        if self.storage_error is not None:
+            return "no_storage"
+
+        lease_key = f"alert_15m_poll:{source}"
+        ident = self.get_analyst_identity()
+        holder_id = str(ident.get("analyst_id") or "").strip()
+        workstation_id = str(ident.get("workstation_id") or "").strip()
+        try:
+            acquired, lease_info = self.storage.try_acquire_sync_lease(
+                lease_key,
+                scope="alert_15m_poll",
+                source=source,
+                timeframe="last_15m",
+                holder_id=holder_id,
+                workstation_id=workstation_id,
+                instance_id=self._instance_id,
+                ttl_seconds=45.0,
+            )
+        except Exception as exc:
+            logger.debug("15m fast poll lease check failed for %s: %s", source, exc)
+            return "error"
+
+        if not acquired:
+            return "locked_by_peer"
+
+        now = time.time()
+        entry = self.alert_cache.get(source)
+        prev_poll_ts = float((lease_info or {}).get("last_fetched_at") or 0.0)
+        if prev_poll_ts <= 0.0 and entry is not None and isinstance(entry.meta, Mapping):
+            prev_poll_ts = float(
+                entry.meta.get("last_15m_poll_at")
+                or entry.meta.get("last_24h_refreshed_at")
+                or entry.fetched_at
+                or 0.0
+            )
+        lookback_secs = FAST_POLL_WINDOW_SECONDS
+        if prev_poll_ts > 0.0:
+            elapsed = max(0.0, now - prev_poll_ts)
+            if elapsed > (FAST_POLL_WINDOW_SECONDS - 120.0):
+                lookback_secs = min(86400.0, elapsed + 120.0)
+        query_from = datetime.fromtimestamp(
+            max(0.0, now - lookback_secs), tz=UTC
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        status = "error"
+        poll_ok = False
+        err_msg = ""
+        try:
+            fetch_status, fetched_items, fetch_meta, _truncated, last_exc = self._fetch_source_items(
+                source,
+                limit=100,
+                force_refresh=False,
+                query_tf="custom",
+                query_from=query_from,
+                query_to="",
+                is_fast_poll=True,
+            )
+            if self.shutdown_event.is_set() or self._cleaned_up:
+                return "cancelled"
+            if fetch_status in ("unconfigured", "denied", "unavailable"):
+                status = fetch_status
+                err_msg = str((self.get_source_errors().get(source) or {}).get("message") or "")
+                return status
+            if fetch_status != "ok" or last_exc is not None:
+                sc, cat = self._classify_source_exception(last_exc) if last_exc else (None, "error")
+                err_obj = self._record_source_error(
+                    source,
+                    str(last_exc or "15m poll failed"),
+                    status_code=sc,
+                    category=cat,
+                )
+                err_msg = str(err_obj.get("message") or "")
+                failures, _next_at = self._fast_poll_backoff.get(source, (0, 0.0))
+                failures += 1
+                interval = max(10, get_source_fast_poll_seconds(source))
+                delay = min(
+                    900.0,
+                    max(float(interval) * (2 ** min(failures, 4)), 30.0 * (2 ** min(failures - 1, 4))),
+                )
+                self._fast_poll_backoff[source] = (failures, time.time() + delay)
+                status = "error"
+                return status
+
+            self._fast_poll_backoff.pop(source, None)
+            self._clear_source_error(source)
+            poll_ok = True
+
+            if source == CACHE_SOURCE_S1 and fetched_items:
+                try:
+                    fetched_items = self.s1_site_resolver.resolve_items(
+                        fetched_items,
+                        allow_live_api=False,
+                        include_es_assets=False,
+                        persist=False,
+                    )
+                except Exception as exc:
+                    logger.debug("S1 site resolution during 15m poll skipped: %s", exc)
+
+            # Hydrate latest cluster snapshot before computing diff so no peer updates are missed.
+            self._sync_hydrate_from_storage([source], emit_sse=False)
+            stored_items, stored_tf, changed = self._store_merged_snapshot_items(
+                source,
+                fetched_items,
+                canon_tf="last_15m",
+                cache_tf="last_15m",
+                meta={**fetch_meta, "last_15m_checked_at": now},
+                poll_kind="15m",
+                skip_if_unchanged=True,
+            )
+            if changed:
+                cur_entry = self.alert_cache.get(source)
+                cov_tf = entry_covered_timeframe(cur_entry) if cur_entry is not None else stored_tf
+                cov_secs = entry_covered_seconds(cur_entry) if cur_entry is not None else 0.0
+                if not self.shutdown_event.is_set():
+                    self.sse_bus.publish(
+                        "cache_updated",
+                        {
+                            "source": source,
+                            "count": len(stored_items),
+                            "timeframe": stored_tf,
+                            "covered_timeframe": cov_tf,
+                            "covered_seconds": cov_secs,
+                            "poll": "15m",
+                        },
+                    )
+                if source == CACHE_SOURCE_ES:
+                    try:
+                        self.s1_site_resolver.refresh_cached_s1_items(
+                            es_items=stored_items, persist=True
+                        )
+                    except Exception:
+                        pass
+            status = "done" if changed else "unchanged"
+            return status
+        finally:
+            try:
+                self.storage.release_sync_lease(
+                    lease_key,
+                    instance_id=self._instance_id,
+                    status="error" if (not poll_ok and status == "error") else "idle",
+                    last_fetched_at=now if poll_ok else None,
+                    error_message=err_msg,
+                )
+            except Exception as exc:
+                logger.debug("Failed to release 15m poll lease %s: %s", lease_key, exc)
+
+    def _spawn_fast_poll_refresh(self, source: str) -> bool:
+        """Launch a single-flight daemon thread to run a 15m fast poll for ``source``."""
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return False
+        rt_ref = weakref.ref(self)
+        with self._preload_lock:
+            if source in self._fast_poll_inflight or source in self._preload_inflight:
+                return False
+            self._fast_poll_inflight.add(source)
+
+            def _worker(source_name: str = source) -> None:
+                try:
+                    rt = rt_ref()
+                    if rt is not None and not rt.shutdown_event.is_set():
+                        rt._run_fast_poll_source(source_name)
+                except Exception as exc:
+                    logger.warning("Fast poll thread %s error: %s", source_name, exc)
+                finally:
+                    rt = rt_ref()
+                    if rt is not None:
+                        with rt._preload_lock:
+                            rt._fast_poll_inflight.discard(source_name)
+                            rt._fast_poll_threads.pop(source_name, None)
+
+            th = threading.Thread(
+                target=_worker,
+                name=f"soclens-fast-poll-{source}",
+                daemon=True,
+            )
+            self._fast_poll_threads[source] = th
+            th.start()
+        return True
+
+    def _maybe_trigger_fast_poll_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+        """Elect one connected peer via round-robin to poll last 15m events safely."""
+        if (
+            self.shutdown_event.is_set()
+            or self._cleaned_up
+            or self.storage_error is not None
+            or is_settings_locked()
+        ):
+            return []
+        if _get_session_override_obj(self.session_state, "preload_alerts") is False:
+            return []
+        try:
+            peers = self.storage.list_active_sync_peers()
+        except Exception:
+            return []
+        if not peers:
+            return []
+
+        now = time.time()
+        refresh_leases_map = snap.get("sync_leases") or {}
+        fast_leases_map = snap.get("fast_poll_leases")
+        if fast_leases_map is None:
+            try:
+                fast_leases_map = {
+                    str(r.get("lease_key") or ""): r
+                    for r in self.storage.list_sync_leases(scope="alert_15m_poll")
+                }
+            except Exception:
+                fast_leases_map = {}
+
+        busy_refresh = {
+            str(v.get("source") or "")
+            for v in refresh_leases_map.values()
+            if isinstance(v, Mapping)
+        }
+        busy_fast = {
+            str(v.get("source") or "")
+            for v in fast_leases_map.values()
+            if isinstance(v, Mapping)
+            and str(v.get("status") or "") == "running"
+            and float(v.get("expires_at") or 0.0) > now
+        }
+
+        triggered: list[str] = []
+        for src in _PRELOAD_SOURCES_DEFAULT:
+            interval = get_source_fast_poll_seconds(src)
+            if interval <= 0:
+                continue
+            if src in busy_refresh or src in busy_fast:
+                continue
+            with self._preload_lock:
+                if src in self._fast_poll_inflight or src in self._preload_inflight:
+                    continue
+            _failures, next_allowed = self._fast_poll_backoff.get(src, (0, 0.0))
+            if now < next_allowed:
+                continue
+
+            lease_row = fast_leases_map.get(f"alert_15m_poll:{src}")
+            last_polled = (
+                float(lease_row.get("last_fetched_at") or 0.0)
+                if isinstance(lease_row, Mapping)
+                else 0.0
+            )
+            entry = self.alert_cache.get(src)
+            if entry is not None and isinstance(entry.meta, Mapping):
+                last_polled = max(
+                    last_polled,
+                    float(entry.meta.get("last_15m_poll_at") or 0.0),
+                )
+            age = now - last_polled
+            if age < float(interval):
+                continue
+
+            bucket = int(now // max(1, interval))
+            src_offset = sum(ord(ch) for ch in src) + 1
+            owner_idx = (bucket + src_offset) % len(peers)
+            is_owner = str(peers[owner_idx].get("instance_id") or "") == self._instance_id
+            grace = max(15, min(60, interval // 2))
+            is_fallback = age >= float(interval + grace)
+            if not (is_owner or is_fallback):
+                continue
+
+            if self._spawn_fast_poll_refresh(src):
+                triggered.append(src)
+        return triggered
+
+    def _maybe_trigger_round_robin_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+        """Elect one connected peer per source via round-robin to refresh the last 24h."""
+        if (
+            self.shutdown_event.is_set()
+            or self._cleaned_up
+            or self.storage_error is not None
+            or is_settings_locked()
+        ):
+            return []
+        if _get_session_override_obj(self.session_state, "preload_alerts") is False:
+            return []
+        try:
+            peers = self.storage.list_active_sync_peers()
+        except Exception:
+            return []
+        if not peers:
+            return []
+
+        now = time.time()
+        snaps_map = snap.get("alert_snapshots") or {}
+        leases_map = snap.get("sync_leases") or {}
+        active_sources = {
+            str(v.get("source") or "")
+            for v in leases_map.values()
+            if isinstance(v, Mapping)
+        }
+        try:
+            refresh_leases = {
+                str(r.get("source") or ""): r
+                for r in self.storage.list_sync_leases(scope="alert_refresh")
+            }
+        except Exception:
+            refresh_leases = {}
+        triggered: list[str] = []
+
+        for src in _PRELOAD_SOURCES_DEFAULT:
+            interval = get_source_refresh_seconds(src)
+            if interval <= 0:
+                continue
+            if src in active_sources:
+                continue
+            with self._preload_lock:
+                if src in self._preload_inflight or src in self._fast_poll_inflight:
+                    continue
+            _failures, next_allowed = self._refresh_backoff.get(src, (0, 0.0))
+            if now < next_allowed:
+                continue
+
+            sig = snaps_map.get(src)
+            snap_ts = (
+                float(sig[1] or 0.0)
+                if isinstance(sig, (list, tuple)) and len(sig) >= 2
+                else 0.0
+            )
+            lease_row = refresh_leases.get(src)
+            lease_ts = (
+                float(lease_row.get("last_fetched_at") or 0.0)
+                if isinstance(lease_row, Mapping)
+                else 0.0
+            )
+            entry = self.alert_cache.get(src)
+            meta = entry.meta if (entry is not None and isinstance(entry.meta, Mapping)) else {}
+            meta_24h = float(meta.get("last_24h_refreshed_at") or 0.0)
+            meta_15m = float(meta.get("last_15m_poll_at") or 0.0)
+            explicit_24h = max(meta_24h, lease_ts)
+            if meta_15m > 0.0 and meta_15m >= explicit_24h:
+                # Ignore snapshot mtimes written solely by the 15m poll so 24h refresh isn't starved.
+                last_fetched = explicit_24h
+            else:
+                last_fetched = max(explicit_24h, snap_ts)
+
+            age = now - last_fetched
+            if age < float(interval):
+                continue
+
+            bucket = int(now // max(1, interval))
+            src_offset = sum(ord(ch) for ch in src)
+            owner_idx = (bucket + src_offset) % len(peers)
+            is_owner = str(peers[owner_idx].get("instance_id") or "") == self._instance_id
+            is_fallback = age >= float(interval + 30)
+            if not (is_owner or is_fallback):
+                continue
+
+            if self._spawn_background_refresh(src, delta_only=False):
+                triggered.append(src)
+
+        try:
+            pol = self.ai_policy_store.load()
+            if (
+                bool(getattr(pol, "auto_env_discovery_enabled", False))
+                or bool(getattr(pol, "auto_splunk_learning_enabled", False))
+                or bool(getattr(pol, "auto_s1_learning_enabled", False))
+            ):
+                self.trigger_background_env_discovery(force=False, cooldown_seconds=21600.0)
+        except Exception:
+            pass
+        return triggered
+
+    def _spawn_background_refresh(self, source: str, *, delta_only: bool = False) -> bool:
+        """Launch a single-flight background thread to refresh the last 24h for ``source`` under lease."""
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return False
+        rt_ref = weakref.ref(self)
+        with self._preload_lock:
+            if source in self._preload_inflight:
+                return False
+            self._preload_inflight.add(source)
+            self._preload_status[source] = "running"
+            done_ev = self._preload_done_events.get(source)
+            if done_ev is None:
+                done_ev = threading.Event()
+                self._preload_done_events[source] = done_ev
+            done_ev.clear()
+
+            def _worker(source_name: str = source, ev: threading.Event = done_ev) -> None:
+                status = "cancelled"
+                try:
+                    rt = rt_ref()
+                    if rt is not None and not rt.shutdown_event.is_set():
+                        status = rt._run_with_distributed_lease(
+                            source_name,
+                            force_refresh=True,
+                            timeframe="last_24h",
+                            delta_only=delta_only,
+                            wait_timeout=0.0,
+                        )
+                        if status == "error":
+                            failures, _ = rt._refresh_backoff.get(source_name, (0, 0.0))
+                            failures += 1
+                            interval = max(30, get_source_refresh_seconds(source_name))
+                            delay = min(1800.0, float(interval) * (2 ** min(failures - 1, 3)))
+                            rt._refresh_backoff[source_name] = (failures, time.time() + delay)
+                        elif status in ("done", "cached", "cached_shared"):
+                            rt._refresh_backoff.pop(source_name, None)
+                except Exception as exc:
+                    status = "error"
+                    logger.warning("Background refresh thread %s error: %s", source_name, exc)
+                finally:
+                    rt = rt_ref()
+                    if rt is not None:
+                        with rt._preload_lock:
+                            rt._preload_inflight.discard(source_name)
+                            rt._preload_status[source_name] = status
+                            rt._preload_threads.pop(source_name, None)
+                    ev.set()
+
+            th = threading.Thread(
+                target=_worker,
+                name=f"soclens-auto-refresh-{source}",
+                daemon=True,
+            )
+            self._preload_threads[source] = th
+            th.start()
+        return True
+
+    def _sync_hydrate_from_storage(
+        self,
+        sources: Sequence[str] | None = None,
+        *,
+        emit_sse: bool = True,
+    ) -> list[str]:
+        """Hydrate newer or wider alert snapshots from backing DB into ``alert_cache``."""
+        if (
+            self.storage_error is not None
+            or self.shutdown_event.is_set()
+            or self._cleaned_up
+            or self._is_real_db_blocked_for_ai()
+        ):
+            return []
+        try:
+            updated = self.alert_cache.refresh_from_storage(sources)
+        except Exception as exc:
+            logger.debug("Storage snapshot hydration skipped: %s", exc)
+            return []
+        if emit_sse and updated and not self.shutdown_event.is_set():
+            for src in updated:
+                entry = self.alert_cache.get(src)
+                if entry is not None:
+                    self.sse_bus.publish(
+                        "cache_updated",
+                        {
+                            "source": src,
+                            "count": len(entry.items),
+                            "timeframe": entry.timeframe,
+                            "covered_timeframe": entry_covered_timeframe(entry),
+                            "covered_seconds": entry_covered_seconds(entry),
+                            "sync": "db_sync",
+                        },
+                    )
+        return updated
+
+    def _run_with_distributed_lease(
+        self,
+        source: str,
+        *,
+        limit: int = 100,
+        force_refresh: bool = False,
+        timeframe: str = "last_24h",
+        date_from: str = "",
+        date_to: str = "",
+        wait_timeout: float = 2.0,
+        delta_only: bool = True,
+    ) -> str:
+        """Coordinate alert refresh across multiple workstations via DB sync leases."""
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return "cancelled"
+        canon_tf, cache_tf, clean_from, clean_to = resolve_queue_timeframe(
+            timeframe, date_from=date_from, date_to=date_to
+        )
+        if self.storage_error is not None:
+            return self._preload_single_source(
+                source,
+                limit=limit,
+                force_refresh=force_refresh,
+                timeframe=canon_tf,
+                date_from=clean_from,
+                date_to=clean_to,
+                delta_only=delta_only,
+            )
+
+        self._sync_hydrate_from_storage([source], emit_sse=False)
+        existing = self.alert_cache.get(source)
+        if not force_refresh and entry_covers_timeframe(
+            existing, canon_tf, date_from=clean_from, date_to=clean_to
+        ):
+            return "cached"
+
+        lease_key = f"alert_refresh:{source}"
+        if (
+            force_refresh
+            and existing is not None
+            and entry_covers_timeframe(
+                existing, canon_tf, date_from=clean_from, date_to=clean_to
+            )
+            and existing.age_seconds() < 10.0
+        ):
+            try:
+                cur_lease = self.storage.get_sync_lease(lease_key)
+            except Exception:
+                cur_lease = None
+            peer_inst = str((cur_lease or {}).get("instance_id") or "").strip()
+            lease_tf = str((cur_lease or {}).get("timeframe") or "").strip()
+            lease_cov_secs = timeframe_window_seconds(lease_tf)
+            req_cov_secs = timeframe_window_seconds(canon_tf)
+            peer_last = float((cur_lease or {}).get("last_fetched_at") or 0.0)
+            peer_covered_req = (
+                lease_tf == cache_tf
+                or (
+                    lease_cov_secs is not None
+                    and req_cov_secs is not None
+                    and lease_cov_secs >= req_cov_secs
+                )
+            )
+            if (
+                peer_inst
+                and peer_inst != self._instance_id
+                and peer_covered_req
+                and peer_last > 0.0
+                and (time.time() - peer_last) < 10.0
+            ):
+                logger.info(
+                    "Alert refresh %s skipped: peer instance (%s) refreshed %s %.1fs ago.",
+                    source,
+                    cur_lease.get("holder_id") if cur_lease else peer_inst,
+                    lease_tf or cache_tf,
+                    time.time() - peer_last,
+                )
+                return "cached_shared"
+        try:
+            ident = self.get_analyst_identity()
+            holder_id = str(ident.get("analyst_id") or "").strip()
+            workstation_id = str(ident.get("workstation_id") or "").strip()
+            acquired, lease_info = self.storage.try_acquire_sync_lease(
+                lease_key,
+                scope="alert_refresh",
+                source=source,
+                timeframe=cache_tf,
+                holder_id=holder_id,
+                workstation_id=workstation_id,
+                instance_id=self._instance_id,
+                ttl_seconds=60.0,
+            )
+        except Exception as exc:
+            logger.debug("Distributed sync lease check failed for %s: %s", source, exc)
+            return self._preload_single_source(
+                source,
+                limit=limit,
+                force_refresh=force_refresh,
+                timeframe=canon_tf,
+                date_from=clean_from,
+                date_to=clean_to,
+                delta_only=delta_only,
+            )
+
+        if not acquired:
+            holder = str(lease_info.get("holder_id") or "another analyst")
+            logger.info(
+                "Alert refresh %s blocked: active sync in progress by %s; hydrating from DB.",
+                source,
+                holder,
+            )
+            if not self.shutdown_event.is_set():
+                try:
+                    self.sse_bus.publish(
+                        "sync_status",
+                        {
+                            "leases": self.storage.list_active_sync_leases(scope="alert_refresh"),
+                            "source": "db_sync",
+                        },
+                    )
+                except Exception:
+                    pass
+            still_running = True
+            if wait_timeout > 0.0:
+                deadline = time.monotonic() + min(2.5, float(wait_timeout))
+                while (
+                    time.monotonic() < deadline
+                    and not self.shutdown_event.is_set()
+                    and not self._cleaned_up
+                ):
+                    self.shutdown_event.wait(timeout=0.35)
+                    try:
+                        cur_lease = self.storage.get_sync_lease(lease_key)
+                    except Exception:
+                        break
+                    if (
+                        cur_lease is None
+                        or cur_lease.get("status") != "running"
+                        or float(cur_lease.get("expires_at") or 0.0) <= time.time()
+                    ):
+                        still_running = False
+                        break
+            self._sync_hydrate_from_storage([source], emit_sse=not still_running)
+            return "locked_by_peer" if still_running else "hydrated_from_peer"
+
+        if not self.shutdown_event.is_set():
+            try:
+                self.sse_bus.publish(
+                    "sync_status",
+                    {
+                        "leases": self.storage.list_active_sync_leases(scope="alert_refresh"),
+                        "source": "local",
+                    },
+                )
+            except Exception:
+                pass
+
+        status = "error"
+        try:
+            status = self._preload_single_source(
+                source,
+                limit=limit,
+                force_refresh=force_refresh,
+                timeframe=canon_tf,
+                date_from=clean_from,
+                date_to=clean_to,
+                delta_only=delta_only,
+            )
+            return status
+        finally:
+            try:
+                fetched_entry = self.alert_cache.get(source)
+                err_obj = self.get_source_errors().get(source)
+                lease_last_ts = (
+                    time.time()
+                    if status == "done" and is_uncacheable_beyond_30d(canon_tf, date_from=clean_from, date_to=clean_to)
+                    else (
+                        float((fetched_entry.meta or {}).get("last_24h_refreshed_at") or fetched_entry.fetched_at)
+                        if fetched_entry is not None
+                        else None
+                    )
+                )
+                self.storage.release_sync_lease(
+                    lease_key,
+                    instance_id=self._instance_id,
+                    status="error" if status in ("error", "denied") else "idle",
+                    last_fetched_at=lease_last_ts if status not in ("error", "denied") else None,
+                    error_message=str(err_obj.get("message") or "") if err_obj else "",
+                )
+                if not self.shutdown_event.is_set():
+                    self.sse_bus.publish(
+                        "sync_status",
+                        {
+                            "leases": self.storage.list_active_sync_leases(scope="alert_refresh"),
+                            "source": "local",
+                        },
+                    )
+            except Exception as exc:
+                logger.debug("Failed to release sync lease %s: %s", lease_key, exc)
+
+    def start_alert_preloader(
+        self,
+        *,
+        sources: Sequence[str] | None = None,
+        force: bool = False,
+    ) -> dict[str, str]:
+        """Start background single-flight alert preload threads (safe to call on lifespan startup)."""
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return {}
+        if is_settings_locked():
+            logger.info(
+                "Alert preloader skipped: settings file is locked (unlock in Settings UI)."
+            )
+            return {}
+        if not force and _get_session_override_obj(self.session_state, "preload_alerts") is False:
+            logger.debug("Alert preloader skipped via session_state.preload_alerts=False.")
+            return {}
+
+        if self.headless_backend:
+            self.ensure_live_sync_started()
+
+        target_sources = tuple(sources) if sources is not None else _PRELOAD_SOURCES_DEFAULT
+        if not force:
+            hydrated_sources = self._sync_hydrate_from_storage(target_sources, emit_sse=False)
+            if hydrated_sources:
+                logger.info(
+                    "Hydrated %d alert source(s) from database cache: %s.",
+                    len(hydrated_sources),
+                    ", ".join(hydrated_sources),
+                )
+            elif self.storage_error is None:
+                logger.info(
+                    "Database alert cache is empty; checking %d alert source(s) for startup preload...",
+                    len(target_sources),
+                )
+        started_map: dict[str, str] = {}
+        rt_ref = weakref.ref(self)
+
+        with self._preload_lock:
+            for src in target_sources:
+                if src in self._preload_inflight:
+                    started_map[src] = "inflight"
+                    continue
+                if not force and self.alert_cache.get(src) is not None:
+                    started_map[src] = "cached"
+                    continue
+                self._preload_inflight.add(src)
+                self._preload_status[src] = "running"
+                done_ev = self._preload_done_events.get(src)
+                if done_ev is None:
+                    done_ev = threading.Event()
+                    self._preload_done_events[src] = done_ev
+                done_ev.clear()
+
+                def _worker(source_name: str = src, ev: threading.Event = done_ev) -> None:
+                    status = "cancelled"
+                    try:
+                        rt = rt_ref()
+                        if rt is not None and not rt.shutdown_event.is_set():
+                            status = rt._run_with_distributed_lease(
+                                source_name,
+                                force_refresh=force,
+                            )
+                            if status == "unconfigured":
+                                logger.info(
+                                    "Startup preload %s skipped: integration credentials not configured.",
+                                    source_name,
+                                )
+                            elif status == "unavailable":
+                                logger.info(
+                                    "Startup preload %s skipped: source endpoint unavailable.",
+                                    source_name,
+                                )
+                            elif status == "cached":
+                                logger.info(
+                                    "Startup preload %s satisfied from shared cache.",
+                                    source_name,
+                                )
+                    except Exception as exc:
+                        status = "error"
+                        logger.warning("Alert preloader thread %s error: %s", source_name, exc)
+                    finally:
+                        rt = rt_ref()
+                        if rt is not None:
+                            with rt._preload_lock:
+                                rt._preload_inflight.discard(source_name)
+                                rt._preload_status[source_name] = status
+                                rt._preload_threads.pop(source_name, None)
+                        ev.set()
+
+                th = threading.Thread(
+                    target=_worker,
+                    name=f"soclens-web-preload-{src}",
+                    daemon=True,
+                )
+                self._preload_threads[src] = th
+                th.start()
+                started_map[src] = "started"
+
+        return started_map
+
+    def wait_for_alert_preload(
+        self,
+        sources: Sequence[str] | None = None,
+        *,
+        timeout: float = 2.0,
+    ) -> bool:
+        """Wait up to ``timeout`` seconds for active preload threads to finish."""
+        target_sources = tuple(sources) if sources is not None else _PRELOAD_SOURCES_DEFAULT
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        all_done = True
+        for src in target_sources:
+            with self._preload_lock:
+                ev = self._preload_done_events.get(src)
+                inflight = src in self._preload_inflight
+            if ev is None or (not inflight and ev.is_set()):
+                continue
+            rem = max(0.0, deadline - time.monotonic())
+            if not ev.wait(timeout=rem):
+                all_done = False
+        return all_done
+
+    def ensure_source_loaded(
+        self,
+        source: str,
+        *,
+        force_refresh: bool = False,
+        limit: int = 100,
+        timeframe: str = "last_24h",
+        date_from: str = "",
+        date_to: str = "",
+        timeout: float = 10.0,
+    ) -> dict[str, Any] | None:
+        """Ensure ``source`` is loaded into ``alert_cache`` (or transient live store if >30d)."""
+        canon_tf, cache_tf, clean_from, clean_to = resolve_queue_timeframe(
+            timeframe, date_from=date_from, date_to=date_to
+        )
+        if not force_refresh:
+            self._sync_hydrate_from_storage([source], emit_sse=False)
+        existing_entry = self.alert_cache.get(source)
+        if not force_refresh and entry_covers_timeframe(
+            existing_entry, canon_tf, date_from=clean_from, date_to=clean_to
+        ):
+            return self.get_source_errors().get(source)
+
+        wait_ev: threading.Event | None = None
+        claimed = False
+        with self._preload_lock:
+            if source in self._preload_inflight:
+                wait_ev = self._preload_done_events.get(source)
+            else:
+                self._preload_inflight.add(source)
+                self._preload_status[source] = "running"
+                wait_ev = self._preload_done_events.get(source)
+                if wait_ev is None:
+                    wait_ev = threading.Event()
+                    self._preload_done_events[source] = wait_ev
+                wait_ev.clear()
+                claimed = True
+
+        if not claimed:
+            if wait_ev is not None:
+                wait_ev.wait(timeout=max(0.0, float(timeout)))
+            return self.get_source_errors().get(source)
+
+        status = "error"
+        try:
+            status = self._run_with_distributed_lease(
+                source,
+                limit=limit,
+                force_refresh=force_refresh,
+                timeframe=canon_tf,
+                date_from=clean_from,
+                date_to=clean_to,
+                wait_timeout=timeout,
+            )
+        finally:
+            with self._preload_lock:
+                self._preload_inflight.discard(source)
+                self._preload_status[source] = status
+            if wait_ev is not None:
+                wait_ev.set()
+        return self.get_source_errors().get(source)
+
+    def is_ai_killed(self) -> bool:
+        """Return True when the AI kill switch is engaged."""
+        if self._ai_kill_event.is_set():
+            return True
+        try:
+            return bool(self.ai_policy_store.load().ai_kill_switch_active)
+        except Exception:
+            return False
+
+    def set_ai_kill_switch(self, active: bool) -> dict[str, Any]:
+        """Engage or resume the AI kill switch and publish SSE policy update."""
+        active_bool = bool(active)
+        if active_bool:
+            self._ai_kill_event.set()
+            halted_runs = self.ai_orchestrator.halt_all_active_runs()
+            drained = self.background_triage_queue.halt_and_drain()
+        else:
+            self._ai_kill_event.clear()
+            halted_runs = 0
+            drained = 0
+        updated = self.ai_policy_store.update(ai_kill_switch_active=active_bool)
+        self.sse_bus.publish(
+            "ai_policy_updated",
+            {"ai_kill_switch_active": updated.ai_kill_switch_active, "learning_mode": updated.learning_mode},
+        )
+        self.sse_bus.publish("status", self.get_status_payload())
+        return {
+            "ai_kill_switch_active": updated.ai_kill_switch_active,
+            "halted_runs": halted_runs,
+            "drained_queue": drained,
+        }
+
+    def rebind_storage_from_settings(self) -> StorageManager:
+        """Reload ``DatabaseConfig`` from active settings and rebind stores."""
+        with self._lock:
+            db_cfg = get_database_config(workspace_dir=self.workspace_dir)
+            self.storage.rebind_config(db_cfg)
+            try:
+                self.storage.ensure_schema()
+                self.storage.prune_expired(retention_days=db_cfg.retention_days)
+                self.storage_error = None
+            except Exception as exc:
+                self.storage_error = str(
+                    redact_web_payload(_sanitize_db_error(exc, db_cfg))
+                )
+                self.alert_cache.rebind_storage(None)
+                self.ai_policy_store.rebind_storage(None)
+                self.ai_audit_store.rebind_storage(None)
+                self.event_ai_store.rebind_storage(None)
+                self.s1_site_resolver.rebind(storage=None)
+                self.sse_bus.publish("status", self.get_status_payload())
+                raise
+            cache_dir = (
+                (self.mock_api_manager.mock_dir / "alert_cache")
+                if self.is_mock_db_isolated()
+                else (self.workspace_dir / ".soclens_cache" / "alerts")
+            )
+            self.alert_cache.rebind_storage(
+                None if self._is_real_db_blocked_for_ai() else self.storage
+            )
+            self.alert_cache.rebind_cache_dir(cache_dir)
+            self.ai_policy_store.rebind_storage(self.storage)
+            self.ai_audit_store.rebind_storage(self.storage)
+            self.event_ai_store.rebind_storage(self.storage)
+            self.s1_site_resolver.rebind(storage=self.storage, alert_cache=self.alert_cache)
+            self.s1_site_resolver.invalidate_live_caches()
+            try:
+                self.learning_manager.load_base_knowledge(self.workspace_dir)
+            except Exception:
+                pass
+            self.rehydrate_controlled_settings_from_db()
+            self.sse_bus.publish("status", self.get_status_payload())
+            return self.storage
+
+    def rehydrate_controlled_settings_from_db(self) -> int:
+        """Hydrate DB-stored admin_controlled_settings into runtime session overrides."""
+        if self.storage_error is not None:
+            return 0
+        try:
+            from soclens.settings import clear_session_overrides, set_session_overrides
+
+            if self._db_controlled_override_keys:
+                clear_session_overrides(sorted(self._db_controlled_override_keys))
+                self._db_controlled_override_keys.clear()
+            db_map = self.storage.get_admin_controlled_setting_map(
+                profile_name=self.storage.config.profile_name
+            )
+            if db_map:
+                set_session_overrides(db_map)
+                self._db_controlled_override_keys = set(db_map.keys())
+            if hasattr(self, "background_triage_queue"):
+                try:
+                    self.reload_clients()
+                except Exception:
+                    pass
+            return len(db_map)
+        except Exception as exc:
+            logger.debug("Unable to rehydrate DB controlled settings: %s", exc)
+            return 0
+
+    def _on_log_entry(self, entry: LogEntry) -> None:
+        if self.shutdown_event.is_set():
+            return
+        safe_payload = redact_web_payload(
+            {
+                "timestamp": entry.timestamp,
+                "level": entry.level,
+                "source": entry.source,
+                "logger_name": entry.logger_name,
+                "message": entry.message,
+                "created_utc": entry.created_utc.isoformat() if entry.created_utc else None,
+            }
+        )
+        self.sse_bus.publish(
+            "log",
+            dict(safe_payload) if isinstance(safe_payload, dict) else {"message": str(safe_payload)},
+        )
+
+    def _on_background_triage_complete(
+        self,
+        event: UniqueEvent,
+        result: InvestigationResult,
+    ) -> None:
+        if self.shutdown_event.is_set():
+            return
+        safe_payload = redact_web_payload(
+            {
+                "event_key": event.event_key,
+                "source_kind": event.source_kind,
+                "title": event.title,
+                "run_id": result.run_id,
+                "status": result.status,
+                "provider": result.provider,
+                "model": result.model,
+                "timestamp": result.timestamp,
+            }
+        )
+        self.sse_bus.publish(
+            "triage_update",
+            dict(safe_payload) if isinstance(safe_payload, dict) else {},
+        )
+
+    def _default_es_closing_schema(self) -> dict[str, Any]:
+        return {
+            "source": "fallback",
+            "endpoint": "/servicesNS/-/-/configs/conf-incident_review",
+            "statuses": [
+                {
+                    "code": code,
+                    "label": lbl,
+                    "description": "",
+                    "enabled": True,
+                    "is_closed": code in (4, 5),
+                    "is_custom": False,
+                    "require_owner": False,
+                    "require_comment": False,
+                }
+                for code, lbl in sorted(NOTABLE_STATUS_LABELS.items())
+            ],
+            "dispositions": [
+                {
+                    "id": disp_id,
+                    "label": disp_label,
+                    "description": "",
+                    "default": disp_id == "disposition:6",
+                }
+                for disp_label, disp_id in MC_DISPOSITIONS
+            ],
+            "mc_finding_statuses": list(MC_FINDING_STATUSES),
+            "notable_status_map": dict(NOTABLE_STATUS_MAP),
+            "require_comment": False,
+            "comment_minimum_length": 0,
+        }
+
+    def get_es_closing_schema(
+        self,
+        *,
+        force_refresh: bool = False,
+        instance_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return Splunk ES closing statuses/dispositions and users cached per instance for 5 minutes."""
+        cache_key = str(instance_id or "").strip() or "primary"
+        now_mono = time.monotonic()
+        with self._es_closing_schema_lock:
+            cached = self._es_closing_schema_cache.get(cache_key)
+            if not force_refresh and cached is not None:
+                cached_ts, cached_val = cached
+                if (now_mono - cached_ts) < _ES_CLOSING_SCHEMA_TTL_SECONDS:
+                    out = copy.deepcopy(cached_val)
+                    out["default_owner"] = self._resolve_es_default_owner(out.get("current_user"))
+                    return out
+
+        schema: dict[str, Any] | None = None
+        schema_error = ""
+        es = (
+            self.get_splunk_es_client(instance_id=cache_key)
+            if cache_key != "primary"
+            else self.get_splunk_es_client()
+        )
+        all_es_clients = self.get_splunk_es_clients()
+        instance_label = next(
+            (lbl for cid, lbl, _cli in all_es_clients if cid == cache_key),
+            "Primary Splunk ES" if cache_key == "primary" else cache_key,
+        )
+        available_instances = [
+            {"instance_id": cid, "label": lbl}
+            for cid, lbl, _cli in all_es_clients
+        ]
+        if es is None:
+            schema_error = (
+                f"No global Splunk ES sync client configured for instance '{cache_key}'. "
+                "Verify Splunk Host and global token/credentials in Admin Splunk settings."
+            )
+        elif callable(getattr(es, "get_closing_schema", None)):
+            try:
+                raw_schema = es.get_closing_schema(force_refresh=force_refresh)
+                if isinstance(raw_schema, dict):
+                    schema = dict(raw_schema)
+            except Exception as exc:
+                schema = None
+                schema_error = str(redact_web_payload(str(exc)))
+
+        users: list[dict[str, Any]] = []
+        current_user = ""
+        if es is not None:
+            if callable(getattr(es, "list_users", None)):
+                try:
+                    raw_users = es.list_users(count=200)
+                    if isinstance(raw_users, list):
+                        for u in raw_users:
+                            if isinstance(u, dict) and str(u.get("username") or "").strip():
+                                users.append(
+                                    {
+                                        "username": str(u["username"]).strip(),
+                                        "realname": str(u.get("realname") or "").strip(),
+                                        "email": str(u.get("email") or "").strip(),
+                                        "roles": list(u.get("roles") or []),
+                                    }
+                                )
+                except Exception:
+                    users = []
+            if callable(getattr(es, "get_current_user", None)):
+                try:
+                    current_user = str(es.get_current_user() or "").strip()
+                except Exception:
+                    current_user = ""
+
+        if schema is None:
+            schema = self._default_es_closing_schema()
+        if schema_error and not schema.get("error"):
+            schema["error"] = schema_error
+        schema["instance_id"] = cache_key
+        schema["instance_label"] = instance_label
+        schema["available_instances"] = available_instances
+        schema["users"] = users
+        schema["current_user"] = current_user
+        schema["default_owner"] = self._resolve_es_default_owner(current_user)
+
+        if schema.get("source") == "live":
+            with self._es_closing_schema_lock:
+                self._es_closing_schema_cache[cache_key] = (
+                    time.monotonic(),
+                    copy.deepcopy(schema),
+                )
+        else:
+            with self._es_closing_schema_lock:
+                self._es_closing_schema_cache.pop(cache_key, None)
+        return copy.deepcopy(schema)
+
+    def _resolve_es_default_owner(self, current_es_user: str | None = None) -> str:
+        """Resolve default Splunk ES owner from user profile, setting, or current ES user."""
+        profile_es_user = ""
+        try:
+            active_uid = str(getattr(self, "_active_user_analyst_id", "") or "").strip()
+            if active_uid and self.storage_error is None:
+                prof = self.storage.get_user_profile(active_uid)
+                if prof and str(prof.get("splunk_es_user") or "").strip():
+                    profile_es_user = str(prof["splunk_es_user"]).strip()
+        except Exception:
+            profile_es_user = ""
+        if profile_es_user:
+            return profile_es_user
+        try:
+            from soclens.settings import get_effective_setting
+
+            configured = str(get_effective_setting("splunk_es_default_owner") or "").strip()
+            if configured:
+                return configured
+        except Exception:
+            pass
+        if current_es_user and str(current_es_user).strip():
+            return str(current_es_user).strip()
+        return "soc_analyst"
+
+    def resolve_personal_es_owner(
+        self,
+        analyst_id: str | None = None,
+        *,
+        es: Any = None,
+        instance_id: str | None = None,
+    ) -> str:
+        """Resolve the Splunk ES username for the active analyst (profile -> cred username -> current ES user -> analyst_id)."""
+        eff_aid = str(analyst_id or getattr(self, "_active_user_analyst_id", "") or "").strip()
+        inst = str(instance_id or "").strip() or "primary"
+        if eff_aid and self.storage_error is None:
+            try:
+                prof = self.storage.get_user_profile(eff_aid)
+                if prof and str(prof.get("splunk_es_user") or "").strip():
+                    return str(prof["splunk_es_user"]).strip()
+            except Exception:
+                pass
+        for svc in ("splunk_es", "splunk"):
+            cred = self._get_user_cred(svc, instance_id=inst)
+            if cred is not None:
+                uname = str(cred.get("username") or "").strip()
+                if uname and uname.lower() not in {"__token__", "token"}:
+                    return uname
+        if es is not None and callable(getattr(es, "get_current_user", None)):
+            try:
+                cur_u = str(es.get_current_user() or "").strip()
+                if cur_u:
+                    return cur_u
+            except Exception:
+                pass
+        return eff_aid or str(self.get_analyst_identity().get("analyst_id") or "soc_analyst")
+
+    def resolve_rf_assignee_for_user(
+        self,
+        analyst_id: str | None = None,
+        *,
+        rf_client: Any = None,
+        instance_id: str | None = None,
+        allow_auto_discover: bool = True,
+    ) -> tuple[str, str]:
+        """Resolve Recorded Future assignee identifier for an analyst from mapping, profile, or auto-discovery."""
+        eff_aid = str(
+            analyst_id
+            or getattr(self, "_active_user_analyst_id", "")
+            or self.get_analyst_identity().get("analyst_id")
+            or ""
+        ).strip()
+        inst = str(instance_id or "").strip() or "primary"
+        if not eff_aid:
+            return "", ""
+
+        if self.storage_error is None:
+            try:
+                mapping = self.storage.get_rf_user_mapping(eff_aid, instance_id=inst)
+                if mapping:
+                    for key in ("rf_user_id", "rf_email", "rf_username", "rf_display_name"):
+                        val = str(mapping.get(key) or "").strip()
+                        if val:
+                            return val, "mapping"
+                prof = self.storage.get_user_profile(eff_aid)
+                if prof and str(prof.get("rf_user") or "").strip():
+                    return str(prof["rf_user"]).strip(), "profile"
+            except Exception as exc:
+                logger.debug("RF user mapping lookup failed for %s: %s", eff_aid, exc)
+
+        if allow_auto_discover and rf_client is not None:
+            try:
+                from soclens.rf_user_mapping import match_analyst_to_rf_user
+
+                discover_fn = getattr(rf_client, "discover_rf_users", None)
+                rf_users: list[dict[str, str]] = []
+                if callable(discover_fn):
+                    obs: list[dict[str, Any]] = []
+                    for src in (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK):
+                        ent = self.alert_cache.get(src)
+                        if ent:
+                            obs.extend(dict(it) for it in ent.items if isinstance(it, Mapping))
+                    rf_users = list(discover_fn(observed_alerts=obs))
+                elif callable(getattr(rf_client, "get_playbook_alert_assignees", None)):
+                    rf_users = list(rf_client.get_playbook_alert_assignees())
+                if rf_users:
+                    prof_obj = (
+                        self.storage.get_user_profile(eff_aid)
+                        if self.storage_error is None
+                        else None
+                    ) or {
+                        "analyst_id": eff_aid,
+                        "display_name": str(self.get_analyst_identity().get("display_name") or ""),
+                        "splunk_es_user": "",
+                        "rf_user": "",
+                    }
+                    hit = match_analyst_to_rf_user(prof_obj, rf_users)
+                    if hit is not None and hit[1] >= 0.85:
+                        rf_u, conf, _reason = hit
+                        pref = str(
+                            rf_u.get("id")
+                            or rf_u.get("email")
+                            or rf_u.get("username")
+                            or rf_u.get("name")
+                            or ""
+                        ).strip()
+                        if pref:
+                            if self.storage_error is None:
+                                with contextlib.suppress(Exception):
+                                    self.storage.upsert_rf_user_mapping(
+                                        eff_aid,
+                                        instance_id=inst,
+                                        rf_user_id=rf_u.get("id", ""),
+                                        rf_username=rf_u.get("username", ""),
+                                        rf_email=rf_u.get("email", ""),
+                                        rf_display_name=rf_u.get("name", ""),
+                                        source="auto",
+                                        confidence=conf,
+                                        locked=False,
+                                        respect_locked=True,
+                                    )
+                            return pref, "auto_discovered"
+            except Exception as exc:
+                logger.debug("RF user auto-discovery failed for %s: %s", eff_aid, exc)
+        return "", ""
+
+    def hydrate_queue_notes(
+        self,
+        *,
+        sources: Sequence[str] | None = None,
+        max_per_source: int = 25,
+    ) -> dict[str, int]:
+        """Hydrate platform notes for open cached alerts using global read-only sync clients."""
+        allowed = {str(s).strip().lower() for s in (sources or ())} if sources else None
+        checked = 0
+        updated = 0
+
+        def _want(key: str) -> bool:
+            if not allowed:
+                return True
+            aliases = {
+                CACHE_SOURCE_ES: {CACHE_SOURCE_ES, "splunk_es", "splunk", "es"},
+                CACHE_SOURCE_S1: {CACHE_SOURCE_S1, "sentinelone", "s1"},
+                CACHE_SOURCE_RF: {CACHE_SOURCE_RF, "recorded_future", "rf", "rf_alert"},
+                CACHE_SOURCE_RF_PLAYBOOK: {
+                    CACHE_SOURCE_RF_PLAYBOOK,
+                    "recorded_future",
+                    "rf",
+                    "rf_playbook",
+                },
+            }.get(key, {key})
+            return bool(allowed & aliases)
+
+        # 1. SentinelOne threat notes
+        if _want(CACHE_SOURCE_S1):
+            s1_entry = self.alert_cache.get(CACHE_SOURCE_S1)
+            s1_clients = {cid: cli for cid, _lbl, cli in self.get_s1_clients(scope="global")}
+            if s1_entry is not None and s1_clients:
+                details = dict(s1_entry.meta.get("details") or {}) if isinstance(s1_entry.meta, Mapping) else {}
+                new_items = [dict(x) for x in s1_entry.items]
+                changed = False
+                per_cnt = 0
+                for item in new_items:
+                    if per_cnt >= max_per_source or str(item.get("recordType") or "") == "cloud_alert":
+                        continue
+                    tinfo = item.get("threatInfo") if isinstance(item.get("threatInfo"), Mapping) else {}
+                    st = str(item.get("incidentStatus") or tinfo.get("incidentStatus") or "").strip().lower()
+                    if st in {"resolved", "closed"}:
+                        continue
+                    tid = str(item.get("id") or "").strip()
+                    if not tid or tid in details:
+                        continue
+                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                    cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
+                    fn = getattr(cli, "list_threat_notes", None) if cli is not None else None
+                    if not callable(fn):
+                        continue
+                    per_cnt += 1
+                    checked += 1
+                    try:
+                        raw_notes = fn(tid, limit=50, max_pages=2)
+                        merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="sentinelone")
+                        item["notes"] = merged
+                        cnt, latest = summarize_notes(merged)
+                        item["notes_count"] = cnt
+                        item["latest_note"] = latest
+                        if cnt > 0:
+                            item["noteExists"] = True
+                        details[tid] = {"notes": merged, "data": list(raw_notes or [])}
+                        changed = True
+                        if merged:
+                            updated += 1
+                    except Exception:
+                        break
+                if changed:
+                    new_meta = dict(s1_entry.meta or {})
+                    new_meta["details"] = details
+                    self.alert_cache.put(
+                        CACHE_SOURCE_S1,
+                        new_items,
+                        timeframe=s1_entry.timeframe,
+                        meta=new_meta,
+                        fetched_at=s1_entry.fetched_at,
+                    )
+
+        # 2. Splunk ES MC v2 / SPL notes
+        if _want(CACHE_SOURCE_ES):
+            es_entry = self.alert_cache.get(CACHE_SOURCE_ES)
+            es_clients = {cid: cli for cid, _lbl, cli in self.get_splunk_es_clients(scope="global")}
+            if es_entry is not None and es_clients:
+                details = dict(es_entry.meta.get("details") or {}) if isinstance(es_entry.meta, Mapping) else {}
+                new_items = [dict(x) for x in es_entry.items]
+                changed = False
+                per_cnt = 0
+                for item in new_items:
+                    if per_cnt >= max_per_source:
+                        continue
+                    st_lbl = str(item.get("status_label") or item.get("status") or "").strip().lower()
+                    if st_lbl in {"resolved", "closed", "4", "5"}:
+                        continue
+                    eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
+                    if not eid or eid in details:
+                        continue
+                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                    cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
+                    fn = (getattr(cli, "list_notes_hybrid", None) or getattr(cli, "list_notes", None)) if cli is not None else None
+                    if not callable(fn):
+                        continue
+                    per_cnt += 1
+                    checked += 1
+                    try:
+                        res = fn(eid)
+                        raw_notes = res.get("items") if isinstance(res, Mapping) else []
+                        merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="splunk_es")
+                        item["notes"] = merged
+                        cnt, latest = summarize_notes(merged)
+                        item["notes_count"] = cnt
+                        item["latest_note"] = latest
+                        details[eid] = {"notes": merged, "items": list(raw_notes or [])}
+                        changed = True
+                        if merged:
+                            updated += 1
+                    except Exception:
+                        break
+                if changed:
+                    new_meta = dict(es_entry.meta or {})
+                    new_meta["details"] = details
+                    self.alert_cache.put(
+                        CACHE_SOURCE_ES,
+                        new_items,
+                        timeframe=es_entry.timeframe,
+                        meta=new_meta,
+                        fetched_at=es_entry.fetched_at,
+                    )
+
+        # 3. RF Playbook Alert details & log_entry notes
+        if _want(CACHE_SOURCE_RF_PLAYBOOK):
+            pb_entry = self.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
+            rf_clients = {cid: cli for cid, _lbl, cli in self.get_rf_clients(scope="global")}
+            if pb_entry is not None and rf_clients:
+                from soclens.rf_formatters import normalize_playbook_alert
+
+                details = dict(pb_entry.meta.get("details") or {}) if isinstance(pb_entry.meta, Mapping) else {}
+                new_items = [dict(x) for x in pb_entry.items]
+                changed = False
+                per_cnt = 0
+                for item in new_items:
+                    if per_cnt >= max_per_source:
+                        continue
+                    st_low = str(item.get("status") or "").strip().lower()
+                    if st_low in {"resolved", "dismissed", "closed", "done"}:
+                        continue
+                    pid = str(item.get("id") or item.get("playbook_alert_id") or "").strip()
+                    cat = str(item.get("category") or "").strip()
+                    if not pid or pid in details or not cat:
+                        continue
+                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                    cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
+                    fn = getattr(cli, "get_playbook_alert", None) if cli is not None else None
+                    if not callable(fn):
+                        continue
+                    per_cnt += 1
+                    checked += 1
+                    try:
+                        resp = fn(cat, pid)
+                        det = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
+                        if isinstance(det, Mapping) and det:
+                            details[pid] = dict(det)
+                            norm_pb = normalize_playbook_alert(dict(det))
+                            merged = merge_normalized_notes(item.get("notes") or [], norm_pb.get("notes") or [], default_source="rf_playbook")
+                            item["notes"] = merged
+                            cnt, latest = summarize_notes(merged)
+                            item["notes_count"] = cnt
+                            item["latest_note"] = latest
+                            if isinstance(det, Mapping):
+                                item["raw"] = dict(det)
+                            changed = True
+                            if merged:
+                                updated += 1
+                    except Exception:
+                        break
+                if changed:
+                    new_meta = dict(pb_entry.meta or {})
+                    new_meta["details"] = details
+                    self.alert_cache.put(
+                        CACHE_SOURCE_RF_PLAYBOOK,
+                        new_items,
+                        timeframe=pb_entry.timeframe,
+                        meta=new_meta,
+                        fetched_at=pb_entry.fetched_at,
+                    )
+
+        return {"checked": checked, "updated": updated}
+
+    def is_brand_watch_running(self) -> bool:
+        """Return True if the continuous brand-watch daemon thread is alive."""
+        with self._brand_watch_lock:
+            thread = self._brand_watch_thread
+            return thread is not None and thread.is_alive()
+
+    def get_brand_watch_status(self) -> dict[str, Any]:
+        """Return a safe copy of the continuous brand-watch worker status."""
+        with self._brand_watch_lock:
+            thread = self._brand_watch_thread
+            running = thread is not None and thread.is_alive()
+            status = dict(self._brand_watch_status)
+            status["running"] = running
+            raw_iv = status.get("interval_seconds")
+            if raw_iv is not None:
+                try:
+                    if isinstance(raw_iv, bool):
+                        raise ValueError("bool")
+                    iv = float(raw_iv)
+                    if not math.isfinite(iv) or iv <= 0:
+                        raise ValueError("non-finite")
+                    status["interval_seconds"] = iv
+                except (TypeError, ValueError):
+                    status["interval_seconds"] = 3600.0
+            return status
+
+    def start_brand_watch(
+        self,
+        list_id: str,
+        *,
+        domains: list[str] | None = None,
+        source_list_id: str | None = None,
+        interval_seconds: float = 3600.0,
+        dry_run: bool | None = None,
+        ignore_hashes_file: Path | None = None,
+        extractor_config: Any | None = None,
+    ) -> dict[str, Any]:
+        """Start the background daemon thread for continuous brand logo monitoring."""
+        clean_list_id = str(list_id or "").strip()
+        if not clean_list_id:
+            raise ValueError("list_id is required to start brand logo watch.")
+        if isinstance(interval_seconds, bool):
+            raise ValueError("interval_seconds must be a positive finite number.")
+        try:
+            interval_val = float(interval_seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("interval_seconds must be a positive finite number.") from exc
+        if not math.isfinite(interval_val) or interval_val <= 0:
+            raise ValueError("interval_seconds must be a positive finite number.")
+        eff_interval = max(10.0, min(interval_val, 86400.0 * 30))
+
+        rf = self.get_rf_client()
+        if rf is None:
+            raise ValueError("Recorded Future token is not configured.")
+
+        with self._brand_watch_lock:
+            if self._brand_watch_thread is not None and self._brand_watch_thread.is_alive():
+                st = dict(self._brand_watch_status)
+                st["running"] = True
+                return {"ok": True, "already_running": True, "status": st}
+
+            self._brand_watch_stop_event.clear()
+            stop_ev = self._brand_watch_stop_event
+            ws_dir = self.workspace_dir
+            eff_dry = self.dry_run if dry_run is None else bool(dry_run)
+            self._brand_watch_status = {
+                "running": True,
+                "list_id": clean_list_id,
+                "runs": 0,
+                "last_run": None,
+                "last_error": None,
+                "interval_seconds": eff_interval,
+                "dry_run": eff_dry,
+            }
+            rt_ref = weakref.ref(self)
+
+            def _on_run_complete(summary: dict[str, Any]) -> None:
+                rt = rt_ref()
+                if rt is None or rt.shutdown_event.is_set():
+                    return
+                safe_summary = redact_web_payload(summary)
+                summary_dict = dict(safe_summary) if isinstance(safe_summary, dict) else {}
+                with rt._brand_watch_lock:
+                    rt._brand_watch_status["runs"] = int(summary_dict.get("run") or 0)
+                    rt._brand_watch_status["last_run"] = summary_dict.get("timestamp")
+                    rt._brand_watch_status["last_error"] = summary_dict.get("error")
+                rt.sse_bus.publish(
+                    "brand_sync_progress",
+                    {"event": "run_complete", "list_id": clean_list_id, **summary_dict},
+                )
+
+            def _worker() -> None:
+                from soclens.logos.brand_sync import run_continuous_brand_sync
+
+                try:
+                    run_continuous_brand_sync(
+                        rf,
+                        clean_list_id,
+                        domains=domains,
+                        source_list_id=source_list_id,
+                        dry_run=eff_dry,
+                        output_locations_file=ws_dir / "discovered_images.json",
+                        ignore_hashes_file=ignore_hashes_file,
+                        interval_seconds=eff_interval,
+                        stop_event=stop_ev,
+                        workspace_dir=ws_dir,
+                        on_run_complete=_on_run_complete,
+                        extractor_config=extractor_config,
+                    )
+                except Exception as exc:
+                    rt = rt_ref()
+                    if rt is not None:
+                        with rt._brand_watch_lock:
+                            rt._brand_watch_status["last_error"] = str(redact_web_payload(str(exc)))
+                        rt.sse_bus.publish(
+                            "brand_sync_progress",
+                            {
+                                "event": "error",
+                                "list_id": clean_list_id,
+                                "error": str(redact_web_payload(str(exc))),
+                            },
+                        )
+                finally:
+                    rt = rt_ref()
+                    if rt is not None:
+                        with rt._brand_watch_lock:
+                            rt._brand_watch_status["running"] = False
+                            rt._brand_watch_thread = None
+                        if not rt.shutdown_event.is_set():
+                            rt.sse_bus.publish(
+                                "brand_sync_progress",
+                                {"event": "stopped", "list_id": clean_list_id},
+                            )
+                            rt.sse_bus.publish("status", rt.get_status_payload())
+
+            thread = threading.Thread(
+                target=_worker,
+                name="soclens-brand-watch",
+                daemon=True,
+            )
+            self._brand_watch_thread = thread
+            thread.start()
+
+        self.sse_bus.publish(
+            "brand_sync_progress",
+            {"event": "started", "list_id": clean_list_id, "dry_run": eff_dry},
+        )
+        self.sse_bus.publish("status", self.get_status_payload())
+        return {"ok": True, "started": True, "status": self.get_brand_watch_status()}
+
+    def stop_brand_watch(self, *, timeout: float = 2.0) -> dict[str, Any]:
+        """Signal the continuous brand-watch daemon thread to stop."""
+        with self._brand_watch_lock:
+            self._brand_watch_stop_event.set()
+            thread = self._brand_watch_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        with self._brand_watch_lock:
+            still_alive = self._brand_watch_thread is not None and self._brand_watch_thread.is_alive()
+            self._brand_watch_status["running"] = still_alive
+            if not still_alive:
+                self._brand_watch_thread = None
+        if not self.shutdown_event.is_set():
+            self.sse_bus.publish("status", self.get_status_payload())
+        return {"ok": True, "stopped": not still_alive, "status": self.get_brand_watch_status()}
+
+    def set_dry_run(self, enabled: bool) -> bool:
+        """Update runtime dry-run state and emit status SSE update."""
+        with self._lock:
+            self.dry_run = bool(enabled)
+        self.sse_bus.publish("status", self.get_status_payload())
+        return self.dry_run
+
+    def reload_clients(self) -> dict[str, Any]:
+        """Clear non-injected client references and cached schemas after settings/profile changes."""
+        with self._lock:
+            for slot in (
+                "rf_client",
+                "s1_client",
+                "splunk_client",
+                "splunk_es_client",
+                "osint_client",
+                "llm_client",
+            ):
+                if slot in self._injected_clients:
+                    continue
+                existing = getattr(self, slot, None)
+                if existing is not None:
+                    close_fn = getattr(existing, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except Exception:
+                            pass
+                setattr(self, slot, None)
+            self._verify_ssl_override = None
+        with self._es_closing_schema_lock:
+            self._es_closing_schema_cache.clear()
+        self.clear_ai_models_cache()
+        self.s1_site_resolver.invalidate_live_caches()
+        if not self.shutdown_event.is_set():
+            self.sse_bus.publish("status", self.get_status_payload())
+        return {"ok": True, "reloaded": True}
+
+    def run_environment_discovery_scan(
+        self,
+        *,
+        earliest: str = "-7d",
+        max_indexes: int = 25,
+        sample_fields: bool = True,
+        actor: str = "env_auto_discovery",
+        include_splunk: bool = True,
+        include_s1: bool = True,
+        include_tickets: bool = True,
+    ) -> dict[str, Any]:
+        """Run a full read-only Splunk/ES/S1/ticket scan mapping indexes, apps, tenants & FP baselines."""
+        if self.is_ai_killed():
+            return {"ok": False, "error": "Blocked: AI Kill Switch is engaged."}
+        with self._env_scan_lock:
+            if self._env_scan_inflight:
+                return {"ok": True, "already_running": True, "report": self.learning_manager.get_environment_scan_report()}
+            self._env_scan_inflight = True
+        try:
+            sp_clients = self.get_splunk_clients(scope="global") if include_splunk else []
+            es_clients = self.get_splunk_es_clients(scope="global") if include_splunk else []
+            s1_clients = self.get_s1_clients(scope="global") if include_s1 else []
+            pol = self.ai_policy_store.load()
+            tenant_fields = list(getattr(pol, "env_tenant_fields", ()) or ())
+
+            def _optional_llm_factory() -> LocalLLMClient | None:
+                try:
+                    return self.get_llm_client()
+                except Exception:
+                    return None
+
+            report = self.learning_manager.run_environment_scan(
+                splunk_clients=sp_clients,
+                splunk_es_clients=es_clients,
+                s1_clients=s1_clients,
+                llm_client_factory=_optional_llm_factory,
+                earliest=earliest,
+                max_indexes=max_indexes,
+                sample_fields=sample_fields,
+                actor=actor,
+                tenant_fields=tenant_fields,
+                storage=None if self.storage_error else self.storage,
+                include_splunk=include_splunk,
+                include_s1=include_s1,
+                include_tickets=include_tickets,
+            )
+            self._env_scan_last_ts = time.time()
+            if not self.shutdown_event.is_set():
+                self.sse_bus.publish("env_discovery_updated", redact_web_payload(report))
+                self.sse_bus.publish("status", self.get_status_payload())
+            return {"ok": True, "report": report}
+        finally:
+            with self._env_scan_lock:
+                self._env_scan_inflight = False
+
+    def trigger_background_env_discovery(
+        self,
+        *,
+        force: bool = False,
+        cooldown_seconds: float = 21600.0,
+        actor: str = "auto_triage_env_scan",
+        include_splunk: bool | None = None,
+        include_s1: bool | None = None,
+    ) -> bool:
+        """Launch a non-blocking single-flight environment scan when enabled and non-killed."""
+        if self.shutdown_event.is_set() or self._cleaned_up or self.is_ai_killed():
+            return False
+        if not force and (time.time() - self._env_scan_last_ts) < cooldown_seconds:
+            return False
+        pol = self.ai_policy_store.load()
+        auto_env = bool(getattr(pol, "auto_env_discovery_enabled", False))
+        eff_splunk = (
+            bool(include_splunk)
+            if include_splunk is not None
+            else (bool(getattr(pol, "auto_splunk_learning_enabled", False)) or auto_env)
+        )
+        eff_s1 = (
+            bool(include_s1)
+            if include_s1 is not None
+            else (bool(getattr(pol, "auto_s1_learning_enabled", False)) or auto_env)
+        )
+        if not eff_splunk and not eff_s1:
+            return False
+        has_splunk = bool(
+            eff_splunk
+            and (
+                self.get_splunk_clients(scope="global")
+                or self.get_splunk_es_clients(scope="global")
+            )
+        )
+        has_s1 = bool(eff_s1 and self.get_s1_clients(scope="global"))
+        if not has_splunk and not has_s1:
+            return False
+        with self._env_scan_lock:
+            if self._env_scan_inflight:
+                return False
+
+        rt_ref = weakref.ref(self)
+
+        def _worker() -> None:
+            rt = rt_ref()
+            if rt is None or rt.shutdown_event.is_set() or rt._cleaned_up:
+                return
+            try:
+                rt.run_environment_discovery_scan(
+                    actor=actor,
+                    include_splunk=eff_splunk,
+                    include_s1=eff_s1,
+                )
+            except Exception as exc:
+                logger.warning("Background environment discovery scan failed: %s", exc)
+
+        t = threading.Thread(target=_worker, name="soclens-env-discovery", daemon=True)
+        t.start()
+        return True
+
+    def get_status_payload(self) -> dict[str, Any]:
+        """Return non-sensitive runtime status metadata."""
+        total_logs, warn_logs, err_logs = self.log_store.counts()
+        try:
+            pol = self.ai_policy_store.load()
+            learning_mode = getattr(pol, "learning_mode", "manual")
+            auto_env_discovery_enabled = bool(getattr(pol, "auto_env_discovery_enabled", False))
+            auto_splunk_learning_enabled = bool(getattr(pol, "auto_splunk_learning_enabled", False))
+            auto_s1_learning_enabled = bool(getattr(pol, "auto_s1_learning_enabled", False))
+            env_tenant_fields = list(getattr(pol, "env_tenant_fields", ()) or ())
+        except Exception:
+            learning_mode = "manual"
+            auto_env_discovery_enabled = False
+            auto_splunk_learning_enabled = False
+            auto_s1_learning_enabled = False
+            env_tenant_fields = []
+        pending_knowledge_count = 0
+        if self.storage_error is None:
+            try:
+                pending_knowledge_count = len(
+                    self.learning_manager.list_entries(status="pending", limit=500)
+                )
+            except Exception:
+                pending_knowledge_count = 0
+        from soclens.storage import normalize_ui_branding
+        from soclens.timezone import describe_timezone_for_web
+
+        tz_info = describe_timezone_for_web()
+        id_info = self.get_analyst_identity()
+        branding: dict[str, Any]
+        if self.storage_error is None:
+            try:
+                branding = self.storage.get_ui_branding()
+            except Exception:
+                branding = normalize_ui_branding(None)
+        else:
+            branding = normalize_ui_branding(None)
+        return {
+            "ok": True,
+            "admin_enabled": self.admin_enabled,
+            "dry_run": self.dry_run,
+            "version": __version__,
+            "instance_id": self._instance_id,
+            "workstation_id": self.storage.config.workstation_id,
+            "profile_name": self.storage.config.profile_name,
+            "branding": branding,
+            "ui_prefs": self.get_local_ui_prefs(),
+            "analyst_id": id_info["analyst_id"],
+            "analyst_canonical_id": id_info["canonical_id"],
+            "analyst_source": id_info["source"],
+            "is_windows_ad": bool(id_info["is_windows_ad"]),
+            "analyst_auto_id": id_info["auto_detected_id"],
+            "analyst_auto_source": id_info["auto_source"],
+            "analyst_needs_setup": bool(id_info["needs_manual_config"]),
+            "web_layout_profile": self.web_layout_profile,
+            "dialect": self.storage.dialect,
+            "storage_ok": self.storage_error is None,
+            "storage_error": self.storage_error,
+            "ai_kill_switch_active": self.is_ai_killed(),
+            "learning_mode": learning_mode,
+            "auto_env_discovery_enabled": auto_env_discovery_enabled,
+            "auto_splunk_learning_enabled": auto_splunk_learning_enabled,
+            "auto_s1_learning_enabled": auto_s1_learning_enabled,
+            "env_tenant_fields": env_tenant_fields,
+            "env_scan_running": bool(self._env_scan_inflight),
+            "pending_knowledge_count": pending_knowledge_count,
+            "brand_watch_running": self.is_brand_watch_running(),
+            "settings_locked": is_settings_locked(),
+            "verify_ssl": self.get_effective_verify_ssl(),
+            "headless_backend": self.headless_backend,
+            "credential_execution_scope": "global_sync_personal_actions",
+            "sync_credential_scope": "global",
+            "action_credential_scope": "personal",
+            "background_triage_pending": self.background_triage_queue.pending_count(),
+            "mock_isolation_active": self.is_mock_isolation_active(),
+            "mock_api": {
+                "rf_running": self.mock_api_manager.rf_server.is_running,
+                "s1_running": self.mock_api_manager.s1_server.is_running,
+                "rf_base_url": self.mock_api_manager.rf_server.base_url if self.mock_api_manager.rf_server.is_running else "",
+                "s1_console_url": self.mock_api_manager.s1_server.base_url if self.mock_api_manager.s1_server.is_running else "",
+                "is_db_isolated": self.is_mock_db_isolated(),
+            },
+            **tz_info,
+            "log_counts": {
+                "total": total_logs,
+                "warning": warn_logs,
+                "error": err_logs,
+            },
+        }
+
+    _CHAT_VISIBILITY_PREF_KEYS: tuple[str, ...] = (
+        "chat_show_thinking",
+        "chat_show_tools",
+        "chat_show_matched_findings",
+    )
+
+    @staticmethod
+    def _coerce_ui_pref_bool(raw: Any, *, field_name: str, default: bool) -> bool:
+        if raw is None:
+            return default
+        try:
+            return parse_strict_bool(raw, field_name=field_name, default=default)
+        except ValueError:
+            return default
+
+    def get_local_ui_prefs(self) -> dict[str, Any]:
+        """Load per-system local UI preferences (theme, nav layout, chat visibility) from workspace_dir."""
+        prefs_file = self.workspace_dir / ".soclens_cache" / "ui_prefs.json"
+        out: dict[str, Any] = {
+            "analyst_theme": "default",
+            "nav_layout": "horizontal",
+            "nav_vertical_open": False,
+            "chat_show_thinking": True,
+            "chat_show_tools": True,
+            "chat_show_matched_findings": True,
+        }
+        if not prefs_file.is_file():
+            return out
+        try:
+            raw = json.loads(prefs_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return out
+        if not isinstance(raw, dict):
+            return out
+        theme = str(raw.get("analyst_theme") or "default").strip().lower()
+        if _UI_THEME_ID_RE.fullmatch(theme):
+            out["analyst_theme"] = theme
+        nav = str(raw.get("nav_layout") or "horizontal").strip().lower()
+        out["nav_layout"] = "vertical" if nav == "vertical" else "horizontal"
+        out["nav_vertical_open"] = self._coerce_ui_pref_bool(
+            raw.get("nav_vertical_open"),
+            field_name="nav_vertical_open",
+            default=False,
+        )
+        for pref_key in self._CHAT_VISIBILITY_PREF_KEYS:
+            if pref_key in raw:
+                out[pref_key] = self._coerce_ui_pref_bool(
+                    raw.get(pref_key),
+                    field_name=pref_key,
+                    default=True,
+                )
+        return out
+
+    def save_local_ui_prefs(self, updates: Mapping[str, Any]) -> dict[str, Any]:
+        """Persist per-system local UI preferences to workspace_dir/.soclens_cache/ui_prefs.json."""
+        with self._lock:
+            cur = self.get_local_ui_prefs()
+            if "analyst_theme" in updates and updates.get("analyst_theme") is not None:
+                theme = str(updates.get("analyst_theme") or "default").strip().lower()
+                if _UI_THEME_ID_RE.fullmatch(theme):
+                    cur["analyst_theme"] = theme
+            if "nav_layout" in updates and updates.get("nav_layout") is not None:
+                nav = str(updates.get("nav_layout") or "horizontal").strip().lower()
+                cur["nav_layout"] = "vertical" if nav == "vertical" else "horizontal"
+            if "nav_vertical_open" in updates and updates.get("nav_vertical_open") is not None:
+                cur["nav_vertical_open"] = self._coerce_ui_pref_bool(
+                    updates.get("nav_vertical_open"),
+                    field_name="nav_vertical_open",
+                    default=bool(cur.get("nav_vertical_open", False)),
+                )
+            for pref_key in self._CHAT_VISIBILITY_PREF_KEYS:
+                if pref_key in updates and updates.get(pref_key) is not None:
+                    cur[pref_key] = self._coerce_ui_pref_bool(
+                        updates.get(pref_key),
+                        field_name=pref_key,
+                        default=bool(cur.get(pref_key, True)),
+                    )
+
+            cache_dir = self.workspace_dir / ".soclens_cache"
+            prefs_file = cache_dir / "ui_prefs.json"
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                prefs_file.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+                with contextlib.suppress(OSError):
+                    os.chmod(prefs_file, 0o600)
+            except OSError:
+                pass
+            return cur
+
+    def get_analyst_identity(self) -> dict[str, Any]:
+        """Return resolved analyst identity metadata for this runtime instance."""
+        from soclens.identity import normalize_analyst_id, resolve_analyst_identity
+
+        resolved = resolve_analyst_identity()
+        source = str(resolved.get("source") or "")
+        storage_cfg = getattr(getattr(self, "storage", None), "config", None)
+        storage_analyst = str(getattr(storage_cfg, "analyst_id", "") or "").strip()
+        auto_id = str(resolved.get("auto_detected_id") or "").strip()
+
+        if source in ("session", "settings") or source.startswith("env:"):
+            chosen = str(resolved.get("analyst_id") or "").strip()
+        elif storage_analyst and storage_analyst != auto_id:
+            chosen = storage_analyst
+            source = "storage_config"
+        else:
+            chosen = str(resolved.get("analyst_id") or "").strip()
+
+        if not chosen:
+            chosen = str(getattr(storage_cfg, "workstation_id", "") or "analyst").strip()
+
+        out = dict(resolved)
+        out["analyst_id"] = chosen
+        out["canonical_id"] = normalize_analyst_id(chosen)
+        out["source"] = source or "os_user"
+        out["needs_manual_config"] = bool(
+            not out.get("is_windows_ad")
+            and source not in ("session", "settings", "storage_config")
+            and not source.startswith("env:")
+        )
+        return out
+
+    def set_analyst_identity(
+        self,
+        analyst_id: str | None,
+        *,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Apply, optionally persist, and broadcast the instance analyst identity."""
+        from soclens.settings import save_profile_settings, set_session_overrides
+
+        cleaned = "" if analyst_id is None else str(analyst_id).strip()[:128]
+        persisted = False
+        if persist and not is_settings_locked():
+            try:
+                save_profile_settings({"analyst_id": cleaned or None}, replace=False)
+                # Clear stale session override so profile change takes effect cleanly
+                set_session_overrides({"analyst_id": None}, vault_hydrated=False)
+                persisted = True
+            except Exception as exc:
+                logger.warning("Could not persist analyst identity to settings store: %s", exc)
+        if not persisted:
+            set_session_overrides({"analyst_id": cleaned or None}, vault_hydrated=False)
+
+        with self._lock:
+            storage_cfg = getattr(getattr(self, "storage", None), "config", None)
+            if storage_cfg is not None:
+                if cleaned:
+                    storage_cfg.analyst_id = cleaned
+                else:
+                    from soclens.identity import detect_system_analyst_identity
+
+                    auto_id, _is_ad, _auto_src = detect_system_analyst_identity()
+                    storage_cfg.analyst_id = auto_id
+
+        info = self.get_analyst_identity()
+        if not self.shutdown_event.is_set():
+            self.sse_bus.publish("status", self.get_status_payload())
+            self.sse_bus.publish("broadcast", {"kind": "identity_updated", **info})
+        return {**info, "persisted": persisted}
+
+    def set_display_timezone(self, tz_name: str, *, persist: bool = True) -> dict[str, Any]:
+        """Validate, apply, optionally persist, and broadcast the active display timezone."""
+        from soclens.settings import save_profile_settings, set_session_overrides
+        from soclens.timezone import (
+            describe_timezone_for_web,
+            resolve_timezone,
+            set_active_timezone,
+        )
+
+        canonical, _tz = resolve_timezone(tz_name)
+        set_active_timezone(canonical)
+        persisted = False
+        if persist and not is_settings_locked():
+            try:
+                save_profile_settings({"soclens_timezone": canonical}, replace=False)
+                persisted = True
+            except Exception as exc:
+                logger.warning("Could not persist display timezone to settings store: %s", exc)
+        if not persisted:
+            set_session_overrides({"soclens_timezone": canonical}, vault_hydrated=False)
+        info = describe_timezone_for_web(canonical)
+        if not self.shutdown_event.is_set():
+            self.sse_bus.publish("status", self.get_status_payload())
+        return {**info, "persisted": persisted}
+
+    def stop_live_sync_if_idle(self, *, join_timeout: float = 0.0) -> None:
+        """Stop the DB sync watcher when no SSE subscribers remain."""
+        with self._live_sync_lock:
+            self._live_sync_stop_event.set()
+            th = self._live_sync_thread
+        if (
+            join_timeout > 0.0
+            and th is not None
+            and th.is_alive()
+            and th is not threading.current_thread()
+        ):
+            th.join(timeout=join_timeout)
+
+    def ensure_live_sync_started(self) -> None:
+        """Start the lightweight DB change watcher only while SSE subscribers are active."""
+        with self._live_sync_lock:
+            if self.shutdown_event.is_set() or self.sse_bus.subscriber_count() <= 0:
+                return
+            if self._live_sync_thread is not None and self._live_sync_thread.is_alive():
+                return
+            self._live_sync_stop_event.clear()
+            rt_ref = weakref.ref(self)
+            stop_evt = self._live_sync_stop_event
+
+            def _worker() -> None:
+                watch_state: dict[str, Any] = {"prev_snap": None, "prev_viewer": ""}
+                # Brief grace delay avoids unnecessary DB polling on transient SSE health checks
+                if _sync_watch_iteration_sleep(stop_evt, 0.05):
+                    return
+                while not stop_evt.is_set():
+                    should_exit, wait_s = _poll_live_sync_step(rt_ref, watch_state)
+                    if should_exit:
+                        break
+                    if _sync_watch_iteration_sleep(stop_evt, wait_s):
+                        break
+                rt_done = rt_ref()
+                if rt_done is not None:
+                    with rt_done._live_sync_lock:
+                        if rt_done._live_sync_thread is threading.current_thread():
+                            rt_done._live_sync_thread = None
+
+            t = threading.Thread(target=_worker, name="soclens-live-sync", daemon=True)
+            self._live_sync_thread = t
+            t.start()
+
+    def request_shutdown(self) -> None:
+        """Signal server shutdown, stop workers, and emit SSE shutdown."""
+        if self.shutdown_event.is_set():
+            return
+        self.shutdown_event.set()
+        self._brand_watch_stop_event.set()
+        self._live_sync_stop_event.set()
+        if self.storage_error is None:
+            try:
+                self.storage.remove_sync_peer_heartbeat(self._instance_id)
+            except Exception:
+                pass
+        try:
+            self.ai_orchestrator.halt_all_active_runs()
+        except Exception:
+            pass
+        try:
+            self.background_triage_queue.stop(timeout=2.0)
+        except Exception:
+            pass
+        self.sse_bus.close_all()
+        if self.server_ref is not None:
+            try:
+                self.server_ref.should_exit = True
+            except Exception:
+                pass
+        self.cleanup()
+
+    def cleanup(self) -> None:
+        """Release resources, detach handlers, and purge process-memory secrets."""
+        with self._lock:
+            if self._cleaned_up:
+                return
+            self._cleaned_up = True
+            self.server_ref = None
+            self._brand_watch_stop_event.set()
+            self._live_sync_stop_event.set()
+            try:
+                self.mock_api_manager.cleanup()
+            except Exception:
+                pass
+            finalizer = getattr(self, "_finalizer", None)
+            if finalizer is not None:
+                finalizer()
+            else:
+                _release_runtime_resources(
+                    self.shutdown_event,
+                    self._brand_watch_stop_event,
+                    self.sse_bus,
+                    self.log_store,
+                    self._attached_logger,
+                    self._log_handler,
+                    self.background_triage_queue,
+                    self.auth_manager,
+                    self.storage,
+                    saved_logger_level=self._saved_logger_level,
+                    clear_file_sink=self._clear_file_sink_on_cleanup,
+                    preload_lock=self._preload_lock,
+                    preload_threads=self._preload_threads,
+                )
+            try:
+                clear_session_overrides()
+                clear_unlocked_keys()
+            except Exception:
+                pass

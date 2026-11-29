@@ -1,0 +1,46 @@
+name: Leak Guard
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  anti-leak-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run secrets & anti-leak scan on tracked files
+        env:
+          SOCLENS_LEAK_DENYLIST: ${{ secrets.SOCLENS_LEAK_DENYLIST }}
+        run: python3 scripts/check_leaks.py
+
+      - name: Run secrets & anti-leak scan on commit diff
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        env:
+          SOCLENS_LEAK_DENYLIST: ${{ secrets.SOCLENS_LEAK_DENYLIST }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            git fetch origin "$BASE_REF" --depth=50 || true
+            python3 scripts/check_leaks.py --diff-range "origin/$BASE_REF...$HEAD_SHA"
+          elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            python3 scripts/check_leaks.py --diff-range "$BEFORE_SHA..$HEAD_SHA"
+          else
+            python3 scripts/check_leaks.py --diff-range "HEAD~1..HEAD" || true
+          fi

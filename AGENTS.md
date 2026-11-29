@@ -1,0 +1,36 @@
+# SOCLens Agent Rules
+
+## Mandatory Dual-Chat Feature Parity (Free-Form + Queue Triage)
+
+SOCLens operates **two** primary interactive AI chat experiences:
+
+1. **Free-Form Chat** (`Unbound Hunt / Chat`):
+   - Backend: `soclens/web/api_ai.py` (`/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage.py` (`freeform_*` tables/methods)
+   - Frontend: `soclens/web/static/views/free_chat.js`, `soclens/web/static/index.html`
+2. **Queue Triage Chats** (`Close-Out Queue` unified multi-tab AI triage per alert/notable):
+   - Backend: `soclens/web/api_ai.py` (`/api/ai/investigate`, `/api/queue/chats*`), `soclens/event_ai_store.py`, `soclens/storage.py` (`queue_item_chats*`)
+   - Frontend: `soclens/web/static/views/queue_closeout.js`, `soclens/web/static/index.html`
+
+**Rule:** Whenever you implement, modify, or fix ANY feature related to AI chat, streaming responses, live reasoning/thinking display, tool traces, cross-instance Postgres live sync (`chat_live_states` / `/api/chat/presence` / `chat_live_state` SSE), analyst identity/attribution, timezone formatting, copy/export/redaction, or chat UX controls, **always apply equivalent parity updates to BOTH Free-Form Chat and Queue Triage Chats in the same task** (unless the user explicitly narrows a change to only one chat surface).
+
+Read `.agents/skills/dual-chat-parity/SKILL.md` before editing either chat system so no live-streaming, thinking, presence, or multi-user edge case is left behind on one side.
+
+## Mandatory Knowledge & Platform Integration Parity
+
+Whenever you add a new security platform integration (SIEM, EDR, SOAR, IAM, Email, Ticketing, etc.) or modify SOC self-learning, tenant detection, or false-positive baselining:
+
+1. Wire read-only inventory/asset/app/exclusion/schedule discovery into `SplunkEnvironmentScanner`, `PassiveEnvironmentDiscoverer`, and `SOCLearningManager`.
+2. Propagate `policy.env_tenant_fields` (configurable tenant keys, e.g., `tenant`, `customer`, `client`, plus user-configured custom keys) + `detect_unmapped_fields` across scanner probes, passive tool extraction, and both Free-Form + Queue Triage chat learning (`record_chat_turn_learning`).
+3. Gate automated background API/search polling behind a dedicated per-integration opt-in toggle (`auto_<platform>_learning_enabled`) across `AIPolicyConfig`, `/api/ai/policy`, `/api/admin/ai-policy`, `knowledge_window.js`, `admin_workbench.js`, and `settings_policy.js`.
+
+Read `.agents/skills/knowledge-integration-parity/SKILL.md` before adding or extending any platform connector or learning feature.
+
+## Verification Standards
+
+- **Mandatory Secrets & Leak Checker Before Commit / Push to `main`**:
+  - Ensure `.githooks` is active (`git config core.hooksPath .githooks`) and explicitly run the repository secrets & anti-leak scanner BEFORE committing (`python3 scripts/check_leaks.py --staged`) and BEFORE pushing (`python3 scripts/check_leaks.py` and `uv run --offline pytest tests/test_leak_guardrails.py`).
+  - Never hardcode credentials, tokens, private keys, internal/customer domains, or org-specific identifiers (such as employer Splunk tenant field names) as built-in defaults in code, UI defaults, or documentation.
+  - CI/CD enforces `scripts/check_leaks.py` automatically in `.github/workflows/leak-guard.yml` (push/PR + commit diff range), `.github/workflows/ci.yml`, and `.github/workflows/release.yml`.
+- After JS edits: run `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`
+- After Python edits: run `uv run --offline ruff check soclens tests` and `uv run --offline pytest` covering affected suites (including `tests/test_identity.py` and `tests/test_web_server.py`).
+- Preserve unrelated working-tree edits from parallel tasks; inspect `git status --short` and stage only explicit files belonging to your change.

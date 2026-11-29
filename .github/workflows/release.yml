@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v3.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies offline from wheelhouse
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-index --find-links wheelhouse -e .
+
+      - name: Verify offline wheelhouse
+        run: python scripts/build_wheelhouse.py --verify
+
+      - name: Run Secrets & Leak Guardrail Scan
+        run: python3 scripts/check_leaks.py
+
+      - name: Resolve version and validate against pyproject.toml
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          PKG_VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($VERSION) does not match pyproject.toml version ($PKG_VERSION)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-offline-bundles:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies offline from wheelhouse
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-index --find-links wheelhouse -e .
+
+      - name: Build and verify offline release bundles
+        run: |
+          python scripts/build_release_bundles.py --version "${{ needs.prepare.outputs.version }}"
+          python scripts/build_release_bundles.py --verify --version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload offline bundle artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: offline-bundles
+          path: bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-offline-*.zip
+
+  build-device-apps:
+    needs: prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux_x86_64
+            os: ubuntu-latest
+          - target: win_amd64
+            os: windows-latest
+          - target: macosx_arm64
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime offline from wheelhouse and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-index --find-links wheelhouse -e .
+          pip install "pyinstaller>=6.10.0"
+
+      - name: Build and smoke-test compiled app for ${{ matrix.target }}
+        run: |
+          python scripts/build_device_apps.py --target "${{ matrix.target }}" --version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload compiled app artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.target }}
+          path: bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-${{ matrix.target }}.*
+
+  publish-release:
+    needs: [prepare, build-offline-bundles, build-device-apps]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: bundles/v${{ needs.prepare.outputs.version }}
+          merge-multiple: true
+
+      - name: Finalize checksums, verify all assets, and generate release notes
+        run: |
+          python scripts/build_release_bundles.py --finalize-release --require-apps --version "${{ needs.prepare.outputs.version }}"
+          python - "${{ needs.prepare.outputs.version }}" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"(?ms)^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, changelog)
+          notes_parts = []
+          if match:
+              body = match.group(1).strip()
+              if body:
+                  notes_parts.append(f"## What's Changed in v{version}\n\n{body}")
+
+          bundle_readme = Path(f"bundles/v{version}/README.md").read_text(encoding="utf-8")
+          notes_parts.append(bundle_readme.strip())
+          Path("/tmp/release_notes.md").write_text("\n\n---\n\n".join(notes_parts) + "\n", encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "bundles/v${VERSION}/soclens-v${VERSION}-offline-"*.zip \
+              "bundles/v${VERSION}/soclens-v${VERSION}-app-"* \
+              "bundles/v${VERSION}/SHA256SUMS.txt" \
+              --clobber
+            gh release edit "$TAG" --title "SOCLens $TAG" --notes-file /tmp/release_notes.md
+          else
+            gh release create "$TAG" \
+              "bundles/v${VERSION}/soclens-v${VERSION}-offline-"*.zip \
+              "bundles/v${VERSION}/soclens-v${VERSION}-app-"* \
+              "bundles/v${VERSION}/SHA256SUMS.txt" \
+              --title "SOCLens $TAG" \
+              --notes-file /tmp/release_notes.md
+          fi

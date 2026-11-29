@@ -1,0 +1,201 @@
+# SOCLens (`soclens`)
+
+### Decentralized Agentic SOC Workbench — Open-Source-Driven Control Over Enterprise Security Software
+
+[![Release](https://img.shields.io/github/v/release/justsean9/soclens)](https://github.com/justsean9/soclens/releases)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-red.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Checked with mypy](https://img.shields.io/badge/mypy-checked-blue.svg)](https://mypy-lang.org/)
+
+**SOCLens** is a local-first, **decentralized agentic SOC workbench** (standalone 6-view Web UI + full-featured CLI) that puts security analysts and defenders directly in control of enterprise security software — **Splunk & Splunk Enterprise Security**, **SentinelOne**, **Recorded Future**, **16 built-in passive OSINT feeds**, **5 PAM/Secret Managers**, and **7 local or cloud LLM / Microsoft Copilot providers** — without SaaS middlemen, cloud vendor lock-in, or giving external AI inbound access to internal tools.
+
+Run solo on a single workstation with zero-config SQLite, or connect a team of workstations peer-to-peer over a self-hosted PostgreSQL/MySQL database for live collaborative AI triage, shared institutional SOC memory, and OCSF-mapped forensic audit logs.
+
+---
+
+## Visual Tour
+
+### Unified Security Queue & Closeout (`Alt+2`)
+Triage **Splunk ES**, **SentinelOne**, and **Recorded Future** alerts in one OCSF-normalized queue with tenant rollups, auto-hydrated notes, personal-token closeout, and shared contextual AI triage chats.
+
+![SOCLens Unified Security Queue & Closeout](docs/screenshots/01_queue_closeout_dark.png)
+
+### Free-Form AI Threat Hunt (`Alt+1`)
+Run strictly read-only, multi-source threat hunts across local alert history, Splunk, SentinelOne, Recorded Future, and 16 passive OSINT feeds with full tool-call visibility, Raw I/O inspection, and team-shareable threads.
+
+![SOCLens AI Threat Hunt](docs/screenshots/02_ai_threat_hunt_dark.png)
+
+### 32 WCAG AA Themes — Including 6 Retro Themes!
+SOCLens ships with 26 modern dark/light themes plus **6 retro themes** (`Windows 98 Classic`, `Pip-Boy 3000`, `Green Phosphor CRT`, `Amber VT220 CRT`, `DOS / QBasic Blue`, and `Commodore 64`). Here is the Unified Queue in **Windows 98 Classic** — see **[docs/WEB_UI_GUIDE.md](docs/WEB_UI_GUIDE.md)** for all 6 views and the Pip-Boy 3000 showcase:
+
+![SOCLens Windows 98 Classic Retro Theme](docs/screenshots/07_retro_win98.png)
+
+---
+
+## Why a Decentralized Agentic SOC?
+
+Most AI-powered SOC platforms force you to ship SIEM credentials, EDR tokens, and sensitive telemetry into a centralized vendor cloud. SOCLens takes the opposite approach:
+
+- **Inverted Client-Side Agentic Relay:** Your workstation executes all **32 strictly read-only tools** locally over outbound HTTPS and sends only curated context to your chosen LLM (air-gapped Ollama, OpenAI-compatible, Gemini, or Microsoft Copilot). Cloud AI **never** gets inbound network access to your SIEM or EDR.
+- **Fail-Closed Read-Only Guardrails & `KILL AI`:** Every mutating/remediation API is excluded from the AI tool registry, a deterministic SPL lexer blocks destructive Splunk commands (`| delete`, `| outputlookup`, etc.), and a persistent **Global AI Kill Switch (`F12`)** halts AI runs instantaneously.
+- **Zero SaaS Backend — Optional Peer-to-Peer PostgreSQL Sync:** Run completely standalone on embedded SQLite (WAL + FTS5), or point multiple workstations at a self-hosted PostgreSQL (`pg8000`) or MySQL (`PyMySQL`) database for distributed 15-minute polling leases, real-time cross-workstation AI streaming/presence, and shared SOC Knowledge Base memory.
+- **Zero-EXE, Lightweight Local Runtime:** Pure Python 3.12+ Starlette/Uvicorn server bound to `127.0.0.1` with a 256-bit session token, zero-CDN offline HTML/CSS/JS frontend, and native Edge/Chrome `--app` launch — no Electron, no Node.js, no Qt, no extra compiled desktop binaries, and no resident OS daemons.
+- **Sovereign Credential & Secret Security:** Per-user **AES-256-GCM** encrypted `settings.json` (OS keystore auto-unlock or Scrypt Master Passphrase), **5 zero-dependency PAM/Secret Managers** (HashiCorp Vault, 1Password Connect, Bitwarden, Delinea Secret Server, Akeyless), and strict **Dual-Scope Credentials** (global tokens for cluster sync; personal tokens with zero fallback for analyst actions).
+- **True Air-Gapped Portability:** Ships with a verified 78-wheel multi-platform `wheelhouse/` (Python 3.12–3.14 on Windows x64, Linux x64, and macOS ARM64) and one-command offline installers.
+
+---
+
+## Architecture at a Glance
+
+```mermaid
+flowchart LR
+    subgraph WS["Analyst Workstation (127.0.0.1 — Zero-EXE Python 3.12+)"]
+        UI["6-View Web UI\n32 Themes • Live SSE"]
+        CLI["14-Command CLI\nsoclens"]
+        AI["SocAgentOrchestrator\n32 Read-Only Tools • SPL Lexer • KILL AI"]
+        KB["AI-First SOC Knowledge\nFTS5 • FP Baselines • Revisions"]
+        SEC["AES-256-GCM Settings\n+ 5 PAM Secret Stores"]
+    end
+
+    subgraph STACK["Enterprise Security Stack (Outbound Only)"]
+        SPL["Splunk Core & Splunk ES"]
+        S1["SentinelOne EDR"]
+        RF["Recorded Future (22+ APIs)"]
+        OSINT["16 Passive OSINT Feeds"]
+        PAM["Vault / 1Password / Bitwarden\nDelinea / Akeyless"]
+    end
+
+    subgraph LLM["Analyst-Chosen LLM (Outbound Only)"]
+        LOC["Local Ollama / OpenAI-Compat"]
+        CLD["Gemini / M365 Copilot /\nCopilot Studio / Security Copilot"]
+    end
+
+    subgraph TEAM["Optional Self-Hosted Peer DB"]
+        PG["PostgreSQL / MySQL\nShared Queue • Live Chats • Leases"]
+    end
+
+    UI <--> AI
+    CLI <--> AI
+    AI <--> KB
+    AI -- "Read-Only HTTPS" --> SPL & S1 & RF & OSINT
+    SEC -- "In-Memory Hydration" --> PAM
+    AI -- "Curated Context\n(Zero Inbound Access)" --> LOC & CLD
+    WS <--> PG
+```
+
+---
+
+## Core Capabilities
+
+| Area | Highlights | Deep-Dive Guide |
+|---|---|---|
+| **6-View Standalone Web UI** | AI Threat Hunt (`Alt+1`), Unified Queue & Closeout (`Alt+2`), User Settings (`Alt+3`), 7-tab Admin Workbench (`Alt+4`), Expanded OCSF Forensic Logs (`Alt+5`), Knowledge Base (`Alt+6`), plus 32 WCAG AA themes (including 6 retro themes) | [docs/WEB_UI_GUIDE.md](docs/WEB_UI_GUIDE.md) |
+| **Read-Only Agentic AI & Knowledge** | 32 fail-closed read-only tools, deterministic SPL lexer, Dual-Chat feature parity, 7 LLM/Copilot transports, Global AI Kill Switch, AI-distilled takeaways, opt-in Splunk/S1 env discovery, and configurable tenant detection | [docs/AGENTIC_AI_AND_KNOWLEDGE.md](docs/AGENTIC_AI_AND_KNOWLEDGE.md) |
+| **Unified Threat Research & OSINT** | Single-pane dossiers combining Recorded Future (22+ API families) with **16 built-in passive OSINT modules (18 live feeds — 13 zero-key + 3 optional free-key)** and automatic domain → IP chaining | [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) |
+| **Watchlists, Brand Logos & Automation** | Recorded Future 21 ListType watchlists and unattended brand logo hash delta sync with grace-period protection | [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) |
+| **Security, Encryption & PAM** | AES-256-GCM encrypted profiles (`os_keystore` + Scrypt `passphrase`), 5 zero-dependency PAM/Secret Managers, ProxySG/corporate CA compatibility, dual-scope credentials, and automated anti-leak guardrails | [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md) |
+| **Offline Bundles & Mock Lab** | Pre-built air-gapped ZIP bundles (`wheelhouse/` for Python 3.12–3.14), one-command Linux PostgreSQL + pseudonymized Mock RF/S1 API Lab (`./launch_postgres_mock_lab.sh`) | [docs/DEPLOYMENT_AND_OFFLINE.md](docs/DEPLOYMENT_AND_OFFLINE.md) |
+
+---
+
+## Quick Start
+
+### Option 1: Air-Gapped / Offline Release Bundle (Zero Internet)
+
+Download the pre-packaged archive for your OS from [GitHub Releases](https://github.com/justsean9/soclens/releases):
+
+#### Option A: Compiled Standalone Device Apps (Direct Launch — No Python Required)
+
+Download the compiled app for your device, extract/install, and launch the SOCLens Web UI directly:
+
+```powershell
+# Windows x64: extract and double-click SOCLens.exe (or run CLI in PowerShell)
+Expand-Archive .\soclens-v2.3.2-app-win_amd64.zip -DestinationPath .\SOCLens
+.\SOCLens\SOCLens.exe
+.\SOCLens\soclens-cli.exe --help
+```
+```bash
+# Linux x64: extract and run ./SOCLens/SOCLens (optional desktop menu install: ./SOCLens/install-desktop.sh)
+tar -xzf soclens-v2.3.2-app-linux_x86_64.tar.gz
+./SOCLens/SOCLens
+./SOCLens/soclens --help
+```
+```bash
+# macOS Apple Silicon: open soclens-v2.3.2-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
+open /Applications/SOCLens.app
+# Optional CLI usage:
+/Applications/SOCLens.app/Contents/Resources/bin/soclens --help
+```
+
+#### Option B: Air-Gapped Offline Source Bundles (Python 3.12–3.14 Route)
+
+Can also be built locally with `python scripts/build_release_bundles.py`:
+```powershell
+# Windows PowerShell (5.1, 7+, or pwsh)
+Expand-Archive .\soclens-v2.3.2-offline-win_amd64.zip -DestinationPath .\soclens
+cd .\soclens
+.\install_offline.ps1 -LaunchWeb
+
+# Subsequent launches:
+.\soclens.ps1 web
+```
+
+```bash
+# Linux / macOS
+unzip soclens-v2.3.2-offline-linux_x86_64.zip -d soclens
+cd soclens
+./install_offline.sh --launch-web
+```
+
+### Option 2: Install from Source (Python 3.12+)
+
+```bash
+# Offline from the included 78-wheel wheelhouse/:
+pip install --no-index --find-links wheelhouse -e .
+
+# Or online:
+pip install -e .
+
+# Launch the standalone Web UI (read-only simulation with --dry-run, Admin unlocked with --admin):
+soclens web --dry-run --admin
+```
+
+### Option 3: Try Locally with the Pseudonymized PostgreSQL + Mock API Lab (Linux)
+
+Spin up an isolated local PostgreSQL-backed SOCLens instance with DB-derived, strictly pseudonymized Recorded Future and SentinelOne mock HTTP API endpoints in one command:
+
+```bash
+./launch_postgres_mock_lab.sh
+```
+
+---
+
+## Documentation Index
+
+Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
+
+- **[Architecture & Decentralized Design](docs/ARCHITECTURE.md)** — Inverted relay, peer PostgreSQL sync, dual-scope credentials, 23-table schema, module map
+- **[Web UI & Theme Guide](docs/WEB_UI_GUIDE.md)** — All 6 views, keyboard shortcuts, and 32 WCAG AA themes (including Windows 98 & Pip-Boy 3000)
+- **[Agentic AI & SOC Knowledge Base](docs/AGENTIC_AI_AND_KNOWLEDGE.md)** — 32 read-only tools, 7 LLM/Copilot providers, Dual-Chat parity, AI-first self-learning
+- **[CLI Reference](docs/CLI_REFERENCE.md)** — CLI subcommands, 16 passive OSINT feeds, Splunk/S1/RF operations, Watchlists & Brand Sync
+- **[Configuration, Encryption & Security](docs/CONFIGURATION_AND_SECURITY.md)** — AES-256-GCM encryption, 5 PAM/Secret Managers, corporate SSL proxies, anti-leak guardrails
+- **[Deployment, Air-Gapped & Offline Bundles](docs/DEPLOYMENT_AND_OFFLINE.md)** — Offline installers, 78-wheel `wheelhouse/`, custom bundles, multi-analyst PostgreSQL
+- **[Microsoft Copilot Integration Guide](docs/MICROSOFT_COPILOT_GUIDE.md)** — Token-first M365 Copilot, Copilot Studio, and Security Copilot setup (zero Entra ID App Registration)
+- **[Recorded Future API Reference](docs/RF_API_REVIEW.md)** — Full Recorded Future endpoint coverage and ProxySG notes
+- **[PostgreSQL Mock Lab & Dev Splunk ES Guide](docs/POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** — Local lab launcher and Dev Splunk ES setup
+- **[Brand Sync Automation Templates](scripts/README_AUTOMATION.md)** — Windows Task Scheduler and Linux `systemd` timer templates
+
+---
+
+## Vendor Non-Affiliation Disclaimer
+
+**SOCLens is an independent software project.** It is **not affiliated with, endorsed by, sponsored by, or officially connected to** any third-party vendor or trademark holder integrated with or referenced by this software — including, without limitation, **Splunk / Cisco**, **SentinelOne**, **Recorded Future / Mastercard**, **Microsoft**, **OpenAI**, **Google**, **Anthropic**, **Ollama**, **HashiCorp**, **1Password**, **Bitwarden**, **Delinea / Thycotic**, **Akeyless**, **VirusTotal**, **Shodan**, **GreyNoise**, **AbuseIPDB**, **AlienVault / LevelBlue**, or **abuse.ch**. All product names, logos, APIs, and trademarks are the property of their respective owners and are used solely to identify interoperability.
+
+---
+
+## Contributing, Security & License
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+- **Security:** Report vulnerabilities or credential/leak concerns via [SECURITY.md](SECURITY.md).
+- **Copyright & License:** Copyright © 2026 Sean (`justsean9`). All rights reserved. Licensed under the **[PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)](LICENSE)** — see **[NOTICE](NOTICE)** for binding `Required Notice:` lines and commercial licensing terms. Free for personal, research, educational, nonprofit, and government noncommercial use; **all commercial use, resale, white-labeling, or rebranding without a separate written commercial license is strictly prohibited** and subject to copyright enforcement remedies (including injunctive relief and recovery of infringer profits under applicable law).

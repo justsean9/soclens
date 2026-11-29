@@ -1,0 +1,2730 @@
+"""AI chat SSE streaming, investigations, policy/kill-switch, audit, and learning routes."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import inspect
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import anyio
+from sqlalchemy.exc import IntegrityError
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Route
+
+from soclens.agent_policy import InvestigationMode
+from soclens.agent_tools import READONLY_TOOL_NAMES
+from soclens.config import (
+    DEFAULT_GEMINI_MODEL,
+    ConfigurationError,
+    _normalize_llm_provider,
+    get_local_llm_config,
+    normalize_llm_model_name,
+)
+from soclens.event_tracker import UniqueEvent
+from soclens.llm import (
+    SOC_PROMPT_TEMPLATES,
+    discover_available_ai_models,
+    infer_ai_verdict,
+    normalize_concise_ticket_note,
+)
+from soclens.settings import LLM_PROVIDER_CHOICES
+from soclens.web.security import (
+    StreamingSecretRedactor,
+    is_request_admin,
+    is_request_tier2,
+    parse_strict_bool,
+    redact_web_payload,
+)
+from soclens.web.sse import format_sse
+from soclens.web.state import WebRuntimeState
+
+logger = logging.getLogger("soclens.web")
+
+
+def _parse_learn_tags(raw_tags: Any) -> tuple[str, ...]:
+    if raw_tags is None:
+        return ()
+    if isinstance(raw_tags, str):
+        return tuple(t.strip() for t in raw_tags.split(",") if t.strip())
+    if isinstance(raw_tags, (list, tuple)):
+        cleaned: list[str] = []
+        for item in raw_tags:
+            if not isinstance(item, str):
+                raise ValueError("tags items must be strings.")
+            s = item.strip()
+            if s:
+                cleaned.append(s)
+        return tuple(cleaned)
+    raise ValueError("tags must be a list of strings or a comma-separated string.")
+
+
+def _normalize_optional_provider(raw: Any) -> str | None:
+    cleaned = normalize_llm_model_name(raw)
+    if cleaned is None:
+        return None
+    try:
+        return _normalize_llm_provider(cleaned)
+    except ConfigurationError:
+        return cleaned
+
+
+def _normalize_request_model(raw: Any, *, endpoint: str, provider: str | None) -> str | None:
+    norm = normalize_llm_model_name(raw)
+    if raw is not None and str(raw).strip() and norm is None:
+        logger.warning(
+            "Normalized sentinel AI model %r to unset on %s (provider=%s).",
+            str(raw).strip(),
+            endpoint,
+            provider or "<default>",
+        )
+    return norm
+
+
+def _sentinel_model_fallback_reason(raw: Any, normalized_model: str | None) -> str | None:
+    if normalized_model is not None or raw is None:
+        return None
+    raw_clean = str(raw).strip()
+    if not raw_clean:
+        return None
+    return f"sentinel_model:{raw_clean}"
+
+
+def _sanitize_thread_dict(thread: Any) -> Any:
+    if isinstance(thread, list):
+        return [_sanitize_thread_dict(item) for item in thread]
+    if not isinstance(thread, dict):
+        return thread
+    cleaned = dict(thread)
+    if normalize_llm_model_name(cleaned.get("model")) is None:
+        cleaned["model"] = ""
+    if normalize_llm_model_name(cleaned.get("provider")) is None:
+        cleaned["provider"] = ""
+    return cleaned
+
+
+def _build_provider_defaults(cfg: Any) -> dict[str, str]:
+    defaults: dict[str, str] = {}
+    cfg_provider = str(getattr(cfg, "provider", "") or "").strip().lower()
+    cfg_model = normalize_llm_model_name(getattr(cfg, "model", None)) or ""
+    env_gemini = normalize_llm_model_name(os.environ.get("GEMINI_MODEL")) or DEFAULT_GEMINI_MODEL
+    for prov in LLM_PROVIDER_CHOICES:
+        if prov == "gemini":
+            defaults[prov] = cfg_model if (cfg_provider == "gemini" and cfg_model) else env_gemini
+        elif cfg_provider == prov:
+            defaults[prov] = cfg_model
+        else:
+            defaults[prov] = ""
+    return defaults
+
+
+def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
+            return True
+    return False
+
+
+def _filter_supported_kwargs(fn: Any, **kwargs: Any) -> dict[str, Any]:
+    return {k: v for k, v in kwargs.items() if _accepts_kwarg(fn, k)}
+
+
+def _optional_runtime_llm_factory(runtime: WebRuntimeState) -> Any:
+    """Return a best-effort zero-arg LLM client factory from runtime/orchestrator."""
+    orch_factory = getattr(getattr(runtime, "ai_orchestrator", None), "_llm_client_factory", None)
+    if callable(orch_factory):
+        return orch_factory
+    getter = getattr(runtime, "get_llm_client", None)
+    if callable(getter):
+        def _safe_client() -> Any:
+            try:
+                return getter()
+            except Exception:
+                return None
+
+        return _safe_client
+    return None
+
+
+def _publish_live_states(
+    runtime: Any,
+    *,
+    scope_type: str,
+    scope_id: str,
+    sub_id: str = "",
+) -> list[dict[str, Any]]:
+    states: list[dict[str, Any]] = []
+    try:
+        list_fn = getattr(getattr(runtime, "storage", None), "list_live_chat_states", None)
+        if callable(list_fn) and getattr(runtime, "storage_error", None) is None:
+            states = list(list_fn(scope_type=scope_type, scope_id=scope_id, sub_id=sub_id))
+    except Exception:
+        states = []
+    safe_states = list(redact_web_payload(states)) if isinstance(states, list) else []
+    safe_event = redact_web_payload(
+        {
+            "scope_type": scope_type,
+            "scope_id": scope_id,
+            "sub_id": sub_id,
+            "states": safe_states,
+        }
+    )
+    runtime.sse_bus.publish(
+        "chat_live_state",
+        dict(safe_event)
+        if isinstance(safe_event, dict)
+        else {"scope_type": scope_type, "states": safe_states},
+    )
+    return safe_states
+
+
+def _active_analyst(runtime: Any) -> tuple[str, str]:
+    getter = getattr(runtime, "get_analyst_identity", None)
+    if callable(getter):
+        try:
+            info = getter()
+            if isinstance(info, dict):
+                return (
+                    str(info.get("analyst_id") or "").strip(),
+                    str(info.get("workstation_id") or "").strip(),
+                )
+        except Exception:
+            pass
+    storage_cfg = getattr(getattr(runtime, "storage", None), "config", None)
+    return (
+        str(getattr(storage_cfg, "analyst_id", "") or "").strip(),
+        str(getattr(storage_cfg, "workstation_id", "") or "").strip(),
+    )
+
+
+def _extract_chat_tabs_fallback(event_key: str, panels: Sequence[Any]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    last_ts: dict[str, str] = {}
+    authors: dict[str, str] = {}
+    titles: dict[str, str] = {}
+    order: list[str] = []
+    for p in panels:
+        if isinstance(p, dict):
+            raw_cid = str(p.get("chat_id") or "").strip()
+            ts_str = str(p.get("timestamp") or "")
+            author = str(p.get("analyst_id") or "")
+            ctitle = str(p.get("chat_title") or "")
+        else:
+            raw_cid = str(getattr(p, "chat_id", "") or "").strip()
+            ts_str = str(getattr(p, "timestamp", "") or "")
+            author = str(getattr(p, "analyst_id", "") or "")
+            ctitle = str(getattr(p, "chat_title", "") or "")
+        cid = raw_cid or "default"
+        if cid not in counts:
+            order.append(cid)
+            counts[cid] = 0
+        counts[cid] += 1
+        if ts_str > last_ts.get(cid, ""):
+            last_ts[cid] = ts_str
+        if cid not in authors and author:
+            authors[cid] = author
+        if cid not in titles and ctitle:
+            titles[cid] = ctitle
+    out: list[dict[str, Any]] = []
+    for cid in order:
+        out.append(
+            {
+                "chat_id": cid,
+                "event_key": event_key,
+                "title": "Main Triage Chat" if cid == "default" else (titles.get(cid) or f"Chat {cid[:8]}"),
+                "created_by": authors.get(cid, ""),
+                "created_at": "",
+                "updated_at": last_ts.get(cid, ""),
+                "panel_count": counts.get(cid, 0),
+            }
+        )
+    if "default" in counts:
+        out.sort(key=lambda item: (0 if item["chat_id"] == "default" else 1))
+    return out
+
+
+async def _parse_json_body(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"Invalid JSON payload: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON request body must be an object.")
+    return parsed
+
+
+def _entry_to_dict(entry: Any) -> dict[str, Any]:
+    if dataclasses.is_dataclass(entry) and not isinstance(entry, type):
+        data = dataclasses.asdict(entry)
+    elif isinstance(entry, dict):
+        data = dict(entry)
+    else:
+        data = {"value": str(entry)}
+    return dict(redact_web_payload(data))
+
+
+async def ai_chat_stream_endpoint(request: Request) -> Any:
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    if request.method.upper() != "POST":
+        return JSONResponse(
+            {"ok": False, "error": "Method not allowed; use POST with X-SOCLens-Token."},
+            status_code=405,
+        )
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    user_prompt = str(body.get("prompt") or body.get("user_prompt") or "").strip()
+    attached_context = str(body.get("attached_context") or "").strip() or None
+    attached_title = str(body.get("attached_title") or "").strip() or None
+    session_id = str(body.get("session_id") or "chat-1").strip() or "chat-1"
+    provider = _normalize_optional_provider(body.get("provider"))
+    raw_model = body.get("model")
+    model = _normalize_request_model(
+        raw_model,
+        endpoint="/api/ai/chat/stream",
+        provider=provider,
+    )
+    sentinel_reason = _sentinel_model_fallback_reason(raw_model, model)
+    mode_raw = str(body.get("mode") or "").strip().lower()
+    try:
+        if "enable_tools" in body and body.get("enable_tools") is not None:
+            enable_tools = parse_strict_bool(
+                body.get("enable_tools"), field_name="enable_tools", default=True
+            )
+        else:
+            enable_tools = mode_raw != "ask_only"
+        confirm_learn = parse_strict_bool(
+            body.get("confirm_learn"), field_name="confirm_learn", default=False
+        )
+        include_short_note = parse_strict_bool(
+            body.get("include_short_note"), field_name="include_short_note", default=False
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    history_raw = body.get("history")
+    history = [h for h in history_raw if isinstance(h, dict)] if isinstance(history_raw, list) else []
+
+    if not user_prompt and not attached_context:
+        return JSONResponse(
+            {"ok": False, "error": "Enter a prompt or attach context before sending."},
+            status_code=400,
+        )
+
+    lower_prompt = user_prompt.lower()
+    if lower_prompt == "/learn":
+        return JSONResponse(
+            {"ok": False, "error": "Usage: /learn <lesson text>"},
+            status_code=400,
+        )
+
+    if lower_prompt.startswith("/learn") and len(user_prompt) > 6 and user_prompt[6].isspace():
+        lesson = user_prompt[6:].strip()
+        if not lesson:
+            return JSONResponse(
+                {"ok": False, "error": "Usage: /learn <lesson text>"},
+                status_code=400,
+            )
+        try:
+            learn_tags = _parse_learn_tags(body.get("tags"))
+            ai_enrich = parse_strict_bool(body.get("ai_enrich"), field_name="ai_enrich", default=False)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        first_line = lesson.splitlines()[0].strip()[:80] or "Manual SOC Learning"
+        explicit_title = str(body.get("title") or "").strip()
+        explicit_content = str(body.get("content") or "").strip()
+        explicit_category = str(body.get("category") or "").strip()
+        disposition = str(body.get("disposition") or "").strip()
+        refinement = str(body.get("refinement") or "").strip()
+        previous_draft = body.get("previous_draft") if isinstance(body.get("previous_draft"), dict) else None
+        analyst_id, _ = _active_analyst(runtime)
+        actor = analyst_id or "web-analyst"
+        llm_factory = _optional_runtime_llm_factory(runtime)
+
+        async def _learn_stream() -> AsyncIterator[str]:
+            if confirm_learn:
+                try:
+                    final_title = explicit_title
+                    final_content = explicit_content or lesson
+                    final_category = explicit_category or "environment_fact"
+                    final_tags = learn_tags
+                    if ai_enrich and not final_title:
+                        drafted = await anyio.to_thread.run_sync(
+                            lambda: runtime.learning_manager.draft_lesson_with_ai(
+                                note=final_content,
+                                disposition=disposition,
+                                context=attached_context or "",
+                                category_hint=explicit_category,
+                                refinement=refinement,
+                                previous_draft=previous_draft,
+                                llm_client_factory=llm_factory,
+                                provider=provider,
+                                model=model,
+                            )
+                        )
+                        draft_obj = drafted.get("draft") or {}
+                        final_title = str(draft_obj.get("title") or "").strip() or first_line
+                        final_content = str(draft_obj.get("content") or "").strip() or final_content
+                        final_category = str(draft_obj.get("category") or final_category)
+                        if not final_tags:
+                            final_tags = tuple(draft_obj.get("tags") or ())
+                    if not final_title:
+                        final_title = first_line
+                    created = await anyio.to_thread.run_sync(
+                        lambda: runtime.learning_manager.submit_manual_learn(
+                            title=final_title,
+                            content=final_content,
+                            category=final_category,  # type: ignore[arg-type]
+                            tags=final_tags,
+                            actor=actor,
+                            llm_client_factory=llm_factory,
+                        )
+                    )
+                    entry_dict = _entry_to_dict(created)
+                    yield format_sse("learn_saved", {"ok": True, "entry": entry_dict})
+                    yield format_sse(
+                        "done",
+                        dict(
+                            redact_web_payload(
+                                {
+                                    "ok": True,
+                                    "status": "completed",
+                                    "session_id": session_id,
+                                    "content": f"Saved learning: {entry_dict.get('title', final_title)}",
+                                }
+                            )
+                        ),
+                    )
+                except (ValueError, TypeError) as exc:
+                    yield format_sse("error", {"ok": False, "error": str(redact_web_payload(str(exc)))})
+            else:
+                try:
+                    drafted = await anyio.to_thread.run_sync(
+                        lambda: runtime.learning_manager.draft_lesson_with_ai(
+                            note=lesson,
+                            disposition=disposition,
+                            context=attached_context or "",
+                            category_hint=explicit_category,
+                            refinement=refinement,
+                            previous_draft=previous_draft,
+                            llm_client_factory=llm_factory,
+                            provider=provider,
+                            model=model,
+                        )
+                    )
+                    draft_obj = dict(drafted.get("draft") or {})
+                    preview_payload = {
+                        "title": explicit_title or str(draft_obj.get("title") or first_line),
+                        "content": explicit_content or str(draft_obj.get("content") or lesson),
+                        "category": explicit_category or str(draft_obj.get("category") or "environment_fact"),
+                        "tags": list(learn_tags) if learn_tags else list(draft_obj.get("tags") or []),
+                        "disposition": str(draft_obj.get("disposition") or disposition or ""),
+                        "note": lesson,
+                        "ai_generated": bool(draft_obj.get("ai_generated", False)),
+                        "guard": drafted.get("guard") or {},
+                        "session_id": session_id,
+                    }
+                    yield format_sse(
+                        "learn_preview",
+                        dict(redact_web_payload(preview_payload)),
+                    )
+                    yield format_sse(
+                        "done",
+                        dict(
+                            redact_web_payload(
+                                {
+                                    "ok": True,
+                                    "status": "learn_preview",
+                                    "session_id": session_id,
+                                    "content": f"Ready to teach: {preview_payload['title']}",
+                                }
+                            )
+                        ),
+                    )
+                except (ValueError, TypeError) as exc:
+                    yield format_sse("error", {"ok": False, "error": str(redact_web_payload(str(exc)))})
+
+        return StreamingResponse(
+            _learn_stream(),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+        )
+
+    template_key = str(body.get("template") or "").strip().lower()
+    analyst_actions = str(body.get("analyst_actions") or "").strip()
+    regenerate_reason = str(body.get("regenerate_reason") or "").strip()
+    effective_prompt = user_prompt
+    if regenerate_reason:
+        logger.info(
+            "AI chat/note generation requested with regenerate_reason (template=%s, session=%s).",
+            template_key or "freeform",
+            session_id,
+        )
+    extra_analyst_parts: list[str] = []
+    if analyst_actions:
+        extra_analyst_parts.append(
+            "<analyst_actions_reported>\n"
+            f"{analyst_actions}\n"
+            "</analyst_actions_reported>"
+        )
+    if regenerate_reason:
+        extra_analyst_parts.append(
+            "<regenerate_reason>\n"
+            f"{regenerate_reason}\n"
+            "</regenerate_reason>"
+        )
+    if extra_analyst_parts:
+        extra_block = "\n\n".join(extra_analyst_parts)
+        effective_prompt = (
+            f"{effective_prompt}\n\n{extra_block}"
+            if effective_prompt
+            else extra_block
+        )
+    template_system_prompt: str | None = None
+    if template_key and template_key in SOC_PROMPT_TEMPLATES and template_key != "freeform":
+        tmpl = SOC_PROMPT_TEMPLATES[template_key]
+        if isinstance(tmpl, dict):
+            user_prefix = str(tmpl.get("user_prefix") or "")
+            if user_prefix:
+                effective_prompt = (
+                    f"{user_prefix}{effective_prompt}"
+                    if effective_prompt
+                    else user_prefix.strip()
+                )
+            sys_override = str(tmpl.get("system_prompt") or "").strip()
+            if sys_override:
+                template_system_prompt = sys_override
+
+    thread_id = str(body.get("thread_id") or "").strip() or None
+    client_id = str(body.get("client_id") or "").strip()[:64]
+    viewer_id, _ = _active_analyst(runtime)
+    thread_is_shared = False
+    if thread_id is not None:
+        def _prepare_thread() -> tuple[dict[str, Any] | None, str | None, int]:
+            try:
+                get_kw = _filter_supported_kwargs(
+                    runtime.storage.get_freeform_thread,
+                    viewer_id=viewer_id,
+                    enforce_access=True,
+                )
+                thread = runtime.storage.get_freeform_thread(thread_id, **get_kw)
+            except PermissionError as exc:
+                return None, str(exc), 403
+            if thread is None:
+                return None, f"Thread not found: {thread_id}", 404
+            seeded_history = list(history)
+            if not seeded_history:
+                for msg in thread.get("messages") or []:
+                    if isinstance(msg, dict) and msg.get("role") in ("user", "assistant"):
+                        seeded_history.append(
+                            {
+                                "role": str(msg["role"]),
+                                "content": str(msg.get("content") or ""),
+                            }
+                        )
+            append_kw = _filter_supported_kwargs(
+                runtime.storage.append_freeform_message,
+                author_id=viewer_id,
+            )
+            prompt_saved = user_prompt or (attached_title or "Attached context")
+            runtime.storage.append_freeform_message(
+                thread_id,
+                role="user",
+                content=prompt_saved,
+                **append_kw,
+            )
+            is_shared = bool(thread.get("is_shared"))
+            try:
+                clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
+                if callable(clear_fn):
+                    clear_fn(
+                        scope_type="freeform",
+                        scope_id=thread_id,
+                        actor_id=viewer_id,
+                        client_id=client_id,
+                        kind="typing",
+                    )
+                upsert_fn = getattr(runtime.storage, "upsert_live_chat_state", None)
+                if callable(upsert_fn):
+                    upsert_fn(
+                        scope_type="freeform",
+                        scope_id=thread_id,
+                        actor_id=viewer_id,
+                        client_id=client_id,
+                        kind="stream",
+                        payload={
+                            "question": prompt_saved,
+                            "content": "",
+                            "thinking": [],
+                            "tools": [],
+                            "provider": provider or "",
+                            "model": model or "",
+                            "status": "running",
+                        },
+                        ttl_seconds=90.0,
+                    )
+            except Exception:
+                pass
+            runtime.sse_bus.publish(
+                "freeform_thread_updated",
+                {
+                    "thread_id": thread_id,
+                    "action": "user_message",
+                    "actor_id": viewer_id,
+                    "client_id": client_id,
+                    "is_shared": is_shared,
+                },
+            )
+            _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
+            return {"history": seeded_history, "is_shared": is_shared}, None, 200
+
+        prep_res, prep_err, prep_status = await anyio.to_thread.run_sync(_prepare_thread)
+        if prep_err is not None:
+            return JSONResponse({"ok": False, "error": prep_err}, status_code=prep_status)
+        if prep_res is not None:
+            history = prep_res["history"]
+            thread_is_shared = bool(prep_res.get("is_shared"))
+
+    async def _chat_event_generator() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        safe_session_id = str(redact_web_payload(session_id))
+        stream_redactor = StreamingSecretRedactor()
+        thinking_redactor = StreamingSecretRedactor()
+        thinking_chunks: list[str] = []
+        live_lock = threading.Lock()
+        live_content_parts: list[str] = []
+        live_tools: list[dict[str, Any]] = []
+        live_flush_state = [0.0]
+
+        def _flush_live(force: bool = False) -> None:
+            if thread_id is None:
+                return
+            now = time.monotonic()
+            with live_lock:
+                if not force and (now - live_flush_state[0]) < 0.25:
+                    return
+                live_flush_state[0] = now
+                snap_content = "".join(live_content_parts)
+                snap_thinking_raw = "".join(thinking_chunks).strip()
+                snap_thinking = [snap_thinking_raw] if snap_thinking_raw else []
+                snap_tools = list(live_tools)
+            try:
+                upsert_fn = getattr(runtime.storage, "upsert_live_chat_state", None)
+                if callable(upsert_fn) and getattr(runtime, "storage_error", None) is None:
+                    upsert_fn(
+                        scope_type="freeform",
+                        scope_id=thread_id,
+                        actor_id=viewer_id,
+                        client_id=client_id,
+                        kind="stream",
+                        payload={
+                            "question": user_prompt or (attached_title or ""),
+                            "content": snap_content,
+                            "thinking": snap_thinking,
+                            "tools": snap_tools,
+                            "provider": provider or "",
+                            "model": model or "",
+                            "status": "running",
+                        },
+                        ttl_seconds=90.0,
+                    )
+                    _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
+            except Exception:
+                pass
+
+        def _push(ev_type: str, data: Any) -> None:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(queue.put_nowait, (ev_type, data))
+
+        def _emit_token_text(safe_tok: str) -> None:
+            if not safe_tok:
+                return
+            payload = {"token": safe_tok, "session_id": safe_session_id}
+            _push("token", payload)
+            runtime.sse_bus.publish("ai_token", payload)
+            with live_lock:
+                first_tok = len(live_content_parts) == 0
+                live_content_parts.append(safe_tok)
+            _flush_live(force=first_tok)
+
+        def _on_token(tok: str) -> None:
+            if not tok:
+                return
+            _emit_token_text(stream_redactor.feed(str(tok)))
+
+        def _emit_thinking_text(safe_text: str) -> None:
+            if not safe_text:
+                return
+            with live_lock:
+                first_think = len(thinking_chunks) == 0
+                thinking_chunks.append(safe_text)
+            payload = {"text": safe_text, "session_id": safe_session_id}
+            _push("thinking", payload)
+            _flush_live(force=first_think)
+
+        def _on_thinking(chunk: str) -> None:
+            if not chunk:
+                return
+            _emit_thinking_text(thinking_redactor.feed(str(chunk)))
+
+        def _on_tool(ev: dict[str, Any]) -> None:
+            safe_ev = dict(redact_web_payload({**ev, "session_id": safe_session_id}))
+            _push("tool", safe_ev)
+            runtime.sse_bus.publish("tool_event", safe_ev)
+            with live_lock:
+                live_tools.append(
+                    {
+                        "name": safe_ev.get("tool_name") or safe_ev.get("name") or "tool",
+                        "kind": safe_ev.get("kind") or "",
+                        "summary": safe_ev.get("summary") or "",
+                    }
+                )
+            _flush_live(force=True)
+
+        def _run_chat() -> None:
+            try:
+                chat_kwargs: dict[str, Any] = {
+                    "user_prompt": effective_prompt,
+                    "history": history,
+                    "attached_context": attached_context,
+                    "attached_title": attached_title,
+                    "session_id": session_id,
+                    "provider": provider,
+                    "model": model,
+                    "enable_tools": enable_tools,
+                    "stop_event": runtime.shutdown_event,
+                    "stream_callback": _on_token,
+                    "tool_event_callback": _on_tool,
+                }
+                if _accepts_kwarg(runtime.ai_orchestrator.chat, "system_prompt_override"):
+                    chat_kwargs["system_prompt_override"] = template_system_prompt
+                if _accepts_kwarg(runtime.ai_orchestrator.chat, "thinking_callback"):
+                    chat_kwargs["thinking_callback"] = _on_thinking
+                if sentinel_reason is not None and _accepts_kwarg(
+                    runtime.ai_orchestrator.chat, "model_fallback_reason"
+                ):
+                    chat_kwargs["model_fallback_reason"] = sentinel_reason
+
+                res = runtime.ai_orchestrator.chat(**chat_kwargs)
+                _emit_thinking_text(thinking_redactor.flush())
+                _emit_token_text(stream_redactor.flush())
+
+                resolved_provider = getattr(res, "provider", None) or provider or "<default>"
+                resolved_model = getattr(res, "model", None) or model or "<unset>"
+                if res.status == "error":
+                    logger.warning(
+                        "AI chat stream completed with error (session=%s, provider=%s, model=%s): %s",
+                        safe_session_id,
+                        resolved_provider,
+                        resolved_model,
+                        redact_web_payload(str(getattr(res, "error", "") or "unknown error")),
+                    )
+                else:
+                    logger.info(
+                        "AI chat stream completed (session=%s, provider=%s, model=%s, status=%s).",
+                        safe_session_id,
+                        resolved_provider,
+                        resolved_model,
+                        res.status,
+                    )
+
+                done_payload = _entry_to_dict(res)
+                done_payload["ok"] = res.status != "error"
+                raw_matched = getattr(res, "matched_findings", None) or []
+                matched_findings = list(redact_web_payload(raw_matched)) if isinstance(raw_matched, list) else []
+                done_payload["matched_findings"] = matched_findings
+
+                short_note = ""
+                if (
+                    template_key in ("concise_ticket_note", "draft_closing_note")
+                    or include_short_note
+                ) and getattr(res, "content", ""):
+                    short_note = str(
+                        redact_web_payload(normalize_concise_ticket_note(str(res.content)))
+                    )
+                done_payload["short_note"] = short_note
+                joined_thinking = "".join(thinking_chunks).strip()
+                res_thinking = getattr(res, "thinking_steps", None)
+                if joined_thinking:
+                    thinking_steps = [joined_thinking]
+                elif isinstance(res_thinking, list) and res_thinking:
+                    thinking_steps = [
+                        str(redact_web_payload(str(step)))
+                        for step in res_thinking
+                        if str(step).strip()
+                    ]
+                else:
+                    thinking_steps = []
+                done_payload["thinking_steps"] = thinking_steps
+                if thread_id is not None:
+                    done_payload["thread_id"] = thread_id
+
+                if res.status != "error" and thread_id is not None:
+                    try:
+                        append_kw = _filter_supported_kwargs(
+                            runtime.storage.append_freeform_message,
+                            author_id=viewer_id,
+                        )
+                        runtime.storage.append_freeform_message(
+                            thread_id,
+                            role="assistant",
+                            content=str(getattr(res, "content", "") or ""),
+                            thinking_steps=thinking_steps,
+                            tool_calls=list(getattr(res, "tool_calls", []) or []),
+                            matched_findings=matched_findings,
+                            short_note=short_note,
+                            **append_kw,
+                        )
+                        runtime.sse_bus.publish(
+                            "freeform_thread_updated",
+                            {
+                                "thread_id": thread_id,
+                                "action": "message",
+                                "actor_id": viewer_id,
+                                "client_id": client_id,
+                                "is_shared": thread_is_shared,
+                            },
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to persist assistant freeform message to thread %s: %s",
+                            thread_id,
+                            redact_web_payload(str(exc)),
+                        )
+
+                if res.status == "error" and res.error:
+                    _push(
+                        "error",
+                        {**done_payload, "ok": False, "error": str(redact_web_payload(res.error))},
+                    )
+                else:
+                    _push("done", done_payload)
+            except Exception as exc:
+                logger.error(
+                    "AI chat stream exception (session=%s, provider=%s, model=%s): %s",
+                    safe_session_id,
+                    provider or "<default>",
+                    model or "<unset>",
+                    redact_web_payload(str(exc)),
+                    exc_info=True,
+                )
+                _emit_thinking_text(thinking_redactor.flush())
+                _emit_token_text(stream_redactor.flush())
+                _push(
+                    "error",
+                    {
+                        "ok": False,
+                        "error": str(redact_web_payload(str(exc))),
+                        "session_id": safe_session_id,
+                    },
+                )
+            finally:
+                if thread_id is not None:
+                    try:
+                        clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
+                        if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
+                            clear_fn(
+                                scope_type="freeform",
+                                scope_id=thread_id,
+                                actor_id=viewer_id,
+                                client_id=client_id,
+                            )
+                            _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
+                    except Exception:
+                        pass
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(anyio.to_thread.run_sync, _run_chat)
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                ev_type, ev_data = item
+                yield format_sse(ev_type, ev_data)
+
+    return StreamingResponse(
+        _chat_event_generator(),
+        status_code=200,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+async def ai_investigate_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    event_key = str(body.get("event_key") or "").strip()
+    event_context = str(body.get("event_context") or "").strip()
+    if not event_key:
+        event_key = "web_ad_hoc::manual"
+    if not event_context and not body.get("question"):
+        return JSONResponse(
+            {"ok": False, "error": "Provide 'event_context' or 'question' for investigation."},
+            status_code=400,
+        )
+
+    raw_mode = str(body.get("mode") or "ask_only").strip()
+    mode: InvestigationMode = (
+        "full_investigation" if raw_mode == "full_investigation" else "ask_only"
+    )
+    question = str(body.get("question") or "").strip()
+    analyst_actions = str(body.get("analyst_actions") or "").strip()
+    if analyst_actions:
+        question = (
+            f"{question}\n\n<analyst_actions_reported>\n{analyst_actions}\n</analyst_actions_reported>"
+            if question
+            else f"<analyst_actions_reported>\n{analyst_actions}\n</analyst_actions_reported>"
+        )
+    provider = _normalize_optional_provider(body.get("provider"))
+    raw_model = body.get("model")
+    model = _normalize_request_model(
+        raw_model,
+        endpoint="/api/ai/investigate",
+        provider=provider,
+    )
+    sentinel_reason = _sentinel_model_fallback_reason(raw_model, model)
+    raw_chat_id = str(body.get("chat_id") or "").strip()[:128]
+    effective_chat_id = raw_chat_id or "default"
+    raw_chat_title = str(body.get("chat_title") or "").strip()[:160]
+    client_id = str(body.get("client_id") or "").strip()[:64]
+    analyst_id, _ = _active_analyst(runtime)
+
+    lower_question = question.lower()
+    if lower_question == "/learn":
+        return JSONResponse(
+            {"ok": False, "error": "Usage: /learn <what is good/bad or institutional takeaway>"},
+            status_code=400,
+        )
+    if lower_question.startswith("/learn") and len(question) > 6 and question[6].isspace():
+        learn_note = question[6:].strip()
+        if not learn_note:
+            return JSONResponse(
+                {"ok": False, "error": "Usage: /learn <what is good/bad or institutional takeaway>"},
+                status_code=400,
+            )
+        try:
+            confirm_learn = parse_strict_bool(
+                body.get("confirm_learn"), field_name="confirm_learn", default=False
+            )
+            ai_enrich = parse_strict_bool(
+                body.get("ai_enrich"), field_name="ai_enrich", default=False
+            )
+            learn_tags = _parse_learn_tags(body.get("tags"))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+        explicit_title = str(body.get("title") or "").strip()
+        explicit_content = str(body.get("content") or "").strip()
+        explicit_category = str(body.get("category") or "").strip()
+        disposition = str(body.get("disposition") or "").strip()
+        refinement = str(body.get("refinement") or "").strip()
+        previous_draft = body.get("previous_draft") if isinstance(body.get("previous_draft"), dict) else None
+        actor = analyst_id or "web-analyst"
+        llm_factory = _optional_runtime_llm_factory(runtime)
+
+        def _run_queue_learn() -> tuple[dict[str, Any], int]:
+            enriched_context = event_context
+            if not runtime._is_real_db_blocked_for_ai():
+                try:
+                    get_p_kw = _filter_supported_kwargs(
+                        runtime.event_ai_store.get_panels, chat_id=effective_chat_id
+                    )
+                    panels = runtime.event_ai_store.get_panels(event_key, **get_p_kw)
+                    if not get_p_kw:
+                        panels = [
+                            p
+                            for p in panels
+                            if (str(getattr(p, "chat_id", "") or "").strip() or "default")
+                            == effective_chat_id
+                        ]
+                    valid_panels = [
+                        p
+                        for p in panels
+                        if getattr(p, "status", "") != "error"
+                        and str(getattr(p, "answer_markdown", "") or "").strip()
+                    ]
+                    if valid_panels:
+                        latest_ans = str(getattr(valid_panels[-1], "answer_markdown", "") or "").strip()[:1500]
+                        enriched_context = (
+                            f"{event_context}\n\nLatest Investigation Summary:\n{latest_ans}".strip()
+                        )
+                except Exception:
+                    pass
+
+            if confirm_learn:
+                try:
+                    final_title = explicit_title
+                    final_content = explicit_content or learn_note
+                    final_category = explicit_category or "environment_fact"
+                    final_tags = learn_tags
+                    if ai_enrich and not final_title:
+                        drafted = runtime.learning_manager.draft_lesson_with_ai(
+                            note=final_content,
+                            disposition=disposition,
+                            context=enriched_context,
+                            category_hint=explicit_category,
+                            refinement=refinement,
+                            previous_draft=previous_draft,
+                            llm_client_factory=llm_factory,
+                            provider=provider,
+                            model=model,
+                        )
+                        draft_obj = drafted.get("draft") or {}
+                        final_title = str(draft_obj.get("title") or "").strip()
+                        final_content = str(draft_obj.get("content") or "").strip() or final_content
+                        final_category = str(draft_obj.get("category") or final_category)
+                        if not final_tags:
+                            final_tags = tuple(draft_obj.get("tags") or ())
+                    created = runtime.learning_manager.submit_manual_learn(
+                        title=final_title,
+                        content=final_content,
+                        category=final_category,  # type: ignore[arg-type]
+                        tags=final_tags,
+                        actor=actor,
+                        llm_client_factory=llm_factory,
+                    )
+                    entry_dict = _entry_to_dict(created)
+                    return {
+                        "ok": True,
+                        "saved_learning": True,
+                        "entry": entry_dict,
+                        "event_key": event_key,
+                        "chat_id": effective_chat_id,
+                    }, 200
+                except (ValueError, TypeError) as exc:
+                    return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+
+            try:
+                drafted = runtime.learning_manager.draft_lesson_with_ai(
+                    note=learn_note,
+                    disposition=disposition,
+                    context=enriched_context,
+                    category_hint=explicit_category,
+                    refinement=refinement,
+                    previous_draft=previous_draft,
+                    llm_client_factory=llm_factory,
+                    provider=provider,
+                    model=model,
+                )
+            except (ValueError, TypeError) as exc:
+                return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+            draft_obj = dict(drafted.get("draft") or {})
+            preview = redact_web_payload(
+                {
+                    "title": explicit_title or str(draft_obj.get("title") or ""),
+                    "content": explicit_content or str(draft_obj.get("content") or learn_note),
+                    "category": explicit_category or str(draft_obj.get("category") or "environment_fact"),
+                    "tags": list(learn_tags) if learn_tags else list(draft_obj.get("tags") or []),
+                    "disposition": str(draft_obj.get("disposition") or disposition or ""),
+                    "note": learn_note,
+                    "ai_generated": bool(draft_obj.get("ai_generated", False)),
+                    "guard": drafted.get("guard") or {},
+                    "event_key": event_key,
+                    "chat_id": effective_chat_id,
+                }
+            )
+            return {
+                "ok": True,
+                "status": "learn_preview",
+                "learn_preview": dict(preview) if isinstance(preview, dict) else preview,
+            }, 200
+
+        q_payload, q_status = await anyio.to_thread.run_sync(_run_queue_learn)
+        return JSONResponse(q_payload, status_code=q_status)
+
+    def _run() -> dict[str, Any]:
+        live_lock = threading.Lock()
+        live_content_parts: list[str] = []
+        live_thinking_parts: list[str] = []
+        live_tools: list[dict[str, Any]] = []
+        live_flush_state = [0.0]
+
+        def _flush_queue_live(force: bool = False) -> None:
+            now = time.monotonic()
+            with live_lock:
+                if not force and (now - live_flush_state[0]) < 0.25:
+                    return
+                live_flush_state[0] = now
+                snap_content = "".join(live_content_parts)
+                snap_thinking_raw = "".join(live_thinking_parts).strip()
+                snap_thinking = [snap_thinking_raw] if snap_thinking_raw else []
+                snap_tools = list(live_tools)
+            try:
+                upsert_fn = getattr(getattr(runtime, "storage", None), "upsert_live_chat_state", None)
+                if callable(upsert_fn) and getattr(runtime, "storage_error", None) is None:
+                    upsert_fn(
+                        scope_type="queue",
+                        scope_id=event_key,
+                        sub_id=effective_chat_id,
+                        actor_id=analyst_id,
+                        client_id=client_id,
+                        kind="stream",
+                        payload={
+                            "question": question,
+                            "mode": mode,
+                            "content": snap_content,
+                            "thinking": snap_thinking,
+                            "tool_calls": snap_tools,
+                            "provider": provider or "",
+                            "model": model or "",
+                            "status": "running",
+                        },
+                        ttl_seconds=90.0,
+                    )
+                    _publish_live_states(
+                        runtime,
+                        scope_type="queue",
+                        scope_id=event_key,
+                        sub_id=effective_chat_id,
+                    )
+            except Exception:
+                pass
+
+        def _on_tool(ev: dict[str, Any]) -> None:
+            safe_ev = dict(
+                redact_web_payload({**ev, "event_key": event_key, "chat_id": effective_chat_id})
+            )
+            runtime.sse_bus.publish("tool_event", safe_ev)
+            with live_lock:
+                live_tools.append(
+                    {
+                        "tool": safe_ev.get("tool") or safe_ev.get("name") or safe_ev.get("tool_name") or "tool",
+                        "status": safe_ev.get("status") or safe_ev.get("kind") or "called",
+                    }
+                )
+            _flush_queue_live(force=True)
+
+        def _on_inv_token(tok: str) -> None:
+            if not tok:
+                return
+            with live_lock:
+                first_tok = len(live_content_parts) == 0
+                live_content_parts.append(str(tok))
+            _flush_queue_live(force=first_tok)
+
+        def _on_inv_thinking(chunk: str) -> None:
+            if not chunk:
+                return
+            with live_lock:
+                first_think = len(live_thinking_parts) == 0
+                live_thinking_parts.append(str(chunk))
+            _flush_queue_live(force=first_think)
+
+        resolved_chat_title = raw_chat_title
+        if not resolved_chat_title and effective_chat_id != "default":
+            try:
+                if getattr(runtime, "storage_error", None) is None and hasattr(runtime, "storage"):
+                    for c_row in runtime.storage.list_queue_item_chats(event_key):
+                        if str(c_row.get("chat_id") or "") == effective_chat_id:
+                            resolved_chat_title = str(c_row.get("title") or "").strip()
+                            break
+            except Exception:
+                pass
+        if not resolved_chat_title:
+            resolved_chat_title = (
+                "Main Triage Chat"
+                if effective_chat_id == "default"
+                else f"Chat {effective_chat_id[:8]}"
+            )
+
+        prior_history: list[dict[str, str]] = []
+        if not runtime._is_real_db_blocked_for_ai():
+            try:
+                get_p_kw = _filter_supported_kwargs(
+                    runtime.event_ai_store.get_panels, chat_id=effective_chat_id
+                )
+                prior_panels = runtime.event_ai_store.get_panels(event_key, **get_p_kw)
+                if not get_p_kw:
+                    prior_panels = [
+                        p
+                        for p in prior_panels
+                        if (str(getattr(p, "chat_id", "") or "").strip() or "default")
+                        == effective_chat_id
+                    ]
+                for prev_p in prior_panels[-8:]:
+                    if getattr(prev_p, "status", "") == "error":
+                        continue
+                    prev_ans = str(getattr(prev_p, "answer_markdown", "") or "").strip()
+                    if not prev_ans:
+                        continue
+                    prev_q = str(getattr(prev_p, "question", "") or "").strip()
+                    if not prev_q:
+                        prev_q = f"Run AI triage ({getattr(prev_p, 'mode', 'ask_only')})"
+                    prior_history.append({"role": "user", "content": prev_q[:4000]})
+                    prior_history.append({"role": "assistant", "content": prev_ans[:6000]})
+            except Exception:
+                prior_history = []
+
+        enable_live_stream = bool(body.get("live_stream") or body.get("stream") or client_id)
+        investigate_kwargs: dict[str, Any] = {
+            "event_key": event_key,
+            "event_context": event_context,
+            "mode": mode,
+            "question": question,
+            "provider": provider,
+            "model": model,
+            "stop_event": runtime.shutdown_event,
+            "tool_event_callback": _on_tool,
+        }
+        if enable_live_stream and _accepts_kwarg(runtime.ai_orchestrator.investigate, "stream_callback"):
+            investigate_kwargs["stream_callback"] = _on_inv_token
+        if enable_live_stream and _accepts_kwarg(runtime.ai_orchestrator.investigate, "thinking_callback"):
+            investigate_kwargs["thinking_callback"] = _on_inv_thinking
+        if prior_history and _accepts_kwarg(runtime.ai_orchestrator.investigate, "history"):
+            investigate_kwargs["history"] = prior_history
+        if sentinel_reason is not None and _accepts_kwarg(
+            runtime.ai_orchestrator.investigate, "model_fallback_reason"
+        ):
+            investigate_kwargs["model_fallback_reason"] = sentinel_reason
+
+        try:
+            clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
+            if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
+                clear_fn(
+                    scope_type="queue",
+                    scope_id=event_key,
+                    sub_id=effective_chat_id,
+                    actor_id=analyst_id,
+                    client_id=client_id,
+                    kind="typing",
+                )
+        except Exception:
+            pass
+        _flush_queue_live(force=True)
+        # Allow the first streamed token from the orchestrator to flush live without waiting 250ms
+        with live_lock:
+            live_flush_state[0] = 0.0
+        try:
+            res = runtime.ai_orchestrator.investigate(**investigate_kwargs)
+            safe_event_key_log = str(redact_web_payload(event_key))
+            if res.status == "error":
+                logger.warning(
+                    "AI investigate error (event_key=%s, provider=%s, model=%s): %s",
+                    safe_event_key_log,
+                    getattr(res, "provider", None) or provider or "<default>",
+                    getattr(res, "model", None) or model or "<unset>",
+                    redact_web_payload(str(getattr(res, "error", "") or "unknown error")),
+                )
+            else:
+                logger.info(
+                    "AI investigate completed (event_key=%s, provider=%s, model=%s, status=%s).",
+                    safe_event_key_log,
+                    getattr(res, "provider", None) or provider or "<default>",
+                    getattr(res, "model", None) or model or "<unset>",
+                    res.status,
+                )
+            raw_meta = body.get("metadata")
+            metadata_dict: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+            ev_obj = UniqueEvent(
+                event_key=event_key,
+                source_kind=str(body.get("source_kind") or "splunk_es"),  # type: ignore[arg-type]
+                native_id=str(body.get("native_id") or event_key),
+                scope=str(body.get("scope") or "default"),
+                title=str(body.get("title") or event_key),
+                severity=str(body.get("severity") or ""),
+                status=str(body.get("status") or ""),
+                timestamp=res.timestamp,
+                summary=event_context[:500],
+                metadata=metadata_dict,
+            )
+            try:
+                attach_kw = _filter_supported_kwargs(
+                    runtime.event_ai_store.attach_ai_response,
+                    chat_id=effective_chat_id,
+                    chat_title=resolved_chat_title,
+                    analyst_id=analyst_id,
+                )
+                runtime.event_ai_store.attach_ai_response(ev_obj, res, **attach_kw)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to attach AI response for %s: %s",
+                    safe_event_key_log,
+                    redact_web_payload(str(exc)),
+                )
+            res_dict = _entry_to_dict(res)
+            res_dict["chat_id"] = effective_chat_id
+            res_dict["chat_title"] = resolved_chat_title
+            res_dict["analyst_id"] = analyst_id
+            res_dict["question"] = str(redact_web_payload(question)) if question else ""
+            if getattr(res, "answer_markdown", ""):
+                ans_text = str(res.answer_markdown)
+                res_dict["short_note"] = str(
+                    redact_web_payload(normalize_concise_ticket_note(ans_text))
+                )
+                res_dict["ai_verdict"] = infer_ai_verdict(ans_text)
+            triage_payload = redact_web_payload(
+                {
+                    "event_key": event_key,
+                    "chat_id": effective_chat_id,
+                    "chat_title": resolved_chat_title,
+                    "analyst_id": analyst_id,
+                    "run_id": res.run_id,
+                    "status": res.status,
+                    "mode": res.mode,
+                    "provider": res.provider,
+                    "model": res.model,
+                }
+            )
+            runtime.sse_bus.publish(
+                "triage_update",
+                dict(triage_payload) if isinstance(triage_payload, dict) else {},
+            )
+            return {"ok": res.status != "error", "result": res_dict}
+        finally:
+            try:
+                clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
+                if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
+                    clear_fn(
+                        scope_type="queue",
+                        scope_id=event_key,
+                        sub_id=effective_chat_id,
+                        actor_id=analyst_id,
+                        client_id=client_id,
+                    )
+                    _publish_live_states(
+                        runtime,
+                        scope_type="queue",
+                        scope_id=event_key,
+                        sub_id=effective_chat_id,
+                    )
+            except Exception:
+                pass
+
+    payload = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload)
+
+
+async def ai_panels_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    event_key = str(request.query_params.get("event_key") or "").strip() or None
+    chat_id = str(request.query_params.get("chat_id") or "").strip() or None
+    investigated_only = str(request.query_params.get("investigated_only") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    def _run() -> dict[str, Any]:
+        if event_key:
+            all_panels = runtime.event_ai_store.get_panels(event_key)
+            if chat_id is not None:
+                get_kw = _filter_supported_kwargs(runtime.event_ai_store.get_panels, chat_id=chat_id)
+                if get_kw:
+                    panels = runtime.event_ai_store.get_panels(event_key, **get_kw)
+                else:
+                    norm_cid = "default" if chat_id in ("", "default") else chat_id
+                    panels = [
+                        p
+                        for p in all_panels
+                        if (str(getattr(p, "chat_id", "") or "").strip() or "default") == norm_cid
+                    ]
+            else:
+                panels = all_panels
+            panel_dicts = [_entry_to_dict(p) for p in panels]
+            ev = runtime.event_ai_store.get_event(event_key)
+            chats: list[dict[str, Any]] = []
+            try:
+                if getattr(runtime, "storage_error", None) is None and hasattr(runtime, "storage"):
+                    chats = list(runtime.storage.list_queue_item_chats(event_key))
+            except Exception:
+                chats = []
+            existing_cids = {str(c.get("chat_id") or "") for c in chats}
+            for fallback_chat in _extract_chat_tabs_fallback(event_key, all_panels):
+                if fallback_chat["chat_id"] not in existing_cids:
+                    if fallback_chat["chat_id"] == "default":
+                        chats.insert(0, fallback_chat)
+                    else:
+                        chats.append(fallback_chat)
+            return {
+                "ok": True,
+                "event_key": event_key,
+                "chat_id": chat_id,
+                "chats": list(redact_web_payload(chats)),
+                "event": _entry_to_dict(ev) if ev is not None else None,
+                "panels": panel_dicts,
+            }
+
+        events = runtime.event_ai_store.list_events(investigated_only=investigated_only)
+        all_panels: list[dict[str, Any]] = []
+        event_rows: list[dict[str, Any]] = []
+        for ev in events:
+            ev_dict = _entry_to_dict(ev)
+            panels = runtime.event_ai_store.get_panels(ev.event_key)
+            p_dicts = [_entry_to_dict(p) for p in panels]
+            ev_dict["panels"] = p_dicts
+            event_rows.append(ev_dict)
+            all_panels.extend(p_dicts)
+        return {
+            "ok": True,
+            "events": event_rows,
+            "panels": all_panels,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def get_ai_policy_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    def _run() -> dict[str, Any]:
+        pol = runtime.ai_policy_store.load()
+        return {
+            "ok": True,
+            "policy": _entry_to_dict(pol),
+            "readonly_tools": sorted(READONLY_TOOL_NAMES),
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        allowed_fields = {
+            "background_triage_enabled",
+            "auto_env_discovery_enabled",
+            "auto_splunk_learning_enabled",
+            "auto_s1_learning_enabled",
+            "env_tenant_fields",
+            "cross_search_enabled",
+            "splunk_search_enabled",
+            "splunk_es_enabled",
+            "sentinelone_enabled",
+            "recorded_future_enabled",
+            "watchlists_osint_enabled",
+            "local_db_enabled",
+            "disabled_tools",
+            "max_tool_steps",
+            "max_identical_tool_calls",
+            "max_same_tool_failures",
+            "ai_kill_switch_active",
+            "kill_switch_visible",
+            "kill_switch_confirm_engage",
+            "kill_switch_confirm_resume",
+            "kill_switch_persist_across_restarts",
+            "kill_switch_label",
+            "kill_switch_hotkey",
+            "learning_mode",
+        }
+        bool_policy_fields = {
+            "background_triage_enabled",
+            "auto_env_discovery_enabled",
+            "auto_splunk_learning_enabled",
+            "auto_s1_learning_enabled",
+            "cross_search_enabled",
+            "splunk_search_enabled",
+            "splunk_es_enabled",
+            "sentinelone_enabled",
+            "recorded_future_enabled",
+            "watchlists_osint_enabled",
+            "local_db_enabled",
+            "ai_kill_switch_active",
+            "kill_switch_visible",
+            "kill_switch_confirm_engage",
+            "kill_switch_confirm_resume",
+            "kill_switch_persist_across_restarts",
+        }
+        updates = {k: v for k, v in body.items() if k in allowed_fields}
+        if not updates and "kill_switch" not in body:
+            return {"ok": False, "error": "No valid policy fields supplied."}, 400
+        if "env_tenant_fields" in updates:
+            from soclens.agent_policy import _normalize_env_tenant_fields
+
+            updates["env_tenant_fields"] = _normalize_env_tenant_fields(updates["env_tenant_fields"])
+        try:
+            for bfield in bool_policy_fields:
+                if bfield in updates:
+                    updates[bfield] = parse_strict_bool(
+                        updates[bfield], field_name=bfield, default=False
+                    )
+            if "kill_switch" in body and "ai_kill_switch_active" not in updates:
+                updates["ai_kill_switch_active"] = parse_strict_bool(
+                    body["kill_switch"], field_name="kill_switch", default=False
+                )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        prev_policy = runtime.ai_policy_store.load()
+        prev_auto_env = bool(getattr(prev_policy, "auto_env_discovery_enabled", False))
+        prev_auto_sp = bool(getattr(prev_policy, "auto_splunk_learning_enabled", False))
+        prev_auto_s1 = bool(getattr(prev_policy, "auto_s1_learning_enabled", False))
+        if "ai_kill_switch_active" in updates:
+            target_ks = bool(updates["ai_kill_switch_active"])
+            if not target_ks and not is_request_admin(request):
+                return {
+                    "ok": False,
+                    "error": "Admin mode is required to disengage the AI Kill Switch and resume AI.",
+                }, 403
+            runtime.set_ai_kill_switch(bool(updates.pop("ai_kill_switch_active")))
+        if updates:
+            updated = runtime.ai_policy_store.update(**updates)
+        else:
+            updated = runtime.ai_policy_store.load()
+        flipped_env = bool(getattr(updated, "auto_env_discovery_enabled", False)) and not prev_auto_env
+        flipped_sp = bool(getattr(updated, "auto_splunk_learning_enabled", False)) and not prev_auto_sp
+        flipped_s1 = bool(getattr(updated, "auto_s1_learning_enabled", False)) and not prev_auto_s1
+        env_scan_started = False
+        if flipped_env or flipped_sp or flipped_s1:
+            env_scan_started = bool(
+                runtime.trigger_background_env_discovery(force=True, actor="policy_auto_env_discovery")
+            )
+        runtime.sse_bus.publish(
+            "ai_policy_updated",
+            {
+                "ai_kill_switch_active": updated.ai_kill_switch_active,
+                "learning_mode": updated.learning_mode,
+                "auto_env_discovery_enabled": updated.auto_env_discovery_enabled,
+                "auto_splunk_learning_enabled": updated.auto_splunk_learning_enabled,
+                "auto_s1_learning_enabled": updated.auto_s1_learning_enabled,
+                "env_tenant_fields": list(updated.env_tenant_fields),
+            },
+        )
+        return {
+            "ok": True,
+            "policy": _entry_to_dict(updated),
+            "env_scan_started": env_scan_started,
+            "readonly_tools": sorted(READONLY_TOOL_NAMES),
+        }, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def ai_kill_switch_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    if "active" in body and body.get("active") is not None:
+        try:
+            target = parse_strict_bool(body["active"], field_name="active", default=False)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    else:
+        target = not runtime.is_ai_killed()
+
+    if not target and not is_request_admin(request):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "Admin mode is required to disengage the AI Kill Switch and resume AI.",
+            },
+            status_code=403,
+        )
+
+    res = await anyio.to_thread.run_sync(lambda: runtime.set_ai_kill_switch(target))
+    return JSONResponse({"ok": True, **res})
+
+
+async def ai_models_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    probe = str(request.query_params.get("probe") or "").strip().lower() in ("1", "true", "yes")
+    selected_provider = _normalize_optional_provider(request.query_params.get("provider"))
+
+    def _run() -> dict[str, Any]:
+        try:
+            cfg = get_local_llm_config()
+            default_provider = cfg.provider
+            default_model = (
+                normalize_llm_model_name(cfg.model)
+                or (DEFAULT_GEMINI_MODEL if cfg.provider == "gemini" else "")
+            )
+            provider_defaults = _build_provider_defaults(cfg)
+        except ConfigurationError as exc:
+            logger.warning("Unable to resolve local LLM config in /api/ai/models: %s", exc)
+            default_provider = "ollama"
+            default_model = ""
+            provider_defaults = {prov: (DEFAULT_GEMINI_MODEL if prov == "gemini" else "") for prov in LLM_PROVIDER_CHOICES}
+
+        if probe:
+            logger.info("AI model probe requested (provider=%s).", selected_provider or "all")
+
+        raw_discovered = runtime.discover_and_cache_ai_models(
+            provider=selected_provider,
+            probe=probe,
+            discover_fn=discover_available_ai_models,
+        )
+        discovered = [_entry_to_dict(item) for item in raw_discovered]
+
+        if probe:
+            summary_parts: list[str] = []
+            for item in discovered:
+                prov = str(item.get("provider") or "?")
+                cnt = len(item.get("models") or [])
+                summary_parts.append(f"{prov}:{cnt}")
+                if not item.get("ok") and item.get("error"):
+                    logger.warning(
+                        "AI model probe provider %s failed: %s",
+                        prov,
+                        item.get("error"),
+                    )
+            logger.info(
+                "AI model probe finished (provider=%s, results=%s).",
+                selected_provider or "all",
+                ", ".join(summary_parts) or "none",
+            )
+        else:
+            logger.debug(
+                "AI models cache lookup (provider=%s, cached_entries=%d).",
+                selected_provider or "all",
+                len(discovered),
+            )
+
+        return {
+            "ok": True,
+            "probed": probe,
+            "default_provider": default_provider,
+            "default_model": default_model,
+            "provider_defaults": provider_defaults,
+            "providers": list(LLM_PROVIDER_CHOICES),
+            "templates": [
+                {"id": k, "label": str(v.get("label") or k)}
+                for k, v in SOC_PROMPT_TEMPLATES.items()
+                if isinstance(v, dict)
+            ],
+            "discovered": discovered,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def audit_log_endpoint(request: Request) -> JSONResponse:
+    if not is_request_admin(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to view Expanded Logs."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    qp = request.query_params
+    event_key = qp.get("event_key") or None
+    run_id = qp.get("run_id") or None
+    event_type = qp.get("event_type") or None
+    blocked_only = str(qp.get("blocked_only") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        limit = max(1, min(int(qp.get("limit") or 200), 1000))
+    except ValueError:
+        limit = 200
+
+    out_format = str(qp.get("format") or "json").strip().lower()
+
+    def _run() -> dict[str, Any]:
+        entries = runtime.ai_audit_store.query(
+            event_key=event_key,
+            run_id=run_id,
+            event_type=event_type,
+            blocked_only=blocked_only,
+            limit=limit,
+        )
+        if out_format == "ocsf":
+            return {
+                "ok": True,
+                "entries": [e.to_ocsf() for e in entries],
+            }
+        return {
+            "ok": True,
+            "entries": [_entry_to_dict(e) for e in entries],
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_list_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    qp = request.query_params
+    status = qp.get("status") or None
+    category = qp.get("category") or None
+    source = qp.get("source") or None
+    q = (qp.get("q") or "").strip().lower()
+    try:
+        limit = max(1, min(int(qp.get("limit") or 200), 1000))
+    except ValueError:
+        limit = 200
+
+    def _run() -> dict[str, Any]:
+        entries = runtime.learning_manager.list_entries(
+            status=status,  # type: ignore[arg-type]
+            category=category,  # type: ignore[arg-type]
+            source=source,  # type: ignore[arg-type]
+            limit=limit,
+        )
+        rows = [_entry_to_dict(e) for e in entries]
+        if q:
+            rows = [
+                r
+                for r in rows
+                if q in str(r.get("title", "")).lower()
+                or q in str(r.get("content", "")).lower()
+                or q in " ".join(str(t) for t in (r.get("tags") or [])).lower()
+            ]
+        return {
+            "ok": True,
+            "learning_mode": runtime.learning_manager.get_learning_mode(),
+            "entries": rows,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    title = str(body.get("title") or "").strip()
+    raw_note = str(body.get("note") or "").strip()
+    content = str(body.get("content") or body.get("lesson") or raw_note).strip()
+    disposition = str(body.get("disposition") or "").strip()
+    context_text = str(body.get("context") or "").strip()
+    category_hint = str(body.get("category") or "").strip()
+    category = category_hint or "environment_fact"
+    try:
+        ai_enrich = parse_strict_bool(body.get("ai_enrich"), field_name="ai_enrich", default=False)
+        tags = _parse_learn_tags(body.get("tags"))
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    provider = _normalize_optional_provider(body.get("provider"))
+    model = _normalize_request_model(
+        body.get("model"), endpoint="/api/knowledge/learn", provider=provider
+    )
+    analyst_id, _ = _active_analyst(runtime)
+    actor = str(body.get("actor") or analyst_id or "web-analyst").strip() or "web-analyst"
+    llm_factory = _optional_runtime_llm_factory(runtime)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        final_title = title
+        final_content = content
+        final_category = category
+        final_tags = tags
+        try:
+            if ai_enrich or (not final_title and (disposition or raw_note or context_text)):
+                drafted = runtime.learning_manager.draft_lesson_with_ai(
+                    note=raw_note or final_content,
+                    disposition=disposition,
+                    context=context_text,
+                    category_hint=category_hint,
+                    llm_client_factory=llm_factory,
+                    provider=provider,
+                    model=model,
+                )
+                draft_obj = drafted.get("draft") or {}
+                if not final_title:
+                    final_title = str(draft_obj.get("title") or "").strip()
+                if ai_enrich or not body.get("content"):
+                    final_content = str(draft_obj.get("content") or "").strip() or final_content
+                if not category_hint:
+                    final_category = str(draft_obj.get("category") or final_category)
+                if not final_tags:
+                    final_tags = tuple(draft_obj.get("tags") or ())
+            entry = runtime.learning_manager.submit_manual_learn(
+                title=final_title,
+                content=final_content,
+                category=final_category,  # type: ignore[arg-type]
+                tags=final_tags,
+                actor=actor,
+                llm_client_factory=llm_factory,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        return {"ok": True, "entry": _entry_to_dict(entry)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_scan_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    text = str(body.get("text") or body.get("content") or "")
+    res = await anyio.to_thread.run_sync(lambda: runtime.learning_manager.scan_candidate(text))
+    return JSONResponse({"ok": True, "guard": _entry_to_dict(res)})
+
+
+async def knowledge_approve_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to approve knowledge entries."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    actor = str(body.get("actor") or "web-analyst").strip() or "web-analyst"
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            entry = runtime.learning_manager.approve_entry(entry_id, actor=actor)
+        except KeyError:
+            return {"ok": False, "error": f"Learning entry not found: {entry_id}"}, 404
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        return {"ok": True, "entry": _entry_to_dict(entry)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_pin_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to pin or unpin knowledge entries."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    try:
+        pinned = parse_strict_bool(body.get("pinned"), field_name="pinned", default=True)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    actor = str(body.get("actor") or "web-analyst").strip() or "web-analyst"
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            entry = runtime.learning_manager.pin_entry(entry_id, pinned=pinned, actor=actor)
+        except KeyError:
+            return {"ok": False, "error": f"Learning entry not found: {entry_id}"}, 404
+        return {"ok": True, "entry": _entry_to_dict(entry)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_rollback_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to rollback knowledge entries."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    actor = str(body.get("actor") or "web-analyst").strip() or "web-analyst"
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            entry = runtime.learning_manager.rollback_entry(entry_id, actor=actor)
+        except KeyError:
+            return {"ok": False, "error": f"Learning entry not found: {entry_id}"}, 404
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        return {"ok": True, "entry": _entry_to_dict(entry)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_edit_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to edit knowledge entries."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    actor = str(body.get("actor") or "web-analyst").strip() or "web-analyst"
+    raw_tags = body.get("tags")
+    tags = tuple(str(t).strip() for t in raw_tags if str(t).strip()) if isinstance(raw_tags, list) else None
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            entry = runtime.learning_manager.edit_entry(
+                entry_id,
+                title=body.get("title"),
+                content=body.get("content"),
+                category=body.get("category"),
+                tags=tags,
+                actor=actor,
+            )
+        except KeyError:
+            return {"ok": False, "error": f"Learning entry not found: {entry_id}"}, 404
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        return {"ok": True, "entry": _entry_to_dict(entry)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_delete_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to delete knowledge entries."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            deleted = runtime.learning_manager.delete_entry(entry_id, actor="web-analyst")
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        if not deleted:
+            return {"ok": False, "error": f"Learning entry not found: {entry_id}"}, 404
+        return {"ok": True, "deleted": True, "entry_id": entry_id}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_revisions_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    entry_id = str(request.path_params.get("entry_id") or "").strip()
+
+    def _run() -> dict[str, Any]:
+        revs = runtime.learning_manager.get_revisions(entry_id)
+        return {"ok": True, "entry_id": entry_id, "revisions": redact_web_payload(revs)}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_reload_base_endpoint(request: Request) -> JSONResponse:
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to reload base knowledge."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    def _run() -> dict[str, Any]:
+        entries = runtime.learning_manager.load_base_knowledge(runtime.workspace_dir)
+        return {"ok": True, "count": len(entries), "entries": [_entry_to_dict(e) for e in entries]}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def ai_threads_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    viewer_id, owner_ws = _active_analyst(runtime)
+    if request.method.upper() == "GET":
+        qp = request.query_params
+        profile_name = str(qp.get("profile_name") or "").strip() or None
+        raw_scope = str(qp.get("scope") or "all").strip().lower()
+        scope = raw_scope if raw_scope in ("all", "mine", "shared") else "all"
+        try:
+            limit = max(1, min(int(qp.get("limit") or 200), 500))
+        except ValueError:
+            limit = 200
+
+        def _list() -> dict[str, Any]:
+            list_kw = _filter_supported_kwargs(
+                runtime.storage.list_freeform_threads,
+                viewer_id=viewer_id,
+                scope=scope,
+            )
+            threads = runtime.storage.list_freeform_threads(
+                profile_name=profile_name,
+                limit=limit,
+                **list_kw,
+            )
+            share_users: list[dict[str, str]] = []
+            try:
+                share_fn = getattr(runtime.storage, "list_profile_share_users", None)
+                if callable(share_fn):
+                    share_users = share_fn(
+                        profile_name or runtime.storage.config.profile_name
+                    )
+            except Exception:
+                share_users = []
+            return {
+                "ok": True,
+                "analyst_id": viewer_id,
+                "scope": scope,
+                "share_users": share_users,
+                "threads": redact_web_payload(_sanitize_thread_dict(threads)),
+            }
+
+        return JSONResponse(await anyio.to_thread.run_sync(_list))
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    title = str(body.get("title") or "New Hunt").strip() or "New Hunt"
+    thread_id = str(body.get("thread_id") or "").strip() or None
+    profile_name = str(body.get("profile_name") or "").strip() or None
+    try:
+        pinned = parse_strict_bool(body.get("pinned"), field_name="pinned", default=False)
+        is_shared = parse_strict_bool(body.get("is_shared"), field_name="is_shared", default=False)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    raw_shared_with = body.get("shared_with")
+    shared_with: list[str] | None = (
+        [str(x).strip() for x in raw_shared_with if str(x).strip()]
+        if isinstance(raw_shared_with, list)
+        else None
+    )
+    if shared_with:
+        is_shared = True
+    provider = _normalize_optional_provider(body.get("provider")) or ""
+    model = (
+        _normalize_request_model(
+            body.get("model"),
+            endpoint="/api/ai/threads",
+            provider=provider or None,
+        )
+        or ""
+    )
+
+    def _create() -> tuple[dict[str, Any], int]:
+        if thread_id is not None:
+            existing = runtime.storage.get_freeform_thread(thread_id[:128])
+            if existing is not None:
+                return {"ok": False, "error": f"Thread already exists: {thread_id}"}, 409
+        try:
+            create_kw = _filter_supported_kwargs(
+                runtime.storage.create_freeform_thread,
+                owner_id=viewer_id,
+                owner_workstation=owner_ws,
+                is_shared=is_shared,
+                shared_with=shared_with,
+            )
+            created = runtime.storage.create_freeform_thread(
+                thread_id=thread_id,
+                title=title,
+                profile_name=profile_name,
+                pinned=pinned,
+                provider=provider,
+                model=model,
+                **create_kw,
+            )
+        except (sqlite3.IntegrityError, IntegrityError):
+            return {"ok": False, "error": f"Thread already exists: {thread_id}"}, 409
+        if is_shared:
+            runtime.sse_bus.publish(
+                "freeform_thread_updated",
+                {"thread_id": created.get("id", ""), "action": "shared", "actor_id": viewer_id},
+            )
+        return {"ok": True, "thread": redact_web_payload(_sanitize_thread_dict(created))}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_create)
+    return JSONResponse(payload, status_code=status)
+
+
+async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    thread_id = str(request.path_params.get("thread_id") or "").strip()
+    if not thread_id:
+        return JSONResponse({"ok": False, "error": "thread_id is required."}, status_code=400)
+
+    viewer_id, _ = _active_analyst(runtime)
+    method = request.method.upper()
+    if method == "GET":
+        def _get() -> tuple[dict[str, Any], int]:
+            try:
+                get_kw = _filter_supported_kwargs(
+                    runtime.storage.get_freeform_thread,
+                    viewer_id=viewer_id,
+                    enforce_access=True,
+                )
+                thread = runtime.storage.get_freeform_thread(thread_id, **get_kw)
+            except PermissionError as exc:
+                return {"ok": False, "error": str(exc)}, 403
+            if thread is None:
+                return {"ok": False, "error": f"Thread not found: {thread_id}"}, 404
+            return {"ok": True, "thread": redact_web_payload(_sanitize_thread_dict(thread))}, 200
+
+        payload, status = await anyio.to_thread.run_sync(_get)
+        return JSONResponse(payload, status_code=status)
+
+    if method == "DELETE":
+        def _del() -> tuple[dict[str, Any], int]:
+            try:
+                del_kw = _filter_supported_kwargs(
+                    runtime.storage.delete_freeform_thread,
+                    actor_id=viewer_id,
+                    enforce_ownership=True,
+                )
+                deleted = runtime.storage.delete_freeform_thread(thread_id, **del_kw)
+            except PermissionError as exc:
+                return {"ok": False, "error": str(exc)}, 403
+            if not deleted:
+                return {"ok": False, "error": f"Thread not found: {thread_id}"}, 404
+            runtime.sse_bus.publish(
+                "freeform_thread_updated",
+                {"thread_id": thread_id, "action": "deleted", "actor_id": viewer_id},
+            )
+            return {"ok": True, "deleted": True, "thread_id": thread_id}, 200
+
+        payload, status = await anyio.to_thread.run_sync(_del)
+        return JSONResponse(payload, status_code=status)
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    title = str(body["title"]).strip() if "title" in body and body.get("title") is not None else None
+    if "pinned" in body and body.get("pinned") is not None:
+        try:
+            pinned: bool | None = parse_strict_bool(body["pinned"], field_name="pinned", default=False)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    else:
+        pinned = None
+    if "is_shared" in body and body.get("is_shared") is not None:
+        try:
+            is_shared: bool | None = parse_strict_bool(body["is_shared"], field_name="is_shared", default=False)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    else:
+        is_shared = None
+    shared_with: list[str] | None = None
+    if "shared_with" in body and body.get("shared_with") is not None:
+        if not isinstance(body.get("shared_with"), list):
+            return JSONResponse({"ok": False, "error": "shared_with must be a list of user IDs."}, status_code=400)
+        shared_with = [str(x).strip() for x in body["shared_with"] if str(x).strip()]
+        if shared_with and is_shared is None:
+            is_shared = True
+    provider = (
+        (_normalize_optional_provider(body.get("provider")) or "")
+        if "provider" in body and body.get("provider") is not None
+        else None
+    )
+    model = (
+        (
+            _normalize_request_model(
+                body.get("model"),
+                endpoint=f"/api/ai/threads/{thread_id}",
+                provider=provider,
+            )
+            or ""
+        )
+        if "model" in body and body.get("model") is not None
+        else None
+    )
+
+    def _patch() -> tuple[dict[str, Any], int]:
+        try:
+            upd_kw = _filter_supported_kwargs(
+                runtime.storage.update_freeform_thread,
+                is_shared=is_shared,
+                shared_with=shared_with,
+                actor_id=viewer_id,
+                enforce_ownership=True,
+            )
+            updated = runtime.storage.update_freeform_thread(
+                thread_id,
+                title=title,
+                pinned=pinned,
+                provider=provider,
+                model=model,
+                **upd_kw,
+            )
+        except PermissionError as exc:
+            return {"ok": False, "error": str(exc)}, 403
+        if updated is None:
+            return {"ok": False, "error": f"Thread not found: {thread_id}"}, 404
+        runtime.sse_bus.publish(
+            "freeform_thread_updated",
+            {
+                "thread_id": thread_id,
+                "action": "updated",
+                "is_shared": bool(updated.get("is_shared")),
+                "owner_id": str(updated.get("owner_id") or ""),
+                "actor_id": viewer_id,
+            },
+        )
+        return {"ok": True, "thread": redact_web_payload(_sanitize_thread_dict(updated))}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_patch)
+    return JSONResponse(payload, status_code=status)
+
+
+async def queue_chats_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    if request.method.upper() == "GET":
+        event_key = str(request.query_params.get("event_key") or "").strip()
+        if not event_key:
+            return JSONResponse({"ok": False, "error": "event_key query param is required."}, status_code=400)
+
+        def _list() -> dict[str, Any]:
+            chats = runtime.storage.list_queue_item_chats(event_key)
+            return {"ok": True, "event_key": event_key, "chats": redact_web_payload(chats)}
+
+        return JSONResponse(await anyio.to_thread.run_sync(_list))
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    event_key = str(body.get("event_key") or "").strip()
+    if not event_key:
+        return JSONResponse({"ok": False, "error": "event_key is required."}, status_code=400)
+    title = str(body.get("title") or "").strip()[:160]
+    chat_id = str(body.get("chat_id") or "").strip()[:128] or None
+    analyst_id, _ = _active_analyst(runtime)
+
+    def _create() -> tuple[dict[str, Any], int]:
+        try:
+            chat = runtime.storage.create_queue_item_chat(
+                event_key,
+                chat_id=chat_id,
+                title=title,
+                created_by=analyst_id,
+            )
+        except (sqlite3.IntegrityError, IntegrityError):
+            return {"ok": False, "error": f"Chat already exists: {chat_id}"}, 409
+        chats = runtime.storage.list_queue_item_chats(event_key)
+        runtime.sse_bus.publish(
+            "queue_chat_updated",
+            {
+                "action": "created",
+                "event_key": event_key,
+                "chat": redact_web_payload(chat),
+                "analyst_id": analyst_id,
+            },
+        )
+        return {
+            "ok": True,
+            "event_key": event_key,
+            "chat": redact_web_payload(chat),
+            "chats": redact_web_payload(chats),
+        }, 200
+
+    payload, status = await anyio.to_thread.run_sync(_create)
+    return JSONResponse(payload, status_code=status)
+
+
+async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    chat_id = str(request.path_params.get("chat_id") or "").strip()
+    if not chat_id:
+        return JSONResponse({"ok": False, "error": "chat_id is required."}, status_code=400)
+
+    analyst_id, _ = _active_analyst(runtime)
+    method = request.method.upper()
+    if method == "DELETE":
+        event_key = str(request.query_params.get("event_key") or "").strip() or None
+        if event_key is None:
+            try:
+                body = await _parse_json_body(request)
+                event_key = str(body.get("event_key") or "").strip() or None
+            except ValueError:
+                pass
+
+        def _delete() -> tuple[dict[str, Any], int]:
+            deleted = runtime.storage.delete_queue_item_chat(chat_id, event_key=event_key)
+            if not deleted:
+                return {"ok": False, "error": f"Queue chat not found: {chat_id}"}, 404
+            runtime.sse_bus.publish(
+                "queue_chat_updated",
+                {
+                    "action": "deleted",
+                    "chat_id": chat_id,
+                    "event_key": event_key or "",
+                    "analyst_id": analyst_id,
+                },
+            )
+            return {"ok": True, "deleted": True, "chat_id": chat_id}, 200
+
+        payload, status = await anyio.to_thread.run_sync(_delete)
+        return JSONResponse(payload, status_code=status)
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    title = str(body.get("title") or "").strip()[:160]
+    event_key_body = str(body.get("event_key") or "").strip()
+    if not title:
+        return JSONResponse({"ok": False, "error": "title is required."}, status_code=400)
+
+    def _rename() -> tuple[dict[str, Any], int]:
+        updated = runtime.storage.rename_queue_item_chat(chat_id, title=title)
+        if updated is None and chat_id == "default" and event_key_body:
+            updated = runtime.storage.create_queue_item_chat(
+                event_key_body,
+                chat_id="default",
+                title=title,
+                created_by=analyst_id,
+            )
+        if updated is None:
+            return {"ok": False, "error": f"Queue chat not found: {chat_id}"}, 404
+        runtime.sse_bus.publish(
+            "queue_chat_updated",
+            {
+                "action": "renamed",
+                "event_key": str(updated.get("event_key") or event_key_body),
+                "chat": redact_web_payload(updated),
+                "analyst_id": analyst_id,
+            },
+        )
+        return {"ok": True, "chat": redact_web_payload(updated)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_rename)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_snapshot_preview_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    raw_max = request.query_params.get("max_chars")
+    if request.method.upper() == "POST":
+        try:
+            body = await _parse_json_body(request)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        if body.get("max_chars") is not None:
+            raw_max = str(body.get("max_chars"))
+    try:
+        max_chars = max(200, min(int(raw_max or 2500), 10000))
+    except (TypeError, ValueError):
+        max_chars = 2500
+
+    is_rebuild = request.method.upper() == "POST"
+
+    def _run() -> dict[str, Any]:
+        if is_rebuild:
+            runtime.learning_manager.reset_frozen_snapshot()
+        snapshot_text = runtime.learning_manager.build_frozen_snapshot(max_chars=max_chars)
+        lm = runtime.learning_manager
+        lm_lock = getattr(lm, "_lock", None)
+        frozen_list: list[Any] = []
+        if lm_lock is not None:
+            with lm_lock:
+                raw_frozen = getattr(lm, "_frozen_entries", None)
+                if isinstance(raw_frozen, list):
+                    frozen_list = list(raw_frozen)
+        if not frozen_list:
+            frozen_list = list(lm.list_entries(status="active", limit=200))
+
+        included_ids: list[str] = []
+        total_len = 0
+        parts_count = 0
+        for entry in frozen_list:
+            block = f"[{entry.category}:{entry.source}] {entry.title}\n{entry.content}".strip()
+            sep_len = 2 if parts_count else 0
+            if total_len + sep_len + len(block) <= max_chars:
+                included_ids.append(str(entry.id))
+                total_len += sep_len + len(block)
+                parts_count += 1
+            else:
+                remaining = max_chars - total_len - sep_len
+                if remaining > 12 or parts_count == 0:
+                    included_ids.append(str(entry.id))
+                break
+
+        return {
+            "ok": True,
+            "chars_used": len(snapshot_text),
+            "max_chars": max_chars,
+            "snapshot_text": str(redact_web_payload(snapshot_text)),
+            "included_ids": included_ids,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_simulate_retrieval_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    query = str(body.get("query") or "").strip()
+    if not query:
+        return JSONResponse({"ok": False, "error": "query is required for retrieval simulation."}, status_code=400)
+
+    try:
+        eff_max_chars = max(100, min(int(body.get("max_chars") or 2200), 10000))
+    except (TypeError, ValueError):
+        eff_max_chars = 2200
+    try:
+        eff_limit = max(1, min(int(body.get("limit") or 8), 50))
+    except (TypeError, ValueError):
+        eff_limit = 8
+
+    def _run() -> dict[str, Any]:
+        entries = runtime.learning_manager.match_relevant_entries(
+            query,
+            max_chars=eff_max_chars,
+            limit=eff_limit,
+        )
+        entry_dicts = [_entry_to_dict(e) for e in entries]
+        total_chars = sum(len(str(e.title)) + len(str(e.content)) for e in entries)
+        return {
+            "ok": True,
+            "query": str(redact_web_payload(query)),
+            "max_chars": eff_max_chars,
+            "limit": eff_limit,
+            "count": len(entry_dicts),
+            "total_chars": total_chars,
+            "entries": entry_dicts,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_draft_endpoint(request: Request) -> JSONResponse:
+    """AI-first drafting endpoint: turn analyst good/bad/note input into title, category, tags, and body."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    note = str(body.get("note") or body.get("content") or body.get("lesson") or "").strip()
+    disposition = str(body.get("disposition") or "").strip()
+    context_text = str(body.get("context") or "").strip()
+    category_hint = str(body.get("category_hint") or body.get("category") or "").strip()
+    refinement = str(body.get("refinement") or "").strip()
+    previous_draft = body.get("previous_draft") if isinstance(body.get("previous_draft"), dict) else None
+    provider = _normalize_optional_provider(body.get("provider"))
+    model = _normalize_request_model(
+        body.get("model"), endpoint="/api/knowledge/draft", provider=provider
+    )
+    llm_factory = _optional_runtime_llm_factory(runtime)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        try:
+            result = runtime.learning_manager.draft_lesson_with_ai(
+                note=note,
+                disposition=disposition,
+                context=context_text,
+                category_hint=category_hint,
+                refinement=refinement,
+                previous_draft=previous_draft,
+                llm_client_factory=llm_factory,
+                provider=provider,
+                model=model,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        safe_result = redact_web_payload(result)
+        if isinstance(safe_result, dict):
+            return {"ok": True, **safe_result}, 200
+        return {"ok": True, "draft": safe_result}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_discover_env_endpoint(request: Request) -> JSONResponse:
+    """Trigger or inspect full Splunk/ES/S1 environment discovery (index->sourcetypes + SOC entities)."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    if request.method.upper() == "GET":
+        def _get() -> dict[str, Any]:
+            return {
+                "ok": True,
+                "env_scan_running": bool(getattr(runtime, "_env_scan_inflight", False)),
+                "report": redact_web_payload(runtime.learning_manager.get_environment_scan_report()),
+                "indexes": redact_web_payload(runtime.learning_manager.get_index_sourcetype_map()),
+            }
+
+        return JSONResponse(await anyio.to_thread.run_sync(_get))
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    earliest = str(body.get("earliest") or "-7d").strip() or "-7d"
+    try:
+        max_indexes = max(1, min(int(body.get("max_indexes") or 25), 100))
+    except (TypeError, ValueError):
+        max_indexes = 25
+    try:
+        sample_fields = parse_strict_bool(body.get("sample_fields"), field_name="sample_fields", default=True)
+        background = parse_strict_bool(body.get("background"), field_name="background", default=False)
+        include_splunk = parse_strict_bool(body.get("include_splunk"), field_name="include_splunk", default=True)
+        include_s1 = parse_strict_bool(body.get("include_s1"), field_name="include_s1", default=True)
+        include_tickets = parse_strict_bool(body.get("include_tickets"), field_name="include_tickets", default=True)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    analyst_id, _ = _active_analyst(runtime)
+    actor = str(body.get("actor") or analyst_id or "web_env_discovery").strip() or "web_env_discovery"
+
+    def _post() -> tuple[dict[str, Any], int]:
+        if background:
+            started = runtime.trigger_background_env_discovery(
+                force=True,
+                actor=actor,
+                include_splunk=include_splunk,
+                include_s1=include_s1,
+            )
+            return {
+                "ok": True,
+                "started": bool(started),
+                "env_scan_running": bool(getattr(runtime, "_env_scan_inflight", False) or started),
+                "report": redact_web_payload(runtime.learning_manager.get_environment_scan_report()),
+            }, 200
+        res = runtime.run_environment_discovery_scan(
+            earliest=earliest,
+            max_indexes=max_indexes,
+            sample_fields=sample_fields,
+            actor=actor,
+            include_splunk=include_splunk,
+            include_s1=include_s1,
+            include_tickets=include_tickets,
+        )
+        if not res.get("ok"):
+            return dict(redact_web_payload(res)), 409
+        safe_res = redact_web_payload(res)
+        if isinstance(safe_res, dict):
+            safe_res["indexes"] = redact_web_payload(runtime.learning_manager.get_index_sourcetype_map())
+            return safe_res, 200
+        return {"ok": True, "report": safe_res}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_post)
+    return JSONResponse(payload, status_code=status)
+
+
+async def knowledge_env_map_endpoint(request: Request) -> JSONResponse:
+    """Return discovered Splunk index -> sourcetypes/fields mapping and SOC entity profile report."""
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    def _run() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "env_scan_running": bool(getattr(runtime, "_env_scan_inflight", False)),
+            "indexes": redact_web_payload(runtime.learning_manager.get_index_sourcetype_map()),
+            "report": redact_web_payload(runtime.learning_manager.get_environment_scan_report()),
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_cleanup_legacy_endpoint(request: Request) -> JSONResponse:
+    """Admin-only cleanup of legacy uninformative takeaway stubs and wildcard index=* fragments."""
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to clean up legacy knowledge stubs."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    analyst_id, _ = _active_analyst(runtime)
+
+    def _run() -> dict[str, Any]:
+        summary = runtime.learning_manager.cleanup_legacy_unhelpful_entries(
+            actor=analyst_id or "web-admin"
+        )
+        return {"ok": True, **dict(redact_web_payload(summary))}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def chat_presence_endpoint(request: Request) -> JSONResponse:
+    """Get or update live typing/streaming presence across shared chats."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    if request.method.upper() == "GET":
+        qp = request.query_params
+        scope_type = str(qp.get("scope_type") or "").strip().lower() or None
+        scope_id = str(qp.get("scope_id") or "").strip() or None
+        sub_id = str(qp.get("sub_id") or "").strip() if "sub_id" in qp else None
+        viewer_id, _ = _active_analyst(runtime)
+
+        def _get() -> tuple[dict[str, Any], int]:
+            if scope_type == "freeform" and scope_id:
+                try:
+                    get_kw = _filter_supported_kwargs(
+                        runtime.storage.get_freeform_thread,
+                        viewer_id=viewer_id,
+                        enforce_access=True,
+                    )
+                    t = runtime.storage.get_freeform_thread(scope_id, **get_kw)
+                except PermissionError as exc:
+                    return {"ok": False, "error": str(exc)}, 403
+                if t is None:
+                    return {"ok": False, "error": f"Thread not found: {scope_id}"}, 404
+            states: list[dict[str, Any]] = []
+            try:
+                if getattr(runtime, "storage_error", None) is None:
+                    states = runtime.storage.list_live_chat_states(
+                        scope_type=scope_type, scope_id=scope_id, sub_id=sub_id
+                    )
+            except Exception:
+                states = []
+            return {"ok": True, "states": list(redact_web_payload(states))}, 200
+
+        payload, status = await anyio.to_thread.run_sync(_get)
+        return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    scope_type = str(body.get("scope_type") or "freeform").strip().lower()
+    if scope_type not in ("freeform", "queue"):
+        return JSONResponse({"ok": False, "error": "scope_type must be 'freeform' or 'queue'."}, status_code=400)
+    scope_id = str(body.get("scope_id") or "").strip()[:255]
+    if not scope_id:
+        return JSONResponse({"ok": False, "error": "scope_id is required."}, status_code=400)
+    sub_id = str(body.get("sub_id") or "").strip()[:128]
+    client_id = str(body.get("client_id") or "").strip()[:64]
+    raw_kind = str(body.get("kind") or "typing").strip().lower()
+    if raw_kind not in ("typing", "stream"):
+        return JSONResponse({"ok": False, "error": "kind must be 'typing' or 'stream'."}, status_code=400)
+    try:
+        typing = parse_strict_bool(body.get("typing"), field_name="typing", default=True)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    actor_id, _ = _active_analyst(runtime)
+
+    def _update() -> tuple[dict[str, Any], int]:
+        if scope_type == "freeform":
+            try:
+                get_kw = _filter_supported_kwargs(
+                    runtime.storage.get_freeform_thread,
+                    viewer_id=actor_id,
+                    enforce_access=True,
+                )
+                thread = runtime.storage.get_freeform_thread(scope_id, **get_kw)
+            except PermissionError as exc:
+                return {"ok": False, "error": str(exc)}, 403
+            if thread is None:
+                return {"ok": False, "error": f"Thread not found: {scope_id}"}, 404
+
+        if getattr(runtime, "storage_error", None) is None:
+            if typing:
+                if raw_kind == "stream":
+                    live_payload: dict[str, Any] = {
+                        "question": str(body.get("question") or "").strip()[:4000],
+                        "mode": str(body.get("mode") or "full_investigation").strip()[:64],
+                        "content": str(body.get("content") or "").strip()[:4000],
+                        "tool_calls": [],
+                        "status": "running",
+                    }
+                    ttl = 90.0
+                else:
+                    live_payload = {"status": "typing"}
+                    ttl = 14.0
+                runtime.storage.upsert_live_chat_state(
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                    sub_id=sub_id,
+                    actor_id=actor_id,
+                    client_id=client_id,
+                    kind=raw_kind,
+                    payload=live_payload,
+                    ttl_seconds=ttl,
+                )
+            else:
+                runtime.storage.clear_live_chat_state(
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                    sub_id=sub_id,
+                    actor_id=actor_id,
+                    client_id=client_id,
+                    kind=raw_kind,
+                )
+        states = _publish_live_states(
+            runtime, scope_type=scope_type, scope_id=scope_id, sub_id=sub_id
+        )
+        return {"ok": True, "states": states}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_update)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+AI_ROUTES: list[Route] = [
+    Route("/api/ai/threads", ai_threads_endpoint, methods=["GET", "POST"]),
+    Route("/api/ai/threads/{thread_id:str}", ai_thread_detail_endpoint, methods=["GET", "PATCH", "DELETE"]),
+    Route("/api/queue/chats", queue_chats_endpoint, methods=["GET", "POST"]),
+    Route("/api/queue/chats/{chat_id:str}", queue_chat_detail_endpoint, methods=["PATCH", "DELETE"]),
+    Route("/api/chat/presence", chat_presence_endpoint, methods=["GET", "POST"]),
+    Route("/api/ai/chat/stream", ai_chat_stream_endpoint, methods=["POST"]),
+    Route("/api/ai/investigate", ai_investigate_endpoint, methods=["POST"]),
+    Route("/api/ai/panels", ai_panels_endpoint, methods=["GET"]),
+    Route("/api/events/panels", ai_panels_endpoint, methods=["GET"]),
+    Route("/api/events", ai_panels_endpoint, methods=["GET"]),
+    Route("/api/ai/policy", get_ai_policy_endpoint, methods=["GET"]),
+    Route("/api/ai/policy", update_ai_policy_endpoint, methods=["POST", "PATCH"]),
+    Route("/api/ai/kill-switch", ai_kill_switch_endpoint, methods=["POST"]),
+    Route("/api/ai/models", ai_models_endpoint, methods=["GET"]),
+    Route("/api/audit", audit_log_endpoint, methods=["GET"]),
+    Route("/api/ai/audit", audit_log_endpoint, methods=["GET"]),
+    Route("/api/knowledge", knowledge_list_endpoint, methods=["GET"]),
+    Route("/api/learnings", knowledge_list_endpoint, methods=["GET"]),
+    Route("/api/knowledge/learn", knowledge_learn_endpoint, methods=["POST"]),
+    Route("/api/learnings/learn", knowledge_learn_endpoint, methods=["POST"]),
+    Route("/api/knowledge/draft", knowledge_draft_endpoint, methods=["POST"]),
+    Route("/api/learnings/draft", knowledge_draft_endpoint, methods=["POST"]),
+    Route("/api/knowledge/discover-env", knowledge_discover_env_endpoint, methods=["GET", "POST"]),
+    Route("/api/learnings/discover-env", knowledge_discover_env_endpoint, methods=["GET", "POST"]),
+    Route("/api/knowledge/env-map", knowledge_env_map_endpoint, methods=["GET"]),
+    Route("/api/learnings/env-map", knowledge_env_map_endpoint, methods=["GET"]),
+    Route("/api/knowledge/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
+    Route("/api/learnings/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
+    Route("/api/knowledge/scan", knowledge_scan_endpoint, methods=["POST"]),
+    Route("/api/learnings/scan", knowledge_scan_endpoint, methods=["POST"]),
+    Route("/api/knowledge/reload-base", knowledge_reload_base_endpoint, methods=["POST"]),
+    Route("/api/learnings/reload-base", knowledge_reload_base_endpoint, methods=["POST"]),
+    Route("/api/knowledge/snapshot-preview", knowledge_snapshot_preview_endpoint, methods=["GET", "POST"]),
+    Route("/api/learnings/snapshot-preview", knowledge_snapshot_preview_endpoint, methods=["GET", "POST"]),
+    Route("/api/knowledge/simulate-retrieval", knowledge_simulate_retrieval_endpoint, methods=["POST"]),
+    Route("/api/learnings/simulate-retrieval", knowledge_simulate_retrieval_endpoint, methods=["POST"]),
+    Route("/api/knowledge/{entry_id}/approve", knowledge_approve_endpoint, methods=["POST"]),
+    Route("/api/learnings/{entry_id}/approve", knowledge_approve_endpoint, methods=["POST"]),
+    Route("/api/knowledge/{entry_id}/pin", knowledge_pin_endpoint, methods=["POST"]),
+    Route("/api/learnings/{entry_id}/pin", knowledge_pin_endpoint, methods=["POST"]),
+    Route("/api/knowledge/{entry_id}/rollback", knowledge_rollback_endpoint, methods=["POST"]),
+    Route("/api/learnings/{entry_id}/rollback", knowledge_rollback_endpoint, methods=["POST"]),
+    Route("/api/knowledge/{entry_id}/edit", knowledge_edit_endpoint, methods=["POST", "PATCH"]),
+    Route("/api/learnings/{entry_id}/edit", knowledge_edit_endpoint, methods=["POST", "PATCH"]),
+    Route("/api/knowledge/{entry_id}/revisions", knowledge_revisions_endpoint, methods=["GET"]),
+    Route("/api/learnings/{entry_id}/revisions", knowledge_revisions_endpoint, methods=["GET"]),
+    Route("/api/knowledge/{entry_id}", knowledge_delete_endpoint, methods=["DELETE"]),
+    Route("/api/learnings/{entry_id}", knowledge_delete_endpoint, methods=["DELETE"]),
+]
