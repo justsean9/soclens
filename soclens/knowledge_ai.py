@@ -2475,7 +2475,8 @@ class SplunkEnvironmentScanner:
                     for th in threats:
                         if not isinstance(th, Mapping):
                             continue
-                        ti = th.get("threatInfo") if isinstance(th.get("threatInfo"), Mapping) else {}
+                        raw_ti = th.get("threatInfo")
+                        ti: Mapping[Any, Any] = raw_ti if isinstance(raw_ti, Mapping) else {}
                         verdict = str(ti.get("analystVerdict") or "").strip().lower()
                         if verdict in {"false_positive", "benign", "undefined"} or ti.get("incidentStatus") == "resolved":
                             benign_rows.append(th)

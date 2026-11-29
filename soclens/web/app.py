@@ -540,28 +540,28 @@ async def forensic_logs_endpoint(request: Request) -> Response:
                 )
 
         if "APP_RUNTIME" in selected_streams:
-            for idx, entry in enumerate(runtime.log_store.snapshot()):
-                ts = entry.created_utc.isoformat() if entry.created_utc else entry.timestamp
-                lvl = str(entry.level or "INFO").upper()
-                ocsf_ev = runtime_log_to_ocsf(entry, idx=idx)
+            for idx, log_entry in enumerate(runtime.log_store.snapshot()):
+                ts = log_entry.created_utc.isoformat() if log_entry.created_utc else log_entry.timestamp
+                lvl = str(log_entry.level or "INFO").upper()
+                ocsf_ev = runtime_log_to_ocsf(log_entry, idx=idx)
                 records.append(
                     _attach_ocsf_fields(
                         {
-                            "id": f"rt-{idx}-{entry.timestamp}",
+                            "id": f"rt-{idx}-{log_entry.timestamp}",
                             "timestamp": str(ts or ""),
                             "stream": "APP_RUNTIME",
                             "level": lvl,
                             "event_type": "runtime_log",
-                            "service": str(entry.source or "app"),
-                            "module": str(entry.logger_name or "soclens"),
+                            "service": str(log_entry.source or "app"),
+                            "module": str(log_entry.logger_name or "soclens"),
                             "run_id": "",
                             "trace_id": "",
-                            "summary": str(entry.message or ""),
+                            "summary": str(log_entry.message or ""),
                             "detail": {
-                                "timestamp": entry.timestamp,
-                                "source": entry.source,
-                                "logger_name": entry.logger_name,
-                                "message": entry.message,
+                                "timestamp": log_entry.timestamp,
+                                "source": log_entry.source,
+                                "logger_name": log_entry.logger_name,
+                                "message": log_entry.message,
                             },
                             "http_wire": None,
                             "blocked": False,

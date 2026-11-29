@@ -3660,9 +3660,12 @@ class RecordedFutureClient:
         for al in observed_alerts or ():
             if not isinstance(al, Mapping):
                 continue
-            raw_obj = al.get("raw") if isinstance(al.get("raw"), Mapping) else al
-            review = raw_obj.get("review") if isinstance(raw_obj.get("review"), Mapping) else {}
-            pstatus = raw_obj.get("panel_status") if isinstance(raw_obj.get("panel_status"), Mapping) else {}
+            raw_val = al.get("raw")
+            raw_obj: Mapping[Any, Any] = raw_val if isinstance(raw_val, Mapping) else al
+            raw_review = raw_obj.get("review")
+            review: Mapping[Any, Any] = raw_review if isinstance(raw_review, Mapping) else {}
+            raw_pstatus = raw_obj.get("panel_status")
+            pstatus: Mapping[Any, Any] = raw_pstatus if isinstance(raw_pstatus, Mapping) else {}
             for cand in (
                 al.get("assignee"),
                 review.get("assignee"),

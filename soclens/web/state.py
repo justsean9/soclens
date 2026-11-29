@@ -1161,7 +1161,13 @@ class WebRuntimeState:
                     return None
                 cli = rt.get_splunk_es_client()
                 if cli is not None and rt.is_mock_isolation_active() and rt.splunk_es_client is None:
-                    if not rt._is_loopback_url(getattr(cli.config, "host", None)):
+                    es_host = (
+                        getattr(cli, "host", None)
+                        or getattr(getattr(cli, "config", None), "host", None)
+                        or getattr(getattr(getattr(cli, "client", None), "config", None), "host", None)
+                        or get_splunk_config(app=SPLUNK_ES_APP, required=False).host
+                    )
+                    if not rt._is_loopback_url(es_host):
                         return None
                 return cli
 
@@ -1668,18 +1674,18 @@ class WebRuntimeState:
         s1_active = self.s1_client is not None
         if not s1_active:
             verify_ssl = self.get_effective_verify_ssl()
-            for inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
-                if self.mock_api_manager.is_url_targeting_s1_mock(inst.config.console_url) or bool(
-                    self._get_user_secret("sentinelone", inst.instance_id, "api_token")
+            for s1_inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
+                if self.mock_api_manager.is_url_targeting_s1_mock(s1_inst.config.console_url) or bool(
+                    self._get_user_secret("sentinelone", s1_inst.instance_id, "api_token")
                 ):
                     s1_active = True
                     break
 
         es_active = self.splunk_es_client is not None
         if not es_active:
-            for inst in get_splunk_instances(include_unauthenticated=True, app=SPLUNK_ES_APP):
-                tok, user, pwd = self._get_splunk_personal_auth(inst.instance_id)
-                if inst.config.host and (tok or (user and pwd)):
+            for sp_inst in get_splunk_instances(include_unauthenticated=True, app=SPLUNK_ES_APP):
+                tok, user, pwd = self._get_splunk_personal_auth(sp_inst.instance_id)
+                if sp_inst.config.host and (tok or (user and pwd)):
                     es_active = True
                     break
 
@@ -1842,6 +1848,8 @@ class WebRuntimeState:
                 ("primary", "Primary RF Token", self._attach_wire_hook(self.rf_client, service="recorded_future"))
             )
         else:
+            primary_tok: str | None
+            primary_sbx: str | None
             if eff_scope == "personal":
                 if primary_is_mock:
                     primary_tok = self.mock_api_manager.rf_config.api_token
@@ -1861,15 +1869,9 @@ class WebRuntimeState:
                     cli = RecordedFutureClient(
                         api_token=primary_tok,
                         sandbox_token=(primary_sbx or "") if eff_scope == "personal" else primary_sbx,
-                        **(
-                            {
-                                "asi_api_key": "",
-                                "pfi_token": "",
-                                "riskrecon_token": "",
-                            }
-                            if eff_scope == "personal"
-                            else {}
-                        ),
+                        asi_api_key="" if eff_scope == "personal" else None,
+                        pfi_token="" if eff_scope == "personal" else None,
+                        riskrecon_token="" if eff_scope == "personal" else None,
                         error_log_dir=self.workspace_dir / "logs",
                         verify_ssl=verify_ssl,
                         stop_event=self.shutdown_event,
@@ -1887,6 +1889,8 @@ class WebRuntimeState:
             inst_is_mock = self.mock_api_manager.is_url_targeting_rf_mock(inst.base_url)
             if mock_isolated and not inst_is_mock and not self._is_loopback_url(inst.base_url):
                 continue
+            eff_inst_tok: str | None
+            eff_inst_sbx: str | None
             if eff_scope == "personal":
                 if inst_is_mock:
                     eff_inst_tok = self.mock_api_manager.rf_config.api_token
@@ -1903,15 +1907,9 @@ class WebRuntimeState:
                 client = RecordedFutureClient(
                     api_token=eff_inst_tok,
                     sandbox_token=(eff_inst_sbx or "") if eff_scope == "personal" else eff_inst_sbx,
-                    **(
-                        {
-                            "asi_api_key": "",
-                            "pfi_token": "",
-                            "riskrecon_token": "",
-                        }
-                        if eff_scope == "personal"
-                        else {}
-                    ),
+                    asi_api_key="" if eff_scope == "personal" else None,
+                    pfi_token="" if eff_scope == "personal" else None,
+                    riskrecon_token="" if eff_scope == "personal" else None,
                     base_url=inst.base_url,
                     error_log_dir=self.workspace_dir / "logs",
                     verify_ssl=verify_ssl,
@@ -2058,13 +2056,13 @@ class WebRuntimeState:
         if svc == "splunk_es":
             if self.splunk_es_client is not None or "splunk_es_client" in self._injected_clients:
                 return credential_fingerprint("injected-es")
-            cfg = get_splunk_config(app=SPLUNK_ES_APP, required=False)
-            return credential_fingerprint(cfg.host, cfg.token or cfg.username)
+            es_cfg = get_splunk_config(app=SPLUNK_ES_APP, required=False)
+            return credential_fingerprint(es_cfg.host, es_cfg.token or es_cfg.username)
         if svc == "splunk":
             if self.splunk_client is not None or "splunk_client" in self._injected_clients:
                 return credential_fingerprint("injected-splunk")
-            cfg = get_splunk_config(required=False)
-            return credential_fingerprint(cfg.host, cfg.token or cfg.username)
+            sp_cfg = get_splunk_config(required=False)
+            return credential_fingerprint(sp_cfg.host, sp_cfg.token or sp_cfg.username)
         return credential_fingerprint(svc or "default")
 
     def record_service_access_denial(
@@ -3122,22 +3120,22 @@ class WebRuntimeState:
                         else None
                     )
                     next_offset: str | None = None
-                    seen_offsets: set[str] = set()
-                    seen_ids: set[str] = set()
-                    inst_items: list[dict[str, Any]] = []
+                    pb_seen_offsets: set[str] = set()
+                    pb_seen_ids: set[str] = set()
+                    pb_inst_items: list[dict[str, Any]] = []
                     inst_total_pb = 0
                     for page_idx in range(max_pages):
                         if self.shutdown_event.is_set() or self._cleaned_up:
                             return "cancelled", [], {}, truncated, None
-                        call_kw: dict[str, Any] = {"limit": page_limit}
+                        pb_call_kw: dict[str, Any] = {"limit": page_limit}
                         if pb_range:
-                            call_kw["updated_range"] = pb_range
+                            pb_call_kw["updated_range"] = pb_range
                         if accepts_offset and next_offset:
-                            call_kw["offset"] = next_offset
+                            pb_call_kw["offset"] = next_offset
                         try:
-                            raw_resp = search_pb(**call_kw)
+                            raw_resp = search_pb(**pb_call_kw)
                         except RecordedFutureError as exc:
-                            if exc.status_code not in (400, 422) or "updated_range" not in call_kw:
+                            if exc.status_code not in (400, 422) or "updated_range" not in pb_call_kw:
                                 raise
                             logger.info(
                                 "Alert fetch %s (%s) retrying without updated_range after HTTP %s.",
@@ -3160,11 +3158,11 @@ class WebRuntimeState:
                             norm["_instance_id"] = inst_id
                             norm["_instance_label"] = inst_label
                             aid = str(norm.get("id") or norm.get("playbook_alert_id") or "")
-                            if aid and aid in seen_ids:
+                            if aid and aid in pb_seen_ids:
                                 continue
                             if aid:
-                                seen_ids.add(aid)
-                            inst_items.append(norm)
+                                pb_seen_ids.add(aid)
+                            pb_inst_items.append(norm)
                             new_added += 1
                         resp_next = (
                             str(raw_resp.get("next_offset") or "")
@@ -3175,17 +3173,17 @@ class WebRuntimeState:
                             not want_paginate
                             or not accepts_offset
                             or not resp_next
-                            or resp_next in seen_offsets
+                            or resp_next in pb_seen_offsets
                             or new_added == 0
                         ):
                             break
                         if page_idx + 1 >= max_pages:
                             truncated = True
                             break
-                        seen_offsets.add(resp_next)
+                        pb_seen_offsets.add(resp_next)
                         next_offset = resp_next
-                    total_pb += int(inst_total_pb or len(inst_items))
-                    all_pb_items.extend(inst_items)
+                    total_pb += int(inst_total_pb or len(pb_inst_items))
+                    all_pb_items.extend(pb_inst_items)
                     any_ok = True
                 except Exception as exc:
                     last_exc = exc
@@ -3216,8 +3214,8 @@ class WebRuntimeState:
             any_ok = False
             for inst_id, inst_label, es in es_clients:
                 try:
-                    inst_items: list[dict[str, Any]] = []
-                    seen_ids: set[str] = set()
+                    es_inst_items: list[dict[str, Any]] = []
+                    es_seen_ids: set[str] = set()
                     hybrid_fn = getattr(es, "query_findings_hybrid", None)
                     if callable(hybrid_fn):
                         accepts_earliest = _accepts_kwarg(hybrid_fn, "earliest")
@@ -3254,18 +3252,18 @@ class WebRuntimeState:
                                 item["_instance_id"] = inst_id
                                 item["_instance_label"] = inst_label
                                 eid = str(item.get("id") or item.get("event_id") or "")
-                                if eid and eid in seen_ids:
+                                if eid and eid in es_seen_ids:
                                     continue
                                 if eid:
-                                    seen_ids.add(eid)
-                                inst_items.append(item)
+                                    es_seen_ids.add(eid)
+                                es_inst_items.append(item)
                                 new_added += 1
                             if (
                                 not want_paginate
                                 or not accepts_offset
                                 or len(batch) < page_limit
                                 or new_added == 0
-                                or (total_hint > 0 and len(inst_items) >= total_hint)
+                                or (total_hint > 0 and len(es_inst_items) >= total_hint)
                             ):
                                 break
                             if page_idx + 1 >= max_pages:
@@ -3284,14 +3282,15 @@ class WebRuntimeState:
                                 row = dict(item)
                                 row["_instance_id"] = inst_id
                                 row["_instance_label"] = inst_label
-                                inst_items.append(row)
+                                es_inst_items.append(row)
                     list_notes_fn = getattr(es, "list_notes_hybrid", None) or getattr(es, "list_notes", None)
                     if callable(list_notes_fn):
                         hyd_cnt = 0
-                        for item in inst_items:
+                        for item in es_inst_items:
                             if hyd_cnt >= 20 or self.shutdown_event.is_set() or self._cleaned_up:
                                 break
-                            raw_sub = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
+                            raw_item_val = item.get("raw")
+                            raw_sub: Mapping[Any, Any] = raw_item_val if isinstance(raw_item_val, Mapping) else {}
                             expect_notes = bool(
                                 item.get("has_notes")
                                 or raw_sub.get("has_notes")
@@ -3314,7 +3313,7 @@ class WebRuntimeState:
                                 hyd_cnt += 1
                             except Exception:
                                 break
-                    all_es_items.extend(inst_items)
+                    all_es_items.extend(es_inst_items)
                     any_ok = True
                 except Exception as exc:
                     last_exc = exc
@@ -3373,7 +3372,8 @@ class WebRuntimeState:
                                 break
                             if str(item.get("recordType") or "") == "cloud_alert":
                                 continue
-                            tinfo = item.get("threatInfo") if isinstance(item.get("threatInfo"), Mapping) else {}
+                            raw_ti_val = item.get("threatInfo")
+                            tinfo: Mapping[Any, Any] = raw_ti_val if isinstance(raw_ti_val, Mapping) else {}
                             if not (item.get("noteExists") or tinfo.get("noteExists")):
                                 continue
                             tid = str(item.get("id") or "").strip()
@@ -5141,7 +5141,8 @@ class WebRuntimeState:
                 for item in new_items:
                     if per_cnt >= max_per_source or str(item.get("recordType") or "") == "cloud_alert":
                         continue
-                    tinfo = item.get("threatInfo") if isinstance(item.get("threatInfo"), Mapping) else {}
+                    raw_s1_ti = item.get("threatInfo")
+                    tinfo: Mapping[Any, Any] = raw_s1_ti if isinstance(raw_s1_ti, Mapping) else {}
                     st = str(item.get("incidentStatus") or tinfo.get("incidentStatus") or "").strip().lower()
                     if st in {"resolved", "closed"}:
                         continue
@@ -5149,8 +5150,8 @@ class WebRuntimeState:
                     if not tid or tid in details:
                         continue
                     inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
-                    fn = getattr(cli, "list_threat_notes", None) if cli is not None else None
+                    s1_cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
+                    fn = getattr(s1_cli, "list_threat_notes", None) if s1_cli is not None else None
                     if not callable(fn):
                         continue
                     per_cnt += 1
@@ -5205,8 +5206,8 @@ class WebRuntimeState:
                     if not eid or eid in details:
                         continue
                     inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
-                    fn = (getattr(cli, "list_notes_hybrid", None) or getattr(cli, "list_notes", None)) if cli is not None else None
+                    es_cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
+                    fn = (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None)) if es_cli is not None else None
                     if not callable(fn):
                         continue
                     per_cnt += 1
@@ -5263,8 +5264,8 @@ class WebRuntimeState:
                     if not pid or pid in details or not cat:
                         continue
                     inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
-                    fn = getattr(cli, "get_playbook_alert", None) if cli is not None else None
+                    rf_cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
+                    fn = getattr(rf_cli, "get_playbook_alert", None) if rf_cli is not None else None
                     if not callable(fn):
                         continue
                     per_cnt += 1
@@ -5973,7 +5974,9 @@ class WebRuntimeState:
         return {**info, "persisted": persisted}
 
     def stop_live_sync_if_idle(self, *, join_timeout: float = 0.0) -> None:
-        """Stop the DB sync watcher when no SSE subscribers remain."""
+        """Stop the DB sync watcher when no SSE subscribers remain outside headless mode."""
+        if self.headless_backend and not self.shutdown_event.is_set():
+            return
         with self._live_sync_lock:
             self._live_sync_stop_event.set()
             th = self._live_sync_thread
@@ -5986,9 +5989,11 @@ class WebRuntimeState:
             th.join(timeout=join_timeout)
 
     def ensure_live_sync_started(self) -> None:
-        """Start the lightweight DB change watcher only while SSE subscribers are active."""
+        """Start the lightweight DB change watcher while SSE subscribers or headless mode are active."""
         with self._live_sync_lock:
-            if self.shutdown_event.is_set() or self.sse_bus.subscriber_count() <= 0:
+            if self.shutdown_event.is_set() or (
+                self.sse_bus.subscriber_count() <= 0 and not self.headless_backend
+            ):
                 return
             if self._live_sync_thread is not None and self._live_sync_thread.is_alive():
                 return

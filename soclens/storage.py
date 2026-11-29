@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -4162,8 +4162,11 @@ class StorageManager:
 
         def _tx(sess: Session) -> None:
             nonlocal deleted
-            res = sess.execute(
-                delete(admin_auth_table).where(admin_auth_table.c.scope == clean_scope)
+            res = cast(
+                CursorResult[Any],
+                sess.execute(
+                    delete(admin_auth_table).where(admin_auth_table.c.scope == clean_scope)
+                ),
             )
             deleted = bool(res.rowcount)
 
@@ -4473,7 +4476,9 @@ class StorageManager:
                 ).where(user_profiles_table.c.analyst_id == clean_id)
             ).first()
         if row is None:
-            return self.create_or_update_user_profile(clean_id, password=raw_new)
+            created_prof, new_dek = self.create_or_update_user_profile(clean_id, password=raw_new)
+            assert new_dek is not None
+            return created_prof, new_dek
         existing_hash = str(row[1] or "").strip()
         if existing_hash:
             if not current_password or not self._verify_admin_password_hash(str(current_password), existing_hash):
@@ -4641,15 +4646,18 @@ class StorageManager:
 
         def _tx(sess: Session) -> None:
             nonlocal deleted
-            res = sess.execute(
-                delete(user_credentials_table).where(
-                    and_(
-                        user_credentials_table.c.analyst_id == clean_id,
-                        user_credentials_table.c.profile_name == clean_prof,
-                        user_credentials_table.c.service == clean_svc,
-                        user_credentials_table.c.instance_id == clean_inst,
+            res = cast(
+                CursorResult[Any],
+                sess.execute(
+                    delete(user_credentials_table).where(
+                        and_(
+                            user_credentials_table.c.analyst_id == clean_id,
+                            user_credentials_table.c.profile_name == clean_prof,
+                            user_credentials_table.c.service == clean_svc,
+                            user_credentials_table.c.instance_id == clean_inst,
+                        )
                     )
-                )
+                ),
             )
             deleted = bool(res.rowcount)
 
@@ -4865,7 +4873,7 @@ class StorageManager:
         updated_by: str = "",
         category: str = "ai_control",
         locked_for_analysts: bool = True,
-        sensitive_keys: Sequence[str] | frozenset[str] = (),
+        sensitive_keys: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """Push controlled settings (e.g. AI control) to the DB source of record."""
         self._ensure_ready()
@@ -4960,13 +4968,16 @@ class StorageManager:
 
         def _tx(sess: Session) -> None:
             nonlocal deleted
-            res = sess.execute(
-                delete(admin_controlled_settings_table).where(
-                    and_(
-                        admin_controlled_settings_table.c.profile_name == prof,
-                        admin_controlled_settings_table.c.setting_key == key,
+            res = cast(
+                CursorResult[Any],
+                sess.execute(
+                    delete(admin_controlled_settings_table).where(
+                        and_(
+                            admin_controlled_settings_table.c.profile_name == prof,
+                            admin_controlled_settings_table.c.setting_key == key,
+                        )
                     )
-                )
+                ),
             )
             deleted = bool(res.rowcount)
 
@@ -6162,7 +6173,7 @@ class StorageManager:
         return out
 
     @classmethod
-    def _thread_visible_to(cls, row: Mapping[str, Any], viewer_id: str | None) -> bool:
+    def _thread_visible_to(cls, row: Mapping[Any, Any], viewer_id: str | None) -> bool:
         owner_id = str(row.get("owner_id") or "")
         if viewer_id and analyst_ids_match(owner_id, viewer_id):
             return True
@@ -6176,7 +6187,7 @@ class StorageManager:
 
     @staticmethod
     def _row_to_freeform_thread(
-        row: Mapping[str, Any],
+        row: Mapping[Any, Any],
         *,
         message_count: int = 0,
         viewer_id: str | None = None,
@@ -6207,7 +6218,7 @@ class StorageManager:
         }
 
     @staticmethod
-    def _row_to_freeform_message(row: Mapping[str, Any]) -> dict[str, Any]:
+    def _row_to_freeform_message(row: Mapping[Any, Any]) -> dict[str, Any]:
         return {
             "id": str(row["id"]),
             "thread_id": str(row["thread_id"]),
@@ -6719,7 +6730,7 @@ class StorageManager:
         return f"{clean_type}:{digest}:{clean_kind}"
 
     @staticmethod
-    def _row_to_live_state(row: Mapping[str, Any]) -> dict[str, Any]:
+    def _row_to_live_state(row: Mapping[Any, Any]) -> dict[str, Any]:
         try:
             payload = json.loads(str(row.get("payload_json") or "{}"))
             if not isinstance(payload, dict):
