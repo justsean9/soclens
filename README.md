@@ -119,27 +119,33 @@ flowchart LR
 
 Download the pre-packaged archive for your OS from [GitHub Releases](https://github.com/justsean9/soclens/releases):
 
-#### Option A: Compiled Standalone Device Apps (Direct Launch — No Python Required)
+#### Option A: Single Portable Apps & Always-On Scanner Container (No Python Required)
 
-Download the compiled app for your device, extract/install, and launch the SOCLens Web UI directly:
+Download the single portable app for your device and launch directly:
 
 ```powershell
-# Windows x64: extract and double-click SOCLens.exe (or run CLI in PowerShell)
-Expand-Archive .\soclens-v3.0.0-app-win_amd64.zip -DestinationPath .\SOCLens
-.\SOCLens\SOCLens.exe
-.\SOCLens\soclens-cli.exe --help
+# Windows x64: download and double-click (or run CLI subcommands in PowerShell)
+.\soclens-v3.0.0-app-win_amd64.exe
+.\soclens-v3.0.0-app-win_amd64.exe --help
 ```
 ```bash
-# Linux x64: extract and run ./SOCLens/SOCLens (optional desktop menu install: ./SOCLens/install-desktop.sh)
-tar -xzf soclens-v3.0.0-app-linux_x86_64.tar.gz
-./SOCLens/SOCLens
-./SOCLens/soclens --help
+# Linux x64: mark executable and launch directly (zero extraction / no _internal folder)
+chmod +x soclens-v3.0.0-app-linux_x86_64
+./soclens-v3.0.0-app-linux_x86_64
+./soclens-v3.0.0-app-linux_x86_64 --help
 ```
 ```bash
 # macOS Apple Silicon: open soclens-v3.0.0-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
 open /Applications/SOCLens.app
 # Optional CLI usage:
 /Applications/SOCLens.app/Contents/Resources/bin/soclens --help
+```
+```bash
+# Always-on headless background scanner container (Postgres sync, polling leases, env discovery)
+docker run -d --name soclens-scanner \
+  -e SOCLENS_DB_DSN="postgresql://user:pass@postgres-host:5432/soclens" \
+  -v soclens-data:/data \
+  ghcr.io/justsean9/soclens:v3.0.0
 ```
 
 #### Option B: Air-Gapped Offline Source Bundles (Python 3.12–3.14 Route)
@@ -211,6 +217,7 @@ Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
 ## Contributing, Security & License
 
+- **Bug Reports & Feature Requests:** Open an issue on [GitHub Issues](https://github.com/justsean9/soclens/issues) (public tracker and searchable archive for bug reports and feature requests).
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 - **Security:** Report vulnerabilities or credential/leak concerns via [SECURITY.md](SECURITY.md).
 - **Copyright & License:** Copyright © 2026 Sean (`justsean9`). Licensed under the **[GNU Affero General Public License v3.0 (`AGPL-3.0-only`)](LICENSE)** — see **[NOTICE](NOTICE)** for copyright and third-party vendor non-affiliation notices. Any modified versions distributed or hosted over a network must remain open source under the same AGPL-3.0 license.

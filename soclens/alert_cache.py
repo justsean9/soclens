@@ -883,7 +883,8 @@ class AlertCacheStore:
                 max_epoch=ts,
             )
         eff_timeframe = str(eff_meta.get("covered_timeframe") or timeframe or "last_24h").strip() or "last_24h"
-        if timeframe_window_seconds(eff_timeframe) is not None and timeframe_window_seconds(eff_timeframe) > MAX_ALERT_CACHE_SECONDS:
+        eff_tf_secs = timeframe_window_seconds(eff_timeframe)
+        if eff_tf_secs is not None and eff_tf_secs > MAX_ALERT_CACHE_SECONDS:
             eff_timeframe = "last_30d"
         entry = AlertCacheEntry(
             source=source,

@@ -2006,19 +2006,19 @@ def _build_user_profile_and_creds_payload(
             "credential": _slot_cred("splunk", "primary"),
         }
     )
-    for inst in get_splunk_instances(include_disabled=True, include_unauthenticated=True):
-        if inst.is_primary:
+    for sp_inst in get_splunk_instances(include_disabled=True, include_unauthenticated=True):
+        if sp_inst.is_primary:
             continue
         sp_slots.append(
             {
-                "instance_id": inst.instance_id,
-                "label": inst.label,
-                "url": inst.config.host or "",
-                "app": inst.config.app or "SplunkEnterpriseSecuritySuite",
-                "enabled": inst.enabled,
+                "instance_id": sp_inst.instance_id,
+                "label": sp_inst.label,
+                "url": sp_inst.config.host or "",
+                "app": sp_inst.config.app or "SplunkEnterpriseSecuritySuite",
+                "enabled": sp_inst.enabled,
                 "is_primary": False,
-                "pam_managed": f"splunk:{inst.instance_id}" in managed_slots,
-                "credential": _slot_cred("splunk", inst.instance_id),
+                "pam_managed": f"splunk:{sp_inst.instance_id}" in managed_slots,
+                "credential": _slot_cred("splunk", sp_inst.instance_id),
             }
         )
 
@@ -2036,19 +2036,19 @@ def _build_user_profile_and_creds_payload(
             "credential": _slot_cred("recorded_future", "primary"),
         }
     )
-    for inst in get_rf_token_instances(include_disabled=True, include_unauthenticated=True):
-        if inst.is_primary:
+    for rf_inst in get_rf_token_instances(include_disabled=True, include_unauthenticated=True):
+        if rf_inst.is_primary:
             continue
         rf_slots.append(
             {
-                "instance_id": inst.instance_id,
-                "label": inst.label,
-                "url": inst.base_url or "",
-                "enabled": inst.enabled,
+                "instance_id": rf_inst.instance_id,
+                "label": rf_inst.label,
+                "url": rf_inst.base_url or "",
+                "enabled": rf_inst.enabled,
                 "is_primary": False,
-                "global_key_configured": bool(inst.api_token),
-                "pam_managed": f"recorded_future:{inst.instance_id}" in managed_slots,
-                "credential": _slot_cred("recorded_future", inst.instance_id),
+                "global_key_configured": bool(rf_inst.api_token),
+                "pam_managed": f"recorded_future:{rf_inst.instance_id}" in managed_slots,
+                "credential": _slot_cred("recorded_future", rf_inst.instance_id),
             }
         )
 

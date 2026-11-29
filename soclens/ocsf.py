@@ -253,7 +253,8 @@ def audit_entry_to_ocsf(entry: Any, *, version: str | None = None) -> dict[str, 
     tool_name = str(redact_sensitive_data(ed.get("tool_name") or ""))
     allowed = ed.get("allowed")
     reason = str(redact_sensitive_data(ed.get("reason") or ""))
-    payload = ed.get("payload") if isinstance(ed.get("payload"), Mapping) else {}
+    raw_payload = ed.get("payload")
+    payload: Mapping[Any, Any] = raw_payload if isinstance(raw_payload, Mapping) else {}
     analyst_id = str(redact_sensitive_data(ed.get("analyst_id") or ""))
     workstation_id = str(redact_sensitive_data(ed.get("workstation_id") or ""))
 
@@ -472,7 +473,8 @@ def api_error_to_ocsf(record: Mapping[str, Any], *, version: str | None = None) 
     service = str(record.get("service") or "api_access")
     module = str(record.get("module") or "")
     summary = str(record.get("summary") or "")
-    detail = record.get("detail") if isinstance(record.get("detail"), Mapping) else {}
+    raw_detail = record.get("detail")
+    detail: Mapping[Any, Any] = raw_detail if isinstance(raw_detail, Mapping) else {}
     blocked = bool(record.get("blocked"))
 
     class_uid = 6003

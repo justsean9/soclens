@@ -33,6 +33,7 @@ CLI_SUBCOMMANDS: frozenset[str] = frozenset(
         "settings",
         "secrets",
         "db",
+        "mock-api",
     }
 )
 
@@ -216,8 +217,38 @@ def _notify_fatal_error(title: str, message: str, *, log_path: Path | None = Non
             pass
 
 
+def _attach_parent_console_for_cli() -> None:
+    """Best-effort attach to parent console when a GUI-subsystem EXE handles CLI commands."""
+    if os.name != "nt" and sys.platform != "win32":
+        return
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        return
+    # ATTACH_PARENT_PROCESS = 0xFFFFFFFF
+    try:
+        if not kernel32.AttachConsole(0xFFFFFFFF):
+            return
+    except Exception:
+        return
+    for stream_name, device, mode in (
+        ("stdout", "CONOUT$", "w"),
+        ("stderr", "CONOUT$", "w"),
+        ("stdin", "CONIN$", "r"),
+    ):
+        if getattr(sys, stream_name, None) is None:
+            try:
+                setattr(sys, stream_name, open(device, mode, encoding="utf-8"))
+            except OSError:
+                pass
+
+
 def cli_main(argv: Sequence[str] | None = None) -> int:
     """Run the full SOCLens CLI using ``argv`` (or ``sys.argv[1:]``)."""
+    multiprocessing.freeze_support()
+    _attach_parent_console_for_cli()
     ensure_stdio_streams()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     cleaned = filter_macos_psn_args(raw_argv)

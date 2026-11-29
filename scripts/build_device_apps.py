@@ -14,13 +14,12 @@ import socket
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import tomllib
 import urllib.error
 import urllib.request
-import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,15 +29,15 @@ if str(REPO_ROOT) not in sys.path:
 
 APP_TARGETS: dict[str, dict[str, str]] = {
     "win_amd64": {
-        "description": "Windows x64 Compiled App (`SOCLens.exe` GUI + `soclens-cli.exe`)",
-        "archive_ext": ".zip",
+        "description": "Windows x64 Portable App (Single `.exe`)",
+        "archive_ext": ".exe",
     },
     "linux_x86_64": {
-        "description": "Linux x64 Compiled App (`SOCLens` GUI/CLI + desktop installer)",
-        "archive_ext": ".tar.gz",
+        "description": "Linux x64 Portable App (Single Executable Binary)",
+        "archive_ext": "",
     },
     "macosx_arm64": {
-        "description": "macOS Apple Silicon Compiled App (`SOCLens.app`)",
+        "description": "macOS Apple Silicon Portable App (`SOCLens.app` `.dmg`)",
         "archive_ext": ".dmg",
     },
 }
@@ -167,33 +166,34 @@ def _resolve_pyinstaller_python(python_exe: str | None = None) -> str:
 
 def _format_desktop_readme(*, version: str, target_platform: str) -> str:
     tag = f"v{version}"
+    win_name = app_archive_filename(version, "win_amd64")
+    linux_name = app_archive_filename(version, "linux_x86_64")
     if target_platform == "win_amd64":
         return (
-            f"SOCLens {tag} — Windows x64 Standalone App\n"
+            f"SOCLens {tag} — Windows x64 Portable App\n"
             "=========================================\n\n"
-            "Zero Python installation required.\n\n"
+            "Zero Python installation required. Single standalone executable.\n\n"
             "Launch Desktop Web UI:\n"
-            "  Double-click SOCLens.exe\n"
+            f"  Double-click {win_name}\n"
             "  (Default workspace: %LOCALAPPDATA%\\soclens\\workspace)\n\n"
             "Run CLI Commands (PowerShell / CMD):\n"
-            "  .\\soclens-cli.exe --help\n"
-            "  .\\soclens-cli.exe web --admin\n"
-            "  .\\soclens-cli.exe rf alerts --limit 20\n"
+            f"  .\\{win_name} --help\n"
+            f"  .\\{win_name} web --admin\n"
+            f"  .\\{win_name} rf alerts --limit 20\n"
         )
     if target_platform == "linux_x86_64":
         return (
-            f"SOCLens {tag} — Linux x64 Standalone App\n"
+            f"SOCLens {tag} — Linux x64 Portable App\n"
             "=======================================\n\n"
-            "Zero Python installation required.\n\n"
+            "Zero Python installation required. Single standalone executable.\n\n"
             "Launch Desktop Web UI:\n"
-            "  ./SOCLens\n"
+            f"  chmod +x {linux_name}\n"
+            f"  ./{linux_name}\n"
             "  (Default workspace: ~/.local/share/soclens/workspace)\n\n"
-            "Optional Desktop Menu & PATH Install:\n"
-            "  ./install-desktop.sh\n\n"
             "Run CLI Commands:\n"
-            "  ./soclens --help\n"
-            "  ./soclens web --admin\n"
-            "  ./soclens rf alerts --limit 20\n"
+            f"  ./{linux_name} --help\n"
+            f"  ./{linux_name} web --admin\n"
+            f"  ./{linux_name} rf alerts --limit 20\n"
         )
     return (
         f"SOCLens {tag} — macOS Apple Silicon Standalone App\n"
@@ -211,54 +211,6 @@ def _format_desktop_readme(*, version: str, target_platform: str) -> str:
     )
 
 
-def _linux_install_desktop_script() -> str:
-    return """#!/usr/bin/env bash
-set -euo pipefail
-
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_BIN="${APP_DIR}/SOCLens"
-CLI_BIN="${APP_DIR}/soclens"
-ICON_SRC="${APP_DIR}/soclens.svg"
-ICON_PNG_SRC="${APP_DIR}/soclens.png"
-
-DESKTOP_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/applications"
-ICON_SVG_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/icons/hicolor/scalable/apps"
-ICON_PNG_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/icons/hicolor/256x256/apps"
-BIN_DIR="${HOME}/.local/bin"
-
-if [[ "${1:-}" == "--uninstall" ]]; then
-    rm -f "${DESKTOP_DIR}/soclens.desktop" \
-          "${ICON_SVG_DIR}/soclens.svg" \
-          "${ICON_PNG_DIR}/soclens.png" \
-          "${BIN_DIR}/soclens"
-    echo "[+] Uninstalled SOCLens desktop shortcut and ~/.local/bin/soclens symlink."
-    exit 0
-fi
-
-mkdir -p "${DESKTOP_DIR}" "${ICON_SVG_DIR}" "${ICON_PNG_DIR}" "${BIN_DIR}"
-cp -f "${ICON_SRC}" "${ICON_SVG_DIR}/soclens.svg"
-cp -f "${ICON_PNG_SRC}" "${ICON_PNG_DIR}/soclens.png"
-ln -sf "${CLI_BIN}" "${BIN_DIR}/soclens"
-
-cat > "${DESKTOP_DIR}/soclens.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=SOCLens
-Comment=Cross-platform SOC triage, hunt & threat research workbench
-Exec="${APP_BIN}"
-Icon=soclens
-Terminal=false
-Categories=Network;Security;Utility;
-StartupNotify=true
-StartupWMClass=SOCLens
-EOF
-
-chmod 0644 "${DESKTOP_DIR}/soclens.desktop"
-echo "[+] Installed SOCLens desktop launcher (${DESKTOP_DIR}/soclens.desktop)"
-echo "[+] Installed CLI symlink (${BIN_DIR}/soclens -> ${CLI_BIN})"
-"""
-
-
 def _generate_spec_content(
     *,
     repo_root: Path,
@@ -268,16 +220,25 @@ def _generate_spec_content(
     ico_path: Path,
     icns_path: Path,
     win_gui_ver_path: Path,
-    win_cli_ver_path: Path,
+    win_cli_ver_path: Path | None = None,
+    linux_webview_path: Path | None = None,
+    png_path: Path | None = None,
 ) -> str:
     desktop_entry = (stage_dir / "entry_desktop.py").as_posix()
-    cli_entry = (stage_dir / "entry_cli.py").as_posix()
     repo_posix = repo_root.as_posix()
     ico_posix = ico_path.as_posix()
     icns_posix = icns_path.as_posix()
     gui_ver_posix = win_gui_ver_path.as_posix()
-    cli_ver_posix = win_cli_ver_path.as_posix()
     clean_ver = version.lstrip("v").strip()
+    del win_cli_ver_path  # Kept optional for backwards signature compatibility
+
+    extra_binaries_lines = ""
+    extra_datas_lines = ""
+    if target_platform == "linux_x86_64":
+        if linux_webview_path is not None:
+            extra_binaries_lines += f"binaries.append(({linux_webview_path.as_posix()!r}, '.'))\n"
+        if png_path is not None:
+            extra_datas_lines += f"datas.append(({png_path.as_posix()!r}, '.'))\n"
 
     common_preamble = f"""# -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import (
@@ -356,13 +317,13 @@ for meta_pkg in ('soclens', 'pysigma', 'pysigma-backend-splunk', 'sqlalchemy'):
     datas += copy_metadata(meta_pkg)
 
 excludes = ['pytest', '_pytest', 'mypy', 'ruff', 'tkinter', '_tkinter']
-"""
+{extra_binaries_lines}{extra_datas_lines}"""
 
     if target_platform == "win_amd64":
         return (
             common_preamble
             + f"""
-a_gui = Analysis(
+a = Analysis(
     [{desktop_entry!r}],
     pathex=[{repo_posix!r}],
     binaries=binaries,
@@ -374,59 +335,24 @@ a_gui = Analysis(
     excludes=excludes,
     noarchive=False,
 )
-a_cli = Analysis(
-    [{cli_entry!r}],
-    pathex=[{repo_posix!r}],
-    binaries=[],
-    datas=[],
-    hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={{}},
-    runtime_hooks=[],
-    excludes=excludes,
-    noarchive=False,
-)
-pyz_gui = PYZ(a_gui.pure)
-pyz_cli = PYZ(a_cli.pure)
-
-exe_gui = EXE(
-    pyz_gui,
-    a_gui.scripts,
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name='SOCLens',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     icon={ico_posix!r},
     version={gui_ver_posix!r},
-)
-exe_cli = EXE(
-    pyz_cli,
-    a_cli.scripts,
-    [],
-    exclude_binaries=True,
-    name='soclens-cli',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    console=True,
-    disable_windowed_traceback=False,
-    icon={ico_posix!r},
-    version={cli_ver_posix!r},
-)
-coll = COLLECT(
-    exe_gui,
-    exe_cli,
-    a_gui.binaries + a_cli.binaries,
-    a_gui.datas + a_cli.datas,
-    strip=False,
-    upx=False,
-    name='SOCLens',
 )
 """
         )
@@ -510,44 +436,21 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name='SOCLens',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=True,
     disable_windowed_traceback=False,
 )
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    name='SOCLens',
-)
 """
     )
-
-
-def _build_windows_zip(app_dir: Path, archive_path: Path) -> None:
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(app_dir.rglob("*")):
-            if file_path.is_dir():
-                continue
-            rel = Path("SOCLens") / file_path.relative_to(app_dir)
-            zf.write(file_path, rel.as_posix())
-
-
-def _build_linux_tarball(app_dir: Path, archive_path: Path) -> None:
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive_path, "w:gz") as tf:
-        for item in [app_dir, *sorted(app_dir.rglob("*"))]:
-            rel = Path("SOCLens") if item == app_dir else (Path("SOCLens") / item.relative_to(app_dir))
-            tf.add(item, arcname=rel.as_posix(), recursive=False)
 
 
 def _compile_linux_webview(repo_root: Path, output_bin: Path) -> Path:
@@ -772,30 +675,18 @@ def build_device_app(
             "    raise SystemExit(desktop_main())\n",
             encoding="utf-8",
         )
-        (stage_dir / "entry_cli.py").write_text(
-            "from soclens.app_entry import cli_main\n"
-            "if __name__ == '__main__':\n"
-            "    raise SystemExit(cli_main())\n",
-            encoding="utf-8",
-        )
-
         ico_path = icons.write_ico(assets_dir / "SOCLens.ico")
         icns_path = icons.write_icns(assets_dir / "SOCLens.icns")
         png_path = icons.write_png(assets_dir / "soclens.png", size=256)
-        svg_path = icons.write_svg(assets_dir / "soclens.svg")
+        linux_webview_path: Path | None = None
+        if target == "linux_x86_64":
+            linux_webview_path = _compile_linux_webview(resolved_root, assets_dir / "soclens-webview")
         win_gui_ver = icons.write_windows_version_file(
             assets_dir / "version_gui.txt",
             version=clean_ver,
             internal_name="SOCLens",
-            original_filename="SOCLens.exe",
-            description="SOCLens Desktop Workbench",
-        )
-        win_cli_ver = icons.write_windows_version_file(
-            assets_dir / "version_cli.txt",
-            version=clean_ver,
-            internal_name="soclens-cli",
-            original_filename="soclens-cli.exe",
-            description="SOCLens Command Line Interface",
+            original_filename=app_archive_filename(clean_ver, "win_amd64"),
+            description="SOCLens Desktop & CLI Portable Workbench",
         )
 
         spec_path = stage_dir / "soclens_app.spec"
@@ -808,7 +699,8 @@ def build_device_app(
                 ico_path=ico_path,
                 icns_path=icns_path,
                 win_gui_ver_path=win_gui_ver,
-                win_cli_ver_path=win_cli_ver,
+                linux_webview_path=linux_webview_path,
+                png_path=png_path,
             ),
             encoding="utf-8",
         )
@@ -837,29 +729,18 @@ def build_device_app(
 
         readme_text = _format_desktop_readme(version=clean_ver, target_platform=target)
         if target == "win_amd64":
-            app_dir = dist_dir / "SOCLens"
-            if not (app_dir / "SOCLens.exe").is_file() or not (app_dir / "soclens-cli.exe").is_file():
-                raise RuntimeError(f"Windows compiled executables missing inside {app_dir}")
-            (app_dir / "README.txt").write_text(readme_text, encoding="utf-8")
-            _build_windows_zip(app_dir, archive_path)
+            main_exe = dist_dir / "SOCLens.exe"
+            if not main_exe.is_file():
+                raise RuntimeError(f"Windows compiled executable missing at {main_exe}")
+            archive_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(main_exe, archive_path)
         elif target == "linux_x86_64":
-            app_dir = dist_dir / "SOCLens"
-            main_bin = app_dir / "SOCLens"
+            main_bin = dist_dir / "SOCLens"
             if not main_bin.is_file():
                 raise RuntimeError(f"Linux compiled binary missing at {main_bin}")
-            main_bin.chmod(0o755)
-            cli_link = app_dir / "soclens"
-            if cli_link.exists() or cli_link.is_symlink():
-                cli_link.unlink()
-            cli_link.symlink_to("SOCLens")
-            shutil.copy2(png_path, app_dir / "soclens.png")
-            shutil.copy2(svg_path, app_dir / "soclens.svg")
-            _compile_linux_webview(resolved_root, app_dir / "soclens-webview")
-            install_sh = app_dir / "install-desktop.sh"
-            install_sh.write_bytes(_linux_install_desktop_script().encode("utf-8"))
-            install_sh.chmod(0o755)
-            (app_dir / "README.txt").write_text(readme_text, encoding="utf-8")
-            _build_linux_tarball(app_dir, archive_path)
+            archive_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(main_bin, archive_path)
+            archive_path.chmod(0o755)
         else:
             app_bundle = dist_dir / "SOCLens.app"
             if not app_bundle.is_dir():
@@ -1019,7 +900,14 @@ def _run_binary_smoke_tests(cli_exe: Path, *, expected_version: str) -> None:
             if not (tmp_ws / ".soclens_cache" / "soclens.db").is_file():
                 raise RuntimeError("Compiled web server failed to initialize SQLite database")
         finally:
-            web_proc.terminate()
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(web_proc.pid)],
+                    capture_output=True,
+                    check=False,
+                )
+            else:
+                web_proc.terminate()
             try:
                 web_proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
@@ -1027,26 +915,87 @@ def _run_binary_smoke_tests(cli_exe: Path, *, expected_version: str) -> None:
                 web_proc.wait(timeout=5)
 
 
+def _check_static_asset_text(rel_posix: str, text: str, *, context: str) -> None:
+    if "/web/static/" not in f"/{rel_posix}" or Path(rel_posix).suffix.lower() not in (
+        ".html",
+        ".css",
+        ".js",
+    ):
+        return
+    for match in _EXTERNAL_URL_RE.findall(text):
+        if not match.lower().startswith(
+            ("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost")
+        ):
+            raise RuntimeError(
+                f"External URL '{match}' found inside packaged static asset '{rel_posix}' ({context})"
+            )
+
+
+def _check_forbidden_relpath(rel_posix: str, *, context: str) -> None:
+    path_obj = Path(rel_posix)
+    if path_obj.name.lower() in FORBIDDEN_ARCHIVE_FILENAMES:
+        raise RuntimeError(f"Forbidden file '{rel_posix}' in {context}")
+    if path_obj.suffix.lower() in FORBIDDEN_ARCHIVE_SUFFIXES:
+        raise RuntimeError(f"Forbidden suffix '{rel_posix}' in {context}")
+
+
 def _check_extracted_app_tree(root_dir: Path) -> None:
     """Validate that no secrets, DBs, or external CDN URLs exist inside the app bundle."""
     for item in root_dir.rglob("*"):
         if not item.is_file() or item.is_symlink():
             continue
-        low_name = item.name.lower()
-        if low_name in FORBIDDEN_ARCHIVE_FILENAMES:
-            raise RuntimeError(f"Forbidden file '{item.relative_to(root_dir)}' in compiled app")
-        if item.suffix.lower() in FORBIDDEN_ARCHIVE_SUFFIXES:
-            raise RuntimeError(f"Forbidden suffix '{item.relative_to(root_dir)}' in compiled app")
         rel_posix = item.relative_to(root_dir).as_posix()
+        _check_forbidden_relpath(rel_posix, context="compiled app")
         if "/web/static/" in f"/{rel_posix}" and item.suffix.lower() in (".html", ".css", ".js"):
-            text = item.read_text(encoding="utf-8")
-            for match in _EXTERNAL_URL_RE.findall(text):
-                if not match.lower().startswith(
-                    ("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost")
-                ):
-                    raise RuntimeError(
-                        f"External URL '{match}' found inside packaged static asset '{rel_posix}'"
-                    )
+            _check_static_asset_text(
+                rel_posix,
+                item.read_text(encoding="utf-8"),
+                context="compiled app",
+            )
+
+
+def _read_onefile_entries(exe_path: Path) -> tuple[list[str], Callable[[str], bytes]] | None:
+    """Read PyInstaller ``--onefile`` CArchive TOC names + extractor when PyInstaller is installed."""
+    try:
+        from PyInstaller.archive.readers import CArchiveReader
+    except ImportError:
+        return None
+    reader = CArchiveReader(str(exe_path))
+    return (list(reader.toc.keys()), reader.extract)
+
+
+def _validate_onefile_entries(
+    raw_names: list[str],
+    extract_fn: Callable[[str], bytes],
+    *,
+    label: str,
+    required_extras: tuple[str, ...] = (),
+) -> None:
+    norm_to_raw: dict[str, str] = {}
+    for raw_name in raw_names:
+        norm = str(raw_name).replace("\\", "/").lstrip("./")
+        norm_to_raw[norm] = raw_name
+        _check_forbidden_relpath(norm, context=label)
+        if "/web/static/" in f"/{norm}" and Path(norm).suffix.lower() in (".html", ".css", ".js"):
+            payload = extract_fn(raw_name).decode("utf-8", errors="replace")
+            _check_static_asset_text(norm, payload, context=label)
+
+    for required in ("LICENSE", "NOTICE", "soclens/web/static/index.html", *required_extras):
+        if required not in norm_to_raw:
+            raise RuntimeError(f"{label} missing required packaged member: {required}")
+
+
+def _check_onefile_archive(exe_path: Path, *, required_extras: tuple[str, ...] = ()) -> None:
+    entries = _read_onefile_entries(exe_path)
+    if entries is None:
+        return
+    raw_names, extract_fn = entries
+    _validate_onefile_entries(
+        raw_names,
+        extract_fn,
+        label=exe_path.name,
+        required_extras=required_extras,
+    )
 
 
 def _attach_macos_dmg(dmg_path: Path, mount_dir: Path) -> tuple[str, str]:
@@ -1149,48 +1098,22 @@ def verify_device_app(
     with tempfile.TemporaryDirectory() as extract_tmp:
         extract_root = Path(extract_tmp)
         if target == "win_amd64":
-            with zipfile.ZipFile(resolved, "r") as zf:
-                bad = zf.testzip()
-                if bad is not None:
-                    raise RuntimeError(f"Corrupt ZIP entry '{bad}' in {resolved.name}")
-                zf.extractall(extract_root)
-            app_root = extract_root / "SOCLens"
-            gui_exe = app_root / "SOCLens.exe"
-            cli_exe = app_root / "soclens-cli.exe"
-            if not gui_exe.is_file() or not cli_exe.is_file():
-                raise RuntimeError(f"{resolved.name} missing SOCLens.exe or soclens-cli.exe")
-            _check_extracted_app_tree(app_root)
+            with resolved.open("rb") as fh:
+                magic = fh.read(2)
+            if magic != b"MZ":
+                raise RuntimeError(f"{resolved.name} is not a valid Windows PE executable (MZ header missing)")
+            _check_onefile_archive(resolved)
             if run_smoke and detect_host_target() == "win_amd64":
-                _run_binary_smoke_tests(cli_exe, expected_version=clean_ver)
+                _run_binary_smoke_tests(resolved, expected_version=clean_ver)
         elif target == "linux_x86_64":
-            with tarfile.open(resolved, "r:gz") as tf:
-                tf.extractall(extract_root, filter="tar")
-            app_root = extract_root / "SOCLens"
-            gui_bin = app_root / "SOCLens"
-            webview_bin = app_root / "soclens-webview"
-            cli_link = app_root / "soclens"
-            install_sh = app_root / "install-desktop.sh"
-            if not gui_bin.is_file() or not (gui_bin.stat().st_mode & stat.S_IXUSR):
-                raise RuntimeError(f"{resolved.name} missing executable SOCLens binary")
-            if not webview_bin.is_file() or not (webview_bin.stat().st_mode & stat.S_IXUSR):
-                raise RuntimeError(f"{resolved.name} missing executable soclens-webview binary")
-            if not cli_link.is_symlink():
-                raise RuntimeError(f"{resolved.name} missing soclens -> SOCLens symlink")
-            if not install_sh.is_file() or b"\r\n" in install_sh.read_bytes():
-                raise RuntimeError(f"{resolved.name} invalid install-desktop.sh")
-            _check_extracted_app_tree(app_root)
+            if not (resolved.stat().st_mode & stat.S_IXUSR):
+                raise RuntimeError(f"{resolved.name} is missing POSIX executable permission")
+            _check_onefile_archive(
+                resolved,
+                required_extras=("soclens-webview", "soclens.png"),
+            )
             if run_smoke and detect_host_target() == "linux_x86_64":
-                wv_help = subprocess.run(
-                    [str(webview_bin), "--help"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=False,
-                )
-                if wv_help.returncode != 0 or "soclens-webview" not in wv_help.stdout:
-                    raise RuntimeError(f"soclens-webview --help failed: {wv_help.stderr!r}")
-                _run_binary_smoke_tests(cli_link, expected_version=clean_ver)
+                _run_binary_smoke_tests(resolved, expected_version=clean_ver)
         elif target == "macosx_arm64":
             if resolved.suffix.lower() == ".zip":
                 subprocess.run(

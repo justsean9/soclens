@@ -531,6 +531,10 @@ def _infer_local_source_kind(raw_source: str) -> str:
     return "rf_alert"
 
 
+def _as_mapping(value: Any) -> Mapping[Any, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
 def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any]]:
     """Extract normalized finding references from read-only tool outputs without circular imports."""
     if tool_name not in _FINDING_TOOL_NAMES or result is None:
@@ -600,7 +604,7 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
                 if source_kind in ("s1_threat", "s1_cloud_alert")
                 else "recorded_future"
             )
-            payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            payload = _as_mapping(row.get("payload"))
             native_id = _first_non_empty(
                 row.get("alert_id"),
                 row.get("native_id"),
@@ -621,7 +625,7 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
         elif tool_name in ("splunk_es_list_notables", "splunk_es_get_finding", "splunk_es_list_investigations"):
             source = "splunk_es"
             source_kind = "splunk_es"
-            custom_fields = row.get("custom_fields") if isinstance(row.get("custom_fields"), Mapping) else {}
+            custom_fields = _as_mapping(row.get("custom_fields"))
             native_id = _first_non_empty(
                 row.get("event_id"),
                 row.get("finding_id"),
@@ -655,10 +659,10 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
         elif tool_name in ("s1_list_threats", "s1_list_cloud_alerts"):
             source = "sentinelone"
             source_kind = "s1_cloud_alert" if tool_name == "s1_list_cloud_alerts" else "s1_threat"
-            threat_info = row.get("threatInfo") if isinstance(row.get("threatInfo"), Mapping) else {}
-            alert_info = row.get("alertInfo") if isinstance(row.get("alertInfo"), Mapping) else {}
-            rule_info = row.get("ruleInfo") if isinstance(row.get("ruleInfo"), Mapping) else {}
-            agent_rt = row.get("agentRealtimeInfo") if isinstance(row.get("agentRealtimeInfo"), Mapping) else {}
+            threat_info = _as_mapping(row.get("threatInfo"))
+            alert_info = _as_mapping(row.get("alertInfo"))
+            rule_info = _as_mapping(row.get("ruleInfo"))
+            agent_rt = _as_mapping(row.get("agentRealtimeInfo"))
             native_id = _first_non_empty(row.get("id"), row.get("threatId"), row.get("alertId"))
             title = _first_non_empty(
                 threat_info.get("threatName"),
@@ -682,7 +686,7 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
                 row.get("incidentStatus"),
                 row.get("status"),
             )
-            agent_det = row.get("agentDetectionInfo") if isinstance(row.get("agentDetectionInfo"), Mapping) else {}
+            agent_det = _as_mapping(row.get("agentDetectionInfo"))
             _raw_sid = _first_non_empty(
                 row.get("siteId"),
                 agent_rt.get("siteId"),
@@ -711,15 +715,16 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
         else:
             source = "recorded_future"
             source_kind = "rf_playbook" if "playbook" in tool_name else "rf_alert"
-            panel_status = row.get("panel_status") if isinstance(row.get("panel_status"), Mapping) else {}
-            rule_obj = row.get("rule") if isinstance(row.get("rule"), Mapping) else {}
-            alert_rule_obj = row.get("alert_rule") if isinstance(row.get("alert_rule"), Mapping) else {}
+            panel_status = _as_mapping(row.get("panel_status"))
+            rule_obj = _as_mapping(row.get("rule"))
+            alert_rule_obj = _as_mapping(row.get("alert_rule"))
             raw_org_details = row.get("owner_organisation_details")
             if not isinstance(raw_org_details, Mapping):
                 raw_org_details = panel_status.get("owner_organisation_details")
-            org_details = raw_org_details if isinstance(raw_org_details, Mapping) else {}
-            orgs = org_details.get("organisations") if isinstance(org_details.get("organisations"), list) else []
-            first_org = orgs[0] if orgs and isinstance(orgs[0], Mapping) else {}
+            org_details = _as_mapping(raw_org_details)
+            raw_orgs = org_details.get("organisations")
+            orgs = raw_orgs if isinstance(raw_orgs, list) else []
+            first_org = _as_mapping(orgs[0]) if orgs else {}
             native_id = _first_non_empty(row.get("playbook_alert_id"), row.get("id"))
             title = _first_non_empty(
                 row.get("title"),
