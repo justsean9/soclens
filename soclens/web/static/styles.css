@@ -1899,6 +1899,33 @@ html[data-analyst-theme="retro-pipboy"] .topbar .kbd {
 .detailed-report-box.open {
   display: block;
 }
+.cm-detailed-report-box {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  white-space: normal;
+  max-height: 320px;
+}
+.cm-detailed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 7px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.cm-detailed-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.cm-detailed-tools {
+  font-size: 10.5px;
+  color: var(--accent-soft);
+  margin: 4px 0 8px 0;
+}
 .ff-composer {
   position: relative;
   padding: 9px 14px 11px 14px;

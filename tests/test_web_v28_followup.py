@@ -1812,6 +1812,205 @@ def test_ai_note_prompts_forbid_unverified_actions_and_support_analyst_context(
         app.state.runtime.cleanup()
 
 
+def test_closing_note_grounding_and_detailed_report_full_investigation(
+    tmp_path: Path,
+) -> None:
+    """Option A note prompts forbid inventing logs while detailed_incident_report runs full tools."""
+    from soclens.agent_orchestrator import SocAgentOrchestrator
+    from soclens.config import LocalLLMConfig
+    from soclens.llm import SOC_PROMPT_TEMPLATES
+
+    for key in ("draft_closing_note", "concise_ticket_note"):
+        sys_p = SOC_PROMPT_TEMPLATES[key]["system_prompt"].lower()
+        assert "never invent" in sys_p
+        assert "no automated cross-tool triage run" in sys_p
+
+    ask_p = SocAgentOrchestrator._build_system_prompt(
+        mode="ask_only",
+        is_copilot=False,
+        permitted_tools=(),
+    ).lower()
+    chat_no_tools_p = SocAgentOrchestrator._build_chat_system_prompt(
+        enable_tools=False,
+        is_copilot=False,
+        permitted_tools=(),
+    ).lower()
+    assert "never invent" in ask_p
+    assert "never invent" in chat_no_tools_p
+
+    full_tmpl_p = SocAgentOrchestrator._build_system_prompt(
+        mode="full_investigation",
+        is_copilot=False,
+        permitted_tools=(),
+        system_prompt_override=SOC_PROMPT_TEMPLATES["detailed_incident_report"]["system_prompt"],
+    )
+    assert SOC_PROMPT_TEMPLATES["detailed_incident_report"]["system_prompt"][:40] in full_tmpl_p
+    assert "never claim or imply" in full_tmpl_p.lower()
+
+    recorded_calls: list[dict[str, Any]] = []
+
+    class _DetailedInvestigateStubLLM:
+        config = LocalLLMConfig(provider="ollama", model="llama3.2")
+        provider = "ollama"
+        model = "llama3.2"
+
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def chat(self, messages: Any, **kwargs: Any) -> dict[str, Any]:
+            self.turn += 1
+            recorded_calls.append(
+                {
+                    "turn": self.turn,
+                    "system_prompt": kwargs.get("system_prompt") or "",
+                    "tools": kwargs.get("tools"),
+                    "messages": list(messages),
+                }
+            )
+            t_cb = kwargs.get("thinking_callback")
+            s_cb = kwargs.get("stream_callback")
+            tools = kwargs.get("tools") or []
+            if self.turn == 1 and tools:
+                if callable(t_cb):
+                    t_cb("Checking local DB sightings with Bea")
+                    t_cb("rer SplitInvSecret998877")
+                return {
+                    "content": "",
+                    "provider": "ollama",
+                    "model": "llama3.2",
+                    "tool_calls": [
+                        {
+                            "id": "tc-1",
+                            "type": "function",
+                            "function": {
+                                "name": "local_search_alerts_history",
+                                "arguments": '{"query": "10.9.15.88", "limit": 5}',
+                            },
+                        }
+                    ],
+                }
+            report = (
+                "## 1. Executive Summary\n"
+                "Investigated lateral scan from 10.9.15.88 (ethan.ward) via read-only tools.\n\n"
+                "## 2. Verdict\n"
+                "True Positive — escalated to client per analyst case cs2828582.\n"
+            )
+            if callable(s_cb):
+                s_cb(report)
+            return {
+                "content": report,
+                "provider": "ollama",
+                "model": "llama3.2",
+                "tool_calls": [],
+            }
+
+    app = create_app(
+        workspace_dir=tmp_path,
+        bootstrap_token="det-inv-tok",
+        session_state={"llm_client": _DetailedInvestigateStubLLM(), "preload_alerts": False},
+    )
+    try:
+        hdrs = _auth_headers(app, "det-inv-tok")
+        ev_key = "splunk_es::5809::notable-5809"
+
+        inv_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=hdrs,
+                json_body={
+                    "event_key": ev_key,
+                    "event_context": "rule: [5809] Unauthorized Lateral Scan\nuser: ethan.ward\nip: 10.9.15.88",
+                    "mode": "full_investigation",
+                    "template": "detailed_incident_report",
+                    "live_stream": True,
+                    "question": "Generate detailed incident report",
+                    "analyst_actions": "Escalated via cs2828582",
+                },
+            )
+        )
+        assert inv_res.status == 200
+        inv_json = inv_res.json()
+        assert inv_json["ok"] is True
+        res_obj = inv_json["result"]
+        assert res_obj["mode"] == "full_investigation"
+        assert res_obj["template"] == "detailed_incident_report"
+        assert len(res_obj["tool_calls"]) >= 1
+        assert res_obj["tool_calls"][0]["tool_name"] == "local_search_alerts_history"
+        assert "SplitInvSecret998877" not in inv_res.text
+        assert "<REDACTED>" in "".join(res_obj.get("thinking_steps") or [])
+        assert SOC_PROMPT_TEMPLATES["detailed_incident_report"]["system_prompt"][:40] in str(
+            recorded_calls[0]["system_prompt"]
+        )
+        assert recorded_calls[0]["tools"]
+
+        # Subsequent Option A closing note call (no tools) receives the persisted panel via local DB precheck
+        note_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/chat/stream",
+                headers=hdrs,
+                json_body={
+                    "prompt": "Draft closing note",
+                    "attached_context": "event_key: " + ev_key + "\nuser: ethan.ward\nip: 10.9.15.88",
+                    "analyst_actions": "Escalated via cs2828582",
+                    "session_id": "closemodal::" + ev_key,
+                    "template": "concise_ticket_note",
+                    "enable_tools": False,
+                    "mode": "ask_only",
+                },
+            )
+        )
+        assert note_res.status == 200
+        assert "event: done" in note_res.text
+        note_calls = [
+            c
+            for c in recorded_calls
+            if "Write a strict 3-4 line plain-text ticket note for:" in str(c["messages"][-1]["content"])
+            and "Analyst Message:" not in str(c["messages"][-1]["content"])
+        ]
+        assert len(note_calls) == 1
+        last_user_msg = str(note_calls[0]["messages"][-1]["content"])
+        assert "Prior Event AI Panels" in last_user_msg
+        assert note_calls[0]["tools"] is None
+
+        # Untriaged finding note call has no Prior Event AI Panels and still keeps tools disabled
+        untriaged_key = "splunk_es::5809::untriaged-1"
+        untriaged_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/chat/stream",
+                headers=hdrs,
+                json_body={
+                    "prompt": "Draft closing note",
+                    "attached_context": "event_key: " + untriaged_key + "\nuser: ethan.ward\nip: 10.9.15.88",
+                    "analyst_actions": "Escalated via cs2828582",
+                    "session_id": "closemodal::" + untriaged_key,
+                    "template": "concise_ticket_note",
+                    "enable_tools": False,
+                    "mode": "ask_only",
+                },
+            )
+        )
+        assert untriaged_res.status == 200
+        untriaged_note_calls = [
+            c
+            for c in recorded_calls
+            if untriaged_key in str(c["messages"][-1]["content"])
+            and "Write a strict 3-4 line plain-text ticket note for:" in str(c["messages"][-1]["content"])
+            and "Analyst Message:" not in str(c["messages"][-1]["content"])
+        ]
+        assert len(untriaged_note_calls) == 1
+        untriaged_user_msg = str(untriaged_note_calls[0]["messages"][-1]["content"])
+        assert "Prior Event AI Panels" not in untriaged_user_msg
+        assert untriaged_note_calls[0]["tools"] is None
+    finally:
+        app.state.runtime.cleanup()
+
+
 def test_queue_detail_endpoint_returns_structured_sections_and_fetches_rf_details(
     tmp_path: Path,
 ) -> None:

@@ -897,7 +897,18 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
     mode: InvestigationMode = (
         "full_investigation" if raw_mode == "full_investigation" else "ask_only"
     )
+    template_key = str(body.get("template") or "").strip().lower()
+    template_system_prompt: str | None = None
     question = str(body.get("question") or "").strip()
+    if template_key and template_key in SOC_PROMPT_TEMPLATES and template_key != "freeform":
+        tmpl = SOC_PROMPT_TEMPLATES[template_key]
+        if isinstance(tmpl, dict):
+            user_prefix = str(tmpl.get("user_prefix") or "")
+            if user_prefix and not question.startswith(user_prefix.strip()):
+                question = f"{user_prefix}{question}" if question else user_prefix.strip()
+            sys_override = str(tmpl.get("system_prompt") or "").strip()
+            if sys_override:
+                template_system_prompt = sys_override
     analyst_actions = str(body.get("analyst_actions") or "").strip()
     if analyst_actions:
         question = (
@@ -1068,6 +1079,8 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
         live_thinking_parts: list[str] = []
         live_tools: list[dict[str, Any]] = []
         live_flush_state = [0.0]
+        inv_stream_redactor = StreamingSecretRedactor()
+        inv_thinking_redactor = StreamingSecretRedactor()
 
         def _flush_queue_live(force: bool = False) -> None:
             now = time.monotonic()
@@ -1120,25 +1133,37 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                     {
                         "tool": safe_ev.get("tool") or safe_ev.get("name") or safe_ev.get("tool_name") or "tool",
                         "status": safe_ev.get("status") or safe_ev.get("kind") or "called",
+                        "kind": safe_ev.get("kind") or "",
+                        "summary": safe_ev.get("summary") or "",
                     }
                 )
             _flush_queue_live(force=True)
 
-        def _on_inv_token(tok: str) -> None:
-            if not tok:
+        def _emit_inv_token_text(safe_tok: str) -> None:
+            if not safe_tok:
                 return
             with live_lock:
                 first_tok = len(live_content_parts) == 0
-                live_content_parts.append(str(tok))
+                live_content_parts.append(safe_tok)
             _flush_queue_live(force=first_tok)
+
+        def _on_inv_token(tok: str) -> None:
+            if not tok:
+                return
+            _emit_inv_token_text(inv_stream_redactor.feed(str(tok)))
+
+        def _emit_inv_thinking_text(safe_chunk: str) -> None:
+            if not safe_chunk:
+                return
+            with live_lock:
+                first_think = len(live_thinking_parts) == 0
+                live_thinking_parts.append(safe_chunk)
+            _flush_queue_live(force=first_think)
 
         def _on_inv_thinking(chunk: str) -> None:
             if not chunk:
                 return
-            with live_lock:
-                first_think = len(live_thinking_parts) == 0
-                live_thinking_parts.append(str(chunk))
-            _flush_queue_live(force=first_think)
+            _emit_inv_thinking_text(inv_thinking_redactor.feed(str(chunk)))
 
         resolved_chat_title = raw_chat_title
         if not resolved_chat_title and effective_chat_id != "default":
@@ -1206,6 +1231,10 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             runtime.ai_orchestrator.investigate, "model_fallback_reason"
         ):
             investigate_kwargs["model_fallback_reason"] = sentinel_reason
+        if template_system_prompt is not None and _accepts_kwarg(
+            runtime.ai_orchestrator.investigate, "system_prompt_override"
+        ):
+            investigate_kwargs["system_prompt_override"] = template_system_prompt
 
         try:
             clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
@@ -1226,6 +1255,8 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             live_flush_state[0] = 0.0
         try:
             res = runtime.ai_orchestrator.investigate(**investigate_kwargs)
+            _emit_inv_thinking_text(inv_thinking_redactor.flush())
+            _emit_inv_token_text(inv_stream_redactor.flush())
             safe_event_key_log = str(redact_web_payload(event_key))
             if res.status == "error":
                 logger.warning(
@@ -1275,7 +1306,13 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             res_dict["chat_id"] = effective_chat_id
             res_dict["chat_title"] = resolved_chat_title
             res_dict["analyst_id"] = analyst_id
+            if template_key and template_key != "freeform":
+                res_dict["template"] = template_key
             res_dict["question"] = str(redact_web_payload(question)) if question else ""
+            with live_lock:
+                joined_inv_thinking = "".join(live_thinking_parts).strip()
+            if joined_inv_thinking:
+                res_dict["thinking_steps"] = [str(redact_web_payload(joined_inv_thinking))]
             if getattr(res, "answer_markdown", ""):
                 ans_text = str(res.answer_markdown)
                 res_dict["short_note"] = str(

@@ -215,6 +215,7 @@
   const detailsCacheByKey = new Map();
   const detailLoadingKeys = new Set();
   const triagingKeys = new Set();
+  const closeModalDetailedByKey = new Map();
   const queueChatsByEventKey = new Map();
   const activeQueueChatByEventKey = new Map();
   const liveStatesByQueueScope = new Map();
@@ -4116,12 +4117,13 @@
     return parts.join("\n");
   }
 
-  async function runEventInvestigation(a, mode, questionText, targetChatId) {
+  async function runEventInvestigation(a, mode, questionText, targetChatId, opts) {
     if (!a) return null;
     if (shell && shell.isKillSwitchActive()) {
       shell.showToast("Blocked: AI Kill Switch is engaged.");
       return null;
     }
+    const o = opts || {};
     const chatId = normChatId(targetChatId || getActiveChatId(a.event_key));
     const chatTitle = getChatTitleForEvent(a.event_key, chatId);
     const lockKey = triageLockKey(a.event_key, chatId);
@@ -4132,8 +4134,10 @@
 
     triagingKeys.add(lockKey);
     emitQueueTyping(a, chatId, false);
-    focusedItemId = a.id;
-    detailsDrawerOpen = true;
+    if (o.focusDetails !== false) {
+      focusedItemId = a.id;
+      detailsDrawerOpen = true;
+    }
 
     const existing = panelsByEventKey.get(a.event_key) || [];
     const analystId = currentAnalystId();
@@ -4144,6 +4148,7 @@
       analyst_id: analystId,
       question: questionText,
       mode: mode,
+      template: o.template || undefined,
       tool_calls: [],
       timestamp: new Date().toISOString(),
       answer_markdown: "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.",
@@ -4151,7 +4156,9 @@
     existing.push(pendingEntry);
     panelsByEventKey.set(a.event_key, existing);
 
-    openChatPopout(a, { skipPanelReload: true });
+    if (o.openPopout !== false) {
+      openChatPopout(a, { skipPanelReload: true });
+    }
     renderQueue();
     renderInspector();
     renderQueueChat();
@@ -4173,25 +4180,28 @@
       }).catch(function () {});
       const detObj = detailsCacheByKey.get(a.event_key) || await loadQueueDetail(a, { refresh: false });
       const eventContext = buildRichEventContext(a, detObj);
+      const invBody = {
+        event_key: a.event_key,
+        chat_id: chatId,
+        chat_title: chatTitle,
+        client_id: getTabClientId() || undefined,
+        live_stream: true,
+        event_context: eventContext,
+        mode: mode,
+        question: questionText,
+        source_kind: a.source_kind,
+        native_id: a.native_id,
+        scope: a.tenant || "default",
+        title: a.rule,
+        severity: a.severity,
+        status: a.platformStatus,
+        metadata: (detObj && detObj.raw) ? detObj.raw : (a.raw || {}),
+      };
+      if (o.template) invBody.template = o.template;
+      if (o.analystActions) invBody.analyst_actions = o.analystActions;
       const res = await API.apiFetch("/api/ai/investigate", {
         method: "POST",
-        body: {
-          event_key: a.event_key,
-          chat_id: chatId,
-          chat_title: chatTitle,
-          client_id: getTabClientId() || undefined,
-          live_stream: true,
-          event_context: eventContext,
-          mode: mode,
-          question: questionText,
-          source_kind: a.source_kind,
-          native_id: a.native_id,
-          scope: a.tenant || "default",
-          title: a.rule,
-          severity: a.severity,
-          status: a.platformStatus,
-          metadata: (detObj && detObj.raw) ? detObj.raw : (a.raw || {}),
-        },
+        body: invBody,
       });
       if (res && res.result) {
         const curArr = panelsByEventKey.get(a.event_key) || existing;
@@ -4314,9 +4324,174 @@
     const ta = document.getElementById("cmTicketNote");
     const btn = document.getElementById("cmRegenNoteBtn");
     if (!btn) return;
+    if (btn.dataset && btn.dataset.generating === "1") {
+      btn.textContent = "Generating Note…";
+      return;
+    }
     btn.textContent = (ta && ta.value.trim())
       ? "Regenerate 3–4 Line Note"
       : "Generate 3–4 Line Note";
+  }
+
+  function isCloseModalOpenFor(eventKey) {
+    const bd = document.getElementById("closeModalBackdrop");
+    if (!bd || !bd.classList.contains("open")) return false;
+    const primary = closingTargetItems[0];
+    return Boolean(primary && primary.event_key === eventKey);
+  }
+
+  function syncDetailedReportButtonLabel() {
+    const btn = document.getElementById("cmDetailedBtn");
+    const wrap = document.getElementById("cmDetailedReportWrap");
+    if (!btn) return;
+    const primary = closingTargetItems[0];
+    const st = primary ? closeModalDetailedByKey.get(primary.event_key) : null;
+    if (st && st.running) {
+      btn.disabled = true;
+      btn.textContent = "Investigating (Tools On)…";
+      return;
+    }
+    btn.disabled = false;
+    if (st && st.loaded) {
+      btn.textContent = (wrap && wrap.classList.contains("open"))
+        ? "Hide Detailed Report"
+        : "Show Detailed Report";
+      return;
+    }
+    btn.textContent = "Ask AI for Detailed Report";
+  }
+
+  function renderCloseModalDetailedReport() {
+    const wrap = document.getElementById("cmDetailedReportWrap");
+    const primary = closingTargetItems[0];
+    syncDetailedReportButtonLabel();
+    if (!wrap || !primary) return;
+    const st = closeModalDetailedByKey.get(primary.event_key);
+    if (!st) {
+      wrap.innerHTML = "";
+      return;
+    }
+
+    const visPrefs = getQueueChatVisibilityPrefs();
+    const qThinkEl = document.getElementById("qChkShowThinking");
+    const qToolsEl = document.getElementById("qChkShowTools");
+    const showThinking = qThinkEl ? Boolean(qThinkEl.checked) : Boolean(visPrefs.showThinking);
+    const showTools = qToolsEl ? Boolean(qToolsEl.checked) : Boolean(visPrefs.showTools);
+
+    wrap.innerHTML = "";
+
+    const head = document.createElement("div");
+    head.className = "cm-detailed-head";
+    const headLeft = document.createElement("div");
+    headLeft.style.display = "flex";
+    headLeft.style.alignItems = "center";
+    headLeft.style.gap = "6px";
+    headLeft.style.flexWrap = "wrap";
+
+    const titleSpan = document.createElement("strong");
+    titleSpan.style.fontSize = "11.5px";
+    titleSpan.style.color = st.error ? "var(--danger-bright)" : "var(--cyan-bright)";
+    titleSpan.textContent = st.running
+      ? "⏳ Full Investigation Running (Read-Only Tools On)"
+      : (st.error ? "Detailed Investigation Failed" : "Detailed Incident Report • Full Investigation");
+    headLeft.appendChild(titleSpan);
+
+    if (st.model) {
+      const modBadge = document.createElement("span");
+      modBadge.className = "status-pill";
+      modBadge.textContent = st.model;
+      headLeft.appendChild(modBadge);
+    }
+    head.appendChild(headLeft);
+
+    if (!st.running) {
+      const actions = document.createElement("div");
+      actions.className = "cm-detailed-actions";
+
+      if (st.markdown) {
+        const draftBtn = document.createElement("button");
+        draftBtn.type = "button";
+        draftBtn.className = "btn btn-xs btn-accent-outline";
+        const ta = document.getElementById("cmTicketNote");
+        draftBtn.textContent = (ta && ta.value.trim()) ? "Update 3–4 Line Note" : "Draft 3–4 Line Note";
+        draftBtn.addEventListener("click", function () {
+          hideRegenPromptBox();
+          triggerCloseNoteGeneration("");
+        });
+        actions.appendChild(draftBtn);
+
+        const copyRepBtn = document.createElement("button");
+        copyRepBtn.type = "button";
+        copyRepBtn.className = "btn btn-xs btn-ghost";
+        copyRepBtn.textContent = "Copy Report";
+        copyRepBtn.addEventListener("click", function () {
+          if (shell) shell.copyText(st.markdown);
+        });
+        actions.appendChild(copyRepBtn);
+      }
+
+      const rerunBtn = document.createElement("button");
+      rerunBtn.type = "button";
+      rerunBtn.className = "btn btn-xs btn-cyan";
+      rerunBtn.textContent = "Re-Run Investigation";
+      rerunBtn.addEventListener("click", function () {
+        runCloseModalDetailedInvestigation(primary, { force: true });
+      });
+      actions.appendChild(rerunBtn);
+      head.appendChild(actions);
+    }
+    wrap.appendChild(head);
+
+    if (showThinking && Array.isArray(st.thinking) && st.thinking.length > 0) {
+      const thBox = document.createElement("details");
+      thBox.className = "thinking-box";
+      thBox.open = Boolean(st.running);
+      const sum = document.createElement("summary");
+      sum.textContent = st.running
+        ? ("Live Reasoning (" + st.thinking.length + ")")
+        : ("Reasoning (" + st.thinking.length + " steps)");
+      thBox.appendChild(sum);
+      const ol = document.createElement("ol");
+      ol.className = "thinking-steps-list";
+      for (const stp of st.thinking) {
+        const li = document.createElement("li");
+        li.textContent = String(stp || "");
+        ol.appendChild(li);
+      }
+      thBox.appendChild(ol);
+      wrap.appendChild(thBox);
+    }
+
+    if (showTools && Array.isArray(st.tools) && st.tools.length > 0) {
+      const tcDiv = document.createElement("div");
+      tcDiv.className = "cm-detailed-tools";
+      tcDiv.textContent = (st.running ? "Live tools (" : "Tools queried (") + st.tools.length + "): " + st.tools.map(function (t) {
+        return (t && (t.tool || t.tool_name || t.name)) ? (t.tool || t.tool_name || t.name) : "tool";
+      }).join(", ");
+      wrap.appendChild(tcDiv);
+    }
+
+    if (st.error) {
+      const errDiv = document.createElement("div");
+      errDiv.style.fontSize = "11.5px";
+      errDiv.style.color = "var(--danger-bright)";
+      errDiv.textContent = st.error;
+      wrap.appendChild(errDiv);
+      return;
+    }
+
+    const mdBody = document.createElement("div");
+    mdBody.className = "qd-ai-markdown";
+    const bodyText = st.markdown || (st.running
+      ? "*Querying local DB, Splunk, SentinelOne, Recorded Future, and OSINT (read-only)…*"
+      : "");
+    if (shell && typeof shell.renderSafeMarkdown === "function") {
+      mdBody.innerHTML = shell.renderSafeMarkdown(bodyText);
+    } else {
+      mdBody.style.whiteSpace = "pre-wrap";
+      mdBody.textContent = bodyText;
+    }
+    wrap.appendChild(mdBody);
   }
 
   function hideRegenPromptBox() {
@@ -4462,8 +4637,13 @@
 
     const detWrap = document.getElementById("cmDetailedReportWrap");
     if (detWrap) {
-      detWrap.classList.remove("open");
-      detWrap.textContent = "## Detailed Closure Report — " + primary.native_id + "\n- Rule: " + primary.rule + "\n- Tenant: " + primary.tenant + "\n- Evidence: " + primary.summary;
+      const existingDet = closeModalDetailedByKey.get(primary.event_key);
+      if (existingDet && existingDet.running) {
+        detWrap.classList.add("open");
+      } else {
+        detWrap.classList.remove("open");
+      }
+      renderCloseModalDetailedReport();
     }
 
     const bd = document.getElementById("closeModalBackdrop");
@@ -4871,16 +5051,46 @@
     } catch (_err) {}
 
     const chosenTemplate = templatesAvail.includes(templatePrimary) ? templatePrimary : templateFallback;
-    const detObj = detailsCacheByKey.get(primary.event_key);
-    const context = buildRichEventContext(primary, detObj);
+    let detObj = detailsCacheByKey.get(primary.event_key);
+    if (!detObj) {
+      try {
+        detObj = await loadQueueDetail(primary, { refresh: false });
+      } catch (_detErr) {}
+    }
+    let context = buildRichEventContext(primary, detObj);
+    const validPanels = (panelsByEventKey.get(primary.event_key) || []).filter(function (p) {
+      return p && !p._pending && p.status !== "error" && String(p.answer_markdown || "").trim();
+    });
+    const hasVerifiedAiTriage = validPanels.length > 0;
+    if (hasVerifiedAiTriage) {
+      const latestPanel = validPanels[validPanels.length - 1];
+      const toolNames = Array.isArray(latestPanel.tool_calls)
+        ? latestPanel.tool_calls.map(function (t) {
+            return (t && (t.tool || t.tool_name || t.name)) ? (t.tool || t.tool_name || t.name) : "";
+          }).filter(Boolean)
+        : [];
+      const triageParts = [
+        "--- Verified Prior AI Triage Output (" + (latestPanel.mode || "triage") + ") ---",
+        toolNames.length ? ("Tools queried: " + toolNames.join(", ")) : "Tools queried: none",
+        String(latestPanel.answer_markdown || "").trim().slice(0, 2200),
+      ];
+      context = context + "\n\n" + triageParts.join("\n");
+    }
+
     const closingSelTxt = collectSelectedClosingContext();
     const promptParts = [
       "Draft closing output for " + primary.native_id + " (" + primary.rule + ").",
       "Only state containment or remediation actions if explicitly listed under analyst actions below.",
+      hasVerifiedAiTriage
+        ? "AI Triage Status: Verified prior AI triage findings are included in the attached context. Cite ONLY facts present in the event context, verified prior triage findings, or analyst actions below."
+        : "AI Triage Status: No prior AI investigation or cross-tool log query has been run on this finding yet. Base the note ONLY on the attached alert metadata, cached platform notes, and analyst actions below; NEVER invent or claim unverified Splunk, EDR, or Recorded Future log searches or counts.",
     ];
     if (closingSelTxt) promptParts.push("Analyst closing selections: " + closingSelTxt + ".");
     if (analystActions) promptParts.push("What the analyst actually did / verified: " + analystActions);
     if (regenerateReason) promptParts.push("Reason for regenerating note: " + regenerateReason);
+
+    const enableTools = o.enableTools === true;
+    const mode = enableTools ? "full_investigation" : "ask_only";
 
     let collected = "";
     try {
@@ -4892,8 +5102,8 @@
         regenerate_reason: regenerateReason,
         session_id: "closemodal::" + primary.event_key,
         template: chosenTemplate,
-        enable_tools: false,
-        mode: "ask_only",
+        enable_tools: enableTools,
+        mode: mode,
       }, {
         on_token: function (ev) {
           const tok = ev && ev.token ? String(ev.token) : "";
@@ -4921,6 +5131,111 @@
     } catch (err) {
       if (shell) shell.showToast("AI note generation failed: " + (err ? err.message : "Error"));
     }
+  }
+
+  function triggerCloseNoteGeneration(regenReason) {
+    const ta = document.getElementById("cmTicketNote");
+    const regenBtn = document.getElementById("cmRegenNoteBtn");
+    if (regenBtn) {
+      regenBtn.dataset.generating = "1";
+      regenBtn.disabled = true;
+      syncGenerateNoteButtonLabel();
+    }
+    streamTemplateNote("concise_ticket_note", "draft_closing_note", function (txt, isDone) {
+      if (ta && txt) ta.value = txt;
+      updateNoteLineBadge();
+      if (isDone && regenBtn) {
+        delete regenBtn.dataset.generating;
+        regenBtn.disabled = false;
+        syncGenerateNoteButtonLabel();
+      }
+    }, { regenerateReason: regenReason || "", enableTools: false }).finally(function () {
+      if (regenBtn) {
+        delete regenBtn.dataset.generating;
+        regenBtn.disabled = false;
+        syncGenerateNoteButtonLabel();
+      }
+    });
+  }
+
+  async function runCloseModalDetailedInvestigation(item, opts) {
+    const primary = item || closingTargetItems[0];
+    if (!primary) return null;
+    if (shell && shell.isKillSwitchActive()) {
+      shell.showToast("Blocked: AI Kill Switch is engaged.");
+      return null;
+    }
+    const chatId = getActiveChatId(primary.event_key);
+    const chatTitle = getChatTitleForEvent(primary.event_key, chatId);
+    if (isChatBusy(primary.event_key, chatId)) {
+      if (shell) shell.showToast("AI investigation already running in '" + chatTitle + "' for " + primary.native_id + " — please wait.");
+      return null;
+    }
+
+    const analystInp = document.getElementById("cmAnalystActionsInput");
+    const analystActions = analystInp ? analystInp.value.trim() : "";
+    const closingSelTxt = collectSelectedClosingContext();
+    const qParts = [
+      "Perform a thorough READ-ONLY full investigation and generate a Detailed Incident Report for " + primary.native_id + " (" + primary.rule + ").",
+      "Use available read-only tools (local DB history/IOCs, Splunk SPL, SentinelOne, Recorded Future, OSINT) to verify telemetry and corroborate indicators. Cite only observed evidence and do not claim unexecuted containment.",
+    ];
+    if (closingSelTxt) qParts.push("Analyst closing selections: " + closingSelTxt + ".");
+
+    const st = {
+      eventKey: primary.event_key,
+      chatId: chatId,
+      running: true,
+      loaded: false,
+      markdown: "",
+      thinking: [],
+      tools: [],
+      error: "",
+      model: "",
+      provider: "",
+    };
+    closeModalDetailedByKey.set(primary.event_key, st);
+    const wrap = document.getElementById("cmDetailedReportWrap");
+    if (wrap) wrap.classList.add("open");
+    renderCloseModalDetailedReport();
+
+    const res = await runEventInvestigation(
+      primary,
+      "full_investigation",
+      qParts.join("\n"),
+      chatId,
+      {
+        openPopout: false,
+        focusDetails: false,
+        template: "detailed_incident_report",
+        analystActions: analystActions,
+      }
+    );
+
+    st.running = false;
+    if (res && res.result && res.result.status !== "error" && res.result.status !== "cancelled") {
+      st.loaded = true;
+      st.markdown = String(res.result.answer_markdown || "");
+      if (Array.isArray(res.result.tool_calls)) st.tools = res.result.tool_calls;
+      if (Array.isArray(res.result.thinking_steps) && res.result.thinking_steps.length > 0) {
+        st.thinking = res.result.thinking_steps;
+      }
+      st.model = String(res.result.model || res.result.provider || "");
+      st.provider = String(res.result.provider || "");
+      st.error = "";
+    } else {
+      st.loaded = false;
+      st.error = String(
+        (res && res.result && (res.result.error || res.result.answer_markdown))
+        || "Detailed investigation failed or was cancelled."
+      );
+    }
+
+    if (isCloseModalOpenFor(primary.event_key)) {
+      renderCloseModalDetailedReport();
+    } else {
+      syncDetailedReportButtonLabel();
+    }
+    return res;
   }
 
   async function submitCloseModal() {
@@ -5607,19 +5922,6 @@
     const cmNote = document.getElementById("cmTicketNote");
     if (cmNote) cmNote.addEventListener("input", updateNoteLineBadge);
 
-    function triggerCloseNoteGeneration(regenReason) {
-      const ta = document.getElementById("cmTicketNote");
-      const regenBtn = document.getElementById("cmRegenNoteBtn");
-      if (regenBtn) regenBtn.disabled = true;
-      streamTemplateNote("concise_ticket_note", "draft_closing_note", function (txt, isDone) {
-        if (ta && txt) ta.value = txt;
-        updateNoteLineBadge();
-        if (isDone && regenBtn) regenBtn.disabled = false;
-      }, { regenerateReason: regenReason || "" }).finally(function () {
-        if (regenBtn) regenBtn.disabled = false;
-      });
-    }
-
     const cmRegen = document.getElementById("cmRegenNoteBtn");
     if (cmRegen) {
       cmRegen.addEventListener("click", function () {
@@ -5674,16 +5976,19 @@
     const cmDet = document.getElementById("cmDetailedBtn");
     if (cmDet) {
       cmDet.addEventListener("click", function () {
+        const primary = closingTargetItems[0];
         const wrap = document.getElementById("cmDetailedReportWrap");
-        if (!wrap) return;
-        if (wrap.classList.contains("open")) {
-          wrap.classList.remove("open");
+        if (!primary || !wrap) return;
+        const st = closeModalDetailedByKey.get(primary.event_key);
+        if (st && st.running) return;
+        if (st && st.loaded) {
+          const opening = !wrap.classList.contains("open");
+          wrap.classList.toggle("open", opening);
+          if (opening) renderCloseModalDetailedReport();
+          else syncDetailedReportButtonLabel();
           return;
         }
-        wrap.classList.add("open");
-        streamTemplateNote("detailed_incident_report", "summarize_attack_chain", function (txt) {
-          wrap.textContent = txt;
-        });
+        runCloseModalDetailedInvestigation(primary);
       });
     }
 
@@ -5772,6 +6077,10 @@
       if (initialized) {
         syncQueueChatVisibilityUi();
         if (chatPopoutOpen) renderQueueChat();
+        const primary = closingTargetItems[0];
+        if (primary && isCloseModalOpenFor(primary.event_key)) {
+          renderCloseModalDetailedReport();
+        }
       }
     },
     onStatus: function (status) {
@@ -5819,6 +6128,11 @@
           if (curFocused && curFocused.event_key === data.event_key && chatPopoutOpen) {
             renderQueueChat();
           }
+          const cmDet = closeModalDetailedByKey.get(data.event_key);
+          if (cmDet && cmDet.running && (!targetCid || cmDet.chatId === targetCid)) {
+            cmDet.tools = pend.tool_calls.slice();
+            if (isCloseModalOpenFor(data.event_key)) renderCloseModalDetailedReport();
+          }
         }
       } else if (eventType === "chat_live_state" && data && data.scope_type === "queue" && data.scope_id) {
         const subId = normChatId(data.sub_id || "default");
@@ -5846,6 +6160,17 @@
                 }
                 break;
               }
+            }
+            const cmDet = closeModalDetailedByKey.get(data.scope_id);
+            if (cmDet && cmDet.running && cmDet.chatId === subId) {
+              if (ownLive.payload.content) cmDet.markdown = ownLive.payload.content;
+              if (Array.isArray(ownLive.payload.thinking) && ownLive.payload.thinking.length > 0) {
+                cmDet.thinking = ownLive.payload.thinking;
+              }
+              if (Array.isArray(ownLive.payload.tool_calls) && ownLive.payload.tool_calls.length > 0) {
+                cmDet.tools = ownLive.payload.tool_calls;
+              }
+              if (isCloseModalOpenFor(data.scope_id)) renderCloseModalDetailedReport();
             }
           }
         }
