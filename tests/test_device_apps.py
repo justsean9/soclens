@@ -465,6 +465,18 @@ class TestAppIconsAndDeviceAppPackager:
             ("win_amd64", "windows-latest"),
             ("macosx_arm64", "macos-latest"),
         }
+        publish_steps = jobs["publish-release"]["steps"]
+        install_idx = next(
+            idx
+            for idx, step in enumerate(publish_steps)
+            if "find-links wheelhouse" in str(step.get("run") or "")
+        )
+        finalize_idx = next(
+            idx
+            for idx, step in enumerate(publish_steps)
+            if "--finalize-release" in str(step.get("run") or "")
+        )
+        assert install_idx < finalize_idx
 
         rel_mod = _load_script("build_release_bundles.py", "soclens_test_build_release_bundles")
         wh_dir = tmp_path / "bundles" / "v1.0.0"
