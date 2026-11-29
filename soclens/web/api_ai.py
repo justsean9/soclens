@@ -1524,6 +1524,7 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+
 async def ai_kill_switch_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
     try:
@@ -1724,6 +1725,11 @@ async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
         tags = _parse_learn_tags(body.get("tags"))
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    if ai_enrich and runtime.is_ai_killed():
+        return JSONResponse(
+            {"ok": False, "error": "Blocked: AI Kill Switch is engaged."},
+            status_code=409,
+        )
     provider = _normalize_optional_provider(body.get("provider"))
     model = _normalize_request_model(
         body.get("model"), endpoint="/api/knowledge/learn", provider=provider
@@ -1785,6 +1791,7 @@ async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+
 async def knowledge_scan_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
     try:
@@ -1824,6 +1831,7 @@ async def knowledge_approve_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+
 async def knowledge_pin_endpoint(request: Request) -> JSONResponse:
     if not is_request_tier2(request):
         return JSONResponse(
@@ -1853,6 +1861,7 @@ async def knowledge_pin_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+
 async def knowledge_rollback_endpoint(request: Request) -> JSONResponse:
     if not is_request_tier2(request):
         return JSONResponse(
@@ -1878,6 +1887,7 @@ async def knowledge_rollback_endpoint(request: Request) -> JSONResponse:
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
 
 
 async def knowledge_edit_endpoint(request: Request) -> JSONResponse:
@@ -1919,6 +1929,7 @@ async def knowledge_edit_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+
 async def knowledge_delete_endpoint(request: Request) -> JSONResponse:
     if not is_request_tier2(request):
         return JSONResponse(
@@ -1939,6 +1950,7 @@ async def knowledge_delete_endpoint(request: Request) -> JSONResponse:
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
 
 
 async def knowledge_revisions_endpoint(request: Request) -> JSONResponse:
@@ -2439,6 +2451,11 @@ async def knowledge_simulate_retrieval_endpoint(request: Request) -> JSONRespons
 async def knowledge_draft_endpoint(request: Request) -> JSONResponse:
     """AI-first drafting endpoint: turn analyst good/bad/note input into title, category, tags, and body."""
     runtime: WebRuntimeState = request.app.state.runtime
+    if runtime.is_ai_killed():
+        return JSONResponse(
+            {"ok": False, "error": "Blocked: AI Kill Switch is engaged."},
+            status_code=409,
+        )
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
@@ -2478,6 +2495,7 @@ async def knowledge_draft_endpoint(request: Request) -> JSONResponse:
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
 
 
 async def knowledge_discover_env_endpoint(request: Request) -> JSONResponse:
@@ -2599,6 +2617,11 @@ async def knowledge_tenants_overview_endpoint(request: Request) -> JSONResponse:
 async def knowledge_tenants_reconcile_endpoint(request: Request) -> JSONResponse:
     """Map all unmapped/existing knowledge entries back to discovered tenants and strip legacy speculation."""
     runtime: WebRuntimeState = request.app.state.runtime
+    if runtime.is_ai_killed():
+        return JSONResponse(
+            {"ok": False, "error": "Blocked: AI Kill Switch is engaged."},
+            status_code=409,
+        )
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
@@ -2619,10 +2642,33 @@ async def knowledge_tenants_reconcile_endpoint(request: Request) -> JSONResponse
         )
         safe = dict(redact_web_payload(res))
         try:
-            runtime.sse_hub.publish(
+            runtime.sse_bus.publish(
                 "env_discovery_updated",
                 {"action": "tenant_reconcile", "updated": safe.get("updated", 0)},
             )
+        except Exception:
+            pass
+        return safe
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def knowledge_reset_endpoint(request: Request) -> JSONResponse:
+    """Admin-only full reset of SOC knowledge, revisions, discovered tenants, and in-memory env map."""
+    if not is_request_tier2(request):
+        return JSONResponse(
+            {"ok": False, "error": "Admin mode is required to reset all SOC knowledge."},
+            status_code=403,
+        )
+    runtime: WebRuntimeState = request.app.state.runtime
+    analyst_id, _ = _active_analyst(runtime)
+
+    def _run() -> dict[str, Any]:
+        res = runtime.learning_manager.clear_all_knowledge(actor=analyst_id or "web-admin")
+        safe = dict(redact_web_payload(res))
+        try:
+            runtime.sse_bus.publish("env_discovery_updated", {"status": "idle", "reset": True})
+            runtime.sse_bus.publish("status", runtime.get_status_payload())
         except Exception:
             pass
         return safe
@@ -2645,6 +2691,7 @@ async def knowledge_tenant_detail_endpoint(request: Request) -> JSONResponse:
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
 
 
 async def chat_presence_endpoint(request: Request) -> JSONResponse:
@@ -2797,6 +2844,8 @@ AI_ROUTES: list[Route] = [
     Route("/api/learnings/tenants/{tenant_id:str}", knowledge_tenant_detail_endpoint, methods=["GET"]),
     Route("/api/knowledge/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
     Route("/api/learnings/cleanup-legacy", knowledge_cleanup_legacy_endpoint, methods=["POST"]),
+    Route("/api/knowledge/reset", knowledge_reset_endpoint, methods=["POST"]),
+    Route("/api/learnings/reset", knowledge_reset_endpoint, methods=["POST"]),
     Route("/api/knowledge/scan", knowledge_scan_endpoint, methods=["POST"]),
     Route("/api/learnings/scan", knowledge_scan_endpoint, methods=["POST"]),
     Route("/api/knowledge/reload-base", knowledge_reload_base_endpoint, methods=["POST"]),

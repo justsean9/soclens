@@ -1502,6 +1502,26 @@ class SplunkEnvironmentScanner:
         with self._lock:
             return dict(self._last_report)
 
+    def reset_report(self) -> None:
+        """Reset in-memory environment scan report back to clean idle state."""
+        with self._lock:
+            self._last_report = {
+                "status": "idle",
+                "last_scan_at": 0.0,
+                "instances_scanned": 0,
+                "indexes_discovered": 0,
+                "sourcetypes_mapped": 0,
+                "entities_profiled": 0,
+                "entries_saved": 0,
+                "index_sourcetype_map": {},
+                "discovered_entities": [],
+                "discovered_tenants": [],
+                "unmapped_data": [],
+                "s1_summary": {},
+                "ticket_fp_summary": {},
+                "errors": [],
+            }
+
     @staticmethod
     def _unpack_client(item: Any) -> tuple[str, str, Any]:
         if isinstance(item, tuple) and len(item) >= 3:
@@ -1528,6 +1548,7 @@ class SplunkEnvironmentScanner:
         include_splunk: bool = True,
         include_s1: bool = True,
         include_tickets: bool = True,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Scan enabled Splunk/ES/S1/ticket sources and persist human-readable SOC knowledge."""
         started_at = time.time()
@@ -1538,6 +1559,14 @@ class SplunkEnvironmentScanner:
             for f in (tenant_fields if tenant_fields is not None else _DEFAULT_TENANT_FIELD_HINTS)
             if str(f).strip()
         ]
+
+        def _is_cancelled() -> bool:
+            if cancel_check is None:
+                return False
+            try:
+                return bool(cancel_check())
+            except Exception:
+                return False
 
         with self._lock:
             self._last_report["status"] = "running"
@@ -1676,8 +1705,10 @@ class SplunkEnvironmentScanner:
         # Phase 1: Index-first -> Sourcetypes -> Tenant Fields & FP Probes
         # ------------------------------------------------------------------
         instances_scanned = 0
-        if include_splunk:
+        if include_splunk and not _is_cancelled():
             for raw_sp in splunk_clients:
+                if _is_cancelled():
+                    break
                 inst_id, inst_label, sp_client = self._unpack_client(raw_sp)
                 if sp_client is None:
                     continue
@@ -1710,6 +1741,8 @@ class SplunkEnvironmentScanner:
                     raw_map = res.get("index_sourcetype_map") or {}
                     idx_detected_tf: dict[str, str] = {}
                     for idx_name, idx_meta in idx_meta_by_name.items():
+                        if _is_cancelled():
+                            break
                         st_rows = raw_map.get(idx_name) or []
                         all_fields: list[str] = []
                         for st_row in st_rows:
@@ -1766,17 +1799,19 @@ class SplunkEnvironmentScanner:
                         for e in created:
                             saved_entries.append(e.to_dict())
 
-                    self._probe_splunk_entities(
-                        sp_client=sp_client,
-                        index_sourcetype_map=index_sourcetype_map,
-                        index_tenant_fields=idx_detected_tf,
-                        configured_tenant_fields=cfg_tenant_fields,
-                        earliest=earliest,
-                        add_entity=_add_entity,
-                        record_tenant=_record_tenant,
-                        existing_alert_blob=existing_alert_blob,
-                        errors=errors,
-                    )
+                    if not _is_cancelled():
+                        self._probe_splunk_entities(
+                            sp_client=sp_client,
+                            index_sourcetype_map=index_sourcetype_map,
+                            index_tenant_fields=idx_detected_tf,
+                            configured_tenant_fields=cfg_tenant_fields,
+                            earliest=earliest,
+                            add_entity=_add_entity,
+                            record_tenant=_record_tenant,
+                            existing_alert_blob=existing_alert_blob,
+                            cancel_check=_is_cancelled,
+                            errors=errors,
+                        )
 
                     if hasattr(sp_client, "list_users"):
                         try:
@@ -1825,6 +1860,8 @@ class SplunkEnvironmentScanner:
             # Phase 2: Splunk ES Assets & Identities
             # ------------------------------------------------------------------
             for raw_es in splunk_es_clients:
+                if _is_cancelled():
+                    break
                 _es_id, es_label, es_client = self._unpack_client(raw_es)
                 if es_client is None:
                     continue
@@ -1904,7 +1941,7 @@ class SplunkEnvironmentScanner:
         # ------------------------------------------------------------------
         # Phase 3: SentinelOne Deep Review (Agents, Apps, Exclusions, Sites)
         # ------------------------------------------------------------------
-        if include_s1 and s1_clients:
+        if include_s1 and s1_clients and not _is_cancelled():
             s1_summary = self._scan_sentinelone_fleet(
                 s1_clients=s1_clients,
                 cfg_tenant_fields=cfg_tenant_fields,
@@ -1913,13 +1950,14 @@ class SplunkEnvironmentScanner:
                 eff_mode=eff_mode,
                 actor=actor,
                 saved_entries=saved_entries,
+                cancel_check=_is_cancelled,
                 errors=errors,
             )
 
         # ------------------------------------------------------------------
         # Phase 4: Historical Ticket / Alert Fatigue & Unmapped Ticket Mining
         # ------------------------------------------------------------------
-        if include_tickets and stor_obj is not None:
+        if include_tickets and stor_obj is not None and not _is_cancelled():
             ticket_fp_summary = self._mine_ticket_history(
                 storage=stor_obj,
                 cfg_tenant_fields=cfg_tenant_fields,
@@ -1927,8 +1965,41 @@ class SplunkEnvironmentScanner:
                 add_entity=_add_entity,
                 record_tenant=_record_tenant,
                 unmapped_data=unmapped_data,
+                cancel_check=_is_cancelled,
                 errors=errors,
             )
+
+        if _is_cancelled():
+            total_sourcetypes = sum(
+                len(info.get("sourcetypes") or []) for info in index_sourcetype_map.values()
+            )
+            tenant_list = sorted(
+                discovered_tenants.values(),
+                key=lambda x: (str(x.get("field") or ""), str(x.get("value") or "")),
+            )
+            report = {
+                "status": "cancelled",
+                "cancelled": True,
+                "last_scan_at": time.time(),
+                "duration_seconds": round(time.time() - started_at, 2),
+                "instances_scanned": instances_scanned,
+                "indexes_discovered": len(index_sourcetype_map),
+                "sourcetypes_mapped": total_sourcetypes,
+                "entities_profiled": len(discovered_entities),
+                "entries_saved": len(saved_entries),
+                "index_sourcetype_map": index_sourcetype_map,
+                "discovered_entities": discovered_entities,
+                "discovered_tenants": tenant_list,
+                "unmapped_data": unmapped_data[:20],
+                "s1_summary": s1_summary,
+                "ticket_fp_summary": ticket_fp_summary,
+                "include_splunk": bool(include_splunk),
+                "include_s1": bool(include_s1),
+                "errors": errors[:25],
+            }
+            with self._lock:
+                self._last_report = dict(report)
+            return report
 
         # Persist all discovered tenants into discovered_tenants registry before lesson distillation
         if stor_obj is not None and callable(getattr(stor_obj, "upsert_discovered_tenant", None)):
@@ -1984,6 +2055,8 @@ class SplunkEnvironmentScanner:
                 guard=guard,
             )
             for item in distilled:
+                if _is_cancelled():
+                    break
                 is_non_alert = bool(item.get("non_alert_observation"))
                 item_tags = list(item.get("tags") or ())
                 if is_non_alert:
@@ -2047,6 +2120,7 @@ class SplunkEnvironmentScanner:
         add_entity: Callable[..., None],
         record_tenant: Callable[..., None],
         existing_alert_blob: str = "",
+        cancel_check: Callable[[], bool] | None = None,
         errors: list[str],
     ) -> None:
         """Probe concrete discovered indexes for tenant values, schedules, FP noise, and accounts."""
@@ -2089,6 +2163,8 @@ class SplunkEnvironmentScanner:
             target_indexes = list(index_sourcetype_map.keys())[:4]
 
         for idx_name in target_indexes[:6]:
+            if cancel_check and cancel_check():
+                return
             esc_idx = idx_name.replace("\\", "\\\\").replace('"', '\\"')
             tf_name = index_tenant_fields.get(idx_name, "")
             esc_tf = tf_name.replace("\\", "\\\\").replace('"', '\\"')
@@ -2246,10 +2322,11 @@ class SplunkEnvironmentScanner:
         s1_clients: Sequence[Any],
         cfg_tenant_fields: Sequence[str],
         add_entity: Callable[..., None],
-        record_tenant: Callable[[str, str, str], None],
+        record_tenant: Callable[..., None],
         eff_mode: str,
         actor: str,
         saved_entries: list[dict[str, Any]],
+        cancel_check: Callable[[], bool] | None = None,
         errors: list[str],
     ) -> dict[str, Any]:
         """Deep read-only SentinelOne discovery across sites, agents, installed apps, exclusions & threats."""
@@ -2261,6 +2338,8 @@ class SplunkEnvironmentScanner:
             "benign_threats_reviewed": 0,
         }
         for raw_s1 in s1_clients:
+            if cancel_check and cancel_check():
+                return summary
             _s1_id, s1_label, s1_client = self._unpack_client(raw_s1)
             if s1_client is None:
                 continue
@@ -2281,7 +2360,7 @@ class SplunkEnvironmentScanner:
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_sites: {exc}")
 
-            if hasattr(s1_client, "list_agents"):
+            if hasattr(s1_client, "list_agents") and not (cancel_check and cancel_check()):
                 try:
                     agents = s1_client.list_agents(limit=150) or []
                     summary["agents_count"] += len(agents)
@@ -2304,7 +2383,7 @@ class SplunkEnvironmentScanner:
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_agents: {exc}")
 
-            if hasattr(s1_client, "list_installed_applications"):
+            if hasattr(s1_client, "list_installed_applications") and not (cancel_check and cancel_check()):
                 try:
                     apps = s1_client.list_installed_applications(limit=200) or []
                     summary["applications_count"] += len(apps)
@@ -2337,7 +2416,7 @@ class SplunkEnvironmentScanner:
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_installed_applications: {exc}")
 
-            if hasattr(s1_client, "list_exclusions"):
+            if hasattr(s1_client, "list_exclusions") and not (cancel_check and cancel_check()):
                 try:
                     excls = s1_client.list_exclusions(limit=150) or []
                     summary["exclusions_count"] += len(excls)
@@ -2370,7 +2449,7 @@ class SplunkEnvironmentScanner:
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_exclusions: {exc}")
 
-            if hasattr(s1_client, "list_service_users"):
+            if hasattr(s1_client, "list_service_users") and not (cancel_check and cancel_check()):
                 try:
                     susers = s1_client.list_service_users(limit=100) or []
                     for su in susers:
@@ -2389,7 +2468,7 @@ class SplunkEnvironmentScanner:
                 except Exception as exc:
                     errors.append(f"[{s1_label}] list_service_users: {exc}")
 
-            if hasattr(s1_client, "list_threats"):
+            if hasattr(s1_client, "list_threats") and not (cancel_check and cancel_check()):
                 try:
                     threats = s1_client.list_threats(limit=100) or []
                     benign_rows = []
@@ -2422,8 +2501,9 @@ class SplunkEnvironmentScanner:
         cfg_tenant_fields: Sequence[str],
         documented_blob: str,
         add_entity: Callable[..., None],
-        record_tenant: Callable[[str, str, str], None],
+        record_tenant: Callable[..., None],
         unmapped_data: list[dict[str, Any]],
+        cancel_check: Callable[[], bool] | None = None,
         errors: list[str],
     ) -> dict[str, Any]:
         """Mine historical tickets/alerts in local storage for alert-fatigue FP rules & tenant patterns."""
@@ -2432,6 +2512,8 @@ class SplunkEnvironmentScanner:
             "fp_patterns_found": 0,
             "top_noisy_rules": [],
         }
+        if cancel_check and cancel_check():
+            return summary
         try:
             alerts_fn = getattr(storage, "list_recent_alerts_history", None)
             alerts = alerts_fn(limit=400) if callable(alerts_fn) else []

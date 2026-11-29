@@ -381,3 +381,72 @@ def test_web_api_tenant_knowledge_overview_reconcile_and_detail(tmp_path: Path, 
     assert st_status == 200
     assert "knowledge_overview" in st_data
     assert st_data["knowledge_overview"]["discovered_tenants_count"] >= 1
+
+
+def test_ai_kill_switch_aborts_inflight_env_scan_and_reset_all_knowledge(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("SOCLENS_CONFIG_DIR", str(tmp_path / "cfg"))
+    stor, _pol, lm = _make_learning_manager(tmp_path)
+
+    # 1. Cooperative cancel_check immediately aborts SplunkEnvironmentScanner.scan()
+    killed = {"flag": False}
+
+    class _SlowSplunk:
+        def discover_index_sourcetype_map(self, **_kw: Any) -> dict[str, Any]:
+            killed["flag"] = True  # Engage kill switch mid-scan
+            return {
+                "indexes": [{"name": "1042_firewall", "total_event_count": 100, "datatype": "event"}],
+                "index_sourcetype_map": {
+                    "1042_firewall": [{"sourcetype": "pan:traffic", "count": 100, "fields": ["src", "cust_id"]}]
+                },
+                "errors": [],
+            }
+
+        def run_search(self, _spl: str, **_kw: Any) -> dict[str, Any]:
+            raise AssertionError("run_search should not execute after cancel_check becomes True")
+
+    report = lm.run_environment_scan(
+        splunk_clients=[("sp1", "Primary Splunk", _SlowSplunk())],
+        include_s1=False,
+        include_tickets=False,
+        storage=stor,
+        cancel_check=lambda: killed["flag"],
+    )
+    assert report.get("cancelled") is True
+    assert report.get("status") == "cancelled"
+    assert lm.list_entries(limit=50) == []
+
+    # 2. Web API: kill switch blocks /api/knowledge/draft with 409, and /api/knowledge/reset wipes DB + env map
+    app = create_app(
+        workspace_dir=tmp_path / "web",
+        admin_enabled=True,
+        bootstrap_token="tok-ks-reset",
+    )
+    runtime = app.state.runtime
+    runtime.storage.upsert_discovered_tenant(tenant_id="1042", display_name="Client 1042", tenant_field="cust_id")
+    runtime.learning_manager.submit_manual_learn(
+        title="1042 Baseline",
+        content="Host fw-1042 observed on cust_id=1042.",
+        tenant_id="1042",
+    )
+    headers = _auth_headers(app, "tok-ks-reset")
+
+    runtime.set_ai_kill_switch(True)
+    draft_st, draft_body, _ = asyncio.run(
+        _call_asgi(app, "POST", "/api/knowledge/draft", headers=headers, json_body={"note": "test"})
+    )
+    assert draft_st == 409
+    assert draft_body["ok"] is False
+
+    reset_st, reset_body, _ = asyncio.run(
+        _call_asgi(app, "POST", "/api/knowledge/reset", headers=headers, json_body={})
+    )
+    assert reset_st == 200
+    assert reset_body["ok"] is True
+    assert reset_body["cleared"]["soc_learnings"] >= 1
+    assert reset_body["cleared"]["discovered_tenants"] >= 1
+
+    # Overview remains completely empty after reset (no auto-repopulation)
+    ov_st, ov_body, _ = asyncio.run(_call_asgi(app, "GET", "/api/knowledge/tenants/overview", headers=headers))
+    assert ov_st == 200
+    assert ov_body["summary"]["total_entries"] == 0
+    assert ov_body["summary"]["discovered_tenants_count"] == 0

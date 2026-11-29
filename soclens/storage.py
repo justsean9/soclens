@@ -5537,6 +5537,24 @@ class StorageManager:
             ).mappings().first()
         return self._row_to_discovered_tenant(row) if row is not None else None
 
+    def clear_all_knowledge(self) -> dict[str, int]:
+        """Delete all rows from ``soc_learning_revisions``, ``soc_learnings``, and ``discovered_tenants``."""
+        self._ensure_ready()
+
+        def _tx(sess: Session) -> dict[str, int]:
+            revs = cast(CursorResult[Any], sess.execute(delete(soc_learning_revisions_table))).rowcount or 0
+            learns = cast(CursorResult[Any], sess.execute(delete(soc_learnings_table))).rowcount or 0
+            tenants = cast(CursorResult[Any], sess.execute(delete(discovered_tenants_table))).rowcount or 0
+            if self._dialect == "sqlite":
+                sess.execute(text("DELETE FROM soc_learnings_fts"))
+            return {
+                "soc_learning_revisions": int(revs),
+                "soc_learnings": int(learns),
+                "discovered_tenants": int(tenants),
+            }
+
+        return self._run_write_tx(_tx)
+
     def record_learning_revision(
         self,
         *,

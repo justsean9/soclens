@@ -1832,6 +1832,7 @@ class SOCLearningManager:
         include_splunk: bool = True,
         include_s1: bool = True,
         include_tickets: bool = True,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Run a full read-only Splunk/ES/S1/ticket scan mapping indexes, apps, tenants & FP baselines."""
         eff_tenants = tenant_fields
@@ -1857,6 +1858,7 @@ class SOCLearningManager:
             include_splunk=include_splunk,
             include_s1=include_s1,
             include_tickets=include_tickets,
+            cancel_check=cancel_check,
         )
         self._audit(
             event_type="decision",
@@ -3008,7 +3010,7 @@ class SOCLearningManager:
     ) -> dict[str, Any]:
         """Return macro + per-tenant knowledge overview across discovered tenants."""
         stor = self._resolve_storage()
-        known_tenants = self.sync_discovered_tenants_from_sources(tenant_fields=tenant_fields)
+        known_tenants = list(stor.list_discovered_tenants(limit=500)) if hasattr(stor, "list_discovered_tenants") else []
         rows = stor.list_learnings(limit=1000)
         now = time.time()
         stale_cutoff = now - (max(1, int(stale_days)) * 86400.0)
@@ -3183,6 +3185,32 @@ class SOCLearningManager:
             "entries": entries,
             "count": len(entries),
         }
+
+    def clear_all_knowledge(self, *, actor: str = "admin") -> dict[str, Any]:
+        """Wipe all persisted knowledge, revisions, discovered tenants, and in-memory scan report."""
+        stor = self._resolve_storage()
+        with self._lock:
+            cleared = (
+                stor.clear_all_knowledge()
+                if hasattr(stor, "clear_all_knowledge")
+                else {"soc_learning_revisions": 0, "soc_learnings": 0, "discovered_tenants": 0}
+            )
+            self._frozen_entries = None
+            if hasattr(self._env_scanner, "reset_report"):
+                self._env_scanner.reset_report()
+        self._audit(
+            event_type="decision",
+            allowed=True,
+            tool_name="clear_all_knowledge",
+            reason=(
+                f"Cleared all SOC knowledge ({cleared.get('soc_learnings', 0)} entries, "
+                f"{cleared.get('soc_learning_revisions', 0)} revisions, "
+                f"{cleared.get('discovered_tenants', 0)} discovered tenants)."
+            ),
+            actor=actor,
+            payload={"action": "clear_all_knowledge", "cleared": cleared},
+        )
+        return {"ok": True, "cleared": cleared}
 
 
 __all__ = [

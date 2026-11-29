@@ -4226,20 +4226,28 @@ class WebRuntimeState:
             self._ai_kill_event.set()
             halted_runs = self.ai_orchestrator.halt_all_active_runs()
             drained = self.background_triage_queue.halt_and_drain()
+            env_scan_aborted = bool(self._env_scan_inflight)
         else:
             self._ai_kill_event.clear()
             halted_runs = 0
             drained = 0
+            env_scan_aborted = False
         updated = self.ai_policy_store.update(ai_kill_switch_active=active_bool)
         self.sse_bus.publish(
             "ai_policy_updated",
             {"ai_kill_switch_active": updated.ai_kill_switch_active, "learning_mode": updated.learning_mode},
         )
+        if env_scan_aborted:
+            self.sse_bus.publish(
+                "env_discovery_updated",
+                {"status": "cancelled", "cancelled": True},
+            )
         self.sse_bus.publish("status", self.get_status_payload())
         return {
             "ai_kill_switch_active": updated.ai_kill_switch_active,
             "halted_runs": halted_runs,
             "drained_queue": drained,
+            "env_scan_aborted": env_scan_aborted,
         }
 
     def rebind_storage_from_settings(self) -> StorageManager:
@@ -5043,6 +5051,8 @@ class WebRuntimeState:
             tenant_fields = list(getattr(pol, "env_tenant_fields", ()) or ())
 
             def _optional_llm_factory() -> LocalLLMClient | None:
+                if self.is_ai_killed() or self.shutdown_event.is_set():
+                    return None
                 try:
                     return self.get_llm_client()
                 except Exception:
@@ -5062,11 +5072,19 @@ class WebRuntimeState:
                 include_splunk=include_splunk,
                 include_s1=include_s1,
                 include_tickets=include_tickets,
+                cancel_check=lambda: self.is_ai_killed() or self.shutdown_event.is_set(),
             )
             self._env_scan_last_ts = time.time()
             if not self.shutdown_event.is_set():
                 self.sse_bus.publish("env_discovery_updated", redact_web_payload(report))
                 self.sse_bus.publish("status", self.get_status_payload())
+            if report.get("cancelled"):
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": "Aborted: AI Kill Switch engaged.",
+                    "report": report,
+                }
             return {"ok": True, "report": report}
         finally:
             with self._env_scan_lock:

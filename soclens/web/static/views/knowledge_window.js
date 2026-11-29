@@ -391,6 +391,34 @@
     }
   }
 
+  async function resetAllKnowledge() {
+    if (shell) {
+      const ok = await shell.confirmDouble(
+        "Reset All SOC Knowledge & Discovered Tenants",
+        "Permanently delete ALL knowledge entries, revisions, discovered tenants, and the cached environment scan report?",
+        "Reset All Knowledge"
+      );
+      if (!ok) return;
+    }
+    try {
+      const res = await API.apiFetch("/api/knowledge/reset", { method: "POST", body: {} });
+      selectedId = "";
+      tenantFilter = "ALL";
+      revisionsById.clear();
+      broadcastKnowledgeUpdate();
+      await refreshShellStatus();
+      await loadKnowledgeData();
+      if (shell) {
+        const cl = (res && res.cleared) || {};
+        shell.showToast(
+          "Reset complete (" + (cl.soc_learnings || 0) + " entries, " + (cl.discovered_tenants || 0) + " tenants cleared)."
+        );
+      }
+    } catch (err) {
+      if (shell) shell.showToast("Reset failed: " + err.message);
+    }
+  }
+
   async function generateTeachDraftWithAi(isRefine) {
     if (teachAiBusy) return null;
     const noteEl = document.getElementById("teachNoteInp");
@@ -2005,6 +2033,8 @@
     reloadBaseBtn.addEventListener("click", reloadBaseFiles);
     const cleanLegacyBtn = el("button", { id: "btnCleanupLegacyStubs", type: "button", className: "btn btn-xs btn-warn" }, "Prune Legacy Stubs");
     cleanLegacyBtn.addEventListener("click", cleanupLegacyStubs);
+    const resetAllKnowBtn = el("button", { id: "btnResetAllKnowledge", type: "button", className: "btn btn-xs btn-danger" }, "Reset All Knowledge");
+    resetAllKnowBtn.addEventListener("click", resetAllKnowledge);
     const refreshBtn = el("button", { id: "btnKnowRefresh", type: "button", className: "btn btn-xs btn-ghost" }, "Refresh");
     refreshBtn.addEventListener("click", loadKnowledgeData);
     const expBtn = el("button", { id: "btnExportKnowledgeJson", type: "button", className: "btn btn-xs btn-ghost" }, "Export JSON");
@@ -2019,6 +2049,7 @@
       cRight.appendChild(appAllBtn);
       cRight.appendChild(reloadBaseBtn);
       cRight.appendChild(cleanLegacyBtn);
+      cRight.appendChild(resetAllKnowBtn);
     }
     cRight.appendChild(refreshBtn);
     cRight.appendChild(expBtn);
