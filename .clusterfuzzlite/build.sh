@@ -14,3 +14,7 @@ for fuzzer in "$SRC"/soclens/tests/fuzz/fuzz_*.py; do
     --exclude-module urllib3 \
     --exclude-module cryptography
 done
+
+$CC $CFLAGS -Wall -Wextra -I"$SRC/soclens/scripts/native" \
+  "$SRC/soclens/tests/fuzz/fuzz_linux_webview.c" \
+  -o "$OUT/fuzz_linux_webview" $LIB_FUZZING_ENGINE

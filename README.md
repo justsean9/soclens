@@ -211,6 +211,7 @@ Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
 ## Contributing, Security & License
 
+- **Bug Reports & Feature Requests:** Open an issue on [GitHub Issues](https://github.com/justsean9/soclens/issues) (public tracker and searchable archive for bug reports and feature requests).
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 - **Security:** Report vulnerabilities or credential/leak concerns via [SECURITY.md](SECURITY.md).
 - **Copyright & License:** Copyright © 2026 Sean (`justsean9`). Licensed under the **[GNU Affero General Public License v3.0 (`AGPL-3.0-only`)](LICENSE)** — see **[NOTICE](NOTICE)** for copyright and third-party vendor non-affiliation notices. Any modified versions distributed or hosted over a network must remain open source under the same AGPL-3.0 license.
