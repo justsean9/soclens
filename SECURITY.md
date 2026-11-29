@@ -4,8 +4,8 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.0.x   | :white_check_mark: |
-| < 2.0   | :x:                |
+| 3.0.x   | :white_check_mark: |
+| < 3.0   | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -21,6 +21,11 @@ Please include:
 
 ## Security Best Practices for Users
 
-- Per-user `settings.json` files are encrypted at rest with **AES-256-GCM** using your OS keystore (Windows DPAPI, macOS Keychain, or Linux Secret Service) by default. On headless Linux servers (which fall back to a separate `0600` local keyfile) or shared hosts, run `soclens settings encrypt --passphrase` (or use **Settings -> Profiles & Storage -> Set / Change Passphrase**) to require a Scrypt-derived Master Passphrase with zero key material stored on disk.
-- Prefer an external Secret Manager / PAM integration (Delinea Secret Server, HashiCorp Vault, 1Password Connect, or Bitwarden) or environment variables (`RF_API_TOKEN`, `SPLUNK_TOKEN`, `S1_API_TOKEN`, etc.) so pulled API tokens stay strictly in process memory — never commit `apikey.key`, `settings.json`, `.settings.key`, or `.env` files.
-- Keep `SOCLENS_INSECURE_SSL` disabled unless you are intentionally operating behind an internal SSL-inspecting proxy and understand the trade-offs (prefer `SOCLENS_CA_BUNDLE` with your organization's root CA when possible).
+- **Encrypted Local Settings:** Per-user `settings.json` files are encrypted at rest with **AES-256-GCM** using your OS keystore (Windows DPAPI, macOS Keychain, or Linux Secret Service) by default. On headless Linux servers (which fall back to a separate `0600` local keyfile) or shared hosts, run `soclens settings encrypt --passphrase` (or use **Settings → Profiles & Storage → Set / Change Passphrase**) to require a Scrypt-derived Master Passphrase with zero key material stored on disk.
+- **PAM & In-Memory Credentials:** Prefer an external Secret Manager / PAM integration (**HashiCorp Vault**, **1Password Connect**, **Bitwarden**, **Delinea Secret Server**, or **Akeyless**) or environment variables (`RF_API_TOKEN`, `SPLUNK_TOKEN`, `S1_API_TOKEN`, etc.) so pulled API tokens stay strictly in process memory — never commit `apikey.key`, `settings.json`, `.settings.key`, or `.env` files.
+- **Localhost & Web UI Hardening:** The standalone Web UI and native desktop shells bind strictly to loopback (`127.0.0.1`), exchange a 256-bit URL fragment bootstrap token for an `HttpOnly; SameSite=Strict` session cookie + `X-SOCLens-Token` CSRF header, validate `Host`/`Origin`/`Sec-Fetch-Site` headers, and never store tokens or secrets in browser `localStorage` or `sessionStorage`.
+- **Read-Only AI & RBAC Guardrails:** AI Threat Hunt and Queue Triage agents operate strictly read-only with recursive secret redaction, prompt-injection guards, an instant **AI Kill Switch**, and Role-Based Access Control (separating per-analyst personal action tokens from Admin/Tier 2 controls).
+- **TLS Verification:** Keep `SOCLENS_INSECURE_SSL` disabled unless you are intentionally operating behind an internal SSL-inspecting proxy and understand the trade-offs (prefer `SOCLENS_CA_BUNDLE` with your organization's root CA when possible).
+- **Leak Guardrails for Contributors:** Enable repository hooks (`git config core.hooksPath .githooks`) and run `python3 scripts/check_leaks.py` before committing or pushing so organizational identifiers, internal domains, and credentials are never committed.
+
+For full security architecture and configuration details, see [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md).
