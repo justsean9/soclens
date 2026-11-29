@@ -46,7 +46,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: wheelhouse
-          path: wheelhouse/*.whl
+          path: |
+            wheelhouse/*.whl
+            wheelhouse/WHEELHOUSE_MANIFEST.json
+            wheelhouse/requirements.txt
 
       - name: Run Secrets & Leak Guardrail Scan
         run: python3 scripts/check_leaks.py
