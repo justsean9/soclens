@@ -10,11 +10,12 @@ Compiled standalone desktop/CLI packages (no Python installation required) and a
 
 - **GitHub Releases:** [github.com/justsean9/soclens/releases](https://github.com/justsean9/soclens/releases)
 
-### Option A: Compiled Standalone Device Apps (No Python Required)
+### Option A: Single Portable Apps & Headless Container (No Python Required)
 
-- **Windows x64 (`soclens-v3.0.0-app-win_amd64.zip`):** Extract and double-click `SOCLens.exe` (or run `.\soclens-cli.exe --help` in PowerShell).
-- **Linux x64 (`soclens-v3.0.0-app-linux_x86_64.tar.gz`):** Extract with `tar -xzf soclens-v3.0.0-app-linux_x86_64.tar.gz` and launch `./SOCLens/SOCLens` (optional desktop shortcut: `./SOCLens/install-desktop.sh`; CLI: `./SOCLens/soclens --help`).
+- **Windows x64 (`soclens-v3.0.0-app-win_amd64.exe`):** Download and double-click directly (zero extraction or `_internal` folder; CLI flags like `.\soclens-v3.0.0-app-win_amd64.exe --help` also work).
+- **Linux x64 (`soclens-v3.0.0-app-linux_x86_64`):** Download, run `chmod +x soclens-v3.0.0-app-linux_x86_64 && ./soclens-v3.0.0-app-linux_x86_64` (CLI: `./soclens-v3.0.0-app-linux_x86_64 --help`).
 - **macOS Apple Silicon (`soclens-v3.0.0-app-macosx_arm64.dmg`):** Open the DMG, drag `SOCLens.app` to `Applications`, and launch (CLI: `/Applications/SOCLens.app/Contents/Resources/bin/soclens --help`).
+- **Headless Background Scanner Container (`ghcr.io/justsean9/soclens:v3.0.0`):** Runs `soclens web --headless-backend --no-browser --port 8080 --workspace /data/workspace` continuously against your shared Postgres DB (`SOCLENS_DB_DSN`).
 
 ### Option B: Air-Gapped Python Source & Wheelhouse Bundles
 

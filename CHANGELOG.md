@@ -11,9 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Breaking / Architectural Changes
 - **Standalone 6-View Web UI & Compiled Native Desktop Apps (`soclens/web/`, `soclens/app_entry.py`, `scripts/build_device_apps.py`)**:
   - Removed the legacy Textual/Rich TUI in favor of the standalone, zero-CDN 6-view Web UI (**AI Threat Hunt** `Alt+1`, **Unified Queue & Closeout** `Alt+2`, **User Settings** `Alt+3`, **Admin Workbench** `Alt+4`, **Expanded Logs & Forensic Audit** `Alt+5`, and **SOC Knowledge Base** `Alt+6`) with **32 WCAG AA themes** (including 6 retro themes) and multi-window `BroadcastChannel` sync.
-  - Added compiled standalone desktop & CLI application packaging (`scripts/build_device_apps.py`) with bundled Python runtime and native desktop shells for **Windows x64** (`SOCLens.exe` + `soclens-cli.exe`), **Linux x64** (`SOCLens` + `soclens-webview` GTK3/WebKitGTK + `install-desktop.sh`), and **macOS Apple Silicon** (`SOCLens.app` Cocoa/WKWebView `.dmg`).
-- **PolyForm Noncommercial License 1.0.0 (`LICENSE`, `NOTICE`)**:
-  - Adopted `PolyForm-Noncommercial-1.0.0` with binding `Required Notice:` preservation across source, offline bundles, and compiled desktop packages.
+  - Added portable single-file compiled desktop & CLI executables (`scripts/build_device_apps.py`) with bundled Python runtime for **Windows x64** (`soclens-v3.0.0-app-win_amd64.exe`), **Linux x64** (`soclens-v3.0.0-app-linux_x86_64` with bundled GTK3/WebKitGTK launcher), and **macOS Apple Silicon** (`soclens-v3.0.0-app-macosx_arm64.dmg` containing `SOCLens.app`), plus an always-on headless background scanner container (`Dockerfile` -> `ghcr.io/justsean9/soclens`, defaulting to `soclens web --headless-backend --no-browser`).
+- **GNU Affero General Public License v3.0 (`AGPL-3.0-only`, `LICENSE`, `NOTICE`)**:
+  - Adopted `AGPL-3.0-only` across source, offline bundles, container metadata, and compiled packages, and moved `wheelhouse/*.whl` builds out of git history into reproducible CI / `scripts/build_wheelhouse.py` generation with Cosign & SLSA provenance signing.
 
 ### Added
 - **Per-Tenant SOC Knowledge Base, Cross-Tenant Isolation & Environment Map (`soclens.agent_learning`, `soclens.knowledge_ai`, `soclens.web.api_ai`)**:

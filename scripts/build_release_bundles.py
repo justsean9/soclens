@@ -38,17 +38,17 @@ RELEASE_TARGETS: tuple[tuple[str, str, str], ...] = (
 APP_RELEASE_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "win_amd64",
-        "Windows x64 Compiled App (`SOCLens.exe` GUI + `soclens-cli.exe`)",
-        (".zip",),
+        "Windows x64 Portable App (Single `.exe`)",
+        (".exe",),
     ),
     (
         "linux_x86_64",
-        "Linux x64 Compiled App (`SOCLens` GUI/CLI + `install-desktop.sh`)",
-        (".tar.gz",),
+        "Linux x64 Portable App (Single Executable)",
+        ("",),
     ),
     (
         "macosx_arm64",
-        "macOS Apple Silicon Compiled App (`SOCLens.app`)",
+        "macOS Apple Silicon Portable App (`SOCLens.app` `.dmg`)",
         (".dmg", ".zip"),
     ),
 )
@@ -278,17 +278,26 @@ def _format_release_readme(
         lines.extend(
             [
                 "",
-                "### Direct Launch (Compiled Apps)",
+                "### Direct Launch (Single Portable Apps)",
                 "",
-                "- **Windows x64**: Extract `soclens-"
+                "- **Windows x64**: Download `soclens-"
                 + tag
-                + "-app-win_amd64.zip` and double-click `SOCLens.exe` (or run `.\\soclens-cli.exe --help` in PowerShell).",
-                "- **Linux x64**: `tar -xzf soclens-"
+                + "-app-win_amd64.exe` and double-click to launch (or run `.\\soclens-"
                 + tag
-                + "-app-linux_x86_64.tar.gz && ./SOCLens/SOCLens` (optional desktop menu install: `./SOCLens/install-desktop.sh`; CLI alias: `./SOCLens/soclens --help`).",
+                + "-app-win_amd64.exe --help` in PowerShell).",
+                "- **Linux x64**: `chmod +x soclens-"
+                + tag
+                + "-app-linux_x86_64 && ./soclens-"
+                + tag
+                + "-app-linux_x86_64` (CLI: `./soclens-"
+                + tag
+                + "-app-linux_x86_64 --help`).",
                 "- **macOS Apple Silicon**: Open `soclens-"
                 + tag
                 + "-app-macosx_arm64.dmg`, drag `SOCLens.app` to `Applications`, and double-click `SOCLens.app` (first open if Gatekeeper prompts: Right-click -> Open, or `xattr -dr com.apple.quarantine /Applications/SOCLens.app`).",
+                "- **Always-On Headless Scanner Container (`linux/amd64`):** `docker pull ghcr.io/justsean9/soclens:"
+                + tag
+                + "` (runs `soclens web --headless-backend --no-browser` by default).",
                 "",
             ]
         )

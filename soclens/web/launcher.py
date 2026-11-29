@@ -151,16 +151,13 @@ def _find_native_webview_executable() -> str | None:
             return str(override_path)
 
     exe_dir = Path(sys.executable).resolve().parent
-    candidates = [
-        exe_dir / "soclens-webview",
-        exe_dir / "_internal" / "soclens-webview",
-    ]
-    if os.name == "nt" or sys.platform == "win32":
-        candidates = [
-            exe_dir / "soclens-webview.exe",
-            exe_dir / "_internal" / "soclens-webview.exe",
-        ]
-    for candidate in candidates:
+    search_dirs = [exe_dir, exe_dir / "_internal"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(Path(meipass))
+    bin_name = "soclens-webview.exe" if (os.name == "nt" or sys.platform == "win32") else "soclens-webview"
+    for base_dir in search_dirs:
+        candidate = base_dir / bin_name
         if candidate.is_file():
             return str(candidate)
     return None
@@ -169,10 +166,12 @@ def _find_native_webview_executable() -> str | None:
 def _find_native_app_icon() -> str | None:
     """Locate bundled ``soclens.png`` icon alongside compiled desktop binaries."""
     exe_dir = Path(sys.executable).resolve().parent
-    for candidate in (
-        exe_dir / "soclens.png",
-        exe_dir / "_internal" / "soclens.png",
-    ):
+    search_dirs = [exe_dir, exe_dir / "_internal"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(Path(meipass))
+    for base_dir in search_dirs:
+        candidate = base_dir / "soclens.png"
         if candidate.is_file():
             return str(candidate)
     return None
