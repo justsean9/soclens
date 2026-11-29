@@ -30,6 +30,7 @@ DEFAULT_PLATFORMS = ("win_amd64", "linux_x86_64", "macosx_arm64")
 BUILD_BACKEND_PACKAGES = ("setuptools", "wheel")
 MANIFEST_FILENAME = "WHEELHOUSE_MANIFEST.json"
 REQUIREMENTS_FILENAME = "requirements.txt"
+HASH_REQUIREMENTS_FILENAME = "requirements-hashes.txt"
 
 _MACOSX_VERSION_RE = re.compile(r"macosx_(\d+)_(\d+)")
 _MANYLINUX_VERSION_RE = re.compile(r"manylinux_(\d+)_(\d+)")
@@ -434,6 +435,41 @@ def _download_wheel(
     return dest_path
 
 
+def format_requirements_hashes(runtime_pkgs: list[dict[str, Any]]) -> str:
+    """Format deterministic SHA-256 hash-pinned runtime requirements from ``uv.lock``."""
+    lines: list[str] = [
+        "# Auto-generated from uv.lock by scripts/build_wheelhouse.py; do not edit manually.",
+    ]
+    for pkg in runtime_pkgs:
+        name = str(pkg["name"])
+        version = str(pkg["version"])
+        hashes: set[str] = set()
+        sdist = pkg.get("sdist")
+        if isinstance(sdist, dict) and isinstance(sdist.get("hash"), str) and sdist["hash"].strip():
+            hashes.add(sdist["hash"].strip())
+        for wheel in pkg.get("wheels") or []:
+            if isinstance(wheel, dict) and isinstance(wheel.get("hash"), str) and wheel["hash"].strip():
+                hashes.add(wheel["hash"].strip())
+        if not hashes:
+            raise RuntimeError(
+                f"Package '{name}=={version}' in uv.lock has no SHA-256 hashes recorded"
+            )
+        sorted_hashes = sorted(hashes)
+        lines.append(f"{name}=={version} \\")
+        for idx, digest in enumerate(sorted_hashes):
+            suffix = " \\" if idx < len(sorted_hashes) - 1 else ""
+            lines.append(f"    --hash={digest}{suffix}")
+    return "\n".join(lines) + "\n"
+
+
+def _normalize_requirements_lines(raw_text: str) -> list[str]:
+    return [
+        line.strip()
+        for line in raw_text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
 def build_wheelhouse(
     *,
     repo_root: Path,
@@ -484,6 +520,10 @@ def build_wheelhouse(
 
     req_lines = [f"{pkg['name']}=={pkg['version']}" for pkg in runtime_pkgs]
     (output_dir / REQUIREMENTS_FILENAME).write_text("\n".join(req_lines) + "\n", encoding="utf-8")
+    (output_dir / HASH_REQUIREMENTS_FILENAME).write_text(
+        format_requirements_hashes(runtime_pkgs),
+        encoding="utf-8",
+    )
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -522,6 +562,7 @@ def verify_wheelhouse(
     repo_root: Path,
     wheelhouse_dir: Path,
     require_wheels: bool = True,
+    require_hashes_file: bool = False,
 ) -> dict[str, Any]:
     """Verify local wheelhouse integrity and lockfile completeness completely offline."""
     if not wheelhouse_dir.is_dir():
@@ -604,16 +645,23 @@ def verify_wheelhouse(
     if "setuptools" not in build_pkgs:
         raise RuntimeError("PEP 517 build dependency 'setuptools' missing from wheelhouse manifest")
 
-    req_lines = [
-        line.strip()
-        for line in reqs_path.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
+    req_lines = _normalize_requirements_lines(reqs_path.read_text(encoding="utf-8"))
     expected_req_lines = [f"{pkg['name']}=={pkg['version']}" for pkg in runtime_pkgs]
     if req_lines != expected_req_lines:
         raise RuntimeError(
             "wheelhouse/requirements.txt is out of sync with uv.lock runtime dependencies"
         )
+
+    hash_reqs_path = wheelhouse_dir / HASH_REQUIREMENTS_FILENAME
+    if require_hashes_file and not hash_reqs_path.is_file():
+        raise FileNotFoundError(f"Wheelhouse hash-pinned requirements missing: {hash_reqs_path}")
+    if hash_reqs_path.is_file():
+        actual_hash_lines = _normalize_requirements_lines(hash_reqs_path.read_text(encoding="utf-8"))
+        expected_hash_lines = _normalize_requirements_lines(format_requirements_hashes(runtime_pkgs))
+        if actual_hash_lines != expected_hash_lines:
+            raise RuntimeError(
+                "wheelhouse/requirements-hashes.txt is out of sync with uv.lock runtime dependencies"
+            )
 
     return manifest
 

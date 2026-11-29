@@ -981,6 +981,8 @@ def test_meipass_onefile_webview_lookup_and_dockerfile(
     assert "@sha256:" in dockerfile_text
     assert "AGPL-3.0-only" in dockerfile_text
     assert "--no-index --find-links=/tmp/wheelhouse" in dockerfile_text
+    assert "--require-hashes" in dockerfile_text
+    assert "--no-deps" in dockerfile_text
     assert "--headless-backend" in dockerfile_text
     assert "HEALTHCHECK" in dockerfile_text
     assert "USER 10001:10001" in dockerfile_text

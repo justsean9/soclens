@@ -1338,6 +1338,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
+    { name = "setuptools" },
 ]
 packaging = [
     { name = "pyinstaller" },
@@ -1365,6 +1366,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5.0" },
+    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=61.0" },
     { name = "soupsieve", specifier = ">=2.5.0" },
     { name = "sqlalchemy", specifier = ">=2.0" },
     { name = "starlette" },

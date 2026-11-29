@@ -368,11 +368,17 @@ class TestBundler:
             repo_root=REPO_ROOT,
             wheelhouse_dir=REPO_ROOT / "wheelhouse",
             require_wheels=has_local_wheels,
+            require_hashes_file=True,
         )
         assert manifest["wheel_count"] >= 60
         assert (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8") == (
             REPO_ROOT / "wheelhouse" / "requirements.txt"
         ).read_text(encoding="utf-8")
+        assert (REPO_ROOT / "wheelhouse" / "requirements-hashes.txt").is_file()
+        for ci_req in ("ci-dev.txt", "packaging.txt"):
+            ci_req_path = REPO_ROOT / ".github" / "requirements" / ci_req
+            assert ci_req_path.is_file()
+            assert "--hash=sha256:" in ci_req_path.read_text(encoding="utf-8")
 
         ps1_installer = REPO_ROOT / "install_offline.ps1"
         ps1_launcher = REPO_ROOT / "soclens.ps1"
@@ -394,12 +400,86 @@ class TestBundler:
 
         assert "$WinCli" not in ps1_installer_text
         assert "Install-WindowsPowerShellShims" in ps1_installer_text
+        assert "--require-hashes" in ps1_installer_text
+        assert "--no-deps" in ps1_installer_text
         assert "soclens.cli" in ps1_launcher_text
         assert "soclens.exe" not in ps1_launcher_text
 
         sh_bytes = sh_installer.read_bytes()
+        sh_text = sh_bytes.decode("utf-8")
         assert b"\r\n" not in sh_bytes
         assert bool(sh_installer.stat().st_mode & stat.S_IXUSR)
+        assert "--require-hashes" in sh_text
+        assert "--no-deps" in sh_text
+
+    def test_workflows_and_bundles_enforce_hash_pinned_pip_installs(
+        self, tmp_path: Path
+    ) -> None:
+        import yaml
+
+        for wf_name in ("ci.yml", "release.yml"):
+            wf_data = yaml.safe_load(
+                (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+            )
+            for job_name, job in (wf_data.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    run_block = str(step.get("run") or "")
+                    for line in run_block.splitlines():
+                        stripped = line.strip()
+                        if "pip install" not in stripped:
+                            continue
+                        if "-e " in stripped:
+                            assert "--no-deps" in stripped, (
+                                f"{wf_name}:{job_name} editable pip install missing --no-deps: {stripped}"
+                            )
+                        else:
+                            assert "--require-hashes" in stripped, (
+                                f"{wf_name}:{job_name} pip install missing --require-hashes: {stripped}"
+                            )
+
+        # Verify wheelhouse/requirements-hashes.txt tampering is rejected
+        script_path = REPO_ROOT / "scripts" / "build_wheelhouse.py"
+        spec = importlib.util.spec_from_file_location("build_wheelhouse_hash_test", script_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+
+        wh_copy = tmp_path / "wheelhouse"
+        wh_copy.mkdir()
+        src_wh = REPO_ROOT / "wheelhouse"
+        for fname in ("WHEELHOUSE_MANIFEST.json", "requirements.txt", "requirements-hashes.txt"):
+            shutil.copy2(src_wh / fname, wh_copy / fname)
+
+        mod.verify_wheelhouse(
+            repo_root=REPO_ROOT,
+            wheelhouse_dir=wh_copy,
+            require_wheels=False,
+            require_hashes_file=True,
+        )
+
+        (wh_copy / "requirements-hashes.txt").write_text("requests==2.34.2\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="requirements-hashes.txt"):
+            mod.verify_wheelhouse(
+                repo_root=REPO_ROOT,
+                wheelhouse_dir=wh_copy,
+                require_wheels=False,
+                require_hashes_file=True,
+            )
+
+        # Verify local_wheelhouse bundle includes requirements-hashes.txt when present
+        ws = _create_sample_workspace(tmp_path / "bundle_src")
+        wh = ws / "wheelhouse"
+        wh.mkdir()
+        (wh / "requests-2.34.2-py3-none-any.whl").write_bytes(b"pure")
+        (wh / "requirements.txt").write_text("requests==2.34.2\n", encoding="utf-8")
+        (wh / "requirements-hashes.txt").write_text(
+            "requests==2.34.2 \\\n    --hash=sha256:" + ("0" * 64) + "\n",
+            encoding="utf-8",
+        )
+        out_zip = create_bundle(ws, output_path=tmp_path / "out.zip", wheelhouse=True)
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            assert "wheelhouse/requirements-hashes.txt" in set(zf.namelist())
 
 
 class TestReleaseBundlesAndLaunchers:
