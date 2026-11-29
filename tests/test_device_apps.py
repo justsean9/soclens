@@ -544,6 +544,7 @@ class TestAppIconsAndDeviceAppPackager:
         assert str(slsa_job.get("uses") or "").startswith(
             "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@"
         )
+        assert slsa_job["with"]["compile-generator"] is True
         assert slsa_job["with"]["upload-assets"] is True
         assert str(slsa_job["with"]["provenance-name"]).endswith(".intoto.jsonl")
 
