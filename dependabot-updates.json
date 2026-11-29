@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "label": "Dependabot",
-  "message": "1 open PR",
-  "color": "blue",
+  "message": "up to date",
+  "color": "brightgreen",
   "namedLogo": "dependabot",
   "logoColor": "white",
   "cacheSeconds": 300
