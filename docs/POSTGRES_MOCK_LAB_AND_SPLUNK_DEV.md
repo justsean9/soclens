@@ -18,7 +18,7 @@ On Linux with Docker (or Podman) and Python 3.12+ installed, run the repository 
 
 ### What It Configures Automatically
 
-1. **Python Environment:** Reuses `./.venv` or `uv` if present, or runs `./install_offline.sh` using the included offline `wheelhouse/`.
+1. **Python Environment:** Reuses `./.venv` or `uv` if present, or runs `./install_offline.sh` when `wheelhouse/*.whl` is populated.
 2. **PostgreSQL 16 Container:** Starts `postgres:16-alpine` bound strictly to `127.0.0.1` (default port `5433`, automatically choosing the next available port up to `5499` if `5433` is busy) with persistent volume `soclens_mock_pgdata`.
 3. **Random Ephemeral Credentials (`0600`):** Generates random PostgreSQL and initial DB Admin passwords (if not already present) and stores them solely inside the gitignored directory `.soclens_cache/postgres_mock_lab/pg.env`. Nothing secret is ever written to tracked files.
 4. **Two Isolated PostgreSQL Databases:**
