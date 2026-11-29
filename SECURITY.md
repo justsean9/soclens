@@ -39,4 +39,29 @@ Please include:
 - **Signed Releases & SLSA Level 3 Provenance (`.github/workflows/release.yml`):** Every GitHub Release attaches keyless **Sigstore Cosign** (`*.sigstore.json`) signatures for all binaries/bundles/`SHA256SUMS.txt`, **SLSA Level 3** provenance (`*.intoto.jsonl` via `slsa-framework/slsa-github-generator`), and GitHub Artifact Attestations (`actions/attest-build-provenance`); the GHCR container image (`ghcr.io/justsean9/soclens`) is likewise signed with `cosign sign` and attested to the registry.
 - **Live Telemetry Endpoints (`badges` branch):** [`.github/workflows/security-badges.yml`](.github/workflows/security-badges.yml) publishes live CodeQL and Dependabot alert counts to the [`badges`](https://github.com/justsean9/soclens/tree/badges) branch for the README status badges.
 
+## Windows Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+### Scope & Build Integrity
+- **Signed Artifacts:** Only the SOCLens-authored Windows executable (`SOCLens/SOCLens.exe`) packaged inside `soclens-v<version>-app-win_amd64.zip` is eligible for Authenticode signing. Third-party runtime libraries bundled in `_internal/` (CPython, OpenSSL, MSVC runtime, and PyPI extensions) are not modified or re-signed.
+- **Trusted Build Pipeline:** Releases are built and submitted exclusively by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on GitHub-hosted runners (`windows-latest` / `ubuntu-latest`) from tagged commits on `justsean9/soclens`. Locally compiled developer binaries are never submitted for signing.
+- **Post-Signing Verification & Provenance:** When Windows signing is active, the `sign-windows-app` job verifies `Get-AuthenticodeSignature` (`Status == Valid`) on `SOCLens.exe` inside the signed ZIP before `publish-release` computes `SHA256SUMS.txt`, Sigstore Cosign signatures, GitHub Artifact Attestations, and SLSA Level 3 provenance.
+
+### Team Roles & Responsibilities
+- **Committers / Authors:** Authorized maintainers with write access to `justsean9/soclens` (`@justsean9`).
+- **Reviewers:** Designated maintainers (`@justsean9`) responsible for reviewing pull requests, dependency updates, and CI/CD workflow changes prior to merging into the protected `main` branch (`protect-main` ruleset).
+- **Approvers:** Designated maintainer(s) (`@justsean9`) authorized in SignPath to inspect and approve individual release signing requests before certificates are applied. Two-factor authentication (MFA) is enforced on both GitHub and SignPath accounts.
+
+### Privacy Policy
+- SOCLens operates locally and offline-first. It does not collect telemetry, analytics, or crash reports, and never transmits data to external networks unless explicitly configured and initiated by the operator (such as outbound HTTPS requests to configured SIEM, EDR, threat intelligence, OSINT, or LLM endpoints).
+
+### GitHub Actions Configuration
+Signing in `.github/workflows/release.yml` is gated on `vars.SIGNPATH_ORGANIZATION_ID != ''` so releases continue succeeding as unsigned `--onedir` ZIPs while SignPath Foundation onboarding is pending. Once approved, configure the following in **Repository Settings → Secrets and variables → Actions** (see [`.github/signpath/README.md`](.github/signpath/README.md)):
+- **Secret:** `SIGNPATH_API_TOKEN` — SignPath REST API token for the GitHub Actions CI user.
+- **Variables:**
+  - `SIGNPATH_ORGANIZATION_ID` — SignPath organization UUID (enables the `sign-windows-app` job when non-empty).
+  - `SIGNPATH_PROJECT_SLUG` — SignPath project slug (defaults to `soclens`).
+  - `SIGNPATH_RELEASE_POLICY_SLUG` — SignPath signing policy slug (defaults to `release-signing`).
+
 For full security architecture and configuration details, see [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md).
