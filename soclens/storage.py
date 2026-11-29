@@ -4713,6 +4713,38 @@ class StorageManager:
             out.append(item)
         return out
 
+    def list_user_credential_profiles(self, analyst_id: str) -> list[dict[str, Any]]:
+        """List profile names where ``analyst_id`` has stored encrypted personal credentials."""
+        self._ensure_ready()
+        clean_id = normalize_analyst_id(analyst_id)
+        if not clean_id:
+            return []
+        with self.session() as sess:
+            rows = sess.execute(
+                select(
+                    user_credentials_table.c.profile_name,
+                    user_credentials_table.c.service,
+                    user_credentials_table.c.instance_id,
+                    user_credentials_table.c.secret_enc,
+                )
+                .where(user_credentials_table.c.analyst_id == clean_id)
+                .order_by(user_credentials_table.c.profile_name, user_credentials_table.c.service)
+            ).all()
+        by_prof: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            if not str(r[3] or "").strip():
+                continue
+            pname = str(r[0] or "default").strip() or "default"
+            rec = by_prof.setdefault(
+                pname,
+                {"profile_name": pname, "count": 0, "services": []},
+            )
+            rec["count"] = int(rec["count"]) + 1
+            svc = str(r[1] or "").strip()
+            if svc and svc not in rec["services"]:
+                rec["services"].append(svc)
+        return list(by_prof.values())
+
     _FORBIDDEN_DB_CONTROLLED_KEYS: frozenset[str] = frozenset(
         {
             "db_password",

@@ -1134,11 +1134,31 @@
     };
     const prof = data.profile || {};
     const unlocked = Boolean(data.user_unlocked);
+    const runtimeUnlocked = Boolean(data.runtime_user_unlocked);
     const pwConfigured = Boolean(data.password_configured);
+    const knownProfiles = Array.isArray(data.known_user_profiles) ? data.known_user_profiles : [];
+    const otherProfileCreds = Array.isArray(data.other_profiles_with_credentials) ? data.other_profiles_with_credentials : [];
+
+    function syncShellUserStatus(d) {
+      if (!shell || typeof shell.applyStatusPayload !== "function" || !d || typeof d !== "object") return;
+      shell.applyStatusPayload({
+        user_unlocked: Boolean(d.user_unlocked),
+        user_analyst_id: d.analyst_id || "",
+        runtime_user_unlocked: Boolean(d.runtime_user_unlocked),
+        runtime_user_analyst_id: d.runtime_user_analyst_id || "",
+        any_user_password_configured: Boolean(d.any_user_password_configured),
+        known_user_profiles: Array.isArray(d.known_user_profiles) ? d.known_user_profiles : knownProfiles,
+        personal_credentials_active: d.personal_credentials_active || {},
+      });
+      try {
+        window.dispatchEvent(new CustomEvent("soclens:user_unlocked", { detail: d }));
+      } catch (_err) {}
+    }
 
     async function refreshUserPanel(toastMsg) {
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
+        syncShellUserStatus(userProfileData);
         if (toastMsg && shell) shell.showToast(toastMsg);
       } catch (err) {
         if (shell) shell.showToast("Refresh failed: " + err.message);
@@ -1176,6 +1196,7 @@
       lockBtn.addEventListener("click", async function () {
         try {
           userProfileData = await API.apiFetch("/api/user/auth/lock", { method: "POST", body: {} });
+          syncShellUserStatus(userProfileData);
           if (shell) shell.showToast("User session locked; personal credentials cleared from memory.");
           renderSidebar();
           renderMain();
@@ -1186,27 +1207,77 @@
       lockRow.appendChild(lockBtn);
       authCard.appendChild(lockRow);
     } else {
+      const lockedWarn = el("div", {
+        className: "guardrail-s1-banner",
+        style: { marginTop: "8px", borderColor: "rgba(210,153,34,.55)", background: "rgba(210,153,34,.10)" },
+      });
+      lockedWarn.appendChild(el("div", { style: { fontSize: "11.5px", color: "var(--warn-bright)", fontWeight: 700 } },
+        runtimeUnlocked
+          ? ("Runtime unlocked as '" + (data.runtime_user_analyst_id || data.analyst_id || "") + "', but this browser session is locked for credential editing.")
+          : "PERSONAL KEYS LOCKED IN MEMORY — Keys saved in DB are encrypted and will NOT work for Assign to Self, Notes, or Closing until you unlock below for this session."));
+      authCard.appendChild(lockedWarn);
+
+      if (knownProfiles.length > 0) {
+        const chipRow = el("div", { style: { display: "flex", gap: "6px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" } });
+        chipRow.appendChild(el("span", { style: { fontSize: "11px", color: "var(--text-muted)" } }, "DB User Profiles:"));
+        for (const kp of knownProfiles) {
+          const aidTxt = String(kp.analyst_id || "");
+          const chipBtn = el("button", {
+            type: "button",
+            className: "btn btn-xs btn-ghost",
+            style: aidTxt.toLowerCase() === String(data.analyst_id || "").toLowerCase() ? { borderColor: "var(--accent)", color: "var(--text-bright)" } : {},
+          }, aidTxt + (kp.display_name ? (" (" + kp.display_name + ")") : ""));
+          chipBtn.addEventListener("click", function () {
+            const idEl = document.getElementById("userUnlockIdInp");
+            const pwEl = document.getElementById("userUnlockPwInp");
+            if (idEl) idEl.value = aidTxt;
+            if (pwEl) pwEl.focus();
+          });
+          chipRow.appendChild(chipBtn);
+        }
+        authCard.appendChild(chipRow);
+      }
+
       const unlockRow = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" } });
       const uIdInp = el("input", { id: "userUnlockIdInp", type: "text", className: "input", style: { width: "170px" }, placeholder: "Analyst ID", value: data.analyst_id || "" });
       const uPwInp = el("input", { id: "userUnlockPwInp", type: "password", className: "input", style: { width: "210px" }, placeholder: "User password...", autocomplete: "current-password" });
-      const uBtn = el("button", { type: "button", className: "btn btn-xs btn-ok" }, "Unlock User");
-      uBtn.addEventListener("click", async function () {
+      const uBtn = el("button", { type: "button", className: "btn btn-xs btn-ok" }, "Unlock & Activate Personal Keys");
+      async function submitInlineUnlock() {
         try {
           userProfileData = await API.apiFetch("/api/user/auth/unlock", {
             method: "POST",
             body: { analyst_id: uIdInp.value.trim(), password: uPwInp.value },
           });
+          syncShellUserStatus(userProfileData);
           if (shell) shell.showToast("User unlocked and personal credentials rehydrated.");
           renderSidebar();
           renderMain();
         } catch (err) {
           if (shell) shell.showToast("Unlock failed: " + err.message);
         }
+      }
+      uBtn.addEventListener("click", submitInlineUnlock);
+      uPwInp.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitInlineUnlock();
+        }
       });
       unlockRow.appendChild(uIdInp);
       unlockRow.appendChild(uPwInp);
       unlockRow.appendChild(uBtn);
       authCard.appendChild(unlockRow);
+    }
+
+    if (otherProfileCreds.length > 0) {
+      const otherNote = el("div", {
+        style: { marginTop: "8px", padding: "7px 9px", borderRadius: "6px", border: "1px solid rgba(88,166,255,.35)", background: "rgba(88,166,255,.08)", fontSize: "11px", color: "var(--accent-soft)" },
+      },
+        "Stored personal credentials also exist in other settings profile(s): " +
+        otherProfileCreds.map(function (p) { return "'" + p.profile_name + "' (" + p.count + " slot(s))"; }).join(", ") +
+        " — current active profile is '" + (data.profile_name || "default") + "'."
+      );
+      authCard.appendChild(otherNote);
     }
 
     const setPwRow = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginTop: "8px", flexWrap: "wrap" } });
@@ -1228,6 +1299,7 @@
         };
         if (curPwInp) body.current_password = curPwInp.value;
         userProfileData = await API.apiFetch("/api/user/auth/setup", { method: "POST", body: body });
+        syncShellUserStatus(userProfileData);
         if (shell) shell.showToast("User password saved and unlocked.");
         renderSidebar();
         renderMain();
@@ -1437,6 +1509,7 @@
         }
         try {
           userProfileData = await API.apiFetch("/api/user/hydrate-secrets", { method: "POST", body: body });
+          syncShellUserStatus(userProfileData);
           if (shell) shell.showToast(userProfileData.message || "Personal keys hydrated from PAM.");
           renderSidebar();
           renderMain();
@@ -1488,9 +1561,21 @@
         if (serviceKey === "recorded_future" && slot.global_key_configured) {
           badges.appendChild(el("span", { className: "kbd" }, "Global Key Active (Sync & Read-Only)"));
         }
-        badges.appendChild(el("span", {
-          className: cred.cred_configured ? "readonly-badge" : "sev-pill sev-Medium",
-        }, cred.pam_hydrated ? "HYDRATED FROM PAM" : (cred.cred_configured ? "PERSONAL KEY SET" : "NOT SET")));
+        let credBadgeCls = "sev-pill sev-Medium";
+        let credBadgeTxt = "NOT SET";
+        if (cred.pam_hydrated) {
+          credBadgeCls = "readonly-badge";
+          credBadgeTxt = "HYDRATED FROM PAM";
+        } else if (cred.cred_configured) {
+          if (unlocked || runtimeUnlocked) {
+            credBadgeCls = "readonly-badge";
+            credBadgeTxt = "PERSONAL KEY ACTIVE";
+          } else {
+            credBadgeCls = "sev-pill sev-High";
+            credBadgeTxt = "SAVED IN DB (LOCKED — UNLOCK ABOVE)";
+          }
+        }
+        badges.appendChild(el("span", { className: credBadgeCls }, credBadgeTxt));
         head.appendChild(badges);
         row.appendChild(head);
 
@@ -1534,9 +1619,10 @@
           }
           try {
             userProfileData = await API.apiFetch("/api/user/credentials", { method: "POST", body: body });
-            if (shell) shell.showToast("Saved personal " + serviceKey + " (" + slot.label + ") credential.");
-            renderSidebar();
-            renderMain();
+      if (shell) shell.showToast("Saved personal " + serviceKey + " (" + slot.label + ") credential.");
+      syncShellUserStatus(userProfileData);
+      renderSidebar();
+      renderMain();
           } catch (err) {
             if (shell) shell.showToast("Save failed: " + err.message);
           }
@@ -3979,6 +4065,17 @@
       shell = shellApi;
       render();
       loadAllData({ probeHealth: false });
+      window.addEventListener("soclens:user_unlocked", function (ev) {
+        const d = ev && ev.detail ? ev.detail : null;
+        if (d && d.profile && typeof d.profile === "object") {
+          const prevUnlocked = Boolean(userProfileData && userProfileData.user_unlocked);
+          const nextUnlocked = Boolean(d.profile.user_unlocked);
+          if (prevUnlocked !== nextUnlocked || !userProfileData) {
+            userProfileData = d.profile;
+            if (activeCat === "user_credentials") renderMain();
+          }
+        }
+      });
     },
     onShow: function (payload) {
       mountTargetEl = null;

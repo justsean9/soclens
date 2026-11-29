@@ -502,6 +502,22 @@ async def get_settings_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+def _rehydrate_active_user_from_session(runtime: WebRuntimeState, request: Request) -> None:
+    """Re-sync decrypted personal credentials for the active unlocked HTTP session after storage/profile rebinds."""
+    sess_uid, user_unlocked, sess_dek = get_request_user_context(request)
+    if not user_unlocked or not sess_uid or sess_dek is None or runtime.storage_error is not None:
+        return
+    try:
+        creds = runtime.storage.get_user_credentials(
+            sess_uid,
+            profile_name=runtime.storage.config.profile_name,
+            dek=sess_dek,
+        )
+        runtime.set_active_user_session(sess_uid, creds)
+    except Exception as exc:
+        logger.debug("Unable to rehydrate active user credentials after storage rebind: %s", exc)
+
+
 async def post_settings_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
     is_admin = is_request_admin(request)
@@ -532,6 +548,7 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
                 return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
             try:
                 runtime.rebind_storage_from_settings()
+                _rehydrate_active_user_from_session(runtime, request)
             except Exception as exc:
                 logger.warning("Storage rebind warning during settings unlock: %s", redact_web_payload(str(exc)))
             runtime.reload_clients()
@@ -660,6 +677,7 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
         if any(k in _DB_REBIND_KEYS for k in to_save):
             try:
                 runtime.rebind_storage_from_settings()
+                _rehydrate_active_user_from_session(runtime, request)
             except Exception as exc:
                 return {"ok": False, "error": f"Saved settings, but DB rebind failed: {redact_web_payload(str(exc))}"}, 400
 
@@ -740,6 +758,7 @@ async def unlock_settings_endpoint(request: Request) -> JSONResponse:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         try:
             runtime.rebind_storage_from_settings()
+            _rehydrate_active_user_from_session(runtime, request)
         except Exception as exc:
             logger.warning("Storage rebind warning during /api/settings/unlock: %s", redact_web_payload(str(exc)))
         runtime.clear_service_denials(status_codes={401})
@@ -1874,19 +1893,44 @@ def _build_user_profile_and_creds_payload(
 ) -> dict[str, Any]:
     sess_uid, user_unlocked, _dek = get_request_user_context(request)
     id_info = runtime.get_analyst_identity()
-    analyst_id = sess_uid or str(id_info.get("analyst_id") or "").strip()
+    runtime_uid = runtime.get_active_user_analyst_id()
+    analyst_id = sess_uid or runtime_uid or str(id_info.get("analyst_id") or "").strip()
+    active_prof_name = (
+        str(getattr(runtime.storage.config, "profile_name", "default") or "default").strip()
+        or "default"
+    )
 
     profile: dict[str, Any] | None = None
     rf_user_mapping: dict[str, Any] | None = None
     any_user_pw = False
     raw_creds: list[dict[str, Any]] = []
+    known_user_profiles: list[dict[str, Any]] = []
+    other_profiles_with_credentials: list[dict[str, Any]] = []
     if runtime.storage_error is None:
         try:
             any_user_pw = runtime.storage.has_user_profile()
+            known_user_profiles = [
+                {
+                    "analyst_id": str(p.get("analyst_id") or ""),
+                    "display_name": str(p.get("display_name") or ""),
+                    "password_configured": bool(p.get("password_configured")),
+                    "splunk_es_user": str(p.get("splunk_es_user") or ""),
+                    "rf_user": str(p.get("rf_user") or ""),
+                }
+                for p in runtime.storage.list_user_profiles()
+                if p.get("analyst_id")
+            ]
             if analyst_id:
                 profile = runtime.storage.get_user_profile(analyst_id)
                 rf_user_mapping = runtime.storage.get_rf_user_mapping(analyst_id, instance_id="primary")
-                raw_creds = runtime.storage.get_user_credentials(analyst_id, dek=None)
+                raw_creds = runtime.storage.get_user_credentials(
+                    analyst_id, profile_name=active_prof_name, dek=None
+                )
+                other_profiles_with_credentials = [
+                    p
+                    for p in runtime.storage.list_user_credential_profiles(analyst_id)
+                    if str(p.get("profile_name") or "") != active_prof_name
+                ]
         except Exception:
             pass
 
@@ -2023,9 +2067,15 @@ def _build_user_profile_and_creds_payload(
     return {
         "ok": True,
         "analyst_id": analyst_id,
+        "profile_name": active_prof_name,
         "user_unlocked": user_unlocked,
+        "runtime_user_unlocked": runtime.is_user_session_unlocked(),
+        "runtime_user_analyst_id": runtime_uid,
         "password_configured": bool(profile and profile.get("password_configured")),
         "any_user_password_configured": any_user_pw,
+        "known_user_profiles": known_user_profiles,
+        "other_profiles_with_credentials": other_profiles_with_credentials,
+        "personal_credentials_active": runtime.get_personal_credentials_summary(),
         "min_user_password_length": getattr(runtime.storage, "MIN_USER_PASSWORD_LENGTH", 12),
         "profile": profile
         or {
@@ -2188,7 +2238,11 @@ async def user_auth_setup_endpoint(request: Request) -> JSONResponse:
                 display_name=str(body.get("display_name")) if body.get("display_name") is not None else None,
                 splunk_es_user=str(body.get("splunk_es_user")) if body.get("splunk_es_user") is not None else None,
             )
-        creds = runtime.storage.get_user_credentials(prof["analyst_id"], dek=dek)
+        creds = runtime.storage.get_user_credentials(
+            prof["analyst_id"],
+            profile_name=runtime.storage.config.profile_name,
+            dek=dek,
+        )
         return {"prof": prof, "dek": dek, "creds": creds}, 200
 
     res, status = await anyio.to_thread.run_sync(_run)
@@ -2239,7 +2293,11 @@ async def user_auth_unlock_endpoint(request: Request) -> JSONResponse:
         if verified is None:
             return {"ok": False, "error": "Invalid analyst_id or user password."}, 401
         prof, dek = verified
-        creds = runtime.storage.get_user_credentials(prof["analyst_id"], dek=dek)
+        creds = runtime.storage.get_user_credentials(
+            prof["analyst_id"],
+            profile_name=runtime.storage.config.profile_name,
+            dek=dek,
+        )
         try:
             runtime.set_analyst_identity(prof["analyst_id"], persist=True)
         except Exception:
@@ -2347,8 +2405,10 @@ async def post_user_credentials_endpoint(request: Request) -> JSONResponse:
     clear_expires = "expires_at" in body and (body.get("expires_at") is None or str(body.get("expires_at") or "").strip() == "")
 
     def _save() -> dict[str, Any]:
+        prof_name = runtime.storage.config.profile_name
         runtime.storage.set_user_credential(
             analyst_id,
+            profile_name=prof_name,
             service=service,
             instance_id=instance_id,
             username=str(username) if username is not None else None,
@@ -2357,7 +2417,9 @@ async def post_user_credentials_endpoint(request: Request) -> JSONResponse:
             expires_at=expires_at,
             clear_expires_at=clear_expires,
         )
-        creds = runtime.storage.get_user_credentials(analyst_id, dek=dek)
+        creds = runtime.storage.get_user_credentials(
+            analyst_id, profile_name=prof_name, dek=dek
+        )
         runtime.set_active_user_session(analyst_id, creds)
         return _build_user_profile_and_creds_payload(runtime, request)
 
@@ -2390,8 +2452,13 @@ async def delete_user_credentials_endpoint(request: Request) -> JSONResponse:
         )
 
     def _del() -> dict[str, Any]:
-        runtime.storage.delete_user_credential(sess_uid, service=service, instance_id=instance_id)
-        creds = runtime.storage.get_user_credentials(sess_uid, dek=dek)
+        prof_name = runtime.storage.config.profile_name
+        runtime.storage.delete_user_credential(
+            sess_uid, profile_name=prof_name, service=service, instance_id=instance_id
+        )
+        creds = runtime.storage.get_user_credentials(
+            sess_uid, profile_name=prof_name, dek=dek
+        )
         runtime.set_active_user_session(sess_uid, creds)
         return _build_user_profile_and_creds_payload(runtime, request)
 

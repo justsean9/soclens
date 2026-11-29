@@ -59,6 +59,10 @@
       </button>
 
       <div class="topbar-right">
+        <button id="topbarUserKeyBtn" class="topbar-userkey-btn sl-hidden" type="button" title="Personal API key unlock status — click to unlock or manage in User Settings (Alt+3)">
+          <span class="userkey-dot" aria-hidden="true"></span>
+          <span id="topbarUserKeyText">Keys Locked</span>
+        </button>
         <div id="topbarAnalystWrap" class="topbar-analyst-wrap">
           <button id="topbarAnalystBtn" class="topbar-analyst-btn" type="button" title="Analyst identity (Windows AD auto-detected or manual user ID) — click to configure">
             <span class="analyst-dot" aria-hidden="true"></span>
@@ -579,6 +583,43 @@
 
     <div id="wlCtxMenu" class="ctx-menu" role="menu" aria-label="Contextual Actions"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <div id="userUnlockBackdrop" class="modal-backdrop" style="z-index: 1650;" role="dialog" aria-modal="true" aria-labelledby="userUnlockTitle">
+    <div class="user-unlock-modal">
+      <div class="close-modal-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="sev-pill sev-Medium">PERSONAL KEYS LOCKED</span>
+          <strong id="userUnlockTitle" style="color:var(--text-bright);font-size:13px;">Unlock User Profile</strong>
+        </div>
+        <button id="userUnlockCloseBtn" class="btn btn-xs btn-ghost" type="button" title="Close">×</button>
+      </div>
+      <div class="close-modal-body" style="gap:10px;">
+        <div id="userUnlockContextMsg" class="field-hint" style="margin:0;color:var(--text);">
+          Your personal Splunk ES, SentinelOne, and Recorded Future API tokens are stored encrypted in the database. Enter your user password to unlock and activate them for this session.
+        </div>
+        <div id="userUnlockProfilePickerWrap" class="sl-hidden" style="display:flex;flex-direction:column;gap:4px;">
+          <label for="userUnlockProfileSel" class="field-label" style="font-size:11px;">Saved DB User Profile</label>
+          <select id="userUnlockProfileSel" class="select"></select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <label for="userUnlockAnalystInp" class="field-label" style="font-size:11px;">Analyst ID / Username</label>
+          <input id="userUnlockAnalystInp" class="input" type="text" placeholder="e.g. analyst_id" autocomplete="username" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <label for="userUnlockPassInp" class="field-label" style="font-size:11px;">User Password</label>
+          <input id="userUnlockPassInp" class="input" type="password" placeholder="Enter your SOCLens user password..." autocomplete="current-password" />
+        </div>
+        <div id="userUnlockErrMsg" class="guardrail-s1-banner sl-hidden" style="padding:7px 10px;font-size:12px;color:var(--danger-bright);"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <button id="userUnlockOpenSettingsBtn" class="btn btn-xs btn-ghost" type="button">User Settings (Alt+3)</button>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button id="userUnlockSkipBtn" class="btn btn-xs btn-ghost" type="button">Skip (Read-Only)</button>
+            <button id="userUnlockSubmitBtn" class="btn btn-sm btn-ok" type="button">Unlock Personal Keys</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="/static/api.js"></script>
