@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -185,6 +186,20 @@ def _stage_git_head(repo_root: Path, staging_dir: Path) -> Path:
 
     with tarfile.open(tar_path, "r") as tf:
         tf.extractall(src_dir, filter="tar")
+
+    # Overlay CI/local untracked wheelhouse/*.whl artifacts alongside tracked manifests.
+    src_wh = repo_root / "wheelhouse"
+    dst_wh = src_dir / "wheelhouse"
+    if src_wh.is_dir():
+        dst_wh.mkdir(parents=True, exist_ok=True)
+        for whl in src_wh.glob("*.whl"):
+            if whl.is_file():
+                shutil.copy2(whl, dst_wh / whl.name)
+        for meta_name in ("requirements.txt", "WHEELHOUSE_MANIFEST.json"):
+            meta_src = src_wh / meta_name
+            if meta_src.is_file():
+                shutil.copy2(meta_src, dst_wh / meta_name)
+
     return src_dir
 
 

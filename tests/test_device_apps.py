@@ -992,3 +992,27 @@ def test_meipass_onefile_webview_lookup_and_dockerfile(
     }
     assert "tests" not in dockerignore_lines
     assert "tests/" not in dockerignore_lines
+
+
+def test_stage_git_head_overlays_untracked_wheelhouse_only(tmp_path: Path) -> None:
+    """_stage_git_head carries untracked .whl/manifest files into clean git archives without stray files."""
+    rel_mod = _load_script("build_release_bundles.py", "soclens_test_stage_wheelhouse")
+    repo = tmp_path / "repo"
+    (repo / "wheelhouse").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "README.md").write_text("# Test\n", encoding="utf-8")
+    (repo / "wheelhouse" / "requirements.txt").write_text("requests==2.34.2\n", encoding="utf-8")
+    (repo / "wheelhouse" / "WHEELHOUSE_MANIFEST.json").write_text("{}", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md", "wheelhouse/requirements.txt", "wheelhouse/WHEELHOUSE_MANIFEST.json"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    # Simulate untracked/gitignored wheels + accidental stray file in wheelhouse/
+    (repo / "wheelhouse" / "requests-2.34.2-py3-none-any.whl").write_bytes(b"PK-whl")
+    (repo / "wheelhouse" / "settings.json").write_text('{"secret": 1}', encoding="utf-8")
+
+    staged = rel_mod._stage_git_head(repo, tmp_path / "stage")
+    assert (staged / "wheelhouse" / "requests-2.34.2-py3-none-any.whl").is_file()
+    assert (staged / "wheelhouse" / "WHEELHOUSE_MANIFEST.json").is_file()
+    assert not (staged / "wheelhouse" / "settings.json").exists()
