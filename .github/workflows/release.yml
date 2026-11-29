@@ -34,11 +34,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Build and verify offline wheelhouse from uv.lock
+        run: |
+          python scripts/build_wheelhouse.py
+          python scripts/build_wheelhouse.py --verify
+
       - name: Install dependencies offline from wheelhouse
         run: pip install --no-index --find-links wheelhouse -e .
 
-      - name: Verify offline wheelhouse
-        run: python scripts/build_wheelhouse.py --verify
+      - name: Upload wheelhouse artifact for downstream jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: wheelhouse
+          path: wheelhouse/*.whl
 
       - name: Run Secrets & Leak Guardrail Scan
         run: python3 scripts/check_leaks.py
@@ -74,6 +82,12 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Download wheelhouse artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: wheelhouse
+          path: wheelhouse
 
       - name: Install dependencies offline from wheelhouse
         run: pip install --no-index --find-links wheelhouse -e .
@@ -116,6 +130,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download wheelhouse artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: wheelhouse
+          path: wheelhouse
+
       - name: Install runtime offline from wheelhouse and PyInstaller
         run: |
           pip install --no-index --find-links wheelhouse -e .
@@ -148,12 +168,25 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download wheelhouse artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: wheelhouse
+          path: wheelhouse
+
       - name: Install dependencies offline from wheelhouse
         run: pip install --no-index --find-links wheelhouse -e .
 
-      - name: Download release artifacts
+      - name: Download offline bundle artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          name: offline-bundles
+          path: bundles/v${{ needs.prepare.outputs.version }}
+
+      - name: Download compiled device app artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: app-*
           path: bundles/v${{ needs.prepare.outputs.version }}
           merge-multiple: true
 

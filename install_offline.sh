@@ -84,6 +84,7 @@ WHEEL_FILES=("${WHEELHOUSE_DIR}"/*.whl)
 shopt -u nullglob
 if [[ ${#WHEEL_FILES[@]} -eq 0 ]]; then
     echo "[-] Error: No .whl files found inside '${WHEELHOUSE_DIR}'." >&2
+    echo "    Run 'python3 scripts/build_wheelhouse.py' to populate it, or use a GitHub Release offline ZIP." >&2
     exit 1
 fi
 

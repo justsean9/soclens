@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "soclens"
 version = "3.0.0"
-description = "SOCLens — Source-available decentralized agentic SOC workbench (Web UI & CLI) giving analysts local-first control over Splunk ES, SentinelOne, Recorded Future, 16 passive OSINT feeds, read-only AI investigation, and PAM secret stores"
+description = "SOCLens — Open-source (AGPL-3.0-only) decentralized agentic SOC workbench (Web UI & CLI) giving analysts local-first control over Splunk ES, SentinelOne, Recorded Future, 16 passive OSINT feeds, read-only AI investigation, and PAM secret stores"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
@@ -13,7 +13,7 @@ authors = [
     { name = "Sean (justsean9)" }
 ]
 classifiers = [
-    "License :: Other/Proprietary License",
+    "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Operating System :: OS Independent",

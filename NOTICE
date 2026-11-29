@@ -1,38 +1,25 @@
-SOCLens — Copyright, Required Notices & Legal Disclaimers
-=========================================================
+SOCLens — Copyright, License & Legal Disclaimers
+================================================
 
-Required Notice: Copyright (c) 2026 Sean (justsean9). All rights reserved. (https://github.com/justsean9/soclens)
-Required Notice: SOCLens is licensed under the PolyForm Noncommercial License 1.0.0 (SPDX: PolyForm-Noncommercial-1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0).
-Required Notice: Commercial use, resale, sublicensing, white-labeling, or rebranding of SOCLens (or any derivative work) as another product or service is strictly prohibited without a separate written commercial license from Sean (justsean9).
-Required Notice: SOCLens is an independent software project and is not affiliated with, endorsed by, sponsored by, or officially connected to Splunk / Cisco, SentinelOne, Recorded Future / Mastercard, Microsoft, or any other third-party vendor.
+Copyright (c) 2026 Sean (justsean9) — https://github.com/justsean9/soclens
 
 --------------------------------------------------------------------------------
-1. COPYRIGHT & ENFORCEMENT
+1. LICENSE (GNU AGPL v3.0)
 --------------------------------------------------------------------------------
-Copyright (c) 2026 Sean (justsean9). All rights reserved.
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, version 3 of the License (SPDX: AGPL-3.0-only).
 
-This software is licensed under the PolyForm Noncommercial License 1.0.0
-(see LICENSE). Under the Notices clause of that license, every copy or
-distribution of any part of SOCLens MUST preserve the license text/URL and
-all "Required Notice:" lines above intact.
-
-Any commercial use, resale, paid hosting, white-labeling, rebranding, or
-stripping of required notices without an express written commercial license
-from the copyright holder exceeds the scope of the license and constitutes
-copyright infringement. The copyright holder reserves all legal and equitable
-remedies under applicable law (including 17 U.S.C. § 504 where applicable),
-including injunctive relief, actual or statutory damages, attorneys' fees,
-and recovery/disgorgement of all profits attributable to unauthorized
-commercial exploitation or infringement.
-
-For commercial licensing inquiries, contact Sean (justsean9) via the official
-repository: https://github.com/justsean9/soclens
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License in LICENSE for more details.
 
 --------------------------------------------------------------------------------
 2. TRADEMARKS & VENDOR NON-AFFILIATION
 --------------------------------------------------------------------------------
 "SOCLens" and associated branding are the property of Sean (justsean9).
-No trademark rights are granted by this license.
+No trademark rights are granted by this license (see Section 7(e) of the GNU AGPL v3.0).
 
 SOCLens is an independent project and is NOT affiliated with, endorsed by,
 sponsored by, or officially connected to any third-party vendor or trademark
