@@ -169,6 +169,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout repository
@@ -186,6 +188,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "repo=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
           echo "tags=ghcr.io/${REPO_LOWER}:v${VERSION},ghcr.io/${REPO_LOWER}:latest" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -199,12 +202,28 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push always-on headless scanner image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           platforms: linux/amd64
           push: true
           tags: ${{ steps.image.outputs.tags }}
+
+      - name: Install Cosign for container image signing
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: Sign GHCR container image with Cosign (OIDC)
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.repo }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_REF"
+
+      - name: Attest container image SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.repo }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
   publish-release:
     needs: [prepare, build-offline-bundles, build-device-apps, publish-container]
@@ -213,6 +232,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      subjects: ${{ steps.subjects.outputs.base64 }}
 
     steps:
       - name: Checkout repository
@@ -326,3 +347,29 @@ jobs:
               --title "SOCLens $TAG" \
               --notes-file /tmp/release_notes.md
           fi
+
+      - name: Compute base64 subjects for SLSA Level 3 provenance
+        id: subjects
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          SUBJECTS_B64="$(cd "bundles/v${VERSION}" && sha256sum \
+            "soclens-v${VERSION}-offline-"*.zip \
+            "soclens-v${VERSION}-app-linux_x86_64" \
+            "soclens-v${VERSION}-app-win_amd64.exe" \
+            "soclens-v${VERSION}-app-macosx_arm64.dmg" \
+            "SHA256SUMS.txt" | base64 -w0)"
+          echo "base64=${SUBJECTS_B64}" >> "$GITHUB_OUTPUT"
+
+  slsa-provenance:
+    needs: [prepare, publish-release]
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@f7dd8c54c2067bafc12ca7a55595d5ee9b75204a  # v2.1.0
+    with:
+      base64-subjects: ${{ needs.publish-release.outputs.subjects }}
+      provenance-name: soclens-v${{ needs.prepare.outputs.version }}-provenance.intoto.jsonl
+      upload-assets: true
+      upload-tag-name: ${{ needs.prepare.outputs.tag }}
