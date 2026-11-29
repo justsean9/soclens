@@ -1098,7 +1098,7 @@ wheels = [
 
 [[package]]
 name = "pysigma"
-version = "2.1.1"
+version = "2.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "diskcache-community" },
@@ -1111,9 +1111,9 @@ dependencies = [
     { name = "requests" },
     { name = "types-pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/40/5b5dae9d84244662e0cf7b6336cd9b4d60113efab73865f32e4dbff1a102/pysigma-2.1.1.tar.gz", hash = "sha256:12226cb5c42aee8d60341a8b7d41a75cdae42ee671f9f9595aa61f1f48c71dfa", size = 164706, upload-time = "2026-11-22T09:15:42.343Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/9c/682f74ebcdf42fb71bbb1a872164cacd75145844ae0849f7d2fe610d4999/pysigma-2.1.2.tar.gz", hash = "sha256:2c3af666d331d9ae01f3d4c646deba150d12655b9df75a7024b21f5044be44d1", size = 165557, upload-time = "2026-11-24T21:43:26.926Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/56/5fce8e506763d16735076eade75bdf689a64f20f0055598d7dffbb56cdf5/pysigma-2.1.1-py3-none-any.whl", hash = "sha256:468daab4d18699d49128a49983006d6bfed62ca2d53f8d6dd6052e7d82633ba8", size = 199633, upload-time = "2026-11-22T09:15:40.657Z" },
+    { url = "https://files.pythonhosted.org/packages/79/54/e6f7b56cc0bfa1101575e134b17a5c8692e49ddee95875753991e710e097/pysigma-2.1.2-py3-none-any.whl", hash = "sha256:ad37fa540c653bc571039b64d452942b70096fbdb1b5727401ccfbaa60b3ef60", size = 200354, upload-time = "2026-11-24T21:43:25.551Z" },
 ]
 
 [[package]]

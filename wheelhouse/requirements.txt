@@ -18,7 +18,7 @@ pg8000==1.31.6
 pycparser==3.12
 pymysql==1.2.4
 pyparsing==3.3.3
-pysigma==2.1.1
+pysigma==2.1.2
 pysigma-backend-splunk==3.0.1
 python-dateutil==4.0.0
 pyyaml==6.0.4
