@@ -398,7 +398,11 @@
         if (snapshot.locked === false) showUnlockPrompt = false;
         if (Array.isArray(snapshot.categories) && snapshot.categories.length) {
           const validCats = snapshot.categories.map(function (c) { return c.id; });
-          if (!adminMountMode && activeCat === "recorded_future" && validCats.indexOf(activeCat) === -1) {
+          if (adminMountMode) {
+            if (validCats.indexOf(activeCat) === -1) {
+              activeCat = snapshot.categories[0].id;
+            }
+          } else if (activeCat === "recorded_future" && validCats.indexOf(activeCat) === -1) {
             activeCat = "user_credentials";
           } else if (activeCat !== "appearance" && activeCat !== "ai_policy" && activeCat !== "user_credentials" && validCats.indexOf(activeCat) === -1) {
             activeCat = snapshot.categories[0].id;
@@ -4079,6 +4083,12 @@
       });
     },
     onShow: function (payload) {
+      if (mountTargetEl && mountTargetEl.id !== "view-settings") {
+        if (mountTargetEl.classList && typeof mountTargetEl.classList.remove === "function") {
+          mountTargetEl.classList.remove("admin-body-settings");
+        }
+        mountTargetEl.innerHTML = "";
+      }
       mountTargetEl = null;
       adminMountMode = false;
       const pending = shell ? shell.consumePendingPivot("settings") : null;
@@ -4086,7 +4096,10 @@
       if (pivot && pivot.category) {
         activeCat = String(pivot.category);
         searchQuery = "";
+      } else if (activeCat === "recorded_future" && snapshot && Array.isArray(snapshot.categories) && !snapshot.categories.some(function (c) { return c.id === activeCat; })) {
+        activeCat = "user_credentials";
       }
+      if (snapshot) render();
       loadAllData({ probeHealth: false });
       if (activeCat === "ai" && !aiModelsLoaded) {
         loadAiModels({ probe: false });
@@ -4177,8 +4190,17 @@
       if (userView && userView !== targetEl) userView.innerHTML = "";
       mountTargetEl = targetEl;
       adminMountMode = Boolean(opts && opts.isAdminView);
-      if (adminMountMode && activeCat === "appearance") {
+      if (targetEl.classList) {
+        if (adminMountMode && typeof targetEl.classList.add === "function") {
+          targetEl.classList.add("admin-body-settings");
+        } else if (!adminMountMode && typeof targetEl.classList.remove === "function") {
+          targetEl.classList.remove("admin-body-settings");
+        }
+      }
+      if (adminMountMode && (activeCat === "appearance" || activeCat === "user_credentials" || activeCat === "ai_policy")) {
         activeCat = "recorded_future";
+      } else if (adminMountMode && snapshot && Array.isArray(snapshot.categories) && snapshot.categories.length && !snapshot.categories.some(function (c) { return c.id === activeCat; })) {
+        activeCat = snapshot.categories[0].id;
       }
       if (opts && opts.shellApi) shell = opts.shellApi;
       initialized = true;
