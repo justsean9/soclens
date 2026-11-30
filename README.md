@@ -125,7 +125,7 @@ Download the portable app package for your device, extract/install, and launch d
 
 ```powershell
 # Windows x64 (--onedir portable ZIP — extract and launch SOCLens.exe)
-Expand-Archive .\soclens-v3.0.3-app-win_amd64.zip -DestinationPath .\soclens-app
+Expand-Archive .\soclens-v3.0.4-app-win_amd64.zip -DestinationPath .\soclens-app
 .\soclens-app\SOCLens\SOCLens.exe
 .\soclens-app\SOCLens\SOCLens.exe --help
 
@@ -134,13 +134,13 @@ Get-AuthenticodeSignature .\soclens-app\SOCLens\SOCLens.exe
 ```
 ```bash
 # Linux x64: mark executable and launch directly (zero extraction / no _internal folder)
-chmod +x soclens-v3.0.3-app-linux_x86_64
-./soclens-v3.0.3-app-linux_x86_64
-./soclens-v3.0.3-app-linux_x86_64 --help
+chmod +x soclens-v3.0.4-app-linux_x86_64
+./soclens-v3.0.4-app-linux_x86_64
+./soclens-v3.0.4-app-linux_x86_64 --help
 ```
 ```bash
 # macOS Apple Silicon: prebuilt .dmg is temporarily disabled in CI;
-# install from soclens-v3.0.3-offline-macosx_arm64.zip (Option B below) or build locally with:
+# install from soclens-v3.0.4-offline-macosx_arm64.zip (Option B below) or build locally with:
 # python3 scripts/build_device_apps.py
 ```
 ```bash
@@ -148,7 +148,7 @@ chmod +x soclens-v3.0.3-app-linux_x86_64
 docker run -d --name soclens-scanner \
   -e SOCLENS_DB_DSN="postgresql://user:pass@postgres-host:5432/soclens" \
   -v soclens-data:/data \
-  ghcr.io/justsean9/soclens:v3.0.3
+  ghcr.io/justsean9/soclens:v3.0.4
 ```
 
 #### Option B: Air-Gapped Offline Source Bundles (Python 3.12–3.14 Route)
@@ -156,7 +156,7 @@ docker run -d --name soclens-scanner \
 Can also be built locally with `python scripts/build_release_bundles.py`:
 ```powershell
 # Windows PowerShell (5.1, 7+, or pwsh)
-Expand-Archive .\soclens-v3.0.3-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.0.4-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -166,7 +166,7 @@ cd .\soclens
 
 ```bash
 # Linux / macOS
-unzip soclens-v3.0.3-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.0.4-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 ```
