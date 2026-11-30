@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.0.3] - 2026-11-30
 
+### Changed
+- **Temporarily Disabled CI Swift CodeQL & macOS `.dmg` Release Builds (`.github/workflows/codeql.yml`, `.github/workflows/release.yml`, `scripts/build_release_bundles.py`)**:
+  - Removed `swift` / `macos-latest` from the CodeQL matrix and `macosx_arm64` `.dmg` packaging from `release.yml` so PRs and releases complete on `ubuntu-latest` and `windows-latest` without `macos-latest` runner queue failures or delays.
+  - macOS Apple Silicon remains supported via the `soclens-v3.0.3-offline-macosx_arm64.zip` offline wheelhouse bundle and local `scripts/build_device_apps.py` builds.
+
 ### Fixed
 - **1080p UI Scaling, Scaled-DPI Responsiveness & Settings Dropdown Expansion (#30)**:
   - Fixed collapsible API key and provider sections (`.settings-dropdown`) collapsing inside flex scroll containers (`#settingsContentScroll`), ensuring full vertical expansion across `1920x1080`, `1536x864` (125% DPI), `1440x900`, `1280x720` (150% DPI), and `1024x768`.
