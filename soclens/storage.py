@@ -498,6 +498,32 @@ chat_live_states_table = Table(
     Column("expires_at", Float, nullable=False, default=0.0, index=True),
 )
 
+ai_runs_table = Table(
+    "ai_runs",
+    METADATA,
+    Column("run_id", String(128), primary_key=True),
+    Column("profile_name", String(128), nullable=False, default="default", index=True),
+    Column("scope_type", String(24), nullable=False, default="freeform", index=True),
+    Column("scope_id", String(255), nullable=False, default="", index=True),
+    Column("sub_id", String(128), nullable=False, default="default"),
+    Column("actor_id", String(128), nullable=False, default="", index=True),
+    Column("client_id", String(64), nullable=False, default=""),
+    Column("provider", String(64), nullable=False, default=""),
+    Column("model", String(160), nullable=False, default=""),
+    Column("mode", String(64), nullable=False, default="ask_only"),
+    Column("question", Text, nullable=False, default=""),
+    Column("status", String(32), nullable=False, default="running", index=True),
+    Column("phase", String(256), nullable=False, default=""),
+    Column("active_tool", String(128), nullable=False, default=""),
+    Column("thinking_json", Text, nullable=False, default="[]"),
+    Column("tool_calls_json", Text, nullable=False, default="[]"),
+    Column("partial_content", Text, nullable=False, default=""),
+    Column("error", Text, nullable=False, default=""),
+    Column("started_at", Float, nullable=False, default=0.0, index=True),
+    Column("updated_at", Float, nullable=False, default=0.0, index=True),
+    Column("completed_at", Float, nullable=False, default=0.0),
+)
+
 sync_leases_table = Table(
     "sync_leases",
     METADATA,
@@ -668,6 +694,18 @@ Index(
     chat_live_states_table.c.scope_type,
     chat_live_states_table.c.scope_id,
     chat_live_states_table.c.sub_id,
+)
+Index(
+    "ix_ai_runs_scope",
+    ai_runs_table.c.scope_type,
+    ai_runs_table.c.scope_id,
+    ai_runs_table.c.sub_id,
+)
+Index(
+    "ix_ai_runs_prof_status",
+    ai_runs_table.c.profile_name,
+    ai_runs_table.c.status,
+    ai_runs_table.c.updated_at,
 )
 
 
@@ -7352,7 +7390,7 @@ class StorageManager:
             return {}
 
         now = time.time()
-        expires = now + max(3.0, min(float(ttl_seconds), 180.0))
+        expires = now + max(3.0, min(float(ttl_seconds), 300.0))
         safe_payload = redact_sensitive_data(dict(payload or {}))
         if not isinstance(safe_payload, dict):
             safe_payload = {}
@@ -7494,6 +7532,298 @@ class StorageManager:
         with self.session() as sess:
             rows = sess.execute(stmt).mappings().all()
         return [self._row_to_live_state(r) for r in rows]
+
+    @staticmethod
+    def _row_to_ai_run(row: Mapping[Any, Any]) -> dict[str, Any]:
+        try:
+            thinking = json.loads(str(row.get("thinking_json") or "[]"))
+            if not isinstance(thinking, list):
+                thinking = []
+        except ValueError:
+            thinking = []
+        try:
+            tool_calls = json.loads(str(row.get("tool_calls_json") or "[]"))
+            if not isinstance(tool_calls, list):
+                tool_calls = []
+        except ValueError:
+            tool_calls = []
+        status = str(row.get("status") or "running")
+        started_at = float(row.get("started_at") or 0.0)
+        completed_at = float(row.get("completed_at") or 0.0)
+        now = time.time()
+        elapsed = (
+            max(0.0, completed_at - started_at)
+            if completed_at > 0 and started_at > 0
+            else (max(0.0, now - started_at) if started_at > 0 else 0.0)
+        )
+        return {
+            "run_id": str(row.get("run_id") or ""),
+            "profile_name": str(row.get("profile_name") or "default"),
+            "scope_type": str(row.get("scope_type") or "freeform"),
+            "scope_id": str(row.get("scope_id") or ""),
+            "sub_id": str(row.get("sub_id") or "default"),
+            "actor_id": str(row.get("actor_id") or ""),
+            "client_id": str(row.get("client_id") or ""),
+            "provider": str(row.get("provider") or ""),
+            "model": str(row.get("model") or ""),
+            "mode": str(row.get("mode") or "ask_only"),
+            "question": str(row.get("question") or ""),
+            "status": status,
+            "is_active": status in ("queued", "running", "cancelling"),
+            "phase": str(row.get("phase") or ""),
+            "active_tool": str(row.get("active_tool") or ""),
+            "thinking_steps": thinking,
+            "tool_calls": tool_calls,
+            "step_count": len(thinking) + len(tool_calls),
+            "partial_content": str(row.get("partial_content") or ""),
+            "error": str(row.get("error") or ""),
+            "started_at": started_at,
+            "updated_at": float(row.get("updated_at") or 0.0),
+            "completed_at": completed_at,
+            "elapsed_seconds": round(elapsed, 1),
+        }
+
+    def upsert_ai_run(
+        self,
+        *,
+        run_id: str,
+        scope_type: str = "freeform",
+        scope_id: str = "",
+        sub_id: str = "default",
+        actor_id: str = "",
+        client_id: str = "",
+        provider: str | None = None,
+        model: str | None = None,
+        mode: str | None = None,
+        question: str | None = None,
+        status: str = "running",
+        phase: str | None = None,
+        active_tool: str | None = None,
+        thinking_steps: Sequence[str] | None = None,
+        tool_calls: Sequence[Mapping[str, Any]] | None = None,
+        partial_content: str | None = None,
+        error: str | None = None,
+        started_at: float | None = None,
+        completed_at: float | None = None,
+    ) -> dict[str, Any]:
+        """Persist or update a tracked AI run across Free-Form Chat and Queue Triage."""
+        clean_run = str(run_id or "").strip()[:128]
+        if not clean_run:
+            raise ValueError("run_id is required")
+        clean_type = (str(scope_type or "freeform").strip().lower() or "freeform")[:24]
+        clean_scope = str(scope_id or "").strip()[:255]
+        clean_sub = (str(sub_id or "default").strip() or "default")[:128]
+        clean_actor = str(actor_id or self._config.analyst_id or "").strip()[:128]
+        clean_client = str(client_id or "").strip()[:64]
+        clean_prof = (self._config.profile_name or "").strip()[:128] or "default"
+        clean_status = (str(status or "running").strip().lower() or "running")[:32]
+        now = time.time()
+        self._ensure_ready()
+
+        safe_question = (
+            str(redact_sensitive_data(str(question or ""))).strip()[:4000]
+            if question is not None
+            else None
+        )
+        safe_partial = (
+            str(redact_sensitive_data(str(partial_content or "")))[-64000:]
+            if partial_content is not None
+            else None
+        )
+        safe_error = (
+            str(redact_sensitive_data(str(error or ""))).strip()[:4000]
+            if error is not None
+            else None
+        )
+        safe_phase = (
+            str(redact_sensitive_data(str(phase or ""))).strip()[:256]
+            if phase is not None
+            else None
+        )
+        safe_tool = (
+            str(redact_sensitive_data(str(active_tool or ""))).strip()[:128]
+            if active_tool is not None
+            else None
+        )
+        thinking_json: str | None = None
+        if thinking_steps is not None:
+            safe_th = redact_sensitive_data([str(s) for s in thinking_steps if str(s or "").strip()])
+            thinking_json = json.dumps(safe_th if isinstance(safe_th, list) else [], ensure_ascii=False)[:48000]
+        tool_calls_json: str | None = None
+        if tool_calls is not None:
+            safe_tc = redact_sensitive_data([dict(t) for t in tool_calls if isinstance(t, Mapping)])
+            tool_calls_json = json.dumps(safe_tc if isinstance(safe_tc, list) else [], ensure_ascii=False, default=str)[:48000]
+
+        def _tx(sess: Session) -> dict[str, Any]:
+            existing = sess.execute(
+                select(ai_runs_table).where(ai_runs_table.c.run_id == clean_run)
+            ).mappings().first()
+            eff_started = (
+                float(started_at)
+                if started_at is not None and started_at > 0
+                else (float(existing["started_at"]) if existing and float(existing["started_at"] or 0.0) > 0 else now)
+            )
+            eff_completed = (
+                float(completed_at)
+                if completed_at is not None
+                else (
+                    now
+                    if clean_status in ("completed", "cancelled", "error")
+                    else float(existing["completed_at"]) if existing else 0.0
+                )
+            )
+            vals: dict[str, Any] = {
+                "profile_name": clean_prof,
+                "scope_type": clean_type,
+                "scope_id": clean_scope or (str(existing["scope_id"]) if existing else ""),
+                "sub_id": clean_sub,
+                "actor_id": clean_actor or (str(existing["actor_id"]) if existing else ""),
+                "client_id": clean_client or (str(existing["client_id"]) if existing else ""),
+                "provider": (
+                    str(provider).strip()[:64]
+                    if provider is not None
+                    else (str(existing["provider"]) if existing else "")
+                ),
+                "model": (
+                    str(model).strip()[:160]
+                    if model is not None
+                    else (str(existing["model"]) if existing else "")
+                ),
+                "mode": (
+                    str(mode).strip()[:64]
+                    if mode is not None
+                    else (str(existing["mode"]) if existing else "ask_only")
+                ),
+                "question": (
+                    safe_question
+                    if safe_question is not None
+                    else (str(existing["question"]) if existing else "")
+                ),
+                "status": clean_status,
+                "phase": (
+                    safe_phase
+                    if safe_phase is not None
+                    else (str(existing["phase"]) if existing else "")
+                ),
+                "active_tool": (
+                    safe_tool
+                    if safe_tool is not None
+                    else (str(existing["active_tool"]) if existing else "")
+                ),
+                "thinking_json": (
+                    thinking_json
+                    if thinking_json is not None
+                    else (str(existing["thinking_json"]) if existing else "[]")
+                ),
+                "tool_calls_json": (
+                    tool_calls_json
+                    if tool_calls_json is not None
+                    else (str(existing["tool_calls_json"]) if existing else "[]")
+                ),
+                "partial_content": (
+                    safe_partial
+                    if safe_partial is not None
+                    else (str(existing["partial_content"]) if existing else "")
+                ),
+                "error": (
+                    safe_error
+                    if safe_error is not None
+                    else (str(existing["error"]) if existing else "")
+                ),
+                "started_at": eff_started,
+                "updated_at": now,
+                "completed_at": eff_completed,
+            }
+            if existing is not None:
+                sess.execute(
+                    update(ai_runs_table)
+                    .where(ai_runs_table.c.run_id == clean_run)
+                    .values(**vals)
+                )
+            else:
+                sess.execute(insert(ai_runs_table).values(run_id=clean_run, **vals))
+            return self._row_to_ai_run({"run_id": clean_run, **vals})
+
+        return self._run_write_tx(_tx)
+
+    def get_ai_run(self, run_id: str) -> dict[str, Any] | None:
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return None
+        self._ensure_ready()
+        with self.session() as sess:
+            row = sess.execute(
+                select(ai_runs_table).where(ai_runs_table.c.run_id == clean_run)
+            ).mappings().first()
+        return self._row_to_ai_run(row) if row is not None else None
+
+    def list_ai_runs(
+        self,
+        *,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        sub_id: str | None = None,
+        status: str | None = None,
+        active_only: bool = False,
+        include_recent_seconds: float | None = 300.0,
+        limit: int = 100,
+    ) -> _PyList[dict[str, Any]]:
+        """List active and optionally recently finished AI runs."""
+        self._ensure_ready()
+        clean_prof = (self._config.profile_name or "").strip() or "default"
+        now = time.time()
+        stmt = select(ai_runs_table).where(ai_runs_table.c.profile_name == clean_prof)
+        if scope_type is not None:
+            stmt = stmt.where(ai_runs_table.c.scope_type == str(scope_type).strip().lower())
+        if scope_id is not None:
+            stmt = stmt.where(ai_runs_table.c.scope_id == str(scope_id).strip())
+        if sub_id is not None:
+            stmt = stmt.where(ai_runs_table.c.sub_id == (str(sub_id).strip() or "default"))
+        if status is not None:
+            stmt = stmt.where(ai_runs_table.c.status == str(status).strip().lower())
+        elif active_only:
+            stmt = stmt.where(ai_runs_table.c.status.in_(("queued", "running", "cancelling")))
+        elif include_recent_seconds is not None and include_recent_seconds > 0:
+            cutoff = now - float(include_recent_seconds)
+            stmt = stmt.where(
+                or_(
+                    ai_runs_table.c.status.in_(("queued", "running", "cancelling")),
+                    ai_runs_table.c.updated_at >= cutoff,
+                )
+            )
+        stmt = stmt.order_by(ai_runs_table.c.started_at.desc(), ai_runs_table.c.updated_at.desc()).limit(
+            max(1, min(int(limit), 500))
+        )
+        with self.session() as sess:
+            rows = sess.execute(stmt).mappings().all()
+        return [self._row_to_ai_run(r) for r in rows]
+
+    def delete_ai_runs_for_scope(
+        self,
+        *,
+        scope_type: str,
+        scope_id: str,
+        sub_id: str | None = None,
+    ) -> int:
+        clean_type = str(scope_type or "").strip().lower()
+        clean_scope = str(scope_id or "").strip()
+        if not clean_type or not clean_scope:
+            return 0
+        self._ensure_ready()
+
+        def _tx(sess: Session) -> int:
+            stmt = delete(ai_runs_table).where(
+                and_(
+                    ai_runs_table.c.scope_type == clean_type,
+                    ai_runs_table.c.scope_id == clean_scope,
+                )
+            )
+            if sub_id is not None:
+                stmt = stmt.where(ai_runs_table.c.sub_id == (str(sub_id).strip() or "default"))
+            res = cast(CursorResult[Any], sess.execute(stmt))
+            return int(res.rowcount or 0)
+
+        return self._run_write_tx(_tx)
 
     def list_profile_share_users(self, profile_name: str | None = None) -> _PyList[dict[str, str]]:
         """Return known analysts/users in the given profile for targeted chat sharing."""
@@ -7661,6 +7991,33 @@ class StorageManager:
                     ui_branding_table.c.updated_by,
                 ).where(ui_branding_table.c.profile_name == prof)
             ).first()
+            ai_run_rows = (
+                sess.execute(
+                    select(
+                        ai_runs_table.c.run_id,
+                        ai_runs_table.c.scope_type,
+                        ai_runs_table.c.scope_id,
+                        ai_runs_table.c.sub_id,
+                        ai_runs_table.c.status,
+                        ai_runs_table.c.phase,
+                        ai_runs_table.c.active_tool,
+                        ai_runs_table.c.updated_at,
+                    )
+                    .where(
+                        and_(
+                            ai_runs_table.c.profile_name == prof,
+                            or_(
+                                ai_runs_table.c.status.in_(("queued", "running", "cancelling")),
+                                ai_runs_table.c.updated_at >= (now - 180.0),
+                            ),
+                        )
+                    )
+                    .order_by(ai_runs_table.c.updated_at.desc())
+                    .limit(100)
+                )
+                .mappings()
+                .all()
+            )
 
         return {
             "threads": {
@@ -7707,6 +8064,18 @@ class StorageManager:
                 if branding_row is not None
                 else None
             ),
+            "ai_runs": {
+                str(r["run_id"]): (
+                    str(r["scope_type"] or ""),
+                    str(r["scope_id"] or ""),
+                    str(r["sub_id"] or ""),
+                    str(r["status"] or ""),
+                    str(r["phase"] or ""),
+                    str(r["active_tool"] or ""),
+                    float(r["updated_at"] or 0.0),
+                )
+                for r in ai_run_rows
+            },
         }
 
     def get_runtime_status_metadata(

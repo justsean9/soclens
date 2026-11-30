@@ -12,7 +12,8 @@ import shutil
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Sequence
+import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -287,6 +288,544 @@ def _entry_to_dict(entry: Any) -> dict[str, Any]:
     else:
         data = {"value": str(entry)}
     return dict(redact_web_payload(data))
+
+
+class _LiveAIRunTracker:
+    """Shared detached execution tracker for Free-Form Chat and Queue Triage AI runs.
+
+    Keeps AI runs decoupled from browser SSE/HTTP disconnects, maintains persisted
+    ``ai_runs`` + ``chat_live_states`` records, emits periodic phase/TTL heartbeats,
+    and supports cross-tab / cross-worker cancellation via ``POST /api/ai/runs/{id}/stop``.
+    """
+
+    def __init__(
+        self,
+        runtime: WebRuntimeState,
+        *,
+        run_id: str,
+        scope_type: str,
+        scope_id: str,
+        live_scope_id: str,
+        sub_id: str = "default",
+        actor_id: str = "",
+        client_id: str = "",
+        provider: str = "",
+        model: str = "",
+        mode: str = "ask_only",
+        question: str = "",
+        initial_phase: str = "Starting AI run…",
+        safe_session_id: str = "chat-1",
+    ) -> None:
+        self.runtime = runtime
+        self.run_id = run_id
+        self.scope_type = scope_type
+        self.scope_id = scope_id
+        self.live_scope_id = live_scope_id
+        self.sub_id = sub_id or "default"
+        self.actor_id = actor_id
+        self.client_id = client_id
+        self.provider = provider
+        self.model = model
+        self.mode = mode
+        self.question = question
+        self.safe_session_id = safe_session_id
+        self.stop_event = threading.Event()
+        self.done_event = threading.Event()
+        self.hb_stop = threading.Event()
+        self.lock = threading.Lock()
+        self.started_at = time.time()
+        self.last_activity_mono = time.monotonic()
+        self.last_live_flush_mono = 0.0
+        self.last_run_flush_mono = 0.0
+        self.base_phase = initial_phase
+        self.phase = initial_phase
+        self.active_tool = ""
+        self.content_parts: list[str] = []
+        self.thinking_parts: list[str] = []
+        self.tools: list[dict[str, Any]] = []
+        self.stream_redactor = StreamingSecretRedactor()
+        self.thinking_redactor = StreamingSecretRedactor()
+        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[tuple[str, Any] | None]]] = []
+        self._hb_thread: threading.Thread | None = None
+        self._latest_snapshot: dict[str, Any] | None = None
+        self._payload_result: dict[str, Any] | None = None
+
+    def add_subscriber(
+        self, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[tuple[str, Any] | None]
+    ) -> None:
+        with self.lock:
+            self._subscribers.append((loop, queue))
+
+    def remove_subscriber(
+        self, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[tuple[str, Any] | None]
+    ) -> None:
+        with self.lock:
+            self._subscribers = [
+                (lp, q) for lp, q in self._subscribers if not (lp is loop and q is queue)
+            ]
+
+    def push_sse(self, ev_type: str, data: Any) -> None:
+        with self.lock:
+            subs = list(self._subscribers)
+        for lp, q in subs:
+            try:
+                if not lp.is_closed():
+                    lp.call_soon_threadsafe(q.put_nowait, (ev_type, data))
+            except Exception:
+                pass
+
+    def close_subscribers(self) -> None:
+        with self.lock:
+            subs = list(self._subscribers)
+        for lp, q in subs:
+            try:
+                if not lp.is_closed():
+                    lp.call_soon_threadsafe(q.put_nowait, None)
+            except Exception:
+                pass
+
+    def _publish_run_event(self, status: str) -> None:
+        try:
+            with self.lock:
+                snap_phase = self.phase
+                snap_tool = self.active_tool
+                snap_steps = (1 if self.thinking_parts else 0) + len(self.tools)
+            self.runtime.sse_bus.publish(
+                "ai_run_updated",
+                redact_web_payload(
+                    {
+                        "run_id": self.run_id,
+                        "scope_type": self.scope_type,
+                        "scope_id": self.scope_id,
+                        "sub_id": self.sub_id,
+                        "actor_id": self.actor_id,
+                        "provider": self.provider,
+                        "model": self.model,
+                        "status": status,
+                        "is_active": status in ("queued", "running", "cancelling"),
+                        "phase": snap_phase,
+                        "active_tool": snap_tool,
+                        "step_count": snap_steps,
+                        "started_at": self.started_at,
+                    }
+                ),
+            )
+        except Exception:
+            pass
+
+    def flush_state(
+        self,
+        *,
+        force_live: bool = False,
+        force_run: bool = False,
+        publish_run_event: bool = False,
+        status: str = "running",
+    ) -> None:
+        now_mono = time.monotonic()
+        with self.lock:
+            do_live = bool(self.live_scope_id) and (
+                force_live or (now_mono - self.last_live_flush_mono) >= 0.25
+            )
+            do_run = force_run or (now_mono - self.last_run_flush_mono) >= 1.0
+            if not do_live and not do_run:
+                return
+            if do_live:
+                self.last_live_flush_mono = now_mono
+            if do_run:
+                self.last_run_flush_mono = now_mono
+            snap_content = "".join(self.content_parts)
+            snap_thinking_raw = "".join(self.thinking_parts).strip()
+            snap_thinking = [snap_thinking_raw] if snap_thinking_raw else []
+            snap_tools = list(self.tools)
+            snap_phase = self.phase
+            snap_tool = self.active_tool
+            snap_prov = self.provider
+            snap_mod = self.model
+
+        storage_ok = getattr(self.runtime, "storage_error", None) is None and hasattr(
+            self.runtime, "storage"
+        )
+        if do_run and storage_ok:
+            try:
+                upsert_run = getattr(self.runtime.storage, "upsert_ai_run", None)
+                if callable(upsert_run):
+                    row = upsert_run(
+                        run_id=self.run_id,
+                        scope_type=self.scope_type,
+                        scope_id=self.scope_id,
+                        sub_id=self.sub_id,
+                        actor_id=self.actor_id,
+                        client_id=self.client_id,
+                        provider=snap_prov,
+                        model=snap_mod,
+                        mode=self.mode,
+                        question=self.question,
+                        status=status,
+                        phase=snap_phase,
+                        active_tool=snap_tool,
+                        thinking_steps=snap_thinking,
+                        tool_calls=snap_tools,
+                        partial_content=snap_content,
+                        started_at=self.started_at,
+                    )
+                    with self.lock:
+                        self._latest_snapshot = row
+            except Exception:
+                pass
+        if do_live and storage_ok:
+            try:
+                upsert_live = getattr(self.runtime.storage, "upsert_live_chat_state", None)
+                if callable(upsert_live):
+                    sub_arg = self.sub_id if self.scope_type == "queue" else ""
+                    upsert_live(
+                        scope_type=self.scope_type,
+                        scope_id=self.live_scope_id,
+                        sub_id=sub_arg,
+                        actor_id=self.actor_id,
+                        client_id=self.client_id,
+                        kind="stream",
+                        payload={
+                            "run_id": self.run_id,
+                            "question": self.question,
+                            "mode": self.mode,
+                            "phase": snap_phase,
+                            "active_tool": snap_tool,
+                            "step_count": len(snap_thinking) + len(snap_tools),
+                            "started_at": self.started_at,
+                            "content": snap_content,
+                            "thinking": snap_thinking,
+                            "tools": snap_tools,
+                            "tool_calls": snap_tools,
+                            "provider": snap_prov,
+                            "model": snap_mod,
+                            "status": status,
+                        },
+                        ttl_seconds=180.0,
+                    )
+                    _publish_live_states(
+                        self.runtime,
+                        scope_type=self.scope_type,
+                        scope_id=self.live_scope_id,
+                        sub_id=sub_arg,
+                    )
+            except Exception:
+                pass
+        if publish_run_event:
+            self._publish_run_event(status)
+
+    def start(self) -> None:
+        reg_fn = getattr(self.runtime, "register_active_ai_run", None)
+        if callable(reg_fn):
+            reg_fn(
+                self.run_id,
+                stop_event=self.stop_event,
+                done_event=self.done_event,
+                scope_type=self.scope_type,
+                scope_id=self.scope_id,
+                sub_id=self.sub_id,
+                actor_id=self.actor_id,
+            )
+        self.flush_state(force_live=True, force_run=True, publish_run_event=True, status="running")
+
+        def _hb_loop() -> None:
+            last_hb_emit = time.monotonic()
+            last_cancel_check = time.monotonic()
+            while not self.hb_stop.wait(0.5):
+                if self.done_event.is_set():
+                    break
+                if self.runtime.shutdown_event.is_set():
+                    self.stop_event.set()
+                    break
+                now_m = time.monotonic()
+                if (now_m - last_cancel_check) >= 1.5 and not self.stop_event.is_set():
+                    last_cancel_check = now_m
+                    try:
+                        get_fn = getattr(
+                            getattr(self.runtime, "storage", None), "get_ai_run", None
+                        )
+                        if callable(get_fn) and getattr(self.runtime, "storage_error", None) is None:
+                            row = get_fn(self.run_id)
+                            if row and str(row.get("status") or "") == "cancelling":
+                                self.stop_event.set()
+                    except Exception:
+                        pass
+                if (now_m - last_hb_emit) >= 6.0 and not self.stop_event.is_set():
+                    last_hb_emit = now_m
+                    elapsed_s = int(max(0.0, time.time() - self.started_at))
+                    with self.lock:
+                        idle_s = now_m - self.last_activity_mono
+                        base = self.base_phase or "Running AI…"
+                        if idle_s >= 5.0:
+                            base_clean = base.rstrip("….").strip()
+                            self.phase = f"{base_clean} ({elapsed_s}s elapsed)…"
+                        cur_phase = self.phase
+                        cur_tool = self.active_tool
+                    self.push_sse(
+                        "phase",
+                        {
+                            "run_id": self.run_id,
+                            "phase": cur_phase,
+                            "active_tool": cur_tool,
+                            "elapsed_seconds": elapsed_s,
+                            "session_id": self.safe_session_id,
+                        },
+                    )
+                    self.flush_state(force_live=True, force_run=True, publish_run_event=True)
+
+        t = threading.Thread(target=_hb_loop, name=f"soclens-ai-hb-{self.run_id[:8]}", daemon=True)
+        self._hb_thread = t
+        t.start()
+
+    def on_phase(self, text: str) -> None:
+        safe_txt = str(redact_web_payload(str(text or ""))).strip()[:250]
+        if not safe_txt:
+            return
+        with self.lock:
+            changed = safe_txt != self.phase
+            self.base_phase = safe_txt
+            self.phase = safe_txt
+            self.last_activity_mono = time.monotonic()
+            cur_tool = self.active_tool
+        if changed:
+            elapsed_s = int(max(0.0, time.time() - self.started_at))
+            self.push_sse(
+                "phase",
+                {
+                    "run_id": self.run_id,
+                    "phase": safe_txt,
+                    "active_tool": cur_tool,
+                    "elapsed_seconds": elapsed_s,
+                    "session_id": self.safe_session_id,
+                },
+            )
+            self.flush_state(force_live=True, force_run=True, publish_run_event=True)
+
+    def _emit_token_text(self, safe_tok: str) -> None:
+        if not safe_tok:
+            return
+        with self.lock:
+            first_tok = len(self.content_parts) == 0
+            self.content_parts.append(safe_tok)
+            self.last_activity_mono = time.monotonic()
+            if first_tok:
+                self.base_phase = "Streaming response…"
+                self.phase = "Streaming response…"
+                self.active_tool = ""
+        payload = {"token": safe_tok, "session_id": self.safe_session_id, "run_id": self.run_id}
+        self.push_sse("token", payload)
+        self.runtime.sse_bus.publish("ai_token", payload)
+        self.flush_state(force_live=first_tok, force_run=first_tok, publish_run_event=first_tok)
+
+    def on_token(self, tok: str) -> None:
+        if tok:
+            self._emit_token_text(self.stream_redactor.feed(str(tok)))
+
+    def _emit_thinking_text(self, safe_text: str) -> None:
+        if not safe_text:
+            return
+        with self.lock:
+            first_think = len(self.thinking_parts) == 0
+            self.thinking_parts.append(safe_text)
+            self.last_activity_mono = time.monotonic()
+            if first_think and "Synthesiz" not in self.phase and "tool" not in self.phase.lower():
+                self.base_phase = "Reasoning / analyzing evidence…"
+                self.phase = "Reasoning / analyzing evidence…"
+        self.push_sse(
+            "thinking",
+            {"text": safe_text, "session_id": self.safe_session_id, "run_id": self.run_id},
+        )
+        self.flush_state(force_live=first_think, force_run=first_think)
+
+    def on_thinking(self, chunk: str) -> None:
+        if chunk:
+            self._emit_thinking_text(self.thinking_redactor.feed(str(chunk)))
+
+    def on_tool(self, ev: dict[str, Any]) -> None:
+        extra: dict[str, Any] = {"run_id": self.run_id}
+        if self.scope_type == "queue":
+            extra["event_key"] = self.scope_id
+            extra["chat_id"] = self.sub_id
+        else:
+            extra["session_id"] = self.safe_session_id
+        safe_ev = dict(redact_web_payload({**ev, **extra}))
+        if self.scope_type == "freeform":
+            self.push_sse("tool", safe_ev)
+        self.runtime.sse_bus.publish("tool_event", safe_ev)
+        t_name = str(
+            safe_ev.get("tool_name") or safe_ev.get("name") or safe_ev.get("tool") or "tool"
+        ).strip()
+        kind = str(safe_ev.get("kind") or "").strip().lower()
+        with self.lock:
+            self.last_activity_mono = time.monotonic()
+            if kind == "tool_start":
+                self.active_tool = t_name
+                step_num = safe_ev.get("step")
+                step_txt = f" (step {step_num})" if step_num else ""
+                self.base_phase = f"Executing read-only tool: {t_name}{step_txt}…"
+                self.phase = self.base_phase
+            else:
+                if kind in ("tool_result", "tool_blocked", "tool_error") and self.active_tool == t_name:
+                    self.active_tool = ""
+                if self.scope_type == "queue":
+                    self.tools.append(
+                        {
+                            "tool": t_name,
+                            "status": safe_ev.get("status") or kind or "called",
+                            "kind": safe_ev.get("kind") or "",
+                            "summary": safe_ev.get("summary") or "",
+                        }
+                    )
+                else:
+                    self.tools.append(
+                        {
+                            "name": t_name,
+                            "kind": safe_ev.get("kind") or "",
+                            "summary": safe_ev.get("summary") or "",
+                        }
+                    )
+        self.flush_state(force_live=True, force_run=True, publish_run_event=True)
+
+    def flush_redactors(self) -> None:
+        self._emit_thinking_text(self.thinking_redactor.flush())
+        self._emit_token_text(self.stream_redactor.flush())
+
+    def partial_content_text(self) -> str:
+        with self.lock:
+            return "".join(self.content_parts)
+
+    def joined_thinking_list(self, fallback_steps: Sequence[str] | None = None) -> list[str]:
+        with self.lock:
+            joined = "".join(self.thinking_parts).strip()
+        if joined:
+            return [str(redact_web_payload(joined))]
+        if fallback_steps:
+            return [str(redact_web_payload(str(s))) for s in fallback_steps if str(s or "").strip()]
+        return []
+
+    def clear_live(self) -> None:
+        if not self.live_scope_id:
+            return
+        try:
+            clear_fn = getattr(getattr(self.runtime, "storage", None), "clear_live_chat_state", None)
+            if callable(clear_fn) and getattr(self.runtime, "storage_error", None) is None:
+                sub_arg = self.sub_id if self.scope_type == "queue" else ""
+                clear_fn(
+                    scope_type=self.scope_type,
+                    scope_id=self.live_scope_id,
+                    sub_id=sub_arg,
+                    actor_id=self.actor_id,
+                    client_id=self.client_id,
+                )
+                _publish_live_states(
+                    self.runtime,
+                    scope_type=self.scope_type,
+                    scope_id=self.live_scope_id,
+                    sub_id=sub_arg,
+                )
+        except Exception:
+            pass
+
+    def finish(
+        self,
+        *,
+        status: str,
+        final_content: str = "",
+        thinking_steps: Sequence[str] | None = None,
+        tool_calls: Sequence[Mapping[str, Any]] | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        error: str = "",
+        result_payload: dict[str, Any] | None = None,
+    ) -> None:
+        self.hb_stop.set()
+        final_status = (str(status or "completed").strip().lower() or "completed")
+        if self.stop_event.is_set() and final_status not in ("completed", "error"):
+            final_status = "cancelled"
+        final_phase = (
+            "Completed"
+            if final_status == "completed"
+            else ("Stopped by analyst" if final_status == "cancelled" else "Error")
+        )
+        with self.lock:
+            if provider:
+                self.provider = provider
+            if model:
+                self.model = model
+            self.phase = final_phase
+            self.active_tool = ""
+            if result_payload is not None:
+                self._payload_result = result_payload
+            snap_tools = list(tool_calls) if tool_calls is not None else list(self.tools)
+            snap_thinking = (
+                list(thinking_steps)
+                if thinking_steps is not None
+                else self.joined_thinking_list()
+            )
+            snap_prov = self.provider
+            snap_mod = self.model
+        try:
+            if getattr(self.runtime, "storage_error", None) is None and hasattr(
+                self.runtime, "storage"
+            ):
+                upsert_run = getattr(self.runtime.storage, "upsert_ai_run", None)
+                if callable(upsert_run):
+                    self._latest_snapshot = upsert_run(
+                        run_id=self.run_id,
+                        scope_type=self.scope_type,
+                        scope_id=self.scope_id,
+                        sub_id=self.sub_id,
+                        actor_id=self.actor_id,
+                        client_id=self.client_id,
+                        provider=snap_prov,
+                        model=snap_mod,
+                        mode=self.mode,
+                        question=self.question,
+                        status=final_status,
+                        phase=final_phase,
+                        active_tool="",
+                        thinking_steps=snap_thinking,
+                        tool_calls=snap_tools,
+                        partial_content=final_content,
+                        error=error,
+                        started_at=self.started_at,
+                        completed_at=time.time(),
+                    )
+        except Exception:
+            pass
+        unreg_fn = getattr(self.runtime, "unregister_active_ai_run", None)
+        if callable(unreg_fn):
+            unreg_fn(self.run_id)
+        self._publish_run_event(final_status)
+        self.done_event.set()
+        self.close_subscribers()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            if isinstance(self._latest_snapshot, dict):
+                return dict(self._latest_snapshot)
+            return {
+                "run_id": self.run_id,
+                "scope_type": self.scope_type,
+                "scope_id": self.scope_id,
+                "sub_id": self.sub_id,
+                "actor_id": self.actor_id,
+                "client_id": self.client_id,
+                "provider": self.provider,
+                "model": self.model,
+                "mode": self.mode,
+                "question": self.question,
+                "status": "running",
+                "is_active": True,
+                "phase": self.phase,
+                "active_tool": self.active_tool,
+                "started_at": self.started_at,
+                "elapsed_seconds": round(max(0.0, time.time() - self.started_at), 1),
+            }
+
+
+def _start_worker_thread(target: Any, *, name: str) -> None:
+    t = threading.Thread(target=target, name=name, daemon=True)
+    t.start()
 
 
 async def ai_chat_stream_endpoint(request: Request) -> Any:
@@ -593,25 +1132,6 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                         client_id=client_id,
                         kind="typing",
                     )
-                upsert_fn = getattr(runtime.storage, "upsert_live_chat_state", None)
-                if callable(upsert_fn):
-                    upsert_fn(
-                        scope_type="freeform",
-                        scope_id=thread_id,
-                        actor_id=viewer_id,
-                        client_id=client_id,
-                        kind="stream",
-                        payload={
-                            "question": prompt_saved,
-                            "content": "",
-                            "thinking": [],
-                            "tools": [],
-                            "provider": provider or "",
-                            "model": model or "",
-                            "status": "running",
-                        },
-                        ttl_seconds=90.0,
-                    )
             except Exception:
                 pass
             runtime.sse_bus.publish(
@@ -624,7 +1144,6 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                     "is_shared": is_shared,
                 },
             )
-            _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
             return {"history": seeded_history, "is_shared": is_shared}, None, 200
 
         prep_res, prep_err, prep_status = await anyio.to_thread.run_sync(_prepare_thread)
@@ -634,296 +1153,275 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
             history = prep_res["history"]
             thread_is_shared = bool(prep_res.get("is_shared"))
 
+    safe_session_id = str(redact_web_payload(session_id))
+    run_id = uuid.uuid4().hex
+    tracker = _LiveAIRunTracker(
+        runtime,
+        run_id=run_id,
+        scope_type="freeform",
+        scope_id=thread_id or safe_session_id,
+        live_scope_id=thread_id or "",
+        sub_id="default",
+        actor_id=viewer_id,
+        client_id=client_id,
+        provider=provider or "",
+        model=model or "",
+        mode="full_investigation" if enable_tools else "ask_only",
+        question=user_prompt or (attached_title or ""),
+        initial_phase="Starting AI Threat Hunt…",
+        safe_session_id=safe_session_id,
+    )
+
+    def _run_chat() -> None:
+        final_status = "completed"
+        final_content = ""
+        final_thinking: list[str] = []
+        final_tools: list[dict[str, Any]] = []
+        resolved_provider = provider or ""
+        resolved_model = model or ""
+        final_error = ""
+        try:
+            copilot_scope = f"freeform::{thread_id or safe_session_id}::{provider or 'default'}"
+            if bool(body.get("reset_copilot_session")):
+                clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+                if callable(clear_cp):
+                    clear_cp(copilot_scope)
+            get_cp = getattr(runtime, "get_copilot_conversation", None)
+            saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
+            explicit_cid = str(body.get("conversation_id") or "").strip() or None
+            chat_kwargs: dict[str, Any] = {
+                "user_prompt": effective_prompt,
+                "history": history,
+                "attached_context": attached_context,
+                "attached_title": attached_title,
+                "session_id": session_id,
+                "provider": provider,
+                "model": model,
+                "enable_tools": enable_tools,
+                "stop_event": tracker.stop_event,
+                "stream_callback": tracker.on_token,
+                "tool_event_callback": tracker.on_tool,
+            }
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "run_id"):
+                chat_kwargs["run_id"] = run_id
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "status_callback"):
+                chat_kwargs["status_callback"] = tracker.on_phase
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "system_prompt_override"):
+                chat_kwargs["system_prompt_override"] = template_system_prompt
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "thinking_callback"):
+                chat_kwargs["thinking_callback"] = tracker.on_thinking
+            if sentinel_reason is not None and _accepts_kwarg(
+                runtime.ai_orchestrator.chat, "model_fallback_reason"
+            ):
+                chat_kwargs["model_fallback_reason"] = sentinel_reason
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_id"):
+                cid_val = explicit_cid or saved_cp.get("conversation_id")
+                if cid_val:
+                    chat_kwargs["conversation_id"] = cid_val
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_token"):
+                ctok_val = saved_cp.get("conversation_token")
+                if ctok_val:
+                    chat_kwargs["conversation_token"] = ctok_val
+            if _accepts_kwarg(runtime.ai_orchestrator.chat, "watermark"):
+                wm_val = saved_cp.get("watermark")
+                if wm_val:
+                    chat_kwargs["watermark"] = wm_val
+
+            res = runtime.ai_orchestrator.chat(**chat_kwargs)
+            tracker.flush_redactors()
+
+            if res.status != "error":
+                set_cp = getattr(runtime, "set_copilot_conversation", None)
+                if callable(set_cp):
+                    set_cp(
+                        copilot_scope,
+                        conversation_id=getattr(res, "conversation_id", None),
+                        conversation_token=getattr(res, "conversation_token", None),
+                        watermark=getattr(res, "watermark", None),
+                    )
+
+            resolved_provider = getattr(res, "provider", None) or provider or ""
+            resolved_model = getattr(res, "model", None) or model or ""
+            final_status = str(getattr(res, "status", None) or "completed")
+            if tracker.stop_event.is_set() and final_status not in ("completed", "error"):
+                final_status = "cancelled"
+            final_error = str(getattr(res, "error", "") or "")
+            if final_status == "error":
+                logger.warning(
+                    "AI chat stream completed with error (session=%s, provider=%s, model=%s): %s",
+                    safe_session_id,
+                    resolved_provider or "<default>",
+                    resolved_model or "<unset>",
+                    redact_web_payload(final_error or "unknown error"),
+                )
+            else:
+                logger.info(
+                    "AI chat stream completed (session=%s, provider=%s, model=%s, status=%s).",
+                    safe_session_id,
+                    resolved_provider or "<default>",
+                    resolved_model or "<unset>",
+                    final_status,
+                )
+
+            done_payload = _entry_to_dict(res)
+            done_payload.pop("conversation_token", None)
+            done_payload["server_run_id"] = run_id
+            done_payload["run_id"] = done_payload.get("run_id") or run_id
+            done_payload["ok"] = final_status != "error"
+            raw_matched = getattr(res, "matched_findings", None) or []
+            matched_findings = list(redact_web_payload(raw_matched)) if isinstance(raw_matched, list) else []
+            done_payload["matched_findings"] = matched_findings
+
+            final_thinking = tracker.joined_thinking_list(getattr(res, "thinking_steps", None))
+            done_payload["thinking_steps"] = final_thinking
+            final_tools = list(getattr(res, "tool_calls", []) or []) or list(tracker.tools)
+            done_payload["tool_calls"] = final_tools
+
+            raw_res_content = str(getattr(res, "content", "") or "")
+            partial_streamed = tracker.partial_content_text().strip()
+            if final_status == "cancelled" and raw_res_content.strip() in (
+                "",
+                "Investigation cancelled.",
+            ):
+                if partial_streamed:
+                    final_content = (
+                        partial_streamed + "\n\n> *[Stopped by analyst — partial progress saved]*"
+                    )
+                elif final_thinking or final_tools:
+                    final_content = "*[Stopped by analyst — partial reasoning/tool progress saved]*"
+                else:
+                    final_content = "Investigation cancelled."
+                done_payload["content"] = final_content
+                done_payload["status"] = "cancelled"
+            else:
+                final_content = raw_res_content
+
+            short_note = ""
+            if (
+                template_key in ("concise_ticket_note", "draft_closing_note")
+                or include_short_note
+            ) and bool(final_content):
+                short_note = str(
+                    redact_web_payload(normalize_concise_ticket_note(final_content))
+                )
+            done_payload["short_note"] = short_note
+            if thread_id is not None:
+                done_payload["thread_id"] = thread_id
+
+            should_persist = thread_id is not None and (
+                final_status != "error"
+                or bool(partial_streamed or final_thinking or final_tools)
+            )
+            if should_persist and thread_id is not None:
+                persist_text = final_content
+                if final_status == "error" and not persist_text.strip():
+                    persist_text = f"Error: {redact_web_payload(final_error or 'Run failed')} (partial progress preserved)"
+                try:
+                    append_kw = _filter_supported_kwargs(
+                        runtime.storage.append_freeform_message,
+                        author_id=viewer_id,
+                    )
+                    runtime.storage.append_freeform_message(
+                        thread_id,
+                        role="assistant",
+                        content=persist_text,
+                        thinking_steps=final_thinking,
+                        tool_calls=final_tools,
+                        matched_findings=matched_findings,
+                        short_note=short_note,
+                        **append_kw,
+                    )
+                    runtime.sse_bus.publish(
+                        "freeform_thread_updated",
+                        {
+                            "thread_id": thread_id,
+                            "action": "message",
+                            "actor_id": viewer_id,
+                            "client_id": client_id,
+                            "is_shared": thread_is_shared,
+                            "run_id": run_id,
+                            "status": final_status,
+                        },
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to persist assistant freeform message to thread %s: %s",
+                        thread_id,
+                        redact_web_payload(str(exc)),
+                    )
+
+            if final_status == "error" and final_error:
+                tracker.push_sse(
+                    "error",
+                    {**done_payload, "ok": False, "error": str(redact_web_payload(final_error))},
+                )
+            else:
+                tracker.push_sse("done", done_payload)
+        except Exception as exc:
+            final_status = "error"
+            final_error = str(exc)
+            logger.error(
+                "AI chat stream exception (session=%s, provider=%s, model=%s): %s",
+                safe_session_id,
+                provider or "<default>",
+                model or "<unset>",
+                redact_web_payload(str(exc)),
+                exc_info=True,
+            )
+            tracker.flush_redactors()
+            final_thinking = tracker.joined_thinking_list()
+            final_tools = list(tracker.tools)
+            final_content = tracker.partial_content_text()
+            tracker.push_sse(
+                "error",
+                {
+                    "ok": False,
+                    "error": str(redact_web_payload(str(exc))),
+                    "session_id": safe_session_id,
+                    "run_id": run_id,
+                },
+            )
+        finally:
+            tracker.clear_live()
+            tracker.finish(
+                status=final_status,
+                final_content=final_content,
+                thinking_steps=final_thinking,
+                tool_calls=final_tools,
+                provider=resolved_provider,
+                model=resolved_model,
+                error=final_error,
+            )
+
     async def _chat_event_generator() -> AsyncIterator[str]:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
-        safe_session_id = str(redact_web_payload(session_id))
-        stream_redactor = StreamingSecretRedactor()
-        thinking_redactor = StreamingSecretRedactor()
-        thinking_chunks: list[str] = []
-        live_lock = threading.Lock()
-        live_content_parts: list[str] = []
-        live_tools: list[dict[str, Any]] = []
-        live_flush_state = [0.0]
-
-        def _flush_live(force: bool = False) -> None:
-            if thread_id is None:
-                return
-            now = time.monotonic()
-            with live_lock:
-                if not force and (now - live_flush_state[0]) < 0.25:
-                    return
-                live_flush_state[0] = now
-                snap_content = "".join(live_content_parts)
-                snap_thinking_raw = "".join(thinking_chunks).strip()
-                snap_thinking = [snap_thinking_raw] if snap_thinking_raw else []
-                snap_tools = list(live_tools)
-            try:
-                upsert_fn = getattr(runtime.storage, "upsert_live_chat_state", None)
-                if callable(upsert_fn) and getattr(runtime, "storage_error", None) is None:
-                    upsert_fn(
-                        scope_type="freeform",
-                        scope_id=thread_id,
-                        actor_id=viewer_id,
-                        client_id=client_id,
-                        kind="stream",
-                        payload={
-                            "question": user_prompt or (attached_title or ""),
-                            "content": snap_content,
-                            "thinking": snap_thinking,
-                            "tools": snap_tools,
-                            "provider": provider or "",
-                            "model": model or "",
-                            "status": "running",
-                        },
-                        ttl_seconds=90.0,
-                    )
-                    _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
-            except Exception:
-                pass
-
-        def _push(ev_type: str, data: Any) -> None:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(queue.put_nowait, (ev_type, data))
-
-        def _emit_token_text(safe_tok: str) -> None:
-            if not safe_tok:
-                return
-            payload = {"token": safe_tok, "session_id": safe_session_id}
-            _push("token", payload)
-            runtime.sse_bus.publish("ai_token", payload)
-            with live_lock:
-                first_tok = len(live_content_parts) == 0
-                live_content_parts.append(safe_tok)
-            _flush_live(force=first_tok)
-
-        def _on_token(tok: str) -> None:
-            if not tok:
-                return
-            _emit_token_text(stream_redactor.feed(str(tok)))
-
-        def _emit_thinking_text(safe_text: str) -> None:
-            if not safe_text:
-                return
-            with live_lock:
-                first_think = len(thinking_chunks) == 0
-                thinking_chunks.append(safe_text)
-            payload = {"text": safe_text, "session_id": safe_session_id}
-            _push("thinking", payload)
-            _flush_live(force=first_think)
-
-        def _on_thinking(chunk: str) -> None:
-            if not chunk:
-                return
-            _emit_thinking_text(thinking_redactor.feed(str(chunk)))
-
-        def _on_tool(ev: dict[str, Any]) -> None:
-            safe_ev = dict(redact_web_payload({**ev, "session_id": safe_session_id}))
-            _push("tool", safe_ev)
-            runtime.sse_bus.publish("tool_event", safe_ev)
-            with live_lock:
-                live_tools.append(
-                    {
-                        "name": safe_ev.get("tool_name") or safe_ev.get("name") or "tool",
-                        "kind": safe_ev.get("kind") or "",
-                        "summary": safe_ev.get("summary") or "",
-                    }
-                )
-            _flush_live(force=True)
-
-        def _run_chat() -> None:
-            try:
-                copilot_scope = f"freeform::{thread_id or safe_session_id}::{provider or 'default'}"
-                if bool(body.get("reset_copilot_session")):
-                    clear_cp = getattr(runtime, "clear_copilot_conversations", None)
-                    if callable(clear_cp):
-                        clear_cp(copilot_scope)
-                get_cp = getattr(runtime, "get_copilot_conversation", None)
-                saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
-                explicit_cid = str(body.get("conversation_id") or "").strip() or None
-                chat_kwargs: dict[str, Any] = {
-                    "user_prompt": effective_prompt,
-                    "history": history,
-                    "attached_context": attached_context,
-                    "attached_title": attached_title,
-                    "session_id": session_id,
-                    "provider": provider,
-                    "model": model,
-                    "enable_tools": enable_tools,
-                    "stop_event": runtime.shutdown_event,
-                    "stream_callback": _on_token,
-                    "tool_event_callback": _on_tool,
-                }
-                if _accepts_kwarg(runtime.ai_orchestrator.chat, "system_prompt_override"):
-                    chat_kwargs["system_prompt_override"] = template_system_prompt
-                if _accepts_kwarg(runtime.ai_orchestrator.chat, "thinking_callback"):
-                    chat_kwargs["thinking_callback"] = _on_thinking
-                if sentinel_reason is not None and _accepts_kwarg(
-                    runtime.ai_orchestrator.chat, "model_fallback_reason"
-                ):
-                    chat_kwargs["model_fallback_reason"] = sentinel_reason
-                if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_id"):
-                    cid_val = explicit_cid or saved_cp.get("conversation_id")
-                    if cid_val:
-                        chat_kwargs["conversation_id"] = cid_val
-                if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_token"):
-                    ctok_val = saved_cp.get("conversation_token")
-                    if ctok_val:
-                        chat_kwargs["conversation_token"] = ctok_val
-                if _accepts_kwarg(runtime.ai_orchestrator.chat, "watermark"):
-                    wm_val = saved_cp.get("watermark")
-                    if wm_val:
-                        chat_kwargs["watermark"] = wm_val
-
-                res = runtime.ai_orchestrator.chat(**chat_kwargs)
-                _emit_thinking_text(thinking_redactor.flush())
-                _emit_token_text(stream_redactor.flush())
-
-                if res.status != "error":
-                    set_cp = getattr(runtime, "set_copilot_conversation", None)
-                    if callable(set_cp):
-                        set_cp(
-                            copilot_scope,
-                            conversation_id=getattr(res, "conversation_id", None),
-                            conversation_token=getattr(res, "conversation_token", None),
-                            watermark=getattr(res, "watermark", None),
-                        )
-
-                resolved_provider = getattr(res, "provider", None) or provider or "<default>"
-                resolved_model = getattr(res, "model", None) or model or "<unset>"
-                if res.status == "error":
-                    logger.warning(
-                        "AI chat stream completed with error (session=%s, provider=%s, model=%s): %s",
-                        safe_session_id,
-                        resolved_provider,
-                        resolved_model,
-                        redact_web_payload(str(getattr(res, "error", "") or "unknown error")),
-                    )
-                else:
-                    logger.info(
-                        "AI chat stream completed (session=%s, provider=%s, model=%s, status=%s).",
-                        safe_session_id,
-                        resolved_provider,
-                        resolved_model,
-                        res.status,
-                    )
-
-                done_payload = _entry_to_dict(res)
-                done_payload.pop("conversation_token", None)
-                done_payload["ok"] = res.status != "error"
-                raw_matched = getattr(res, "matched_findings", None) or []
-                matched_findings = list(redact_web_payload(raw_matched)) if isinstance(raw_matched, list) else []
-                done_payload["matched_findings"] = matched_findings
-
-                short_note = ""
-                if (
-                    template_key in ("concise_ticket_note", "draft_closing_note")
-                    or include_short_note
-                ) and bool(getattr(res, "content", "")):
-                    short_note = str(
-                        redact_web_payload(normalize_concise_ticket_note(str(res.content)))
-                    )
-                done_payload["short_note"] = short_note
-                joined_thinking = "".join(thinking_chunks).strip()
-                res_thinking = getattr(res, "thinking_steps", None)
-                if joined_thinking:
-                    thinking_steps = [joined_thinking]
-                elif isinstance(res_thinking, list) and res_thinking:
-                    thinking_steps = [
-                        str(redact_web_payload(str(step)))
-                        for step in res_thinking
-                        if str(step).strip()
-                    ]
-                else:
-                    thinking_steps = []
-                done_payload["thinking_steps"] = thinking_steps
-                if thread_id is not None:
-                    done_payload["thread_id"] = thread_id
-
-                if res.status != "error" and thread_id is not None:
-                    try:
-                        append_kw = _filter_supported_kwargs(
-                            runtime.storage.append_freeform_message,
-                            author_id=viewer_id,
-                        )
-                        runtime.storage.append_freeform_message(
-                            thread_id,
-                            role="assistant",
-                            content=str(getattr(res, "content", "") or ""),
-                            thinking_steps=thinking_steps,
-                            tool_calls=list(getattr(res, "tool_calls", []) or []),
-                            matched_findings=matched_findings,
-                            short_note=short_note,
-                            **append_kw,
-                        )
-                        runtime.sse_bus.publish(
-                            "freeform_thread_updated",
-                            {
-                                "thread_id": thread_id,
-                                "action": "message",
-                                "actor_id": viewer_id,
-                                "client_id": client_id,
-                                "is_shared": thread_is_shared,
-                            },
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to persist assistant freeform message to thread %s: %s",
-                            thread_id,
-                            redact_web_payload(str(exc)),
-                        )
-
-                if res.status == "error" and res.error:
-                    _push(
-                        "error",
-                        {**done_payload, "ok": False, "error": str(redact_web_payload(res.error))},
-                    )
-                else:
-                    _push("done", done_payload)
-            except Exception as exc:
-                logger.error(
-                    "AI chat stream exception (session=%s, provider=%s, model=%s): %s",
-                    safe_session_id,
-                    provider or "<default>",
-                    model or "<unset>",
-                    redact_web_payload(str(exc)),
-                    exc_info=True,
-                )
-                _emit_thinking_text(thinking_redactor.flush())
-                _emit_token_text(stream_redactor.flush())
-                _push(
-                    "error",
-                    {
-                        "ok": False,
-                        "error": str(redact_web_payload(str(exc))),
-                        "session_id": safe_session_id,
-                    },
-                )
-            finally:
-                if thread_id is not None:
-                    try:
-                        clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
-                        if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
-                            clear_fn(
-                                scope_type="freeform",
-                                scope_id=thread_id,
-                                actor_id=viewer_id,
-                                client_id=client_id,
-                            )
-                            _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
-                    except Exception:
-                        pass
-                if not loop.is_closed():
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
-
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(anyio.to_thread.run_sync, _run_chat)
+        tracker.add_subscriber(loop, queue)
+        await anyio.to_thread.run_sync(tracker.start)
+        _start_worker_thread(_run_chat, name=f"soclens-ff-{run_id[:8]}")
+        yield format_sse(
+            "run_started",
+            {
+                "ok": True,
+                "run_id": run_id,
+                "server_run_id": run_id,
+                "thread_id": thread_id,
+                "session_id": safe_session_id,
+                "phase": tracker.phase,
+                "provider": tracker.provider,
+                "model": tracker.model,
+                "started_at": tracker.started_at,
+            },
+        )
+        try:
             while True:
                 item = await queue.get()
                 if item is None:
                     break
                 ev_type, ev_data = item
                 yield format_sse(ev_type, ev_data)
+        finally:
+            tracker.remove_subscriber(loop, queue)
 
     return StreamingResponse(
         _chat_event_generator(),
@@ -1134,210 +1632,151 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
         q_payload, q_status = await anyio.to_thread.run_sync(_run_queue_learn)
         return JSONResponse(q_payload, status_code=q_status)
 
-    def _run() -> dict[str, Any]:
-        live_lock = threading.Lock()
-        live_content_parts: list[str] = []
-        live_thinking_parts: list[str] = []
-        live_tools: list[dict[str, Any]] = []
-        live_flush_state = [0.0]
-        inv_stream_redactor = StreamingSecretRedactor()
-        inv_thinking_redactor = StreamingSecretRedactor()
+    detach = parse_strict_bool(body.get("detach") or body.get("async"), default=False)
+    enable_live_stream = bool(
+        parse_strict_bool(body.get("live_stream"), default=False)
+        or parse_strict_bool(body.get("stream"), default=False)
+        or client_id
+        or detach
+    )
+    run_id = uuid.uuid4().hex
+    tracker = _LiveAIRunTracker(
+        runtime,
+        run_id=run_id,
+        scope_type="queue",
+        scope_id=event_key,
+        live_scope_id=event_key,
+        sub_id=effective_chat_id,
+        actor_id=analyst_id,
+        client_id=client_id,
+        provider=provider or "",
+        model=model or "",
+        mode=mode,
+        question=question,
+        initial_phase="Preparing Queue Triage…",
+        safe_session_id=f"{event_key}::{effective_chat_id}",
+    )
 
-        def _flush_queue_live(force: bool = False) -> None:
-            now = time.monotonic()
-            with live_lock:
-                if not force and (now - live_flush_state[0]) < 0.25:
-                    return
-                live_flush_state[0] = now
-                snap_content = "".join(live_content_parts)
-                snap_thinking_raw = "".join(live_thinking_parts).strip()
-                snap_thinking = [snap_thinking_raw] if snap_thinking_raw else []
-                snap_tools = list(live_tools)
+    def _run_inv_worker() -> None:
+        final_status = "completed"
+        final_content = ""
+        final_thinking: list[str] = []
+        final_tools: list[dict[str, Any]] = []
+        resolved_provider = provider or ""
+        resolved_model = model or ""
+        final_error = ""
+        try:
+            resolved_chat_title = raw_chat_title
+            if not resolved_chat_title and effective_chat_id != "default":
+                try:
+                    if getattr(runtime, "storage_error", None) is None and hasattr(runtime, "storage"):
+                        for c_row in runtime.storage.list_queue_item_chats(event_key):
+                            if str(c_row.get("chat_id") or "") == effective_chat_id:
+                                resolved_chat_title = str(c_row.get("title") or "").strip()
+                                break
+                except Exception:
+                    pass
+            if not resolved_chat_title:
+                resolved_chat_title = (
+                    "Main Triage Chat"
+                    if effective_chat_id == "default"
+                    else f"Chat {effective_chat_id[:8]}"
+                )
+
+            prior_history: list[dict[str, str]] = []
+            if not runtime._is_real_db_blocked_for_ai():
+                try:
+                    get_p_kw = _filter_supported_kwargs(
+                        runtime.event_ai_store.get_panels, chat_id=effective_chat_id
+                    )
+                    prior_panels = runtime.event_ai_store.get_panels(event_key, **get_p_kw)
+                    if not get_p_kw:
+                        prior_panels = [
+                            p
+                            for p in prior_panels
+                            if (str(getattr(p, "chat_id", "") or "").strip() or "default")
+                            == effective_chat_id
+                        ]
+                    for prev_p in prior_panels[-8:]:
+                        if getattr(prev_p, "status", "") == "error":
+                            continue
+                        prev_ans = str(getattr(prev_p, "answer_markdown", "") or "").strip()
+                        if not prev_ans:
+                            continue
+                        prev_q = str(getattr(prev_p, "question", "") or "").strip()
+                        if not prev_q:
+                            prev_q = f"Run AI triage ({getattr(prev_p, 'mode', 'ask_only')})"
+                        prior_history.append({"role": "user", "content": prev_q[:4000]})
+                        prior_history.append({"role": "assistant", "content": prev_ans[:6000]})
+                except Exception:
+                    prior_history = []
+
+            copilot_scope = f"queue::{event_key}::{effective_chat_id}::{provider or 'default'}"
+            if bool(body.get("reset_copilot_session")):
+                clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+                if callable(clear_cp):
+                    clear_cp(copilot_scope)
+            get_cp = getattr(runtime, "get_copilot_conversation", None)
+            saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
+            explicit_cid = str(body.get("conversation_id") or "").strip() or None
+            investigate_kwargs: dict[str, Any] = {
+                "event_key": event_key,
+                "event_context": event_context,
+                "mode": mode,
+                "question": question,
+                "provider": provider,
+                "model": model,
+                "stop_event": tracker.stop_event,
+                "tool_event_callback": tracker.on_tool,
+            }
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "run_id"):
+                investigate_kwargs["run_id"] = run_id
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "status_callback"):
+                investigate_kwargs["status_callback"] = tracker.on_phase
+            if enable_live_stream and _accepts_kwarg(
+                runtime.ai_orchestrator.investigate, "stream_callback"
+            ):
+                investigate_kwargs["stream_callback"] = tracker.on_token
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "thinking_callback"):
+                investigate_kwargs["thinking_callback"] = tracker.on_thinking
+            if prior_history and _accepts_kwarg(runtime.ai_orchestrator.investigate, "history"):
+                investigate_kwargs["history"] = prior_history
+            if sentinel_reason is not None and _accepts_kwarg(
+                runtime.ai_orchestrator.investigate, "model_fallback_reason"
+            ):
+                investigate_kwargs["model_fallback_reason"] = sentinel_reason
+            if template_system_prompt is not None and _accepts_kwarg(
+                runtime.ai_orchestrator.investigate, "system_prompt_override"
+            ):
+                investigate_kwargs["system_prompt_override"] = template_system_prompt
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_id"):
+                cid_val = explicit_cid or saved_cp.get("conversation_id")
+                if cid_val:
+                    investigate_kwargs["conversation_id"] = cid_val
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_token"):
+                ctok_val = saved_cp.get("conversation_token")
+                if ctok_val:
+                    investigate_kwargs["conversation_token"] = ctok_val
+            if _accepts_kwarg(runtime.ai_orchestrator.investigate, "watermark"):
+                wm_val = saved_cp.get("watermark")
+                if wm_val:
+                    investigate_kwargs["watermark"] = wm_val
+
             try:
-                upsert_fn = getattr(getattr(runtime, "storage", None), "upsert_live_chat_state", None)
-                if callable(upsert_fn) and getattr(runtime, "storage_error", None) is None:
-                    upsert_fn(
+                clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
+                if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
+                    clear_fn(
                         scope_type="queue",
                         scope_id=event_key,
                         sub_id=effective_chat_id,
                         actor_id=analyst_id,
                         client_id=client_id,
-                        kind="stream",
-                        payload={
-                            "question": question,
-                            "mode": mode,
-                            "content": snap_content,
-                            "thinking": snap_thinking,
-                            "tool_calls": snap_tools,
-                            "provider": provider or "",
-                            "model": model or "",
-                            "status": "running",
-                        },
-                        ttl_seconds=90.0,
-                    )
-                    _publish_live_states(
-                        runtime,
-                        scope_type="queue",
-                        scope_id=event_key,
-                        sub_id=effective_chat_id,
+                        kind="typing",
                     )
             except Exception:
                 pass
-
-        def _on_tool(ev: dict[str, Any]) -> None:
-            safe_ev = dict(
-                redact_web_payload({**ev, "event_key": event_key, "chat_id": effective_chat_id})
-            )
-            runtime.sse_bus.publish("tool_event", safe_ev)
-            with live_lock:
-                live_tools.append(
-                    {
-                        "tool": safe_ev.get("tool") or safe_ev.get("name") or safe_ev.get("tool_name") or "tool",
-                        "status": safe_ev.get("status") or safe_ev.get("kind") or "called",
-                        "kind": safe_ev.get("kind") or "",
-                        "summary": safe_ev.get("summary") or "",
-                    }
-                )
-            _flush_queue_live(force=True)
-
-        def _emit_inv_token_text(safe_tok: str) -> None:
-            if not safe_tok:
-                return
-            with live_lock:
-                first_tok = len(live_content_parts) == 0
-                live_content_parts.append(safe_tok)
-            _flush_queue_live(force=first_tok)
-
-        def _on_inv_token(tok: str) -> None:
-            if not tok:
-                return
-            _emit_inv_token_text(inv_stream_redactor.feed(str(tok)))
-
-        def _emit_inv_thinking_text(safe_chunk: str) -> None:
-            if not safe_chunk:
-                return
-            with live_lock:
-                first_think = len(live_thinking_parts) == 0
-                live_thinking_parts.append(safe_chunk)
-            _flush_queue_live(force=first_think)
-
-        def _on_inv_thinking(chunk: str) -> None:
-            if not chunk:
-                return
-            _emit_inv_thinking_text(inv_thinking_redactor.feed(str(chunk)))
-
-        resolved_chat_title = raw_chat_title
-        if not resolved_chat_title and effective_chat_id != "default":
-            try:
-                if getattr(runtime, "storage_error", None) is None and hasattr(runtime, "storage"):
-                    for c_row in runtime.storage.list_queue_item_chats(event_key):
-                        if str(c_row.get("chat_id") or "") == effective_chat_id:
-                            resolved_chat_title = str(c_row.get("title") or "").strip()
-                            break
-            except Exception:
-                pass
-        if not resolved_chat_title:
-            resolved_chat_title = (
-                "Main Triage Chat"
-                if effective_chat_id == "default"
-                else f"Chat {effective_chat_id[:8]}"
-            )
-
-        prior_history: list[dict[str, str]] = []
-        if not runtime._is_real_db_blocked_for_ai():
-            try:
-                get_p_kw = _filter_supported_kwargs(
-                    runtime.event_ai_store.get_panels, chat_id=effective_chat_id
-                )
-                prior_panels = runtime.event_ai_store.get_panels(event_key, **get_p_kw)
-                if not get_p_kw:
-                    prior_panels = [
-                        p
-                        for p in prior_panels
-                        if (str(getattr(p, "chat_id", "") or "").strip() or "default")
-                        == effective_chat_id
-                    ]
-                for prev_p in prior_panels[-8:]:
-                    if getattr(prev_p, "status", "") == "error":
-                        continue
-                    prev_ans = str(getattr(prev_p, "answer_markdown", "") or "").strip()
-                    if not prev_ans:
-                        continue
-                    prev_q = str(getattr(prev_p, "question", "") or "").strip()
-                    if not prev_q:
-                        prev_q = f"Run AI triage ({getattr(prev_p, 'mode', 'ask_only')})"
-                    prior_history.append({"role": "user", "content": prev_q[:4000]})
-                    prior_history.append({"role": "assistant", "content": prev_ans[:6000]})
-            except Exception:
-                prior_history = []
-
-        enable_live_stream = bool(body.get("live_stream") or body.get("stream") or client_id)
-        copilot_scope = f"queue::{event_key}::{effective_chat_id}::{provider or 'default'}"
-        if bool(body.get("reset_copilot_session")):
-            clear_cp = getattr(runtime, "clear_copilot_conversations", None)
-            if callable(clear_cp):
-                clear_cp(copilot_scope)
-        get_cp = getattr(runtime, "get_copilot_conversation", None)
-        saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
-        explicit_cid = str(body.get("conversation_id") or "").strip() or None
-        investigate_kwargs: dict[str, Any] = {
-            "event_key": event_key,
-            "event_context": event_context,
-            "mode": mode,
-            "question": question,
-            "provider": provider,
-            "model": model,
-            "stop_event": runtime.shutdown_event,
-            "tool_event_callback": _on_tool,
-        }
-        if enable_live_stream and _accepts_kwarg(runtime.ai_orchestrator.investigate, "stream_callback"):
-            investigate_kwargs["stream_callback"] = _on_inv_token
-        if enable_live_stream and _accepts_kwarg(runtime.ai_orchestrator.investigate, "thinking_callback"):
-            investigate_kwargs["thinking_callback"] = _on_inv_thinking
-        if prior_history and _accepts_kwarg(runtime.ai_orchestrator.investigate, "history"):
-            investigate_kwargs["history"] = prior_history
-        if sentinel_reason is not None and _accepts_kwarg(
-            runtime.ai_orchestrator.investigate, "model_fallback_reason"
-        ):
-            investigate_kwargs["model_fallback_reason"] = sentinel_reason
-        if template_system_prompt is not None and _accepts_kwarg(
-            runtime.ai_orchestrator.investigate, "system_prompt_override"
-        ):
-            investigate_kwargs["system_prompt_override"] = template_system_prompt
-        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_id"):
-            cid_val = explicit_cid or saved_cp.get("conversation_id")
-            if cid_val:
-                investigate_kwargs["conversation_id"] = cid_val
-        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_token"):
-            ctok_val = saved_cp.get("conversation_token")
-            if ctok_val:
-                investigate_kwargs["conversation_token"] = ctok_val
-        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "watermark"):
-            wm_val = saved_cp.get("watermark")
-            if wm_val:
-                investigate_kwargs["watermark"] = wm_val
-
-        try:
-            clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
-            if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
-                clear_fn(
-                    scope_type="queue",
-                    scope_id=event_key,
-                    sub_id=effective_chat_id,
-                    actor_id=analyst_id,
-                    client_id=client_id,
-                    kind="typing",
-                )
-        except Exception:
-            pass
-        _flush_queue_live(force=True)
-        # Allow the first streamed token from the orchestrator to flush live without waiting 250ms
-        with live_lock:
-            live_flush_state[0] = 0.0
-        try:
             res = runtime.ai_orchestrator.investigate(**investigate_kwargs)
-            _emit_inv_thinking_text(inv_thinking_redactor.flush())
-            _emit_inv_token_text(inv_stream_redactor.flush())
+            tracker.flush_redactors()
             if res.status != "error":
                 set_cp = getattr(runtime, "set_copilot_conversation", None)
                 if callable(set_cp):
@@ -1348,22 +1787,57 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                         watermark=getattr(res, "watermark", None),
                     )
             safe_event_key_log = str(redact_web_payload(event_key))
-            if res.status == "error":
+            resolved_provider = getattr(res, "provider", None) or provider or ""
+            resolved_model = getattr(res, "model", None) or model or ""
+            final_status = str(getattr(res, "status", None) or "completed")
+            if tracker.stop_event.is_set() and final_status not in ("completed", "error"):
+                final_status = "cancelled"
+            final_error = str(getattr(res, "error", "") or "")
+            if final_status == "error":
                 logger.warning(
                     "AI investigate error (event_key=%s, provider=%s, model=%s): %s",
                     safe_event_key_log,
-                    getattr(res, "provider", None) or provider or "<default>",
-                    getattr(res, "model", None) or model or "<unset>",
-                    redact_web_payload(str(getattr(res, "error", "") or "unknown error")),
+                    resolved_provider or "<default>",
+                    resolved_model or "<unset>",
+                    redact_web_payload(final_error or "unknown error"),
                 )
             else:
                 logger.info(
                     "AI investigate completed (event_key=%s, provider=%s, model=%s, status=%s).",
                     safe_event_key_log,
-                    getattr(res, "provider", None) or provider or "<default>",
-                    getattr(res, "model", None) or model or "<unset>",
-                    res.status,
+                    resolved_provider or "<default>",
+                    resolved_model or "<unset>",
+                    final_status,
                 )
+
+            final_thinking = tracker.joined_thinking_list(getattr(res, "thinking_steps", None))
+            final_tools = list(getattr(res, "tool_calls", []) or []) or list(tracker.tools)
+            raw_ans = str(getattr(res, "answer_markdown", "") or "")
+            partial_streamed = tracker.partial_content_text().strip()
+            if final_status == "cancelled" and raw_ans.strip() in ("", "Investigation cancelled."):
+                if partial_streamed:
+                    final_content = (
+                        partial_streamed + "\n\n> *[Stopped by analyst — partial progress saved]*"
+                    )
+                elif final_thinking or final_tools:
+                    final_content = "*[Stopped by analyst — partial reasoning/tool progress saved]*"
+                else:
+                    final_content = "Investigation cancelled."
+            else:
+                final_content = raw_ans
+
+            if final_thinking and hasattr(res, "thinking_steps"):
+                try:
+                    res.thinking_steps = final_thinking
+                except Exception:
+                    pass
+            if final_content and final_status == "cancelled" and hasattr(res, "answer_markdown"):
+                try:
+                    res.answer_markdown = final_content
+                    res.status = "cancelled"
+                except Exception:
+                    pass
+
             raw_meta = body.get("metadata")
             metadata_dict: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, dict) else {}
             ev_obj = UniqueEvent(
@@ -1378,46 +1852,57 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                 summary=event_context[:500],
                 metadata=metadata_dict,
             )
-            try:
-                attach_kw = _filter_supported_kwargs(
-                    runtime.event_ai_store.attach_ai_response,
-                    chat_id=effective_chat_id,
-                    chat_title=resolved_chat_title,
-                    analyst_id=analyst_id,
-                )
-                runtime.event_ai_store.attach_ai_response(ev_obj, res, **attach_kw)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to attach AI response for %s: %s",
-                    safe_event_key_log,
-                    redact_web_payload(str(exc)),
-                )
+            should_attach = final_status != "error" or bool(
+                partial_streamed or final_thinking or final_tools
+            )
+            if should_attach:
+                try:
+                    attach_kw = _filter_supported_kwargs(
+                        runtime.event_ai_store.attach_ai_response,
+                        chat_id=effective_chat_id,
+                        chat_title=resolved_chat_title,
+                        analyst_id=analyst_id,
+                    )
+                    runtime.event_ai_store.attach_ai_response(ev_obj, res, **attach_kw)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to attach AI response for %s: %s",
+                        safe_event_key_log,
+                        redact_web_payload(str(exc)),
+                    )
+
             res_dict = _entry_to_dict(res)
             res_dict.pop("conversation_token", None)
+            res_dict["server_run_id"] = run_id
+            res_dict["run_id"] = res_dict.get("run_id") or run_id
             res_dict["chat_id"] = effective_chat_id
             res_dict["chat_title"] = resolved_chat_title
             res_dict["analyst_id"] = analyst_id
             if template_key and template_key != "freeform":
                 res_dict["template"] = template_key
             res_dict["question"] = str(redact_web_payload(question)) if question else ""
-            with live_lock:
-                joined_inv_thinking = "".join(live_thinking_parts).strip()
-            if joined_inv_thinking:
-                res_dict["thinking_steps"] = [str(redact_web_payload(joined_inv_thinking))]
-            if getattr(res, "answer_markdown", ""):
-                ans_text = str(res.answer_markdown)
+            res_dict["status"] = final_status
+            if final_content:
+                res_dict["answer_markdown"] = str(redact_web_payload(final_content))
+            if final_thinking:
+                res_dict["thinking_steps"] = final_thinking
+            if final_tools and not res_dict.get("tool_calls"):
+                res_dict["tool_calls"] = final_tools
+            if final_content:
                 res_dict["short_note"] = str(
-                    redact_web_payload(normalize_concise_ticket_note(ans_text))
+                    redact_web_payload(normalize_concise_ticket_note(final_content))
                 )
-                res_dict["ai_verdict"] = infer_ai_verdict(ans_text)
+                res_dict["ai_verdict"] = infer_ai_verdict(final_content)
+
             triage_payload = redact_web_payload(
                 {
                     "event_key": event_key,
                     "chat_id": effective_chat_id,
                     "chat_title": resolved_chat_title,
                     "analyst_id": analyst_id,
-                    "run_id": res.run_id,
-                    "status": res.status,
+                    "run_id": res_dict["run_id"],
+                    "server_run_id": run_id,
+                    "status": final_status,
                     "mode": res.mode,
                     "provider": res.provider,
                     "model": res.model,
@@ -1427,29 +1912,53 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                 "triage_update",
                 dict(triage_payload) if isinstance(triage_payload, dict) else {},
             )
-            return {"ok": res.status != "error", "result": res_dict}
+            tracker._payload_result = {
+                "ok": final_status != "error",
+                "run_id": run_id,
+                "result": res_dict,
+            }
+        except Exception as exc:
+            final_status = "error"
+            final_error = str(exc)
+            logger.error(
+                "AI investigate exception (event_key=%s): %s",
+                redact_web_payload(event_key),
+                redact_web_payload(str(exc)),
+                exc_info=True,
+            )
+            tracker.flush_redactors()
+            final_thinking = tracker.joined_thinking_list()
+            final_tools = list(tracker.tools)
+            final_content = tracker.partial_content_text()
+            tracker._payload_result = {
+                "ok": False,
+                "run_id": run_id,
+                "error": str(redact_web_payload(str(exc))),
+            }
         finally:
-            try:
-                clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
-                if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
-                    clear_fn(
-                        scope_type="queue",
-                        scope_id=event_key,
-                        sub_id=effective_chat_id,
-                        actor_id=analyst_id,
-                        client_id=client_id,
-                    )
-                    _publish_live_states(
-                        runtime,
-                        scope_type="queue",
-                        scope_id=event_key,
-                        sub_id=effective_chat_id,
-                    )
-            except Exception:
-                pass
+            tracker.clear_live()
+            tracker.finish(
+                status=final_status,
+                final_content=final_content,
+                thinking_steps=final_thinking,
+                tool_calls=final_tools,
+                provider=resolved_provider,
+                model=resolved_model,
+                error=final_error,
+                result_payload=tracker._payload_result,
+            )
 
-    payload = await anyio.to_thread.run_sync(_run)
-    return JSONResponse(payload)
+    await anyio.to_thread.run_sync(tracker.start)
+    _start_worker_thread(_run_inv_worker, name=f"soclens-inv-{run_id[:8]}")
+    if detach:
+        return JSONResponse(
+            {"ok": True, "detached": True, "run_id": run_id, "run": tracker.snapshot()},
+            status_code=202,
+        )
+    await anyio.to_thread.run_sync(tracker.done_event.wait)
+    return JSONResponse(
+        tracker._payload_result or {"ok": False, "run_id": run_id, "error": "Investigation ended unexpectedly"}
+    )
 
 
 async def ai_panels_endpoint(request: Request) -> JSONResponse:
@@ -2273,6 +2782,15 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
             if callable(clear_cp):
                 clear_cp(f"freeform::{thread_id}::")
             try:
+                list_runs_fn = getattr(runtime.storage, "list_ai_runs", None)
+                if callable(list_runs_fn) and getattr(runtime, "storage_error", None) is None:
+                    for active_r in list_runs_fn(
+                        scope_type="freeform", scope_id=thread_id, active_only=True
+                    ):
+                        runtime.stop_active_ai_run(str(active_r.get("run_id") or ""))
+                del_runs_fn = getattr(runtime.storage, "delete_ai_runs_for_scope", None)
+                if callable(del_runs_fn) and getattr(runtime, "storage_error", None) is None:
+                    del_runs_fn(scope_type="freeform", scope_id=thread_id)
                 clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
                 if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
                     clear_kw = _filter_supported_kwargs(clear_fn, all_actors=True)
@@ -2283,6 +2801,10 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
             runtime.sse_bus.publish(
                 "freeform_thread_updated",
                 {"thread_id": thread_id, "action": "deleted", "actor_id": viewer_id},
+            )
+            runtime.sse_bus.publish(
+                "ai_run_updated",
+                {"scope_type": "freeform", "scope_id": thread_id, "action": "deleted"},
             )
             return {"ok": True, "deleted": True, "thread_id": thread_id}, 200
 
@@ -2452,6 +2974,15 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
             if callable(clear_cp) and event_key:
                 clear_cp(f"queue::{event_key}::{chat_id}::")
             try:
+                list_runs_fn = getattr(runtime.storage, "list_ai_runs", None)
+                if callable(list_runs_fn) and event_key and getattr(runtime, "storage_error", None) is None:
+                    for active_r in list_runs_fn(
+                        scope_type="queue", scope_id=event_key, sub_id=chat_id, active_only=True
+                    ):
+                        runtime.stop_active_ai_run(str(active_r.get("run_id") or ""))
+                del_runs_fn = getattr(runtime.storage, "delete_ai_runs_for_scope", None)
+                if callable(del_runs_fn) and event_key and getattr(runtime, "storage_error", None) is None:
+                    del_runs_fn(scope_type="queue", scope_id=event_key, sub_id=chat_id)
                 clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
                 if callable(clear_fn) and event_key and getattr(runtime, "storage_error", None) is None:
                     clear_kw = _filter_supported_kwargs(clear_fn, all_actors=True)
@@ -2475,6 +3006,11 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
                     "analyst_id": analyst_id,
                 },
             )
+            if event_key:
+                runtime.sse_bus.publish(
+                    "ai_run_updated",
+                    {"scope_type": "queue", "scope_id": event_key, "sub_id": chat_id, "action": "deleted"},
+                )
             return {"ok": True, "deleted": True, "chat_id": chat_id}, 200
 
         payload, status = await anyio.to_thread.run_sync(_delete)
@@ -3508,6 +4044,206 @@ async def ai_microsoft_auth_logout_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _check_run_access_and_title(
+    runtime: WebRuntimeState, run: dict[str, Any], viewer_id: str
+) -> tuple[bool, str]:
+    scope_type = str(run.get("scope_type") or "freeform")
+    scope_id = str(run.get("scope_id") or "")
+    sub_id = str(run.get("sub_id") or "default") or "default"
+    if scope_type == "freeform":
+        if scope_id:
+            try:
+                get_kw = _filter_supported_kwargs(
+                    runtime.storage.get_freeform_thread,
+                    viewer_id=viewer_id,
+                    enforce_access=True,
+                    include_messages=False,
+                )
+                thread = runtime.storage.get_freeform_thread(scope_id, **get_kw)
+                if thread is not None:
+                    return True, str(thread.get("title") or "AI Threat Hunt")
+            except PermissionError:
+                return False, ""
+            except Exception:
+                pass
+        owner = str(run.get("actor_id") or "").strip().lower()
+        if owner and viewer_id and owner != viewer_id.strip().lower():
+            return False, ""
+        return True, scope_id or "Free-Form Chat"
+    chat_title = "Main Triage Chat" if sub_id == "default" else f"Chat {sub_id[:8]}"
+    if scope_id:
+        try:
+            for c_row in runtime.storage.list_queue_item_chats(scope_id):
+                if str(c_row.get("chat_id") or "") == sub_id:
+                    chat_title = str(c_row.get("title") or chat_title)
+                    break
+        except Exception:
+            pass
+    return True, chat_title
+
+
+async def ai_runs_list_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    if getattr(runtime, "storage_error", None) is not None:
+        return JSONResponse({"ok": False, "error": str(runtime.storage_error)}, status_code=503)
+
+    scope_type = str(request.query_params.get("scope_type") or "").strip().lower() or None
+    scope_id = str(request.query_params.get("scope_id") or "").strip() or None
+    sub_id = str(request.query_params.get("sub_id") or "").strip() or None
+    status_filter = str(request.query_params.get("status") or "").strip().lower() or None
+    active_only = str(request.query_params.get("active_only") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    try:
+        recent_s = float(request.query_params.get("include_recent_seconds") or 300.0)
+    except ValueError:
+        recent_s = 300.0
+    try:
+        limit = max(1, min(int(request.query_params.get("limit") or 100), 500))
+    except ValueError:
+        limit = 100
+    viewer_id, _ = _active_analyst(runtime)
+
+    def _run() -> dict[str, Any]:
+        rows = runtime.storage.list_ai_runs(
+            scope_type=scope_type,
+            scope_id=scope_id,
+            sub_id=sub_id,
+            status=status_filter,
+            active_only=active_only,
+            include_recent_seconds=None if active_only else recent_s,
+            limit=limit,
+        )
+        out: list[dict[str, Any]] = []
+        active_cnt = 0
+        for row in rows:
+            allowed, title = _check_run_access_and_title(runtime, row, viewer_id)
+            if not allowed:
+                continue
+            item = dict(row)
+            item["scope_title"] = title
+            if item.get("is_active"):
+                active_cnt += 1
+            out.append(item)
+        safe_runs = redact_web_payload(out)
+        return {
+            "ok": True,
+            "runs": list(safe_runs) if isinstance(safe_runs, list) else [],
+            "active_count": active_cnt,
+            "server_time": time.time(),
+        }
+
+    payload = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+async def ai_run_detail_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    if getattr(runtime, "storage_error", None) is not None:
+        return JSONResponse({"ok": False, "error": str(runtime.storage_error)}, status_code=503)
+    run_id = str(request.path_params.get("run_id") or "").strip()
+    if not run_id:
+        return JSONResponse({"ok": False, "error": "run_id is required."}, status_code=400)
+    viewer_id, _ = _active_analyst(runtime)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        row = runtime.storage.get_ai_run(run_id)
+        if row is None:
+            return {"ok": False, "error": f"AI run not found: {run_id}"}, 404
+        allowed, title = _check_run_access_and_title(runtime, row, viewer_id)
+        if not allowed:
+            return {"ok": False, "error": "Forbidden: private AI run."}, 403
+        item = dict(row)
+        item["scope_title"] = title
+        return {"ok": True, "run": redact_web_payload(item)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_run_stop_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    run_id = str(request.path_params.get("run_id") or "").strip()
+    if not run_id:
+        return JSONResponse({"ok": False, "error": "run_id is required."}, status_code=400)
+    viewer_id, _ = _active_analyst(runtime)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        row = (
+            runtime.storage.get_ai_run(run_id)
+            if getattr(runtime, "storage_error", None) is None and hasattr(runtime, "storage")
+            else None
+        )
+        if row is not None:
+            allowed, title = _check_run_access_and_title(runtime, row, viewer_id)
+            if not allowed:
+                return {"ok": False, "error": "Forbidden: cannot stop another user's private AI run."}, 403
+        else:
+            title = ""
+
+        stop_fn = getattr(runtime, "stop_active_ai_run", None)
+        stopped_local = bool(callable(stop_fn) and stop_fn(run_id))
+        if row is None and not stopped_local:
+            return {"ok": False, "error": f"AI run not found: {run_id}"}, 404
+
+        updated_row = row
+        if row is not None and str(row.get("status") or "") in ("queued", "running", "cancelling"):
+            now = time.time()
+            is_stale = (not stopped_local) and (now - float(row.get("updated_at") or 0.0)) > 180.0
+            next_status = "cancelled" if is_stale else "cancelling"
+            next_phase = "Cleared stale AI run" if is_stale else "Stopping AI run…"
+            try:
+                updated_row = runtime.storage.upsert_ai_run(
+                    run_id=run_id,
+                    scope_type=str(row.get("scope_type") or "freeform"),
+                    scope_id=str(row.get("scope_id") or ""),
+                    sub_id=str(row.get("sub_id") or "default"),
+                    status=next_status,
+                    phase=next_phase,
+                    completed_at=now if is_stale else None,
+                )
+                if is_stale:
+                    clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
+                    if callable(clear_fn):
+                        sc_type = str(row.get("scope_type") or "freeform")
+                        sc_id = str(row.get("scope_id") or "")
+                        sb_id = str(row.get("sub_id") or "") if sc_type == "queue" else ""
+                        clear_kw = _filter_supported_kwargs(clear_fn, all_actors=True)
+                        if sc_id and clear_fn(scope_type=sc_type, scope_id=sc_id, sub_id=sb_id, **clear_kw):
+                            _publish_live_states(runtime, scope_type=sc_type, scope_id=sc_id, sub_id=sb_id)
+            except Exception:
+                pass
+            runtime.sse_bus.publish(
+                "ai_run_updated",
+                redact_web_payload(
+                    {
+                        "run_id": run_id,
+                        "scope_type": str(row.get("scope_type") or "freeform"),
+                        "scope_id": str(row.get("scope_id") or ""),
+                        "sub_id": str(row.get("sub_id") or "default"),
+                        "status": next_status,
+                        "is_active": next_status in ("queued", "running", "cancelling"),
+                        "phase": next_phase,
+                    }
+                ),
+            )
+
+        out_row = dict(updated_row) if isinstance(updated_row, dict) else {"run_id": run_id, "status": "cancelling"}
+        if title:
+            out_row["scope_title"] = title
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "stopped_locally": stopped_local,
+            "run": redact_web_payload(out_row),
+        }, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 AI_ROUTES: list[Route] = [
     Route("/api/ai/microsoft-auth/status", ai_microsoft_auth_status_endpoint, methods=["GET"]),
     Route("/api/ai/microsoft-auth/interactive/start", ai_microsoft_auth_interactive_start_endpoint, methods=["POST"]),
@@ -3522,6 +4258,9 @@ AI_ROUTES: list[Route] = [
     Route("/api/queue/chats", queue_chats_endpoint, methods=["GET", "POST"]),
     Route("/api/queue/chats/{chat_id:str}", queue_chat_detail_endpoint, methods=["PATCH", "DELETE"]),
     Route("/api/chat/presence", chat_presence_endpoint, methods=["GET", "POST"]),
+    Route("/api/ai/runs", ai_runs_list_endpoint, methods=["GET"]),
+    Route("/api/ai/runs/{run_id:str}/stop", ai_run_stop_endpoint, methods=["POST"]),
+    Route("/api/ai/runs/{run_id:str}", ai_run_detail_endpoint, methods=["GET"]),
     Route("/api/ai/chat/stream", ai_chat_stream_endpoint, methods=["POST"]),
     Route("/api/ai/investigate", ai_investigate_endpoint, methods=["POST"]),
     Route("/api/ai/panels", ai_panels_endpoint, methods=["GET"]),

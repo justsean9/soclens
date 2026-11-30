@@ -240,6 +240,7 @@
       "freeform_thread_updated",
       "queue_chat_updated",
       "chat_live_state",
+      "ai_run_updated",
       "shutdown",
     ];
     es.onopen = function () {

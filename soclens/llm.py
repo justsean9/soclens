@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -1742,6 +1743,7 @@ class LocalLLMClient:
         max_tokens: int | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         conversation_id: str | None = None,
         tools: Sequence[Mapping[str, Any]] | None = None,
         tool_choice: str | Mapping[str, Any] | None = None,
@@ -1837,21 +1839,25 @@ class LocalLLMClient:
                 turn_text = latest_user
 
             transport = self._get_copilot_transport()
-            if isinstance(transport, CopilotStudioD2ETransport):
-                copilot_res = transport.send_turn(
-                    turn_text,
-                    conversation_id=conversation_id,
-                    stream_callback=stream_callback,
-                    thinking_callback=thinking_callback,
-                    model_label=selected_label,
+            turn_kwargs: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "stream_callback": stream_callback,
+                "model_label": selected_label,
+            }
+            try:
+                turn_sig = inspect.signature(transport.send_turn)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in turn_sig.parameters.values()
                 )
-            else:
-                copilot_res = transport.send_turn(
-                    turn_text,
-                    conversation_id=conversation_id,
-                    stream_callback=stream_callback,
-                    model_label=selected_label,
-                )
+                if accepts_var_kw or "thinking_callback" in turn_sig.parameters:
+                    turn_kwargs["thinking_callback"] = thinking_callback
+                if accepts_var_kw or "status_callback" in turn_sig.parameters:
+                    turn_kwargs["status_callback"] = status_callback
+            except (TypeError, ValueError):
+                if isinstance(transport, CopilotStudioD2ETransport):
+                    turn_kwargs["thinking_callback"] = thinking_callback
+            copilot_res = transport.send_turn(turn_text, **turn_kwargs)
             if isinstance(copilot_res, dict) and isinstance(copilot_res.get("content"), str):
                 vis_cp, think_cp = _extract_think_tags(copilot_res["content"])
                 if think_cp:

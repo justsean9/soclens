@@ -1097,6 +1097,18 @@ class SocAgentOrchestrator:
             return self._fallback_learning_manager
         return None
 
+    def stop_run(self, run_id: str) -> bool:
+        """Signal a specific active orchestrator run to stop cleanly."""
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return False
+        with self._active_runs_lock:
+            ev = self._active_run_stops.get(clean_run)
+        if ev is not None:
+            ev.set()
+            return True
+        return False
+
     def halt_all_active_runs(self) -> int:
         """Signal all currently active orchestrator runs to stop immediately."""
         with self._active_runs_lock:
@@ -2209,8 +2221,10 @@ class SocAgentOrchestrator:
         stop_event: threading.Event | None = None,
         auto_triggered: bool = False,
         model: str | None = None,
+        run_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
@@ -2220,7 +2234,7 @@ class SocAgentOrchestrator:
         watermark: str | None = None,
     ) -> InvestigationResult:
         """Run a bounded, policy-gated read-only SOC investigation."""
-        run_id = uuid.uuid4().hex
+        run_id = str(run_id or "").strip() or uuid.uuid4().hex
         ts = _now_utc_iso()
         raw_model = model
         norm_model = normalize_llm_model_name(model)
@@ -2396,6 +2410,7 @@ class SocAgentOrchestrator:
             initial_conversation_id=_str_or_none(conversation_id),
             initial_conversation_token=_str_or_none(conversation_token),
             initial_watermark=_str_or_none(watermark),
+            status_callback=status_callback,
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2432,8 +2447,10 @@ class SocAgentOrchestrator:
         system_prompt_override: str | None = None,
         enable_tools: bool = True,
         stop_event: threading.Event | None = None,
+        run_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
@@ -2442,7 +2459,7 @@ class SocAgentOrchestrator:
         watermark: str | None = None,
     ) -> ChatTurnResult:
         """Run a freeform chat turn with optional read-only SOC tool orchestration."""
-        run_id = uuid.uuid4().hex
+        run_id = str(run_id or "").strip() or uuid.uuid4().hex
         ts = _now_utc_iso()
         raw_model = model
         norm_model = normalize_llm_model_name(model)
@@ -2597,6 +2614,7 @@ class SocAgentOrchestrator:
             initial_conversation_id=_str_or_none(conversation_id),
             initial_conversation_token=_str_or_none(conversation_token),
             initial_watermark=_str_or_none(watermark),
+            status_callback=status_callback,
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2640,12 +2658,23 @@ class SocAgentOrchestrator:
         initial_conversation_id: str | None = None,
         initial_conversation_token: str | None = None,
         initial_watermark: str | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         _raw_model: str | None = None,
         model_fallback_reason: str | None = None,
     ) -> _AgentLoopOutcome:
         """Execute a bounded, policy-gated read-only LLM + tool loop."""
+        def _emit_status(phase_text: str) -> None:
+            if status_callback is None or not phase_text:
+                return
+            try:
+                safe_phase = str(redact_sensitive_data(str(phase_text))).strip()
+                if safe_phase:
+                    status_callback(safe_phase)
+            except Exception:
+                pass
+
         def _emit_tool_event(ev: dict[str, Any]) -> None:
             if tool_event_callback is None:
                 return
@@ -2946,6 +2975,16 @@ class SocAgentOrchestrator:
                     thinking_redactor.reset_turn_seen()
                     if _client_accepts_kwarg(client, "thinking_callback"):
                         chat_kwargs["thinking_callback"] = thinking_redactor.feed
+                if status_callback is not None and _client_accepts_kwarg(client, "status_callback"):
+                    chat_kwargs["status_callback"] = _emit_status
+                if synthesis_requested:
+                    _emit_status("Synthesizing final response…")
+                elif is_copilot:
+                    _emit_status(f"Waiting on {provider_name} ({resolved_model or 'Copilot'})…")
+                else:
+                    _emit_status(
+                        f"Waiting on {provider_name} ({resolved_model or 'default'}) turn {turn_idx}…"
+                    )
                 if is_copilot:
                     if turn_idx == 1:
                         chat_kwargs["system_prompt"] = sys_prompt
@@ -3579,6 +3618,9 @@ class SocAgentOrchestrator:
                         )
                         break
 
+                    _emit_status(
+                        f"Executing read-only tool: {tool_name} (step {executed_steps + 1}/{effective_max_steps})…"
+                    )
                     _emit_tool_event(
                         {
                             "kind": "tool_start",

@@ -1004,6 +1004,37 @@ def test_multiuser_and_queue_multichat_frontend_contracts() -> None:
     assert "free_chat.js" in agents_md and "queue_closeout.js" in agents_md
     assert "/api/ai/chat/stream" in skill_md and "/api/ai/investigate" in skill_md
 
+    # Issue #35 persistent AI session tracking, live progress banners, and dual-chat Stop parity
+    for frag35 in (
+        'id="topbarActiveAiWrap"',
+        'id="topbarActiveAiBtn"',
+        'id="topbarActiveAiPopover"',
+        'id="ffBackgroundRunsBar"',
+        'id="ffActiveRunBanner"',
+        'id="queueActiveRunBanner"',
+        'id="queueChatStopBtn"',
+    ):
+        assert frag35 in html_src, frag35
+
+    for css35 in (
+        ".ai-active-run-banner",
+        ".ai-run-pulse-dot",
+        ".ai-run-badge",
+        ".ai-done-badge",
+        ".topbar-active-ai-btn",
+    ):
+        assert css35 in styles_src, css35
+
+    assert "ai_run_updated" in api_js
+    assert "ai_run_updated" in app_js
+    assert "stopAiRun" in app_js and "jumpToAiRun" in app_js
+    assert "loadFreeformAiRuns" in free_js and "stopThreadRun" in free_js
+    assert "renderActiveRunBanner" in free_js and "renderBackgroundRunsBar" in free_js
+    assert "Reconnected Live AI Stream" in free_js
+    assert "loadQueueAiRuns" in q_js and "stopQueueChatRun" in q_js
+    assert "renderQueueActiveRunBanner" in q_js and "queueChatStopBtn" in q_js
+    assert "Reconnected Live AI Triage" in q_js
+
 
 def test_dual_chat_visibility_checkboxes_and_matched_findings_toggle() -> None:
     """Verify Free-Form + Queue chat visibility checkboxes hide matched findings & traces and persist."""
@@ -3074,3 +3105,486 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
     )
     assert proc.returncode == 0, f"Node VM check failed:\n{proc.stdout}\n{proc.stderr}"
     assert "ADMIN_DASHBOARD_VM_OK" in proc.stdout
+
+
+def test_dual_chat_active_run_banners_stop_and_reload_reconnect_vm() -> None:
+    """Issue #35: verify Free-Form + Queue banners, RUNNING/DONE badges, Stop buttons, and reload reconnect."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary required for JS VM dual-chat active run checks")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...c) => c.forEach((x) => x && set.add(String(x))),
+    remove: (...c) => c.forEach((x) => set.delete(String(x))),
+    contains: (c) => set.has(String(c)),
+    toggle: (c, force) => {
+      const k = String(c);
+      if (force === undefined) {
+        if (set.has(k)) { set.delete(k); return false; }
+        set.add(k); return true;
+      }
+      if (force) set.add(k); else set.delete(k);
+      return Boolean(force);
+    },
+    _dump: () => Array.from(set),
+  };
+}
+
+function collectText(n) {
+  if (!n) return "";
+  const parts = [];
+  if (n.textContent) parts.push(String(n.textContent));
+  if (Array.isArray(n.children)) {
+    for (const ch of n.children) parts.push(collectText(ch));
+  }
+  return parts.join(" ");
+}
+
+function makeNode(tagName, id = "") {
+  const listeners = new Map();
+  const attrs = new Map();
+  const node = {
+    tagName: String(tagName || "div").toUpperCase(),
+    id: String(id || ""),
+    children: [],
+    parentNode: null,
+    style: {},
+    dataset: {},
+    classList: makeClassList(),
+    _className: "",
+    _innerHTML: "",
+    _textContent: "",
+    value: "",
+    disabled: false,
+    title: "",
+    scrollTop: 0,
+    scrollHeight: 120,
+    clientHeight: 100,
+    get className() { return this._className; },
+    set className(v) {
+      this._className = String(v || "");
+      this.classList = makeClassList(this._className.split(/\s+/).filter(Boolean));
+    },
+    get textContent() { return this._textContent; },
+    set textContent(v) { this._textContent = v == null ? "" : String(v); },
+    get innerHTML() { return this._innerHTML; },
+    set innerHTML(v) {
+      this._innerHTML = String(v || "");
+      if (this._innerHTML === "") this.children = [];
+    },
+    appendChild(child) {
+      if (child) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+      return child;
+    },
+    setAttribute(k, v) { attrs.set(String(k), String(v)); },
+    getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+    addEventListener(ev, fn) {
+      const k = String(ev);
+      if (!listeners.has(k)) listeners.set(k, []);
+      listeners.get(k).push(fn);
+    },
+    click() {
+      if (this.disabled) return;
+      const ev = { target: this, preventDefault: () => {}, stopPropagation: () => {} };
+      for (const fn of listeners.get("click") || []) fn(ev);
+    },
+    focus() {},
+    select() {},
+    scrollIntoView() {},
+    getBoundingClientRect() { return { left: 40, top: 40, width: 520, height: 600, right: 560, bottom: 640 }; },
+    closest() { return null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (cur) => {
+        for (const ch of cur.children || []) {
+          if (
+            (sel.startsWith(".") && ch.classList && ch.classList.contains(sel.slice(1)))
+            || (sel.toLowerCase() === "button" && ch.tagName === "BUTTON")
+          ) {
+            out.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    },
+  };
+  return node;
+}
+
+const elements = {};
+for (const [id, tag] of [
+  ["ffThreadList", "div"],
+  ["ffStream", "div"],
+  ["ffChatTitle", "div"],
+  ["ffOwnershipBadge", "span"],
+  ["ffShareToggleBtn", "button"],
+  ["ffLivePresenceBar", "div"],
+  ["ffActiveRunBanner", "div"],
+  ["ffBackgroundRunsBar", "div"],
+  ["ffLearnConfirmBar", "div"],
+  ["ffInput", "textarea"],
+  ["ffSendBtn", "button"],
+  ["ffStopBtn", "button"],
+  ["ffNewThreadBtn", "button"],
+  ["ffScopeTabs", "div"],
+  ["ffThreadSearch", "input"],
+  ["ffProviderSelect", "select"],
+  ["ffModelSelect", "select"],
+  ["ffManualModelInput", "input"],
+  ["ffTemplateSelect", "select"],
+  ["ffLookback", "select"],
+  ["ffEnabledToolsBadge", "span"],
+  ["ffModelStatusBadge", "span"],
+  ["ffRefreshModelsBtn", "button"],
+  ["qOpenChatPopoutBtn", "button"],
+  ["queueChatPopoutBackdrop", "div"],
+  ["queueChatWindow", "div"],
+  ["queueActiveRunBanner", "div"],
+  ["queueChatStream", "div"],
+  ["queueChatTabsBar", "div"],
+  ["queueChatLiveBar", "div"],
+  ["queueLearnConfirmBar", "div"],
+  ["queueChatInput", "textarea"],
+  ["queueChatStopBtn", "button"],
+  ["queueChatSendBtn", "button"],
+  ["queueChatModeSelect", "select"],
+  ["boundTicketBadge", "span"],
+  ["queueTableBody", "tbody"],
+  ["queueCountBadge", "span"],
+  ["qFetchScopeNote", "span"],
+  ["queueInspectorBody", "div"],
+  ["queueDetailsDrawer", "div"],
+  ["qdTitle", "span"],
+  ["qdCloseBtn", "button"],
+  ["closeModalBackdrop", "div"],
+]) {
+  elements[id] = makeNode(tag, id);
+}
+elements.ffActiveRunBanner.classList.add("sl-hidden");
+elements.ffBackgroundRunsBar.classList.add("sl-hidden");
+elements.ffStopBtn.classList.add("sl-hidden");
+elements.queueActiveRunBanner.classList.add("sl-hidden");
+elements.queueChatStopBtn.classList.add("sl-hidden");
+elements.queueLearnConfirmBar.classList.add("sl-hidden");
+
+const localStore = new Map();
+localStore.set("soclens.clientId", "reloaded-tab-cid");
+const nowSec = Math.floor(Date.now() / 1000) - 12;
+
+const ffRuns = [
+  {
+    run_id: "run-ff-reconn",
+    scope_type: "freeform",
+    scope_id: "t-1",
+    sub_id: "default",
+    actor_id: "alice",
+    client_id: "reloaded-tab-cid",
+    provider: "copilot_directline",
+    model: "Copilot Bot",
+    status: "running",
+    is_active: true,
+    phase: "Waiting on Copilot Studio reply (12s)",
+    active_tool: "splunk_search",
+    started_at: nowSec,
+    step_count: 2,
+    partial_content: "Correlating host telemetry…",
+  },
+];
+const qRuns = [
+  {
+    run_id: "run-q-reconn",
+    scope_type: "queue",
+    scope_id: "splunk_es::default::es-1",
+    sub_id: "qchat-2",
+    actor_id: "alice",
+    client_id: "reloaded-tab-cid",
+    provider: "m365_copilot",
+    model: "M365 Chat",
+    status: "running",
+    is_active: true,
+    phase: "Correlating Entra & Defender signals…",
+    active_tool: "defender_hunt",
+    started_at: nowSec,
+    step_count: 3,
+    partial_content: "Checking alert entities…",
+  },
+];
+const stoppedRunIds = [];
+const threadsDb = [
+  { id: "t-1", title: "Thread One", owner_id: "alice", is_shared: false, messages: [{ id: "m1", role: "user", content: "Investigate host" }] },
+  { id: "t-2", title: "Thread Two", owner_id: "alice", is_shared: false, messages: [{ id: "m2", role: "user", content: "Other hunt" }] },
+];
+const queueItems = [
+  { id: "q-1", event_key: "splunk_es::default::es-1", source_kind: "splunk_es", source: "SPLUNK", native_id: "es-1", tenant: "TENANT_A", rule: "Suspicious Script", severity: "High", status: "New", timestamp: "2026-11-28T10:00:00Z" },
+];
+const chatsByEvent = {
+  "splunk_es::default::es-1": [
+    { chat_id: "default", title: "Main Triage Chat", panel_count: 0 },
+    { chat_id: "qchat-2", title: "Forensics Tab", panel_count: 0 },
+  ],
+};
+
+const apiStub = {
+  generateId: (p) => String(p || "id") + "-1",
+  broadcastSync: () => {},
+  onStreamEvent: () => () => {},
+  onBroadcastSync: () => {},
+  streamSSEPost: () => Promise.resolve(),
+  apiFetch: async (path, opts) => {
+    const method = (opts && opts.method) || "GET";
+    if (path.startsWith("/api/ai/runs/") && path.endsWith("/stop") && method === "POST") {
+      const rid = decodeURIComponent(path.split("/api/ai/runs/")[1].split("/")[0]);
+      stoppedRunIds.push(rid);
+      return { ok: true, status: "cancelling", run_id: rid };
+    }
+    if (path.startsWith("/api/ai/runs")) {
+      if (path.includes("scope_type=freeform")) return { ok: true, runs: ffRuns };
+      if (path.includes("scope_type=queue")) return { ok: true, runs: qRuns };
+      return { ok: true, runs: ffRuns.concat(qRuns) };
+    }
+    if (path.startsWith("/api/chat/presence")) {
+      if (path.includes("scope_id=t-1")) {
+        return {
+          ok: true,
+          states: [{
+            scope_type: "freeform",
+            scope_id: "t-1",
+            sub_id: "default",
+            actor_id: "alice",
+            client_id: "reloaded-tab-cid",
+            kind: "stream",
+            payload: { status: "running", run_id: "run-ff-reconn", phase: "Waiting on Copilot Studio reply (12s)", content: "Live partial freeform token" },
+          }],
+        };
+      }
+      if (path.includes("scope_id=splunk_es")) {
+        if (!qRuns[0].is_active) return { ok: true, states: [] };
+        return {
+          ok: true,
+          states: [{
+            scope_type: "queue",
+            scope_id: "splunk_es::default::es-1",
+            sub_id: "qchat-2",
+            actor_id: "alice",
+            client_id: "reloaded-tab-cid",
+            kind: "stream",
+            payload: { status: "running", run_id: "run-q-reconn", phase: "Correlating Entra & Defender signals…", content: "Live partial queue token" },
+          }],
+        };
+      }
+      return { ok: true, states: [] };
+    }
+    if (path.startsWith("/api/ai/threads") && method === "GET") {
+      if (path.includes("/api/ai/threads/t-")) {
+        const tid = path.split("/api/ai/threads/")[1].split("?")[0];
+        return { ok: true, thread: threadsDb.find((x) => x.id === tid) };
+      }
+      return { ok: true, threads: threadsDb };
+    }
+    if (path.startsWith("/api/ai/models")) {
+      return { ok: true, default_provider: "ollama", default_model: "llama3.2", providers: ["ollama"], templates: [] };
+    }
+    if (path === "/api/queue" || path.startsWith("/api/queue?")) {
+      return { ok: true, items: queueItems, total: 1, warning_messages: [] };
+    }
+    if (path.startsWith("/api/ai/panels")) {
+      return { ok: true, chats: chatsByEvent["splunk_es::default::es-1"], panels: [] };
+    }
+    if (path.startsWith("/api/queue/detail")) {
+      return { ok: true, detail: { raw: {}, sections: [] } };
+    }
+    if (path.startsWith("/api/knowledge")) return { ok: true, items: [] };
+    return { ok: true };
+  },
+};
+
+const views = new Map();
+const documentStub = {
+  documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+  body: { style: {}, appendChild: () => {}, removeChild: () => {} },
+  getElementById: (id) => elements[id] || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: (tag) => makeNode(tag, ""),
+  createTextNode: (txt) => {
+    const n = makeNode("#text", "");
+    n.textContent = String(txt || "");
+    return n;
+  },
+};
+const windowStub = {
+  SOCLensAPI: apiStub,
+  SOCLensCtxMenu: { escapeHtml: (s) => String(s || ""), attachContextTrigger: () => {}, createParityButton: () => makeNode("button", "") },
+  SOCLensViews: { register: (id, def) => views.set(id, def) },
+  localStorage: { getItem: (k) => (localStore.has(k) ? localStore.get(k) : null), setItem: (k, v) => localStore.set(k, String(v)) },
+  addEventListener: () => {},
+  dispatchEvent: () => {},
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+const ctx = {
+  window: windowStub,
+  document: documentStub,
+  CustomEvent: function (name, opts) { return { type: name, detail: (opts || {}).detail }; },
+  AbortController,
+  AbortSignal,
+  URLSearchParams,
+  Intl,
+  Map,
+  Set,
+  Date,
+  Math,
+  Number,
+  String,
+  Boolean,
+  Object,
+  Array,
+  JSON,
+  Promise,
+  Error,
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  encodeURIComponent,
+  decodeURIComponent,
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+
+let shellQueueItems = [];
+const shellApi = {
+  getState: () => ({ activeView: "free-chat", actorId: "alice", timezone: "UTC", chatVisibility: { showThinking: true, showTools: true } }),
+  getActorId: () => "alice",
+  getTabClientId: () => "reloaded-tab-cid",
+  onTimezoneChange: () => {},
+  onIdentityChange: () => {},
+  onChatVisibilityChange: () => {},
+  consumePendingPivot: () => null,
+  registerCloseModalHandler: () => {},
+  getChatVisibilityPrefs: () => ({ showThinking: true, showTools: true, showMatchedFindings: true }),
+  saveChatVisibilityPrefs: () => {},
+  setChatVisibilityPrefs: () => {},
+  setQueueItems: (arr) => { shellQueueItems = Array.isArray(arr) ? arr : []; },
+  countLines: (s) => String(s || "").split("\n").length,
+  escapeHtml: (s) => String(s || ""),
+  getAnalystIdentity: () => ({ actor_id: "alice", unlocked: true }),
+  isDryRun: () => false,
+  isKillSwitchActive: () => false,
+  promptUserUnlock: async () => false,
+  renderSafeMarkdown: (s) => String(s || ""),
+  formatTimeOnly: () => "10:00",
+  formatChatTimestamp: () => "10:00",
+  formatTimestamp: () => "10:00",
+  formatElapsedClock: () => "00:12",
+  refreshAiRuns: () => {},
+  showToast: () => {},
+  switchView: () => {},
+  findQueueItem: (k) => shellQueueItems.find((x) => x.event_key === k || x.id === k) || queueItems.find((x) => x.event_key === k) || null,
+  copyText: () => {},
+};
+
+(async () => {
+  const ff = views.get("free-chat");
+  const qc = views.get("queue-chat");
+  ff.init(shellApi);
+  await ff.onShow();
+  await new Promise((r) => setTimeout(r, 35));
+
+  // 1. Free-Form: reloaded active run banner + Stop + sidebar badge + same-tab reconnect
+  if (elements.ffActiveRunBanner.classList.contains("sl-hidden")) {
+    throw new Error("Expected #ffActiveRunBanner visible after Free-Form reload");
+  }
+  if (!collectText(elements.ffActiveRunBanner).includes("Waiting on Copilot Studio reply")) {
+    throw new Error("Expected Free-Form phase in banner: " + collectText(elements.ffActiveRunBanner));
+  }
+  if (!collectText(elements.ffThreadList).includes("RUNNING")) {
+    throw new Error("Expected RUNNING badge in Free-Form sidebar: " + collectText(elements.ffThreadList));
+  }
+  if (!collectText(elements.ffStream).includes("Reconnected Live AI Stream")) {
+    throw new Error("Expected same-tab reconnect preview in Free-Form stream: " + collectText(elements.ffStream));
+  }
+  const ffStopBannerBtn = elements.ffActiveRunBanner.querySelectorAll(".ff-banner-stop-btn")[0];
+  if (!ffStopBannerBtn) throw new Error("Missing Stop AI button in Free-Form banner");
+  ffStopBannerBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  if (!stoppedRunIds.includes("run-ff-reconn")) {
+    throw new Error("Expected Free-Form Stop AI click to stop run-ff-reconn, got: " + JSON.stringify(stoppedRunIds));
+  }
+
+  // 2. Queue: focus finding on qchat-2 -> banner, #queueChatStopBtn, row & tab badges, same-tab reload reconnect
+  qc.init(shellApi);
+  await new Promise((r) => setTimeout(r, 35));
+  await qc.onShow({ focusKey: "splunk_es::default::es-1", chatId: "qchat-2", openPopout: true });
+  await new Promise((r) => setTimeout(r, 35));
+
+  if (elements.queueActiveRunBanner.classList.contains("sl-hidden")) {
+    throw new Error("Expected #queueActiveRunBanner visible for active Queue run");
+  }
+  if (!collectText(elements.queueActiveRunBanner).includes("Correlating Entra & Defender signals")) {
+    throw new Error("Expected Queue phase in banner: " + collectText(elements.queueActiveRunBanner));
+  }
+  if (elements.queueChatStopBtn.classList.contains("sl-hidden")) {
+    throw new Error("Expected #queueChatStopBtn visible during active Queue triage");
+  }
+  if (!collectText(elements.queueTableBody).includes("RUNNING")) {
+    throw new Error("Expected RUNNING badge on Queue table row: " + collectText(elements.queueTableBody));
+  }
+  if (!collectText(elements.queueChatTabsBar).includes("RUNNING")) {
+    throw new Error("Expected RUNNING badge on active Queue chat tab: " + collectText(elements.queueChatTabsBar));
+  }
+  if (!collectText(elements.queueChatStream).includes("Reconnected Live AI Triage")) {
+    throw new Error("Expected same-tab reconnect card in Queue stream (NOT filtered by client_id): " + collectText(elements.queueChatStream));
+  }
+  elements.queueChatStopBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  if (!stoppedRunIds.includes("run-q-reconn")) {
+    throw new Error("Expected Queue Stop button click to stop run-q-reconn, got: " + JSON.stringify(stoppedRunIds));
+  }
+
+  // 3. Background completion via SSE ai_run_updated (real flat backend payload) triggers DONE badge when tab isn't focused
+  elements.queueChatTabsBar.querySelectorAll(".q-chat-tab")[0].click(); // switch to Main Triage Chat
+  await new Promise((r) => setTimeout(r, 20));
+  qRuns[0] = Object.assign({}, qRuns[0], { is_active: false, status: "completed", phase: "Completed" });
+  qc.onStreamEvent("ai_run_updated", qRuns[0]);
+  await new Promise((r) => setTimeout(r, 25));
+  if (!collectText(elements.queueChatTabsBar).includes("DONE")) {
+    throw new Error("Expected DONE badge on backgrounded Queue tab after completion, got: " + collectText(elements.queueChatTabsBar));
+  }
+
+  console.log("ISSUE_35_DUAL_CHAT_VM_OK");
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            node_script,
+            str(STATIC_DIR / "views" / "free_chat.js"),
+            str(STATIC_DIR / "views" / "queue_closeout.js"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Issue #35 Node VM check failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "ISSUE_35_DUAL_CHAT_VM_OK" in proc.stdout
+

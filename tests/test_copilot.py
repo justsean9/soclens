@@ -1242,3 +1242,142 @@ def test_m365_copilot_enterprise_scopes_delegated_only_tz_and_401_retry(
         assert graph_sess.extra_calls[2]["kwargs"]["json"]["locationHint"]["timeZone"] == "America/Chicago"
     finally:
         clear_microsoft_auth_cache()
+
+
+def test_copilot_transports_forward_status_and_thinking_callbacks() -> None:
+    """Issue #35: all Copilot transports emit typing/informative/polling status updates."""
+    # 1. Direct Line typing + informative trace + bot answer via LocalLLMClient.chat
+    dl_session = MagicMock()
+    dl_session.request.side_effect = [
+        _fake_response(200, {"token": "dl-tok-cb"}),
+        _fake_response(201, {"conversationId": "dl-conv-cb", "token": "dl-tok-cb2"}),
+        _fake_response(200, {"watermark": "0", "activities": []}),
+        _fake_response(200, {"id": "act-cb-1"}),
+        _fake_response(
+            200,
+            {
+                "watermark": "1",
+                "activities": [
+                    {"type": "typing", "from": {"id": "bot"}},
+                    {"type": "trace", "name": "SearchLogs", "label": "Querying Defender telemetry", "from": {"id": "bot"}},
+                ],
+            },
+        ),
+        _fake_response(
+            200,
+            {
+                "watermark": "2",
+                "activities": [
+                    {"type": "message", "from": {"id": "bot"}, "text": "Direct Line verified benign."}
+                ],
+            },
+        ),
+    ]
+    dl_cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_token_endpoint="https://env.api.powerplatform.com/directline/token?api-version=2022-03-01-preview",
+    )
+    dl_statuses: list[str] = []
+    dl_thoughts: list[str] = []
+    with LocalLLMClient(config=dl_cfg, session=dl_session) as client:
+        dl_res = client.chat(
+            [{"role": "user", "content": "Check alert"}],
+            thinking_callback=dl_thoughts.append,
+            status_callback=dl_statuses.append,
+        )
+    assert "Direct Line verified benign." in dl_res["content"]
+    assert dl_statuses, "Expected Direct Line status callbacks"
+    assert any("typing" in s.lower() or "waiting" in s.lower() or "direct line" in s.lower() for s in dl_statuses)
+    assert any("Querying Defender telemetry" in t or "SearchLogs" in t for t in dl_thoughts)
+
+    # 2. Copilot Studio D2E typing + trace via LocalLLMClient.chat
+    tok = _make_jwt(time.time() + 3600, upn="d2e-cb@example.com")
+    d2e_url = build_copilot_d2e_url(
+        environment_id="12345678-1234-1234-1234-1234567890ab",
+        agent_schema="cr123_socBot",
+    )
+    r_conv = _fake_response(200, lines=["event: activity", 'data: {"type":"message","from":{"id":"bot"},"text":""}', ""])
+    r_conv.headers = {"x-ms-conversationid": "d2e-cb-1"}
+    r_turn = _fake_response(
+        200,
+        lines=[
+            "event: activity",
+            'data: {"type":"typing","text":"Running KQL hunting query..."}',
+            "",
+            "event: activity",
+            'data: {"type":"message","from":{"id":"bot"},"text":"D2E triage complete.","channelData":{"streamType":"final"}}',
+            "",
+            "event: end",
+            "data: end",
+            "",
+        ],
+    )
+    r_turn.headers = {"x-ms-conversationid": "d2e-cb-1"}
+    d2e_sess = MagicMock()
+    d2e_sess.request.side_effect = [r_conv, r_turn]
+    d2e_cfg = get_local_llm_config(provider="copilot_studio", ms_d2e_url=d2e_url, ms_auth_mode="token", ms_bearer_token=tok)
+    d2e_statuses: list[str] = []
+    d2e_thoughts: list[str] = []
+    with LocalLLMClient(config=d2e_cfg, session=d2e_sess) as client:
+        d2e_res = client.chat(
+            [{"role": "user", "content": "Hunt process tree"}],
+            thinking_callback=d2e_thoughts.append,
+            status_callback=d2e_statuses.append,
+        )
+    assert "D2E triage complete." in d2e_res["content"]
+    assert any("Running KQL hunting query..." in t for t in d2e_thoughts)
+    assert any("Copilot Studio" in s or "typing" in s.lower() or "Waiting" in s for s in d2e_statuses)
+
+    # 3. Security Copilot evaluation polling status updates
+    sc_sess = MagicMock()
+    sc_sess.request.side_effect = [
+        _fake_response(201, {"id": "sc-sess-cb"}),
+        _fake_response(201, {"id": "sc-prompt-cb"}),
+        _fake_response(201, {"id": "sc-eval-cb", "state": "running"}),
+        _fake_response(
+            200,
+            {
+                "id": "sc-eval-cb",
+                "state": "running",
+                "statusMessage": "Running Defender XDR hunting plugin",
+            },
+        ),
+        _fake_response(200, {"id": "sc-eval-cb", "state": "completed", "result": {"content": "Security Copilot done."}}),
+    ]
+    sc_cfg = get_local_llm_config(
+        provider="security_copilot",
+        ms_bearer_token=tok,
+        ms_security_workspace="default",
+        ms_security_poll_interval=0.01,
+    )
+    sc_statuses: list[str] = []
+    sc_thoughts: list[str] = []
+    with LocalLLMClient(config=sc_cfg, session=sc_sess) as client:
+        sc_res = client.chat(
+            [{"role": "user", "content": "Evaluate incident"}],
+            thinking_callback=sc_thoughts.append,
+            status_callback=sc_statuses.append,
+        )
+    assert sc_res["content"] == "Security Copilot done."
+    assert any("Polling Security Copilot evaluation" in s for s in sc_statuses)
+    assert any("Running Defender XDR hunting plugin" in t for t in sc_thoughts)
+
+    # 4. M365 Copilot status callback forwarding
+    m365_sess = MagicMock()
+    m365_sess.request.side_effect = [
+        _fake_response(201, {"id": "conv-m365-cb"}),
+        _fake_response(
+            200,
+            {"messages": [{"@odata.type": "#microsoft.graph.copilotConversationResponseMessage", "text": "M365 OK."}]},
+        ),
+    ]
+    m365_cfg = get_local_llm_config(provider="m365_copilot", ms_bearer_token=tok)
+    m365_statuses: list[str] = []
+    with LocalLLMClient(config=m365_cfg, session=m365_sess) as client:
+        m365_res = client.chat(
+            [{"role": "user", "content": "Check mail IOCs"}],
+            status_callback=m365_statuses.append,
+        )
+    assert "M365 OK." in m365_res["content"]
+    assert any("Microsoft 365 Copilot" in s for s in m365_statuses)
+

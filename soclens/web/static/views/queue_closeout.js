@@ -247,6 +247,24 @@
   let qLastTypingScope = "";
   let activeQueueAiProvider = "";
   let qMsAuthSeq = 0;
+  const queueAiRunsByScope = new Map();
+  const queueAiRunsByEventKey = new Map();
+  const completedUnreadQueueScopes = new Set();
+  const localRunStartedByScope = new Map();
+  let qRunTimerId = null;
+
+  function formatQueueRunElapsed(startedAtSec) {
+    if (shell && typeof shell.formatElapsedClock === "function") {
+      return shell.formatElapsedClock(startedAtSec);
+    }
+    const raw = Number(startedAtSec || 0);
+    if (!raw || raw <= 0) return "00:00";
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const total = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+  }
 
   async function syncQueueMsAuthBtn(providerHint) {
     const btn = document.getElementById("qMsAuthBtn");
@@ -393,10 +411,317 @@
     return activeQueueChatByEventKey.get(eventKey) || "default";
   }
 
+  function getEffectiveQueueRunInfo(eventKey, chatId) {
+    const ek = String(eventKey || "").trim();
+    if (!ek) return null;
+    const cid = normChatId(chatId || getActiveChatId(ek));
+    const sk = triageLockKey(ek, cid);
+    const localPending = triagingKeys.has(sk);
+    const serverRun = queueAiRunsByScope.get(sk) || null;
+    const serverActive = Boolean(
+      serverRun && (serverRun.is_active || serverRun.status === "running" || serverRun.status === "queued" || serverRun.status === "cancelling")
+    );
+    const liveList = liveStatesByQueueScope.get(queueLiveScopeKey(ek, cid)) || [];
+    const liveStream = liveList.find(function (s) {
+      return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+    }) || null;
+
+    if (!localPending && !serverActive && !liveStream) return null;
+    const lp = (liveStream && liveStream.payload) ? liveStream.payload : {};
+    const panels = panelsByEventKey.get(ek) || [];
+    const pendingPanel = panels.find(function (p) {
+      return p && p._pending && normChatId(p.chat_id) === cid;
+    }) || null;
+    const panelSteps = pendingPanel && Array.isArray(pendingPanel.thinking_steps) ? pendingPanel.thinking_steps.length : 0;
+    const panelTools = pendingPanel && Array.isArray(pendingPanel.tool_calls) ? pendingPanel.tool_calls.length : 0;
+    return {
+      eventKey: ek,
+      chatId: cid,
+      scopeKey: sk,
+      active: true,
+      hasLocal: localPending,
+      runId: (serverActive && serverRun.run_id) || String(lp.run_id || ""),
+      status: (serverActive && serverRun.status) || String(lp.status || "running"),
+      provider: (serverActive && serverRun.provider) || String(lp.provider || ""),
+      model: (serverActive && serverRun.model) || String(lp.model || ""),
+      phase: (pendingPanel && pendingPanel._phase) || (serverActive && serverRun.phase) || String(lp.phase || "Running AI triage…"),
+      activeTool: (pendingPanel && pendingPanel._activeTool) || (serverActive && serverRun.active_tool) || String(lp.active_tool || ""),
+      startedAt: localRunStartedByScope.get(sk) || (serverActive && serverRun.started_at) || Number(lp.started_at || 0),
+      stepCount: Math.max(
+        panelSteps + panelTools,
+        serverActive ? Number(serverRun.step_count || 0) : 0,
+        Number(lp.step_count || 0)
+      ),
+      actorId: (serverActive && serverRun.actor_id) || (liveStream && liveStream.actor_id) || currentAnalystId(),
+      clientId: (serverActive && serverRun.client_id) || (liveStream && liveStream.client_id) || "",
+      serverRun: serverActive ? serverRun : null,
+    };
+  }
+
+  function getActiveRunInfoForEvent(eventKey) {
+    const ek = String(eventKey || "").trim();
+    if (!ek) return null;
+    const activeCid = getActiveChatId(ek);
+    const preferred = getEffectiveQueueRunInfo(ek, activeCid);
+    if (preferred && preferred.active) return preferred;
+    const prefix = ek + "::";
+    for (const sk of triagingKeys) {
+      if (sk.startsWith(prefix)) {
+        const info = getEffectiveQueueRunInfo(ek, sk.slice(prefix.length));
+        if (info && info.active) return info;
+      }
+    }
+    for (const [sk, r] of queueAiRunsByScope.entries()) {
+      if (sk.startsWith(prefix) && r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling")) {
+        const info = getEffectiveQueueRunInfo(ek, r.sub_id || sk.slice(prefix.length));
+        if (info && info.active) return info;
+      }
+    }
+    for (const [sk, states] of liveStatesByQueueScope.entries()) {
+      if (sk.startsWith(prefix) && Array.isArray(states) && states.some(function (s) {
+        return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+      })) {
+        return getEffectiveQueueRunInfo(ek, sk.slice(prefix.length));
+      }
+    }
+    return null;
+  }
+
+  function anyQueueRunActive() {
+    if (triagingKeys.size > 0) return true;
+    for (const r of queueAiRunsByScope.values()) {
+      if (r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling")) {
+        return true;
+      }
+    }
+    for (const states of liveStatesByQueueScope.values()) {
+      if (Array.isArray(states) && states.some(function (s) {
+        return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+      })) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function updateLiveQueueElapsedNodes() {
+    const nodes = document.querySelectorAll(".ai-run-badge[data-run-started], #qInspRunTimer[data-run-started]");
+    for (const el of nodes) {
+      const started = Number(el.getAttribute("data-run-started") || 0);
+      const clock = formatQueueRunElapsed(started);
+      if (el.id === "qInspRunTimer") {
+        el.textContent = clock;
+      } else {
+        const prefix = el.getAttribute("data-run-prefix") || "RUNNING ";
+        el.textContent = prefix + clock;
+      }
+    }
+  }
+
+  function syncQueueRunTimer() {
+    if (!anyQueueRunActive()) {
+      if (qRunTimerId !== null) {
+        clearInterval(qRunTimerId);
+        qRunTimerId = null;
+      }
+      return;
+    }
+    if (qRunTimerId === null) {
+      qRunTimerId = setInterval(function () {
+        if (!anyQueueRunActive()) {
+          syncQueueRunTimer();
+          return;
+        }
+        renderQueueActiveRunBanner();
+        updateLiveQueueElapsedNodes();
+      }, 1000);
+      if (qRunTimerId && typeof qRunTimerId.unref === "function") {
+        qRunTimerId.unref();
+      }
+    }
+  }
+
+  function refreshQueueLivePresenceForScope(eventKey, chatId) {
+    const ek = String(eventKey || "").trim();
+    const cid = normChatId(chatId || "default");
+    if (!ek || typeof API.apiFetch !== "function") return;
+    API.apiFetch("/api/chat/presence?scope_type=queue&scope_id=" + encodeURIComponent(ek) + "&sub_id=" + encodeURIComponent(cid))
+      .then(function (res) {
+        if (!res || !Array.isArray(res.states)) return;
+        liveStatesByQueueScope.set(queueLiveScopeKey(ek, cid), res.states);
+        const curFocused = getExplicitFocusedItem() || getFocusedItem();
+        if (curFocused && curFocused.event_key === ek && chatPopoutOpen) {
+          renderQueueChat();
+        }
+      })
+      .catch(function () {});
+  }
+
+  async function stopQueueChatRun(eventKey, chatId, explicitRunId) {
+    const ek = String(eventKey || "").trim();
+    const cid = normChatId(chatId || (ek ? getActiveChatId(ek) : "default"));
+    if (!ek) return;
+    const sk = triageLockKey(ek, cid);
+    const info = getEffectiveQueueRunInfo(ek, cid);
+    let runId = String(explicitRunId || (info && info.runId) || "").trim();
+    const curRun = queueAiRunsByScope.get(sk);
+    if (curRun) {
+      curRun.status = "cancelling";
+      curRun.phase = "Stopping AI run…";
+    }
+    renderQueueActiveRunBanner();
+    renderInspector();
+    if (!runId) {
+      try {
+        const res = await API.apiFetch(
+          "/api/ai/runs?scope_type=queue&scope_id=" + encodeURIComponent(ek) + "&sub_id=" + encodeURIComponent(cid) + "&active_only=true"
+        );
+        if (res && Array.isArray(res.runs) && res.runs.length > 0 && res.runs[0].run_id) {
+          runId = String(res.runs[0].run_id);
+        }
+      } catch (_err) {}
+    }
+    if (!runId) {
+      if (shell) shell.showToast("AI run stop requested — waiting for active run ID…");
+      return;
+    }
+    try {
+      await API.apiFetch("/api/ai/runs/" + encodeURIComponent(runId) + "/stop", { method: "POST" });
+      if (shell && typeof shell.refreshAiRuns === "function") shell.refreshAiRuns();
+      loadQueueAiRuns();
+    } catch (err) {
+      if (shell) shell.showToast("Stop failed: " + (err ? err.message : "Error"));
+    }
+  }
+
+  async function loadQueueAiRuns() {
+    if (typeof API.apiFetch !== "function") return;
+    try {
+      const res = await API.apiFetch("/api/ai/runs?scope_type=queue&include_recent_seconds=180");
+      if (!res || !res.ok || !Array.isArray(res.runs)) return;
+      const prevActiveScopes = new Set();
+      for (const [sk, r] of queueAiRunsByScope.entries()) {
+        if (r && r.is_active) prevActiveScopes.add(sk);
+      }
+      const nextByScope = new Map();
+      const nextByEk = new Map();
+      for (const r of res.runs) {
+        if (!r || !r.scope_id) continue;
+        const ek = String(r.scope_id);
+        const cid = normChatId(r.sub_id || "default");
+        const sk = triageLockKey(ek, cid);
+        const cur = nextByScope.get(sk);
+        if (!cur || (r.is_active && !cur.is_active) || Number(r.started_at || 0) > Number(cur.started_at || 0)) {
+          nextByScope.set(sk, r);
+        }
+        if (r.is_active) {
+          if (!nextByEk.has(ek)) nextByEk.set(ek, []);
+          nextByEk.get(ek).push(r);
+        }
+      }
+      queueAiRunsByScope.clear();
+      queueAiRunsByEventKey.clear();
+      for (const [ek, list] of nextByEk.entries()) {
+        queueAiRunsByEventKey.set(ek, list);
+      }
+      const curFocused = getExplicitFocusedItem() || getFocusedItem();
+      const focusedSk = curFocused ? triageLockKey(curFocused.event_key, getActiveChatId(curFocused.event_key)) : "";
+      let activeSignature = [];
+      for (const [sk, r] of nextByScope.entries()) {
+        queueAiRunsByScope.set(sk, r);
+        if (r.is_active) {
+          activeSignature.push(sk + ":" + r.status);
+          if (!triagingKeys.has(sk) && !liveStatesByQueueScope.has(sk)) {
+            refreshQueueLivePresenceForScope(r.scope_id, r.sub_id || "default");
+          }
+        } else if (prevActiveScopes.has(sk) && r.status === "completed") {
+          if (!(chatPopoutOpen && !chatPopoutMinimized && focusedSk === sk)) {
+            completedUnreadQueueScopes.add(sk);
+          }
+          if (curFocused && curFocused.event_key === String(r.scope_id)) {
+            loadFocusedPanels(curFocused.id);
+          }
+        }
+      }
+      syncQueueRunTimer();
+      renderQueue();
+      renderInspector();
+      if (chatPopoutOpen) renderQueueChat();
+    } catch (_err) {}
+  }
+
+  function renderQueueActiveRunBanner(focusedItem, activeChatId) {
+    const banner = document.getElementById("queueActiveRunBanner");
+    if (!banner) return;
+    const a = focusedItem || getFocusedItem();
+    const cid = a ? normChatId(activeChatId || getActiveChatId(a.event_key)) : "default";
+    const info = a ? getEffectiveQueueRunInfo(a.event_key, cid) : null;
+    syncQueueRunTimer();
+    if (!a || !info || !info.active) {
+      banner.innerHTML = "";
+      banner.classList.add("sl-hidden");
+      return;
+    }
+    banner.innerHTML = "";
+    banner.classList.remove("sl-hidden");
+
+    const left = document.createElement("div");
+    left.className = "ai-active-run-left";
+    const dot = document.createElement("span");
+    dot.className = "ai-run-pulse-dot";
+    const lbl = document.createElement("strong");
+    lbl.textContent = info.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
+    const timer = document.createElement("span");
+    timer.className = "ai-active-run-timer";
+    timer.textContent = formatQueueRunElapsed(info.startedAt);
+    const provMod = document.createElement("span");
+    provMod.className = "readonly-badge";
+    provMod.textContent = [info.provider, info.model].filter(Boolean).join(" • ") || "AI";
+    const phase = document.createElement("span");
+    phase.className = "ai-active-run-phase";
+    phase.textContent = info.phase || "Running…";
+    left.appendChild(dot);
+    left.appendChild(lbl);
+    left.appendChild(timer);
+    if (provMod.textContent) left.appendChild(provMod);
+    left.appendChild(phase);
+
+    if (info.activeTool) {
+      const toolPill = document.createElement("span");
+      toolPill.className = "ai-run-badge";
+      toolPill.textContent = "tool: " + info.activeTool;
+      left.appendChild(toolPill);
+    }
+    if (info.stepCount > 0) {
+      const stepPill = document.createElement("span");
+      stepPill.className = "count-badge";
+      stepPill.textContent = info.stepCount + (info.stepCount === 1 ? " step" : " steps");
+      left.appendChild(stepPill);
+    }
+
+    const right = document.createElement("div");
+    right.className = "ai-active-run-right";
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "btn btn-xs btn-danger q-banner-stop-btn";
+    stopBtn.disabled = info.status === "cancelling";
+    stopBtn.textContent = info.status === "cancelling" ? "Stopping…" : "Stop AI";
+    stopBtn.addEventListener("click", function () {
+      stopQueueChatRun(info.eventKey, info.chatId, info.runId);
+    });
+    right.appendChild(stopBtn);
+
+    banner.appendChild(left);
+    banner.appendChild(right);
+  }
+
   function isChatBusy(eventKey, chatId) {
     if (!eventKey) return false;
-    const lockKey = triageLockKey(eventKey, chatId || getActiveChatId(eventKey));
-    return triagingKeys.has(lockKey) || queueLearnLoadingScopes.has(lockKey);
+    const cid = normChatId(chatId || getActiveChatId(eventKey));
+    const lockKey = triageLockKey(eventKey, cid);
+    if (triagingKeys.has(lockKey) || queueLearnLoadingScopes.has(lockKey)) return true;
+    const info = getEffectiveQueueRunInfo(eventKey, cid);
+    return Boolean(info && info.active);
   }
 
   function syncQueueLearnBarEditsToStore(scopeKey) {
@@ -475,11 +800,15 @@
 
   function isAnyChatBusy(eventKey) {
     if (!eventKey) return false;
-    const prefix = String(eventKey) + "::";
+    const ek = String(eventKey);
+    const prefix = ek + "::";
     for (const k of triagingKeys) {
       if (k.startsWith(prefix)) return true;
     }
-    return false;
+    for (const k of queueLearnLoadingScopes) {
+      if (k.startsWith(prefix)) return true;
+    }
+    return Boolean(getActiveRunInfoForEvent(ek));
   }
 
   function buildFallbackChats(eventKey) {
@@ -2211,6 +2540,32 @@
       stPill.textContent = a.platformStatus;
       ruleSub.appendChild(stPill);
 
+      const activeRowRun = getActiveRunInfoForEvent(a.event_key);
+      if (activeRowRun && activeRowRun.active) {
+        const runBadge = document.createElement("span");
+        runBadge.className = "ai-run-badge";
+        runBadge.setAttribute("data-run-started", String(activeRowRun.startedAt || 0));
+        runBadge.setAttribute("data-run-prefix", activeRowRun.status === "cancelling" ? "STOPPING " : "RUNNING ");
+        runBadge.title = activeRowRun.phase || "AI triage running";
+        runBadge.textContent = (activeRowRun.status === "cancelling" ? "STOPPING " : "RUNNING ") + formatQueueRunElapsed(activeRowRun.startedAt);
+        ruleSub.appendChild(runBadge);
+      } else {
+        const ekPrefix = String(a.event_key || "") + "::";
+        let hasUnreadDone = false;
+        for (const sk of completedUnreadQueueScopes) {
+          if (sk.startsWith(ekPrefix)) {
+            hasUnreadDone = true;
+            break;
+          }
+        }
+        if (hasUnreadDone) {
+          const doneBadge = document.createElement("span");
+          doneBadge.className = "ai-done-badge";
+          doneBadge.textContent = "DONE";
+          ruleSub.appendChild(doneBadge);
+        }
+      }
+
       const sf = a.summaryFields || {};
       function addMetaChip(labelTxt, valTxt) {
         const v = String(valTxt == null ? "" : valTxt).trim();
@@ -2564,6 +2919,10 @@
       }
       focusedItemId = item.id;
       syncQueueFocusedRowDom(item.id);
+      if (o.chatId) {
+        activeQueueChatByEventKey.set(item.event_key, normChatId(o.chatId));
+      }
+      completedUnreadQueueScopes.delete(triageLockKey(item.event_key, getActiveChatId(item.event_key)));
     } else if (!focusedItemId) {
       const first = getFilteredItems()[0];
       if (first) {
@@ -3320,6 +3679,54 @@
     aiBody.style.display = "flex";
     aiBody.style.flexDirection = "column";
     aiBody.style.gap = "8px";
+    const activeInspRun = getActiveRunInfoForEvent(a.event_key);
+    if (activeInspRun && activeInspRun.active) {
+      const runBox = document.createElement("div");
+      runBox.className = "ai-active-run-banner";
+      runBox.style.borderRadius = "7px";
+      runBox.style.border = "1px solid var(--border-accent)";
+      const rLeft = document.createElement("div");
+      rLeft.className = "ai-active-run-left";
+      const rDot = document.createElement("span");
+      rDot.className = "ai-run-pulse-dot";
+      const rLbl = document.createElement("strong");
+      rLbl.textContent = activeInspRun.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
+      const rTimer = document.createElement("span");
+      rTimer.id = "qInspRunTimer";
+      rTimer.className = "ai-active-run-timer";
+      rTimer.setAttribute("data-run-started", String(activeInspRun.startedAt || 0));
+      rTimer.textContent = formatQueueRunElapsed(activeInspRun.startedAt);
+      const rPhase = document.createElement("span");
+      rPhase.className = "ai-active-run-phase";
+      rPhase.textContent = activeInspRun.phase || "Running AI triage…";
+      rLeft.appendChild(rDot);
+      rLeft.appendChild(rLbl);
+      rLeft.appendChild(rTimer);
+      rLeft.appendChild(rPhase);
+
+      const rRight = document.createElement("div");
+      rRight.className = "ai-active-run-right";
+      const openRunBtn = document.createElement("button");
+      openRunBtn.type = "button";
+      openRunBtn.className = "btn btn-xs btn-cyan";
+      openRunBtn.textContent = "Open AI Chat";
+      openRunBtn.addEventListener("click", function () {
+        openChatPopout(a, { chatId: activeInspRun.chatId });
+      });
+      const stopInspBtn = document.createElement("button");
+      stopInspBtn.type = "button";
+      stopInspBtn.className = "btn btn-xs btn-danger";
+      stopInspBtn.disabled = activeInspRun.status === "cancelling";
+      stopInspBtn.textContent = activeInspRun.status === "cancelling" ? "Stopping…" : "Stop AI";
+      stopInspBtn.addEventListener("click", function () {
+        stopQueueChatRun(activeInspRun.eventKey, activeInspRun.chatId, activeInspRun.runId);
+      });
+      rRight.appendChild(openRunBtn);
+      rRight.appendChild(stopInspBtn);
+      runBox.appendChild(rLeft);
+      runBox.appendChild(rRight);
+      aiBody.appendChild(runBox);
+    }
     const panelsForInsp = panelsByEventKey.get(a.event_key) || [];
     const latestInspPanel = panelsForInsp.length > 0 ? panelsForInsp[panelsForInsp.length - 1] : null;
     if (hasRealAiOutput(a)) {
@@ -3722,6 +4129,7 @@
       persistRenderedQueueChatUiState();
     }
     activeQueueChatByEventKey.set(eventKey, nextCid);
+    completedUnreadQueueScopes.delete(triageLockKey(eventKey, nextCid));
     editingQueueChatScope = "";
     renderQueueChat();
     const cur = getExplicitFocusedItem() || getFocusedItem();
@@ -3813,6 +4221,7 @@
     for (const c of chats) {
       const cid = normChatId(c.chat_id);
       const tabScopeKey = triageLockKey(a.event_key, cid);
+      const tabRunInfo = getEffectiveQueueRunInfo(a.event_key, cid);
       const isAct = cid === activeChatId;
       const busy = isChatBusy(a.event_key, cid);
       const tab = document.createElement("div");
@@ -3842,8 +4251,24 @@
       } else {
         const titleSpan = document.createElement("span");
         titleSpan.className = "q-chat-tab-title";
-        titleSpan.textContent = (busy ? "⏳ " : "") + (c.title || "Main Triage Chat");
+        titleSpan.textContent = (c.title || "Main Triage Chat");
         tab.appendChild(titleSpan);
+
+        if (busy) {
+          const runPill = document.createElement("span");
+          runPill.className = "ai-run-badge";
+          const stAt = tabRunInfo ? Number(tabRunInfo.startedAt || 0) : 0;
+          const prefix = (tabRunInfo && tabRunInfo.status === "cancelling") ? "STOPPING " : "RUNNING ";
+          runPill.setAttribute("data-run-started", String(stAt));
+          runPill.setAttribute("data-run-prefix", prefix);
+          runPill.textContent = prefix + formatQueueRunElapsed(stAt);
+          tab.appendChild(runPill);
+        } else if (completedUnreadQueueScopes.has(tabScopeKey)) {
+          const donePill = document.createElement("span");
+          donePill.className = "ai-done-badge";
+          donePill.textContent = "DONE";
+          tab.appendChild(donePill);
+        }
 
         const cntSpan = document.createElement("span");
         cntSpan.className = "q-chat-tab-count";
@@ -4184,6 +4609,7 @@
     const runTriageBtn = document.getElementById("qRunTriageBtn");
     const chatInp = document.getElementById("queueChatInput");
     const chatSendBtn = document.getElementById("queueChatSendBtn");
+    const chatStopBtn = document.getElementById("queueChatStopBtn");
     const chatModeSel = document.getElementById("queueChatModeSelect");
     if (!stream) return;
 
@@ -4196,9 +4622,19 @@
       restoreQueueChatUiState(nextScopeKey);
     }
     const activeChatTitle = a ? getChatTitleForEvent(a.event_key, activeChatId) : "";
-    const isBusy = Boolean(a && isChatBusy(a.event_key, activeChatId));
+    const activeRunInfo = a ? getEffectiveQueueRunInfo(a.event_key, activeChatId) : null;
+    const isBusy = Boolean(a && (isChatBusy(a.event_key, activeChatId) || (activeRunInfo && activeRunInfo.active)));
+    if (a) {
+      completedUnreadQueueScopes.delete(nextScopeKey);
+    }
     renderQueueChatTabsBar(a, activeChatId);
     renderQueueLearnConfirmBar(a, activeChatId);
+    renderQueueActiveRunBanner(a, activeChatId);
+    if (chatStopBtn) {
+      chatStopBtn.classList.toggle("sl-hidden", !a || !isBusy);
+      chatStopBtn.disabled = Boolean(activeRunInfo && activeRunInfo.status === "cancelling");
+      chatStopBtn.textContent = (activeRunInfo && activeRunInfo.status === "cancelling") ? "Stopping…" : "Stop";
+    }
     if (runTriageBtn) {
       runTriageBtn.disabled = !a || isBusy;
       runTriageBtn.textContent = isBusy ? "Triaging…" : (a && hasRealAiOutput(a) ? "Re-Run AI Triage" : "Run AI Triage");
@@ -4247,12 +4683,19 @@
     stream.innerHTML = "";
 
     const panels = getPanelsForChat(a.event_key, activeChatId);
-    const liveStates = !isBusy ? (liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, activeChatId)) || []) : [];
+    const hasLocalPending = panels.some(function (p) { return Boolean(p && p._pending); });
+    const liveStates = liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, activeChatId)) || [];
     const myCid = getTabClientId();
-    const remoteStreams = liveStates.filter(function (s) {
-      return s && s.kind === "stream" && (!myCid || s.client_id !== myCid) && s.payload && s.payload.status === "running";
-    });
-    if (panels.length === 0 && remoteStreams.length === 0) {
+    const remoteStreams = !hasLocalPending
+      ? liveStates.filter(function (s) {
+          return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+        })
+      : [];
+    const fallbackRun = (!hasLocalPending && remoteStreams.length === 0) ? queueAiRunsByScope.get(nextScopeKey) : null;
+    const hasFallbackActiveRun = Boolean(
+      fallbackRun && (fallbackRun.is_active || fallbackRun.status === "running" || fallbackRun.status === "queued" || fallbackRun.status === "cancelling")
+    );
+    if (panels.length === 0 && remoteStreams.length === 0 && !hasFallbackActiveRun) {
       const initCard = document.createElement("div");
       initCard.className = "ff-msg assistant";
       initCard.style.padding = "10px 12px";
@@ -4392,12 +4835,15 @@
       lh.style.display = "flex";
       lh.style.justifyContent = "space-between";
       lh.innerHTML = "";
+      const isOwnReconnect = Boolean(myCid && rs.client_id && rs.client_id === myCid);
       const lLeft = document.createElement("strong");
       lLeft.style.color = "var(--cyan-bright)";
-      lLeft.textContent = "⏳ " + (rs.actor_id || "Teammate") + " — Live Shared Triage";
+      lLeft.textContent = isOwnReconnect
+        ? ("⏳ " + (rs.actor_id || "You") + " — Reconnected Live AI Triage")
+        : ("⏳ " + (rs.actor_id || "Teammate") + " — Live Shared Triage");
       const lRight = document.createElement("span");
       lRight.style.color = "var(--text-muted)";
-      lRight.textContent = "in_progress";
+      lRight.textContent = rp.phase || (rp.status === "cancelling" ? "stopping…" : "in_progress");
       lh.appendChild(lLeft);
       lh.appendChild(lRight);
       lCard.appendChild(lh);
@@ -4423,9 +4869,9 @@
       const lb = document.createElement("div");
       lb.className = "ff-md-body";
       if (shell && typeof shell.renderSafeMarkdown === "function") {
-        lb.innerHTML = shell.renderSafeMarkdown(rp.content || "*Running live investigation across team workspace…*");
+        lb.innerHTML = shell.renderSafeMarkdown(rp.content || ("*" + (rp.phase || "Running live investigation across team workspace…") + "*"));
       } else {
-        lb.textContent = rp.content || "Running live investigation...";
+        lb.textContent = rp.content || rp.phase || "Running live investigation...";
       }
       lCard.appendChild(lb);
 
@@ -4439,6 +4885,35 @@
         lCard.appendChild(tc);
       }
       stream.appendChild(lCard);
+    }
+
+    if (hasFallbackActiveRun) {
+      const fbCard = document.createElement("div");
+      fbCard.className = "ff-msg assistant live-preview";
+      fbCard.style.padding = "9px 11px";
+      const fbHead = document.createElement("div");
+      fbHead.style.fontSize = "10.5px";
+      fbHead.style.display = "flex";
+      fbHead.style.justifyContent = "space-between";
+      const fbLeft = document.createElement("strong");
+      fbLeft.style.color = "var(--cyan-bright)";
+      fbLeft.textContent = "⏳ Reconnected Active AI Run — " + (fallbackRun.phase || "Running…");
+      const fbRight = document.createElement("span");
+      fbRight.style.color = "var(--text-muted)";
+      fbRight.textContent = [fallbackRun.provider, fallbackRun.model].filter(Boolean).join(" • ");
+      fbHead.appendChild(fbLeft);
+      fbHead.appendChild(fbRight);
+      fbCard.appendChild(fbHead);
+      const fbBody = document.createElement("div");
+      fbBody.className = "ff-md-body";
+      const fbTxt = fallbackRun.partial_content || ("*" + (fallbackRun.phase || "Running AI investigation in background…") + "*");
+      if (shell && typeof shell.renderSafeMarkdown === "function") {
+        fbBody.innerHTML = shell.renderSafeMarkdown(fbTxt);
+      } else {
+        fbBody.textContent = fbTxt;
+      }
+      fbCard.appendChild(fbBody);
+      stream.appendChild(fbCard);
     }
 
     const savedScroll = nextScopeKey ? queueChatScrollByScope.get(nextScopeKey) : null;
@@ -4555,7 +5030,10 @@
     }
 
     triagingKeys.add(lockKey);
+    localRunStartedByScope.set(lockKey, Date.now() / 1000);
+    completedUnreadQueueScopes.delete(lockKey);
     emitQueueTyping(a, chatId, false);
+    syncQueueRunTimer();
     if (o.focusDetails !== false) {
       focusedItemId = a.id;
       detailsDrawerOpen = true;
@@ -4571,6 +5049,7 @@
       question: questionText,
       mode: mode,
       template: o.template || undefined,
+      _phase: "Preparing alert context…",
       tool_calls: [],
       timestamp: new Date().toISOString(),
       answer_markdown: "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.",
@@ -4585,6 +5064,7 @@
     renderInspector();
     renderQueueChat();
 
+    const myCid = getTabClientId();
     try {
       API.apiFetch("/api/chat/presence", {
         method: "POST",
@@ -4679,6 +5159,29 @@
       return null;
     } finally {
       triagingKeys.delete(lockKey);
+      localRunStartedByScope.delete(lockKey);
+      const curSrvRun = queueAiRunsByScope.get(lockKey);
+      if (curSrvRun && curSrvRun.is_active) {
+        curSrvRun.is_active = false;
+        curSrvRun.status = "completed";
+      }
+      const curLive = liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, chatId));
+      if (Array.isArray(curLive)) {
+        liveStatesByQueueScope.set(queueLiveScopeKey(a.event_key, chatId), curLive.filter(function (s) {
+          return !(s && s.kind === "stream" && (!myCid || s.client_id === myCid));
+        }));
+      }
+      const curFocus = getExplicitFocusedItem() || getFocusedItem();
+      const viewingThisChat = Boolean(
+        shell && shell.getState().activeView === "queue-chat"
+        && chatPopoutOpen && !chatPopoutMinimized
+        && curFocus && curFocus.event_key === a.event_key
+        && getActiveChatId(a.event_key) === chatId
+      );
+      if (!viewingThisChat && res && res.result) {
+        completedUnreadQueueScopes.add(lockKey);
+      }
+      syncQueueRunTimer();
       renderQueue();
       renderInspector();
       renderQueueChat();
@@ -6477,6 +6980,15 @@
     const qChatSend = document.getElementById("queueChatSendBtn");
     if (qChatSend) qChatSend.addEventListener("click", sendQueueChat);
 
+    const qChatStop = document.getElementById("queueChatStopBtn");
+    if (qChatStop) {
+      qChatStop.addEventListener("click", function () {
+        const cur = getFocusedItem();
+        if (!cur) return;
+        stopQueueChatRun(cur.event_key, getActiveChatId(cur.event_key));
+      });
+    }
+
     const qChatInp = document.getElementById("queueChatInput");
     if (qChatInp) {
       autoResizeQueueChatInput();
@@ -6620,9 +7132,11 @@
       syncQueueChatVisibilityUi();
       syncTimePickerUi();
       loadQueue({ refresh: false });
+      loadQueueAiRuns();
     },
     onShow: function (payload) {
       syncQueueChatVisibilityUi();
+      loadQueueAiRuns();
       const pending = shell ? shell.consumePendingPivot("queue-chat") : null;
       const pivot = payload || pending;
       if (pivot && pivot.focusKey) {
@@ -6638,8 +7152,15 @@
           focusedItemId = item.id;
           jumpedItemId = item.id;
           detailsDrawerOpen = true;
+          if (pivot.chatId) {
+            activeQueueChatByEventKey.set(item.event_key, normChatId(pivot.chatId));
+          }
+          completedUnreadQueueScopes.delete(triageLockKey(item.event_key, getActiveChatId(item.event_key)));
           renderQueueStatusBanner();
           renderQueue();
+          if (pivot.openPopout || pivot.chatId) {
+            openChatPopout(item, { chatId: pivot.chatId, skipPanelReload: true });
+          }
           loadFocusedPanels(item.id);
           loadQueueDetail(item);
           setTimeout(function () {
@@ -6738,6 +7259,95 @@
             cmDet.tools = pend.tool_calls.slice();
             if (isCloseModalOpenFor(data.event_key)) renderCloseModalDetailedReport();
           }
+        }
+      } else if (eventType === "ai_run_updated" && data) {
+        const rawRun = (data.run && typeof data.run === "object") ? data.run : data;
+        if (!rawRun || rawRun.scope_type !== "queue") return;
+        const ek = String(rawRun.scope_id || "").trim();
+        const cid = normChatId(rawRun.sub_id || "default");
+        const sk = triageLockKey(ek, cid);
+        if (rawRun.action === "deleted") {
+          queueAiRunsByScope.delete(sk);
+          completedUnreadQueueScopes.delete(sk);
+          if (ek) {
+            const remList = (queueAiRunsByEventKey.get(ek) || []).filter(function (x) {
+              return x && normChatId(x.sub_id) !== cid;
+            });
+            if (remList.length > 0) queueAiRunsByEventKey.set(ek, remList);
+            else queueAiRunsByEventKey.delete(ek);
+          }
+          syncQueueRunTimer();
+          renderQueue();
+          const curDel = getExplicitFocusedItem() || getFocusedItem();
+          if (curDel && curDel.event_key === ek) {
+            renderInspector();
+            if (chatPopoutOpen) renderQueueChat();
+          }
+          return;
+        }
+        const isActiveRun = typeof rawRun.is_active === "boolean"
+          ? rawRun.is_active
+          : (rawRun.status === "running" || rawRun.status === "queued" || rawRun.status === "cancelling");
+        const r = Object.assign({}, rawRun, { is_active: isActiveRun });
+        const prev = queueAiRunsByScope.get(sk);
+        const wasActive = Boolean(prev && prev.is_active);
+        queueAiRunsByScope.set(sk, r);
+        const curList = (queueAiRunsByEventKey.get(ek) || []).filter(function (x) {
+          return x && normChatId(x.sub_id) !== cid;
+        });
+        if (r.is_active) curList.push(r);
+        if (curList.length > 0) queueAiRunsByEventKey.set(ek, curList);
+        else queueAiRunsByEventKey.delete(ek);
+
+        const curFocused = getExplicitFocusedItem() || getFocusedItem();
+        const viewingThisChat = Boolean(
+          shell && shell.getState().activeView === "queue-chat"
+          && chatPopoutOpen && !chatPopoutMinimized
+          && curFocused && curFocused.event_key === ek
+          && getActiveChatId(ek) === cid
+        );
+        if (r.is_active) {
+          completedUnreadQueueScopes.delete(sk);
+          const pList = panelsByEventKey.get(ek) || [];
+          for (let i = pList.length - 1; i >= 0; i--) {
+            const itemP = pList[i];
+            if (itemP && itemP._pending && normChatId(itemP.chat_id) === cid) {
+              if (r.phase) itemP._phase = r.phase;
+              if (r.active_tool) itemP._activeTool = r.active_tool;
+              break;
+            }
+          }
+          if (!triagingKeys.has(sk) && !liveStatesByQueueScope.has(sk)) {
+            refreshQueueLivePresenceForScope(ek, cid);
+          }
+        } else {
+          const liveK = queueLiveScopeKey(ek, cid);
+          const curLiveList = liveStatesByQueueScope.get(liveK);
+          if (Array.isArray(curLiveList) && curLiveList.length > 0) {
+            liveStatesByQueueScope.set(liveK, curLiveList.filter(function (s) {
+              if (!s || s.kind !== "stream") return true;
+              const sRunId = (s.payload && s.payload.run_id) ? String(s.payload.run_id) : "";
+              return Boolean(r.run_id && sRunId && sRunId !== String(r.run_id));
+            }));
+          }
+          if (wasActive && r.status === "completed") {
+            if (!viewingThisChat) {
+              completedUnreadQueueScopes.add(sk);
+            }
+            if (curFocused && curFocused.event_key === ek && !triagingKeys.has(sk)) {
+              loadFocusedPanels(curFocused.id);
+            } else if (!triagingKeys.has(sk)) {
+              refreshBackgroundQueueItemPanels(ek);
+            }
+          } else if (curFocused && curFocused.event_key === ek && !triagingKeys.has(sk)) {
+            loadFocusedPanels(curFocused.id);
+          }
+        }
+        syncQueueRunTimer();
+        renderQueue();
+        if (curFocused && curFocused.event_key === ek) {
+          renderInspector();
+          if (chatPopoutOpen) renderQueueChat();
         }
       } else if (eventType === "chat_live_state" && data && data.scope_type === "queue" && data.scope_id) {
         const subId = normChatId(data.sub_id || "default");

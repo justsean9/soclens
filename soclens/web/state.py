@@ -681,6 +681,37 @@ def _poll_live_sync_step(
                 {"leases": list(cur_leases.values()), "source": "db_sync"},
             )
 
+        prev_runs = prev_snap.get("ai_runs", {})
+        cur_runs = snap.get("ai_runs", {})
+        changed_runs: list[tuple[str, Any]] = []
+        for r_id, r_sig in cur_runs.items():
+            if prev_runs.get(r_id) != r_sig:
+                changed_runs.append((r_id, r_sig))
+            if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 4 and str(r_sig[3]) == "cancelling":
+                rt.stop_active_ai_run(str(r_id))
+        for r_id, r_sig in prev_runs.items():
+            if r_id not in cur_runs:
+                changed_runs.append((r_id, r_sig))
+        for r_id, r_sig in changed_runs[:20]:
+            rt.sse_bus.publish(
+                "ai_run_updated",
+                redact_web_payload(
+                    {
+                        "run_id": r_id,
+                        "scope_type": str(r_sig[0]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 1 else "",
+                        "scope_id": str(r_sig[1]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 2 else "",
+                        "sub_id": str(r_sig[2]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 3 else "",
+                        "status": str(r_sig[3]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 4 else "",
+                        "is_active": (
+                            isinstance(r_sig, (list, tuple))
+                            and len(r_sig) >= 4
+                            and str(r_sig[3]) in ("queued", "running", "cancelling")
+                        ),
+                        "source": "db_sync",
+                    }
+                ),
+            )
+
         watch_state["prev_snap"] = snap
 
     # Periodic peer heartbeat & dual-schedule background auto-refresh (15m fast poll + 24h refresh)
@@ -909,6 +940,8 @@ class WebRuntimeState:
         self._env_scan_last_ts = 0.0
         self._copilot_conv_lock = threading.Lock()
         self._copilot_conversations: dict[str, dict[str, str | None]] = {}
+        self._active_ai_runs_lock = threading.Lock()
+        self._active_ai_runs: dict[str, dict[str, Any]] = {}
 
         self.rf_client: RecordedFutureClient | None = _get_session_override_obj(
             session_state, "rf_client"
@@ -6654,6 +6687,54 @@ class WebRuntimeState:
             self._live_sync_thread = t
             t.start()
 
+    def register_active_ai_run(
+        self,
+        run_id: str,
+        *,
+        stop_event: threading.Event,
+        done_event: threading.Event,
+        scope_type: str,
+        scope_id: str,
+        sub_id: str = "default",
+        actor_id: str = "",
+    ) -> dict[str, Any]:
+        entry = {
+            "run_id": str(run_id),
+            "stop_event": stop_event,
+            "done_event": done_event,
+            "scope_type": str(scope_type or "freeform"),
+            "scope_id": str(scope_id or ""),
+            "sub_id": str(sub_id or "default") or "default",
+            "actor_id": str(actor_id or ""),
+        }
+        with self._active_ai_runs_lock:
+            self._active_ai_runs[str(run_id)] = entry
+        return entry
+
+    def unregister_active_ai_run(self, run_id: str) -> None:
+        with self._active_ai_runs_lock:
+            self._active_ai_runs.pop(str(run_id or ""), None)
+
+    def stop_active_ai_run(self, run_id: str) -> bool:
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return False
+        stopped = False
+        with self._active_ai_runs_lock:
+            entry = self._active_ai_runs.get(clean_run)
+        if entry is not None:
+            ev = entry.get("stop_event")
+            if isinstance(ev, threading.Event):
+                ev.set()
+                stopped = True
+        try:
+            stop_fn = getattr(self.ai_orchestrator, "stop_run", None)
+            if callable(stop_fn) and stop_fn(clean_run):
+                stopped = True
+        except Exception:
+            pass
+        return stopped
+
     def request_shutdown(self) -> None:
         """Signal server shutdown, stop workers, and emit SSE shutdown."""
         if self.shutdown_event.is_set():
@@ -6664,6 +6745,12 @@ class WebRuntimeState:
         with self._live_refresh_lock:
             self._live_refresh_gen += 1
             self._live_refresh_state["active"] = False
+        with self._active_ai_runs_lock:
+            active_run_entries = list(self._active_ai_runs.values())
+        for r_entry in active_run_entries:
+            ev = r_entry.get("stop_event")
+            if isinstance(ev, threading.Event):
+                ev.set()
         if self.storage_error is None:
             try:
                 self.storage.remove_sync_peer_heartbeat(self._instance_id)
@@ -6694,6 +6781,13 @@ class WebRuntimeState:
             self.server_ref = None
             self._brand_watch_stop_event.set()
             self._live_sync_stop_event.set()
+            with self._active_ai_runs_lock:
+                run_entries = list(self._active_ai_runs.values())
+                self._active_ai_runs.clear()
+            for r_entry in run_entries:
+                ev = r_entry.get("stop_event")
+                if isinstance(ev, threading.Event):
+                    ev.set()
             try:
                 self.mock_api_manager.cleanup()
             except Exception:

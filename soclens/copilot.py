@@ -2223,6 +2223,15 @@ class _BaseCopilotTransport:
     def reset_conversation(self) -> None:
         self.conversation_id = None
 
+    @staticmethod
+    def _emit_callback(cb: Callable[[str], None] | None, text: str) -> None:
+        if cb is None or not text:
+            return
+        try:
+            cb(str(text))
+        except Exception:
+            pass
+
     def _check_cancelled(self, endpoint: str) -> None:
         if self._stop_event.is_set():
             raise self._make_error(
@@ -2505,10 +2514,16 @@ class M365CopilotTransport(_BaseCopilotTransport):
         *,
         conversation_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
+        thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         model_label: str = "M365 Copilot Chat",
     ) -> dict[str, Any]:
+        self._emit_callback(
+            status_callback, "Authenticating & connecting to Microsoft 365 Copilot…"
+        )
         conv_id = (conversation_id or self.conversation_id or "").strip()
         if not conv_id:
+            self._emit_callback(status_callback, "Starting Microsoft 365 Copilot conversation…")
             conv_id = self.start_conversation()
         else:
             self.conversation_id = conv_id
@@ -2523,6 +2538,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
         }
 
         if stream_callback is not None:
+            self._emit_callback(status_callback, "Streaming Microsoft 365 Copilot response…")
             url = f"{self.graph_base_url}/copilot/conversations/{conv_id}/chatOverStream"
             resp = self._request_with_msal_retry(
                 "POST",
@@ -2537,11 +2553,14 @@ class M365CopilotTransport(_BaseCopilotTransport):
                     conv_id=conv_id,
                     url=url,
                     stream_callback=stream_callback,
+                    thinking_callback=thinking_callback,
+                    status_callback=status_callback,
                     model_label=model_label,
                 )
             finally:
                 resp.close()
 
+        self._emit_callback(status_callback, "Waiting on Microsoft 365 Copilot response…")
         url = f"{self.graph_base_url}/copilot/conversations/{conv_id}/chat"
         resp = self._request_with_msal_retry("POST", url, json_payload=payload)
         try:
@@ -2573,17 +2592,28 @@ class M365CopilotTransport(_BaseCopilotTransport):
         conv_id: str,
         url: str,
         stream_callback: Callable[[str], None],
+        thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         model_label: str,
     ) -> dict[str, Any]:
         last_full_text = ""
         chunks: list[str] = []
         raw_events: list[dict[str, Any]] = []
         done = True
+        start_ts = time.monotonic()
+        last_hb = start_ts
 
         for raw_line in response.iter_lines(decode_unicode=True):
             if self._stop_event.is_set():
                 done = False
                 break
+            now_mono = time.monotonic()
+            if not chunks and (now_mono - last_hb) >= 4.0:
+                last_hb = now_mono
+                self._emit_callback(
+                    status_callback,
+                    f"Waiting on Microsoft 365 Copilot stream ({int(now_mono - start_ts)}s elapsed)…",
+                )
             if raw_line is None:
                 continue
             line = (
@@ -2604,6 +2634,12 @@ class M365CopilotTransport(_BaseCopilotTransport):
             if not isinstance(event, dict):
                 continue
             raw_events.append(event)
+            ev_type = str(event.get("type") or "").strip().lower()
+            if ev_type == "typing":
+                self._emit_callback(status_callback, "Microsoft 365 Copilot is formulating response…")
+                hint_txt = str(event.get("text") or "").strip()
+                if hint_txt:
+                    self._emit_callback(thinking_callback, hint_txt)
             full = extract_m365_reply_text(event)
             if full:
                 if full.startswith(last_full_text):
@@ -3007,10 +3043,13 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
         *,
         conversation_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
+        thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         model_label: str = "Copilot Studio Agent",
     ) -> dict[str, Any]:
         conv_id = (conversation_id or self.conversation_id or "").strip()
         if not conv_id:
+            self._emit_callback(status_callback, "Starting Copilot Studio Direct Line conversation…")
             conv_id = self.start_conversation()
             token = self._acquire_directline_token()
         else:
@@ -3025,6 +3064,7 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
             else:
                 # Token Endpoint cannot re-attach to an old conversation without its token;
                 # start a fresh conversation cleanly.
+                self._emit_callback(status_callback, "Starting Copilot Studio Direct Line conversation…")
                 conv_id = self.start_conversation()
                 token = self._acquire_directline_token()
 
@@ -3101,12 +3141,26 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
             else:
                 raise
 
+        self._emit_callback(status_callback, "Sending turn to Copilot Studio Direct Line…")
         deadline = time.monotonic() + max(5.0, float(self.config.timeout))
+        start_ts = time.monotonic()
+        last_heartbeat = 0.0
+        poll_count = 0
+        seen_typing_texts: set[str] = set()
+        seen_trace_labels: set[str] = set()
         replies: list[str] = []
         raw_activities: list[dict[str, Any]] = []
 
         while time.monotonic() < deadline:
             self._check_cancelled(send_url)
+            poll_count += 1
+            now_mono = time.monotonic()
+            if poll_count == 1 or (now_mono - last_heartbeat) >= 4.0:
+                last_heartbeat = now_mono
+                self._emit_callback(
+                    status_callback,
+                    f"Waiting on Copilot Direct Line response ({int(max(0.0, now_mono - start_ts))}s elapsed, poll #{poll_count})…",
+                )
             params = {"watermark": self._watermark} if self._watermark else None
             poll_resp = self._request(
                 "GET",
@@ -3139,10 +3193,36 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                         if sender_id in (self._user_id, "soclens-analyst") or sender_role == "user":
                             continue
                         act_type = str(act.get("type") or "").lower()
+                        if act_type == "typing":
+                            typing_txt = extract_activity_text(act)
+                            elapsed_s = int(max(0.0, time.monotonic() - start_ts))
+                            if typing_txt:
+                                if typing_txt not in seen_typing_texts:
+                                    seen_typing_texts.add(typing_txt)
+                                    self._emit_callback(thinking_callback, typing_txt)
+                                self._emit_callback(status_callback, typing_txt[:180])
+                            else:
+                                self._emit_callback(
+                                    status_callback,
+                                    f"Copilot Studio agent is typing/working ({elapsed_s}s elapsed)…",
+                                )
+                            continue
+                        if act_type in ("trace", "event"):
+                            trace_lbl = str(
+                                act.get("label") or act.get("name") or extract_activity_text(act) or ""
+                            ).strip()
+                            if trace_lbl and trace_lbl not in seen_trace_labels:
+                                seen_trace_labels.add(trace_lbl)
+                                self._emit_callback(thinking_callback, trace_lbl)
+                                self._emit_callback(status_callback, f"Copilot activity: {trace_lbl[:160]}")
+                            continue
                         if act_type != "message":
                             continue
                         oauth_card = extract_oauth_card(act)
                         if oauth_card is not None:
+                            self._emit_callback(
+                                status_callback, "Handling Copilot OAuth SSO authentication card…"
+                            )
                             self._handle_oauth_card(
                                 oauth_card,
                                 conv_id=conv_id,
@@ -3150,8 +3230,17 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                                 handled_cards=handled_cards,
                             )
                             continue
+                        raw_cd = act.get("channelData")
+                        cd: dict[str, Any] = raw_cd if isinstance(raw_cd, dict) else {}
+                        stream_type = str(cd.get("streamType") or "").lower()
                         rendered = extract_activity_text(act)
                         if rendered:
+                            if stream_type == "informative":
+                                if rendered not in seen_typing_texts:
+                                    seen_typing_texts.add(rendered)
+                                    self._emit_callback(thinking_callback, rendered)
+                                self._emit_callback(status_callback, rendered[:180])
+                                continue
                             if self._is_integrated_auth_channel_error(rendered):
                                 raise self._integrated_auth_error(rendered, send_url)
                             replies.append(rendered)
@@ -3313,6 +3402,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         *,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> tuple[str | None, list[str], list[dict[str, Any]], bool, list[dict[str, Any]]]:
         """Parse D2E SSE or JSON response, returning ``(conv_id, messages, raw_events, done, oauth_cards)``."""
         conv_id: str | None = None
@@ -3327,6 +3417,9 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         informative_notes: list[str] = []
         oauth_cards: list[dict[str, Any]] = []
         done = True
+        start_ts = time.monotonic()
+        last_hb = start_ts
+        seen_typing_texts: set[str] = set()
 
         ctype = str(response.headers.get("Content-Type") or "").lower()
         if "application/json" in ctype:
@@ -3358,6 +3451,13 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             if self._stop_event.is_set():
                 done = False
                 break
+            now_mono = time.monotonic()
+            if not streamed_chunks and not final_messages and (now_mono - last_hb) >= 4.0:
+                last_hb = now_mono
+                self._emit_callback(
+                    status_callback,
+                    f"Waiting on Copilot Studio agent stream ({int(max(0.0, now_mono - start_ts))}s elapsed)…",
+                )
             if raw_line is None:
                 continue
             line = (
@@ -3400,10 +3500,17 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 cd: dict[str, Any] = raw_cd if isinstance(raw_cd, dict) else {}
                 st_type = str(cd.get("streamType") or "").lower()
                 typing_txt = extract_activity_text(act)
-                if st_type == "informative" and typing_txt:
-                    informative_notes.append(typing_txt)
-                    if thinking_callback is not None:
-                        thinking_callback(typing_txt)
+                if typing_txt and (st_type == "informative" or typing_txt not in seen_typing_texts):
+                    if typing_txt not in seen_typing_texts:
+                        seen_typing_texts.add(typing_txt)
+                        informative_notes.append(typing_txt)
+                        self._emit_callback(thinking_callback, typing_txt)
+                    self._emit_callback(status_callback, typing_txt[:180])
+                elif not typing_txt:
+                    self._emit_callback(
+                        status_callback,
+                        f"Copilot Studio agent is typing/working ({int(max(0.0, time.monotonic() - start_ts))}s elapsed)…",
+                    )
                 continue
             if act_type != "message":
                 continue
@@ -3423,9 +3530,11 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             if not rendered:
                 continue
             if stream_type == "informative":
-                informative_notes.append(rendered)
-                if thinking_callback is not None:
-                    thinking_callback(rendered)
+                if rendered not in seen_typing_texts:
+                    seen_typing_texts.add(rendered)
+                    informative_notes.append(rendered)
+                    self._emit_callback(thinking_callback, rendered)
+                self._emit_callback(status_callback, rendered[:180])
             elif stream_type == "streaming":
                 streamed_chunks.append(rendered)
                 if stream_callback is not None:
@@ -3517,8 +3626,10 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         conv_id: str,
         stream_callback: Callable[[str], None] | None,
         thinking_callback: Callable[[str], None] | None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> tuple[str | None, list[str], list[dict[str, Any]], bool]:
         url = self._turn_url(conv_id)
+        self._emit_callback(status_callback, "Authenticating Copilot Studio OAuth SSO card…")
         ms_token = self._acquire_token_for_oauth_card(self.token_resolver, card, url)
         conn_name = str(card.get("connection_name") or "").strip()
         ex_id = str(card.get("token_exchange_id") or "").strip()
@@ -3553,6 +3664,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     resp,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
+                    status_callback=status_callback,
                 )
             finally:
                 resp.close()
@@ -3576,11 +3688,18 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         conversation_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         model_label: str = "Copilot Studio Agent",
     ) -> dict[str, Any]:
         self._ensure_url()
+        auth_active = bool(self._requires_auth or self.token_resolver.is_auth_configured())
+        if auth_active:
+            self._emit_callback(
+                status_callback, "Authenticating with Microsoft Entra ID for Copilot Studio…"
+            )
         conv_id = (conversation_id or self.conversation_id or "").strip()
         if not conv_id:
+            self._emit_callback(status_callback, "Starting Copilot Studio D2E conversation…")
             conv_id = self.start_conversation()
         else:
             self.conversation_id = conv_id
@@ -3593,12 +3712,13 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 "channelData": {"locale": "en-US"},
             }
         }
+        self._emit_callback(status_callback, "Waiting on Copilot Studio D2E agent response…")
         resp = self._request_with_token_retry(
             "POST",
             url,
             headers_fn=lambda fr: self._headers(accept="text/event-stream", force_refresh=fr),
             token_resolver=self.token_resolver,
-            auth_active=bool(self._requires_auth or self.token_resolver.is_auth_configured()),
+            auth_active=auth_active,
             json_payload=payload,
             stream=True,
         )
@@ -3607,6 +3727,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 resp,
                 stream_callback=stream_callback,
                 thinking_callback=thinking_callback,
+                status_callback=status_callback,
             )
         finally:
             resp.close()
@@ -3622,6 +3743,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     conv_id=conv_id,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
+                    status_callback=status_callback,
                 )
                 if o_cid:
                     conv_id = o_cid
@@ -3776,15 +3898,22 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
         *,
         conversation_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
+        thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         model_label: str = "Security Copilot",
     ) -> dict[str, Any]:
+        self._emit_callback(
+            status_callback, "Authenticating with Microsoft Entra ID for Security Copilot…"
+        )
         session_id = (conversation_id or self.conversation_id or "").strip()
         if not session_id:
+            self._emit_callback(status_callback, "Creating Security Copilot session…")
             session_id = self.create_session()
         else:
             self.conversation_id = session_id
 
         # 1. Create prompt
+        self._emit_callback(status_callback, "Submitting Security Copilot prompt…")
         prompts_url = f"{self._workspace_url()}/sessions/{session_id}/prompts"
         p_resp = self._request_msal(
             "POST",
@@ -3811,6 +3940,7 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
             )
 
         # 2. Trigger evaluation
+        self._emit_callback(status_callback, "Triggering Security Copilot evaluation…")
         evals_url = f"{prompts_url}/{prompt_id}/evaluations"
         e_resp = self._request_msal("POST", evals_url, json_payload={})
         try:
@@ -3834,12 +3964,31 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
 
         # 3. Poll evaluation until completed/failed/cancelled
         poll_url = f"{evals_url}/{eval_id}"
-        deadline = time.monotonic() + max(10.0, float(self.config.timeout))
+        start_ts = time.monotonic()
+        deadline = start_ts + max(10.0, float(self.config.timeout))
         last_data: dict[str, Any] = e_data if isinstance(e_data, dict) else {}
+        last_state = ""
+        last_hb = 0.0
+        seen_progress: set[str] = set()
 
         while time.monotonic() < deadline:
             self._check_cancelled(poll_url)
             state = str(last_data.get("state") or "").strip().lower()
+            prog_msg = str(
+                last_data.get("statusMessage") or last_data.get("progressMessage") or ""
+            ).strip()
+            if prog_msg and prog_msg not in seen_progress:
+                seen_progress.add(prog_msg)
+                self._emit_callback(thinking_callback, prog_msg)
+            now_mono = time.monotonic()
+            if state != last_state or (now_mono - last_hb) >= 4.0:
+                last_state = state
+                last_hb = now_mono
+                elapsed_s = int(max(0.0, now_mono - start_ts))
+                self._emit_callback(
+                    status_callback,
+                    f"Polling Security Copilot evaluation (state: {state or 'queued'}, {elapsed_s}s elapsed)…",
+                )
             if state in ("completed", "succeeded"):
                 result_obj = last_data.get("result")
                 content = ""

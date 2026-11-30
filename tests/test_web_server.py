@@ -2111,3 +2111,240 @@ def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
     finally:
         app.state.runtime.cleanup()
 
+
+def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) -> None:
+    """Issue #35: detached/persisted AI runs, private run ACL, per-run stop, and partial progress save."""
+    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+
+    stop_signals: dict[str, threading.Event] = {}
+    chat_entered = threading.Event()
+    inv_entered = threading.Event()
+
+    class _ControllableStubOrch:
+        _llm_client_factory = None
+
+        def __init__(self) -> None:
+            self.stop_calls: list[str] = []
+
+        def stop_run(self, run_id: str) -> bool:
+            rid = str(run_id or "").strip()
+            self.stop_calls.append(rid)
+            ev = stop_signals.get(rid)
+            if ev is not None:
+                ev.set()
+                return True
+            return False
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            rid = str(kwargs.get("run_id") or "ff-run-live-1")
+            ev = stop_signals.setdefault(rid, threading.Event())
+            on_status = kwargs.get("status_callback")
+            on_think = kwargs.get("thinking_callback")
+            on_token = kwargs.get("stream_callback")
+            if callable(on_status):
+                on_status("Waiting on Copilot response…")
+            if callable(on_think):
+                on_think("Initial telemetry correlation step")
+            if callable(on_token):
+                on_token("Partial freeform finding ")
+            chat_entered.set()
+            stopped = ev.wait(timeout=3.0)
+            return ChatTurnResult(
+                run_id=rid,
+                session_id=kwargs.get("session_id") or "chat-1",
+                provider="ollama",
+                model="mock-model",
+                content="Partial freeform finding\n\n*[Stopped by analyst]*",
+                tool_calls=[{"tool": "splunk_search", "status": "ok"}],
+                blocked_actions=[],
+                status="cancelled" if stopped else "completed",
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            rid = str(kwargs.get("run_id") or "q-run-live-1")
+            ev = stop_signals.setdefault(rid, threading.Event())
+            on_status = kwargs.get("status_callback")
+            on_think = kwargs.get("thinking_callback")
+            on_token = kwargs.get("token_callback")
+            if callable(on_status):
+                on_status("Running Defender tool lookup…")
+            if callable(on_think):
+                on_think("Checking alert indicator reputation")
+            if callable(on_token):
+                on_token("Partial queue triage note ")
+            inv_entered.set()
+            stopped = ev.wait(timeout=3.0)
+            return InvestigationResult(
+                run_id=rid,
+                event_key=kwargs["event_key"],
+                mode=kwargs["mode"],
+                provider="ollama",
+                model="mock-model",
+                question=kwargs.get("question") or "",
+                answer_markdown="Partial queue triage note\n\n*[Stopped by analyst]*",
+                tool_calls=[{"tool": "rf_lookup", "status": "ok"}],
+                blocked_actions=[],
+                status="cancelled" if stopped else "completed",
+            )
+
+    from soclens.storage import DatabaseConfig
+
+    shared_db = tmp_path / "ai_runs_shared.db"
+    st_a = StorageManager(DatabaseConfig(sqlite_path=shared_db, analyst_id="alice", workstation_id="ws-alice"))
+    st_b = StorageManager(DatabaseConfig(sqlite_path=shared_db, analyst_id="bob", workstation_id="ws-bob"))
+    st_a.ensure_schema()
+
+    ws_a = tmp_path / "ws_ai_runs_a"
+    ws_b = tmp_path / "ws_ai_runs_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    app = create_app(
+        workspace_dir=ws_a,
+        admin_enabled=True,
+        bootstrap_token="runs-tok-a",
+        session_state={"storage": st_a, "preload_alerts": False},
+    )
+    app_b = create_app(
+        workspace_dir=ws_b,
+        admin_enabled=True,
+        bootstrap_token="runs-tok-b",
+        session_state={"storage": st_b, "preload_alerts": False},
+    )
+    stub = _ControllableStubOrch()
+    app.state.runtime.ai_orchestrator = stub
+    alice_hdrs = _auth_headers(app, token="runs-tok-a")
+    bob_hdrs = _auth_headers(app_b, token="runs-tok-b")
+    try:
+        # 1. Queue detached investigation returns 202 + run_id, runs in background, supports GET & POST stop
+        q_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=alice_hdrs,
+                json_body={
+                    "event_key": "es::run-detach-1",
+                    "chat_id": "default",
+                    "event_context": "Alert context for host WIN-01",
+                    "question": "Investigate detached",
+                    "detach": True,
+                },
+            )
+        )
+        assert q_res.status == 202, q_res.text
+        q_run_id = q_res.json()["run_id"]
+        assert inv_entered.wait(timeout=2.0)
+
+        listed_q = asyncio.run(
+            _call_asgi(app, "GET", "/api/ai/runs", query_string="scope_type=queue&active_only=true", headers=alice_hdrs)
+        )
+        assert listed_q.status == 200
+        assert any(r["run_id"] == q_run_id and r["is_active"] for r in listed_q.json()["runs"])
+
+        detail_q = asyncio.run(_call_asgi(app, "GET", f"/api/ai/runs/{q_run_id}", headers=alice_hdrs))
+        assert detail_q.status == 200
+        assert detail_q.json()["run"]["scope_id"] == "es::run-detach-1"
+
+        stop_q = asyncio.run(_call_asgi(app, "POST", f"/api/ai/runs/{q_run_id}/stop", headers=alice_hdrs))
+        assert stop_q.status == 200
+        assert stop_q.json()["ok"] is True
+
+        # Wait for background Queue tracker to persist stopped result + partial progress
+        settled_q = None
+        for _ in range(40):
+            chk = asyncio.run(_call_asgi(app, "GET", f"/api/ai/runs/{q_run_id}", headers=alice_hdrs))
+            if not chk.json()["run"]["is_active"]:
+                settled_q = chk.json()["run"]
+                break
+            time.sleep(0.05)
+        assert settled_q is not None
+        assert settled_q["status"] == "cancelled"
+        assert "Checking alert indicator reputation" in (settled_q.get("thinking_steps") or [])
+
+        panels_res = asyncio.run(
+            _call_asgi(app, "GET", "/api/ai/panels", query_string="event_key=es::run-detach-1", headers=alice_hdrs)
+        )
+        assert panels_res.status == 200
+        panels = panels_res.json()["panels"]
+        assert any(p.get("run_id") == q_run_id and "Partial queue triage note" in p.get("answer_markdown", "") for p in panels)
+
+        # 2. Private Free-Form run persists active run, enforces private ACL on bob, and saves partial progress on stop
+        th = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/threads",
+                headers=alice_hdrs,
+                json_body={"title": "Alice Private Hunt", "is_shared": False},
+            )
+        )
+        assert th.status in (200, 201)
+        tid = th.json()["thread"]["id"]
+
+        ff_holder: dict[str, Any] = {}
+
+        def _run_ff() -> None:
+            ff_holder["res"] = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/chat/stream",
+                    headers=alice_hdrs,
+                    json_body={"prompt": "Long threat hunt", "thread_id": tid},
+                )
+            )
+
+        t_ff = threading.Thread(target=_run_ff, daemon=True)
+        t_ff.start()
+        assert chat_entered.wait(timeout=2.0)
+
+        ff_run_id = ""
+        for _ in range(30):
+            al_runs = asyncio.run(
+                _call_asgi(
+                    app,
+                    "GET",
+                    "/api/ai/runs",
+                    query_string="scope_type=freeform&active_only=true",
+                    headers=alice_hdrs,
+                )
+            ).json()["runs"]
+            hit = next((r for r in al_runs if r["scope_id"] == tid), None)
+            if hit is not None:
+                ff_run_id = hit["run_id"]
+                break
+            time.sleep(0.05)
+        assert ff_run_id
+
+        # Another analyst (Bob on separate instance) cannot view or stop Alice's private thread run
+        bob_list = asyncio.run(
+            _call_asgi(app_b, "GET", "/api/ai/runs", query_string="scope_type=freeform", headers=bob_hdrs)
+        ).json()["runs"]
+        assert not any(r["run_id"] == ff_run_id for r in bob_list)
+        assert asyncio.run(_call_asgi(app_b, "GET", f"/api/ai/runs/{ff_run_id}", headers=bob_hdrs)).status == 403
+        assert asyncio.run(_call_asgi(app_b, "POST", f"/api/ai/runs/{ff_run_id}/stop", headers=bob_hdrs)).status == 403
+
+        # Alice stops her own run cleanly
+        stop_ff = asyncio.run(_call_asgi(app, "POST", f"/api/ai/runs/{ff_run_id}/stop", headers=alice_hdrs))
+        assert stop_ff.status == 200
+        assert ff_run_id in stub.stop_calls
+        t_ff.join(timeout=4.0)
+        assert not t_ff.is_alive()
+        assert "event: done" in ff_holder["res"].text
+        assert "Partial freeform finding" in ff_holder["res"].text
+
+        final_ff_run = asyncio.run(_call_asgi(app, "GET", f"/api/ai/runs/{ff_run_id}", headers=alice_hdrs)).json()["run"]
+        assert final_ff_run["is_active"] is False
+        assert final_ff_run["status"] == "cancelled"
+
+        thread_detail = asyncio.run(_call_asgi(app, "GET", f"/api/ai/threads/{tid}", headers=alice_hdrs)).json()["thread"]
+        assistant_msgs = [m for m in thread_detail["messages"] if m["role"] == "assistant"]
+        assert assistant_msgs
+        assert "Partial freeform finding" in assistant_msgs[-1]["content"]
+    finally:
+        for ev in stop_signals.values():
+            ev.set()
+        app.state.runtime.cleanup()
+        app_b.state.runtime.cleanup()
+
+

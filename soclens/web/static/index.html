@@ -59,6 +59,13 @@
       </button>
 
       <div class="topbar-right">
+        <div id="topbarActiveAiWrap" class="topbar-active-ai-wrap sl-hidden">
+          <button id="topbarActiveAiBtn" class="topbar-active-ai-btn" type="button" title="Active AI sessions running across Free-Form Hunts and Queue Triage — click to jump or stop" aria-expanded="false" aria-controls="topbarActiveAiPopover">
+            <span class="ai-run-pulse-dot" aria-hidden="true"></span>
+            <span id="topbarActiveAiText">AI Active (0)</span>
+          </button>
+          <div id="topbarActiveAiPopover" class="topbar-active-ai-popover sl-hidden" role="dialog" aria-label="Active AI Sessions"></div>
+        </div>
         <button id="topbarUserKeyBtn" class="topbar-userkey-btn sl-hidden" type="button" title="Personal API key unlock status — click to unlock or manage in User Settings (Alt+3)">
           <span class="userkey-dot" aria-hidden="true"></span>
           <span id="topbarUserKeyText">Keys Locked</span>
@@ -156,6 +163,7 @@
               + New AI Threat Hunt
             </button>
             <input id="ffThreadSearch" class="input" type="search" placeholder="Filter threads..." autocomplete="off" />
+            <div id="ffBackgroundRunsBar" class="ff-bg-runs-bar sl-hidden" aria-live="polite"></div>
           </div>
           <div class="ff-thread-list" id="ffThreadList"></div>
           <div id="ffKnowledgeOverviewCard" class="ff-controls-card ff-know-overview-card">
@@ -226,6 +234,7 @@
             </div>
           </div>
 
+          <div id="ffActiveRunBanner" class="ai-active-run-banner sl-hidden" role="status" aria-live="polite"></div>
           <div class="ff-stream" id="ffStream"></div>
           <div id="ffLivePresenceBar" class="live-presence-bar sl-hidden" aria-live="polite"></div>
 
@@ -437,11 +446,13 @@
             </label>
           </div>
           <div id="queueChatTabsBar" class="queue-chat-tabs-bar" aria-label="Unified Queue Item Chat Tabs"></div>
+          <div id="queueActiveRunBanner" class="ai-active-run-banner queue-active-run-banner sl-hidden" role="status" aria-live="polite"></div>
           <div class="chat-stream" id="queueChatStream"></div>
           <div id="queueChatLiveBar" class="live-presence-bar queue-live-bar sl-hidden" aria-live="polite"></div>
           <div id="queueLearnConfirmBar" class="ff-learn-bar sl-hidden"></div>
           <div class="chat-float-composer" id="queueChatComposerRow">
             <textarea id="queueChatInput" class="textarea" rows="1" placeholder="Ask about focused queue finding, request 3-4 line close note, or type /learn &lt;good/bad lesson&gt;... (Enter to send, Shift+Enter for newline)"></textarea>
+            <button class="btn btn-sm btn-danger sl-hidden" id="queueChatStopBtn" type="button" title="Stop active AI investigation for this Queue chat tab">Stop</button>
             <button class="btn btn-sm btn-primary" id="queueChatSendBtn" type="button">Send</button>
           </div>
         </div>
