@@ -321,3 +321,112 @@ def test_run_web_server_empty_db_logs_startup_and_prints_url_without_token_in_de
     debug_text = debug_log_path.read_text(encoding="utf-8")
     assert "Initialized empty sqlite (soclens.db) database schema." in debug_text
     assert "empty-db-startup-tok-999" not in debug_text
+
+
+def test_responsive_1080p_scaling_css_and_settings_mount_parity() -> None:
+    """Issue #30 regression: collapsible dropdowns do not collapse in flex scroll, and User<->Admin settings sync."""
+    import shutil
+    import subprocess
+
+    css_text = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    for expected in (
+        ".settings-dropdown {",
+        "flex: 0 0 auto;",
+        ".settings-content-scroll > * {",
+        "flex-shrink: 0;",
+        ".admin-body.admin-body-settings",
+        "@media (max-width: 1980px)",
+        "@media (max-width: 1620px)",
+        "@media (max-height: 820px)",
+    ):
+        assert expected in css_text, f"Missing responsive/scaling CSS rule: {expected}"
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available for static JS state-sync verification")
+
+    settings_js = STATIC_DIR / "views" / "settings_policy.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+function makeEl(tag) {
+  const listeners = {}, attrs = {}, classSet = new Set(), children = [], style = {};
+  let _inner = "";
+  const obj = {
+    tagName: String(tag || "div").toUpperCase(), id: "", className: "", type: "", value: "", checked: false,
+    disabled: false, selected: false, textContent: "",
+    get innerHTML() { return _inner; }, set innerHTML(v) { _inner = String(v); if (v === "") children.length = 0; },
+    title: "", style, dataset: {}, options: children, children,
+    classList: {
+      add: (c) => classSet.add(c),
+      remove: (c) => classSet.delete(c),
+      contains: (c) => classSet.has(c),
+      toggle: (c, f) => (f === undefined ? (classSet.has(c) ? classSet.delete(c) : classSet.add(c)) : (f ? classSet.add(c) : classSet.delete(c))),
+    },
+    setAttribute: (k, v) => { attrs[k] = String(v); if (k === "id") obj.id = String(v); },
+    getAttribute: (k) => attrs[k],
+    appendChild: (ch) => { children.push(ch); return ch; },
+    addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+    click: () => { for (const fn of (listeners.click || [])) fn({ preventDefault() {}, stopPropagation() {} }); },
+    querySelector: (s) => findBy(obj, s),
+    querySelectorAll: (s) => findAll(obj, s),
+  };
+  return obj;
+}
+function findAll(node, sel, acc = []) {
+  if (!node || typeof node !== "object") return acc;
+  if (sel.startsWith("#") && node.id === sel.slice(1)) acc.push(node);
+  else if (sel.startsWith(".") && String(node.className || "").split(/\s+/).includes(sel.slice(1))) acc.push(node);
+  for (const ch of (node.children || [])) findAll(ch, sel, acc);
+  return acc;
+}
+function findBy(node, sel) { return findAll(node, sel)[0] || null; }
+const root = makeEl("div");
+const settingsView = makeEl("div"); settingsView.id = "view-settings"; root.appendChild(settingsView);
+const adminBody = makeEl("div"); adminBody.id = "adminBodyContainer"; root.appendChild(adminBody);
+const sandbox = {
+  console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
+  CustomEvent: function (t, i) { this.type = t; this.detail = i && i.detail; },
+  addEventListener: () => {}, dispatchEvent: () => {},
+  document: { createElement: makeEl, getElementById: (id) => findBy(root, "#" + id), querySelector: (s) => findBy(root, s), querySelectorAll: (s) => findAll(root, s), body: root },
+  window: null,
+};
+sandbox.window = sandbox;
+sandbox.SOCLensCtxMenu = { escapeHtml: (s) => String(s ?? ""), createParityButton: () => makeEl("button"), attachContextTrigger: () => {} };
+sandbox.SOCLensViews = { register: (n, o) => { sandbox.SOCLensViews[n] = o; } };
+sandbox.SOCLensAPI = {
+  broadcastSync: () => {}, subscribeSSE: () => {},
+  apiFetch: async (path) => {
+    if (path.startsWith("/api/settings/health")) return { ok: true, services: [] };
+    if (path === "/api/status") return { ok: true };
+    if (path === "/api/settings" || path.startsWith("/api/settings?")) return {
+      ok: true, active_profile: "default", profiles: ["default"], locked: false,
+      categories: [{ id: "recorded_future", label: "Recorded Future" }, { id: "ai", label: "AI & LLM" }],
+      settings: [], multi_instances: {},
+    };
+    if (path === "/api/user/profile") return { ok: true, analyst_id: "analyst_1", unlocked: true, profile: {}, slots: {}, expiring_alerts: [] };
+    if (path === "/api/ai/policy") return { ok: true, policy: { disabled_tools: [] } };
+    if (path === "/api/ai/models") return { ok: true, models: [], templates: [], provider_defaults: {} };
+    return { ok: true };
+  },
+};
+const shell = { escapeHtml: (s) => String(s ?? ""), showToast: () => {}, applyStatusPayload: () => {}, isKillSwitchActive: () => false, isDryRun: () => false, copyText: () => {}, confirmDouble: async () => true, switchView: () => {}, getState: () => ({ activeView: "settings", adminEnabled: true }), consumePendingPivot: () => null };
+(async () => {
+  vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
+  sandbox.SOCLensViews.settings.init(shell);
+  sandbox.SOCLensViews.settings.onShow({});
+  await new Promise((r) => setTimeout(r, 40));
+  sandbox.SOCLensSettingsRenderer.mount(adminBody, { isAdminView: true, shellApi: shell });
+  await new Promise((r) => setTimeout(r, 40));
+  if (!adminBody.classList.contains("admin-body-settings")) throw new Error("Missing admin-body-settings class on Admin mount");
+  if (settingsView.children.length !== 0) throw new Error("User view-settings should be cleared when mounted in Admin");
+  const activeBtns = findAll(adminBody, ".s-cat-btn").filter((b) => String(b.className).includes("active"));
+  if (activeBtns.length !== 1) throw new Error("Expected exactly 1 active admin category button, got " + activeBtns.length);
+  sandbox.SOCLensViews.settings.onShow({});
+  await new Promise((r) => setTimeout(r, 40));
+  if (adminBody.classList.contains("admin-body-settings")) throw new Error("admin-body-settings should be removed when returning to User Settings");
+  if (findAll(root, "#settingsContentScroll").length !== 1) throw new Error("Expected single #settingsContentScroll in DOM");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run([node_bin, "-e", harness, str(settings_js)], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
