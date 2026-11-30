@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from soclens.agent_audit import _redact_recursive
 from soclens.settings import (
+    COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
     SECRET_MANAGED_SETTING_KEYS,
     SETTING_SPECS_BY_KEY,
@@ -35,6 +36,7 @@ _EXPLICIT_WEB_SECRET_KEYS: frozenset[str] = frozenset(
     {
         *SECRET_MANAGED_SETTING_KEYS,
         *DB_SECRET_MANAGED_SETTING_KEYS,
+        *COPILOT_SECRET_MANAGED_SETTING_KEYS,
         "vault_secret_map",
     }
 )

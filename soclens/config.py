@@ -22,6 +22,7 @@ from requests.utils import should_bypass_proxies
 
 from soclens.settings import (
     AKEYLESS_AUTH_MODES,
+    COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
     MS_COPILOT_AUTH_MODES,
     SECRET_MANAGED_SETTING_KEYS,
@@ -105,6 +106,7 @@ DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_M365_COPILOT_GRAPH_URL = "https://graph.microsoft.com/beta"
 DEFAULT_COPILOT_DIRECTLINE_URL = "https://directline.botframework.com/v3/directline"
+DEFAULT_MS_AUTHORITY_HOST = "https://login.microsoftonline.com"
 COPILOT_LLM_PROVIDERS: frozenset[str] = frozenset(
     {"m365_copilot", "copilot_studio", "copilot_directline", "security_copilot"}
 )
@@ -121,6 +123,62 @@ SUPPORTED_LLM_PROVIDERS: frozenset[str] = frozenset(
 )
 
 
+def is_copilot_d2e_url(url: str | None) -> bool:
+    """Return True if ``url`` is a Copilot Studio Direct-to-Engine (D2E) connection URL."""
+    raw = (url or "").strip().lower()
+    if not raw.startswith(("http://", "https://")):
+        return False
+    return "/copilotstudio/" in raw and ("/bots/" in raw or "/conversations" in raw)
+
+
+def _powerplatform_env_suffix_for_authority(authority_host: str | None) -> str:
+    host = (urlsplit((authority_host or "").strip()).hostname or (authority_host or "").strip()).lower()
+    if "microsoftonline.us" in host:
+        return "environment.api.powerplatform.microsoft.us"
+    if "chinacloudapi" in host:
+        return "environment.api.powerplatform.partner.microsoftonline.cn"
+    return "environment.api.powerplatform.com"
+
+
+def build_copilot_d2e_url(
+    environment_id: str,
+    agent_schema: str,
+    *,
+    authority_host: str | None = None,
+    authenticated: bool = True,
+    api_version: str = "2022-03-01-preview",
+) -> str:
+    """Build a Copilot Studio Direct-to-Engine URL from Environment ID and Agent Schema."""
+    env_clean = (environment_id or "").strip()
+    schema_clean = (agent_schema or "").strip()
+    if not env_clean or not schema_clean:
+        raise ConfigurationError(
+            "Both ms_copilot_environment_id and ms_copilot_agent_schema are required to build a Copilot Studio Direct URL."
+        )
+    low_env = env_clean.lower()
+    if low_env in ("default", "~default") or low_env.startswith("default-"):
+        raise ConfigurationError(
+            "Copilot Studio Environment ID cannot be 'default'. Copy the Environment GUID from "
+            "Copilot Studio -> Settings -> Advanced -> Metadata."
+        )
+    hex_only = re.sub(r"[^0-9a-f]", "", low_env)
+    if len(hex_only) != 32 or not re.fullmatch(r"[0-9a-f-]+", low_env):
+        raise ConfigurationError(
+            f"Invalid Copilot Studio Environment ID {environment_id!r}; expected a 32-hex/36-char GUID."
+        )
+    if any(ch.isspace() or ch in "/?#" for ch in schema_clean):
+        raise ConfigurationError(
+            f"Invalid Copilot Studio Agent Schema Name {agent_schema!r}."
+        )
+    env_host_prefix = f"{hex_only[:-2]}.{hex_only[-2:]}"
+    pp_suffix = _powerplatform_env_suffix_for_authority(authority_host)
+    auth_seg = "authenticated" if authenticated else "unauthenticated"
+    return (
+        f"https://{env_host_prefix}.{pp_suffix}/copilotstudio/"
+        f"dataverse-backed/{auth_seg}/bots/{schema_clean}/conversations?api-version={api_version}"
+    )
+
+
 @dataclass(frozen=True)
 class CopilotAgentPreset:
     """Named Microsoft Copilot or LLM agent preset for multi-agent workflows."""
@@ -134,6 +192,16 @@ class CopilotAgentPreset:
     bearer_token: str | None = field(default=None, repr=False)
     workspace: str | None = None
     web_grounding: bool | None = None
+    auth_mode: str | None = None
+    tenant_id: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = field(default=None, repr=False)
+    oauth_scope: str | None = None
+    authority_host: str | None = None
+    d2e_url: str | None = None
+    environment_id: str | None = None
+    agent_schema: str | None = None
+    directline_user_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +226,15 @@ class LocalLLMConfig:
     ms_directline_secret: str | None = field(default=None, repr=False)
     ms_security_workspace: str = "default"
     ms_security_poll_interval: float = 2.0
+    ms_tenant_id: str = ""
+    ms_client_id: str = ""
+    ms_client_secret: str | None = field(default=None, repr=False)
+    ms_oauth_scope: str | None = None
+    ms_authority_host: str = DEFAULT_MS_AUTHORITY_HOST
+    ms_d2e_url: str | None = None
+    ms_environment_id: str | None = None
+    ms_agent_schema: str | None = None
+    ms_directline_user_id: str | None = None
     agent_presets: tuple[CopilotAgentPreset, ...] = ()
     visible_providers: tuple[str, ...] = ()
 
@@ -1458,6 +1535,38 @@ def parse_copilot_agent_presets(raw: str | Sequence[Mapping[str, Any]] | None) -
                     str(item["workspace"]) if item.get("workspace") is not None else None
                 ),
                 web_grounding=web_grounding,
+                auth_mode=_clean_optional_str(
+                    str(item["auth_mode"]) if item.get("auth_mode") is not None else None
+                ),
+                tenant_id=_clean_optional_str(
+                    str(item["tenant_id"]) if item.get("tenant_id") is not None else None
+                ),
+                client_id=_clean_optional_str(
+                    str(item["client_id"]) if item.get("client_id") is not None else None
+                ),
+                client_secret=_clean_optional_str(
+                    str(item["client_secret"]) if item.get("client_secret") is not None else None
+                ),
+                oauth_scope=_clean_optional_str(
+                    str(item["oauth_scope"]) if item.get("oauth_scope") is not None else None
+                ),
+                authority_host=_clean_optional_str(
+                    str(item["authority_host"]) if item.get("authority_host") is not None else None
+                ),
+                d2e_url=_clean_optional_str(
+                    str(item["d2e_url"]) if item.get("d2e_url") is not None else None
+                ),
+                environment_id=_clean_optional_str(
+                    str(item["environment_id"]) if item.get("environment_id") is not None else None
+                ),
+                agent_schema=_clean_optional_str(
+                    str(item["agent_schema"]) if item.get("agent_schema") is not None else None
+                ),
+                directline_user_id=_clean_optional_str(
+                    str(item["directline_user_id"])
+                    if item.get("directline_user_id") is not None
+                    else None
+                ),
             )
         )
     return tuple(presets)
@@ -1567,6 +1676,15 @@ def get_local_llm_config(
     ms_directline_secret: str | None = None,
     ms_security_workspace: str | None = None,
     ms_security_poll_interval: float | str | None = None,
+    ms_tenant_id: str | None = None,
+    ms_client_id: str | None = None,
+    ms_client_secret: str | None = None,
+    ms_oauth_scope: str | None = None,
+    ms_authority_host: str | None = None,
+    ms_d2e_url: str | None = None,
+    ms_environment_id: str | None = None,
+    ms_agent_schema: str | None = None,
+    ms_directline_user_id: str | None = None,
     agent_presets: str | Sequence[Mapping[str, Any]] | tuple[CopilotAgentPreset, ...] | None = None,
 ) -> LocalLLMConfig:
     """Load AI analyst configuration from explicit arguments, environment variables, or settings.
@@ -1592,6 +1710,64 @@ def get_local_llm_config(
         or get_effective_setting("ms_copilot_directline_url")
         or DEFAULT_COPILOT_DIRECTLINE_URL
     ).rstrip("/")
+    resolved_authority_host = (
+        _clean_optional_str(ms_authority_host)
+        or get_effective_setting("ms_copilot_authority_host")
+        or DEFAULT_MS_AUTHORITY_HOST
+    ).rstrip("/")
+    resolved_tenant_id = (
+        _clean_optional_str(ms_tenant_id)
+        if ms_tenant_id is not None
+        else (_clean_optional_str(get_effective_setting("ms_copilot_tenant_id")) or "")
+    ) or ""
+    resolved_client_id = (
+        _clean_optional_str(ms_client_id)
+        if ms_client_id is not None
+        else (_clean_optional_str(get_effective_setting("ms_copilot_client_id")) or "")
+    ) or ""
+    resolved_client_secret = (
+        _clean_optional_str(ms_client_secret)
+        if ms_client_secret is not None
+        else get_effective_setting("ms_copilot_client_secret")
+    )
+    resolved_oauth_scope = (
+        _clean_optional_str(ms_oauth_scope)
+        if ms_oauth_scope is not None
+        else get_effective_setting("ms_copilot_oauth_scope")
+    )
+    resolved_d2e_url = (
+        _clean_optional_str(ms_d2e_url)
+        if ms_d2e_url is not None
+        else get_effective_setting("ms_copilot_d2e_url")
+    )
+    resolved_environment_id = (
+        _clean_optional_str(ms_environment_id)
+        if ms_environment_id is not None
+        else get_effective_setting("ms_copilot_environment_id")
+    )
+    resolved_agent_schema = (
+        _clean_optional_str(ms_agent_schema)
+        if ms_agent_schema is not None
+        else get_effective_setting("ms_copilot_agent_schema")
+    )
+    resolved_dl_user_id = (
+        _clean_optional_str(ms_directline_user_id)
+        if ms_directline_user_id is not None
+        else get_effective_setting("ms_copilot_directline_user_id")
+    )
+
+    resolved_token_endpoint = (
+        _clean_optional_str(ms_token_endpoint)
+        if ms_token_endpoint is not None
+        else get_effective_setting("ms_copilot_token_endpoint")
+    )
+    effective_base_url = _clean_optional_str(get_effective_setting("rf_llm_base_url"))
+    setting_provider_norm: str | None = None
+    if _clean_optional_str(effective_provider_setting):
+        try:
+            setting_provider_norm = _normalize_llm_provider(effective_provider_setting)
+        except ConfigurationError:
+            setting_provider_norm = None
 
     if resolved_provider == "openai":
         default_url = DEFAULT_OPENAI_BASE_URL
@@ -1600,20 +1776,39 @@ def get_local_llm_config(
     elif resolved_provider in ("m365_copilot", "security_copilot"):
         default_url = resolved_graph_url
     elif resolved_provider == "copilot_studio":
-        default_url = get_effective_setting("ms_copilot_token_endpoint") or ""
+        built_d2e = ""
+        if not resolved_d2e_url and resolved_environment_id and resolved_agent_schema:
+            try:
+                built_d2e = build_copilot_d2e_url(
+                    resolved_environment_id,
+                    resolved_agent_schema,
+                    authority_host=resolved_authority_host,
+                )
+            except ConfigurationError:
+                built_d2e = ""
+        default_url = (
+            resolved_d2e_url
+            or (effective_base_url if is_copilot_d2e_url(effective_base_url) else "")
+            or (resolved_token_endpoint if is_copilot_d2e_url(resolved_token_endpoint) else "")
+            or built_d2e
+            or resolved_token_endpoint
+            or ""
+        )
     elif resolved_provider == "copilot_directline":
         default_url = resolved_dl_url
     else:
         default_url = DEFAULT_OLLAMA_BASE_URL
 
-    effective_base_url = _clean_optional_str(get_effective_setting("rf_llm_base_url"))
     if resolved_provider in ("ollama", "openai"):
         env_base_url = effective_base_url
     elif resolved_provider == "gemini":
         env_base_url = _clean_optional_str(os.environ.get("GEMINI_BASE_URL")) or (
+            effective_base_url if setting_provider_norm == "gemini" else None
+        )
+    elif resolved_provider in ("copilot_studio", "copilot_directline"):
+        env_base_url = (
             effective_base_url
-            if _clean_optional_str(effective_provider_setting)
-            and _normalize_llm_provider(effective_provider_setting) == "gemini"
+            if (setting_provider_norm == resolved_provider or is_copilot_d2e_url(effective_base_url))
             else None
         )
     else:
@@ -1692,11 +1887,6 @@ def get_local_llm_config(
         if ms_bearer_token is not None
         else get_effective_setting("ms_copilot_bearer_token")
     )
-    resolved_token_endpoint = (
-        _clean_optional_str(ms_token_endpoint)
-        if ms_token_endpoint is not None
-        else get_effective_setting("ms_copilot_token_endpoint")
-    )
     resolved_dl_secret = (
         _clean_optional_str(ms_directline_secret)
         if ms_directline_secret is not None
@@ -1764,6 +1954,15 @@ def get_local_llm_config(
         ms_directline_secret=resolved_dl_secret,
         ms_security_workspace=resolved_sec_ws,
         ms_security_poll_interval=resolved_poll,
+        ms_tenant_id=resolved_tenant_id,
+        ms_client_id=resolved_client_id,
+        ms_client_secret=resolved_client_secret,
+        ms_oauth_scope=resolved_oauth_scope,
+        ms_authority_host=resolved_authority_host,
+        ms_d2e_url=resolved_d2e_url,
+        ms_environment_id=resolved_environment_id,
+        ms_agent_schema=resolved_agent_schema,
+        ms_directline_user_id=resolved_dl_user_id,
         agent_presets=resolved_presets,
         visible_providers=resolved_visible,
     )
@@ -1986,7 +2185,11 @@ def hydrate_secrets_from_store(
     if stop_event is not None and stop_event.is_set():
         return {}
 
-    allowed_secret_keys = set(SECRET_MANAGED_SETTING_KEYS) | set(DB_SECRET_MANAGED_SETTING_KEYS)
+    allowed_secret_keys = (
+        set(SECRET_MANAGED_SETTING_KEYS)
+        | set(DB_SECRET_MANAGED_SETTING_KEYS)
+        | set(COPILOT_SECRET_MANAGED_SETTING_KEYS)
+    )
     target_map: dict[str, str] = {}
     for setting_key, ref in cfg.secret_map.items():
         if setting_key not in allowed_secret_keys:

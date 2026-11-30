@@ -8,11 +8,13 @@ import inspect
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import anyio
 from sqlalchemy.exc import IntegrityError
@@ -23,11 +25,19 @@ from starlette.routing import Route
 from soclens.agent_policy import InvestigationMode
 from soclens.agent_tools import READONLY_TOOL_NAMES
 from soclens.config import (
+    COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_M365_COPILOT_GRAPH_URL,
     ConfigurationError,
     _normalize_llm_provider,
     get_local_llm_config,
     normalize_llm_model_name,
+)
+from soclens.copilot import (
+    CopilotTokenResolver,
+    clear_microsoft_auth_cache,
+    default_oauth_scope_for_resource,
+    get_microsoft_auth_manager,
 )
 from soclens.event_tracker import UniqueEvent
 from soclens.llm import (
@@ -36,7 +46,7 @@ from soclens.llm import (
     infer_ai_verdict,
     normalize_concise_ticket_note,
 )
-from soclens.settings import LLM_PROVIDER_CHOICES
+from soclens.settings import LLM_PROVIDER_CHOICES, MS_COPILOT_AUTH_MODES
 from soclens.web.security import (
     StreamingSecretRedactor,
     is_request_admin,
@@ -703,6 +713,14 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
 
         def _run_chat() -> None:
             try:
+                copilot_scope = f"freeform::{thread_id or safe_session_id}::{provider or 'default'}"
+                if bool(body.get("reset_copilot_session")):
+                    clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+                    if callable(clear_cp):
+                        clear_cp(copilot_scope)
+                get_cp = getattr(runtime, "get_copilot_conversation", None)
+                saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
+                explicit_cid = str(body.get("conversation_id") or "").strip() or None
                 chat_kwargs: dict[str, Any] = {
                     "user_prompt": effective_prompt,
                     "history": history,
@@ -724,10 +742,32 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                     runtime.ai_orchestrator.chat, "model_fallback_reason"
                 ):
                     chat_kwargs["model_fallback_reason"] = sentinel_reason
+                if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_id"):
+                    cid_val = explicit_cid or saved_cp.get("conversation_id")
+                    if cid_val:
+                        chat_kwargs["conversation_id"] = cid_val
+                if _accepts_kwarg(runtime.ai_orchestrator.chat, "conversation_token"):
+                    ctok_val = saved_cp.get("conversation_token")
+                    if ctok_val:
+                        chat_kwargs["conversation_token"] = ctok_val
+                if _accepts_kwarg(runtime.ai_orchestrator.chat, "watermark"):
+                    wm_val = saved_cp.get("watermark")
+                    if wm_val:
+                        chat_kwargs["watermark"] = wm_val
 
                 res = runtime.ai_orchestrator.chat(**chat_kwargs)
                 _emit_thinking_text(thinking_redactor.flush())
                 _emit_token_text(stream_redactor.flush())
+
+                if res.status != "error":
+                    set_cp = getattr(runtime, "set_copilot_conversation", None)
+                    if callable(set_cp):
+                        set_cp(
+                            copilot_scope,
+                            conversation_id=getattr(res, "conversation_id", None),
+                            conversation_token=getattr(res, "conversation_token", None),
+                            watermark=getattr(res, "watermark", None),
+                        )
 
                 resolved_provider = getattr(res, "provider", None) or provider or "<default>"
                 resolved_model = getattr(res, "model", None) or model or "<unset>"
@@ -749,6 +789,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                     )
 
                 done_payload = _entry_to_dict(res)
+                done_payload.pop("conversation_token", None)
                 done_payload["ok"] = res.status != "error"
                 raw_matched = getattr(res, "matched_findings", None) or []
                 matched_findings = list(redact_web_payload(raw_matched)) if isinstance(raw_matched, list) else []
@@ -1211,6 +1252,14 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                 prior_history = []
 
         enable_live_stream = bool(body.get("live_stream") or body.get("stream") or client_id)
+        copilot_scope = f"queue::{event_key}::{effective_chat_id}::{provider or 'default'}"
+        if bool(body.get("reset_copilot_session")):
+            clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+            if callable(clear_cp):
+                clear_cp(copilot_scope)
+        get_cp = getattr(runtime, "get_copilot_conversation", None)
+        saved_cp = get_cp(copilot_scope) if callable(get_cp) else {}
+        explicit_cid = str(body.get("conversation_id") or "").strip() or None
         investigate_kwargs: dict[str, Any] = {
             "event_key": event_key,
             "event_context": event_context,
@@ -1235,6 +1284,18 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             runtime.ai_orchestrator.investigate, "system_prompt_override"
         ):
             investigate_kwargs["system_prompt_override"] = template_system_prompt
+        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_id"):
+            cid_val = explicit_cid or saved_cp.get("conversation_id")
+            if cid_val:
+                investigate_kwargs["conversation_id"] = cid_val
+        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "conversation_token"):
+            ctok_val = saved_cp.get("conversation_token")
+            if ctok_val:
+                investigate_kwargs["conversation_token"] = ctok_val
+        if _accepts_kwarg(runtime.ai_orchestrator.investigate, "watermark"):
+            wm_val = saved_cp.get("watermark")
+            if wm_val:
+                investigate_kwargs["watermark"] = wm_val
 
         try:
             clear_fn = getattr(getattr(runtime, "storage", None), "clear_live_chat_state", None)
@@ -1257,6 +1318,15 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             res = runtime.ai_orchestrator.investigate(**investigate_kwargs)
             _emit_inv_thinking_text(inv_thinking_redactor.flush())
             _emit_inv_token_text(inv_stream_redactor.flush())
+            if res.status != "error":
+                set_cp = getattr(runtime, "set_copilot_conversation", None)
+                if callable(set_cp):
+                    set_cp(
+                        copilot_scope,
+                        conversation_id=getattr(res, "conversation_id", None),
+                        conversation_token=getattr(res, "conversation_token", None),
+                        watermark=getattr(res, "watermark", None),
+                    )
             safe_event_key_log = str(redact_web_payload(event_key))
             if res.status == "error":
                 logger.warning(
@@ -1303,6 +1373,7 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                     redact_web_payload(str(exc)),
                 )
             res_dict = _entry_to_dict(res)
+            res_dict.pop("conversation_token", None)
             res_dict["chat_id"] = effective_chat_id
             res_dict["chat_title"] = resolved_chat_title
             res_dict["analyst_id"] = analyst_id
@@ -2178,6 +2249,9 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
                 return {"ok": False, "error": str(exc)}, 403
             if not deleted:
                 return {"ok": False, "error": f"Thread not found: {thread_id}"}, 404
+            clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+            if callable(clear_cp):
+                clear_cp(f"freeform::{thread_id}::")
             runtime.sse_bus.publish(
                 "freeform_thread_updated",
                 {"thread_id": thread_id, "action": "deleted", "actor_id": viewer_id},
@@ -2346,6 +2420,9 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
             deleted = runtime.storage.delete_queue_item_chat(chat_id, event_key=event_key)
             if not deleted:
                 return {"ok": False, "error": f"Queue chat not found: {chat_id}"}, 404
+            clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+            if callable(clear_cp) and event_key:
+                clear_cp(f"queue::{event_key}::{chat_id}::")
             runtime.sse_bus.publish(
                 "queue_chat_updated",
                 {
@@ -2873,7 +2950,433 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _resolve_ms_auth_context(
+    request: Request,
+    runtime: WebRuntimeState,
+    body: dict[str, Any] | None = None,
+    *,
+    provider_param: str | None = None,
+) -> tuple[dict[str, Any] | None, tuple[dict[str, Any], int] | None]:
+    raw_body = body or {}
+    raw_prov = str(provider_param or raw_body.get("provider") or "").strip()
+    if raw_prov:
+        try:
+            target_prov = _normalize_llm_provider(raw_prov)
+        except ConfigurationError as exc:
+            return None, ({"ok": False, "error": str(exc)}, 400)
+        if target_prov not in COPILOT_LLM_PROVIDERS:
+            return None, (
+                {
+                    "ok": False,
+                    "error": f"Provider '{target_prov}' is not a Microsoft Copilot provider.",
+                },
+                400,
+            )
+    else:
+        try:
+            cur_prov = get_local_llm_config().provider
+        except ConfigurationError:
+            cur_prov = "copilot_studio"
+        target_prov = cur_prov if cur_prov in COPILOT_LLM_PROVIDERS else "copilot_studio"
+
+    override_map = {
+        "auth_mode": raw_body.get("auth_mode") or raw_body.get("ms_copilot_auth_mode"),
+        "tenant_id": raw_body.get("tenant_id") or raw_body.get("ms_copilot_tenant_id"),
+        "client_id": raw_body.get("client_id") or raw_body.get("ms_copilot_client_id"),
+        "client_secret": raw_body.get("client_secret") or raw_body.get("ms_copilot_client_secret"),
+        "oauth_scope": raw_body.get("oauth_scope") or raw_body.get("ms_copilot_oauth_scope"),
+        "authority_host": raw_body.get("authority_host") or raw_body.get("ms_copilot_authority_host"),
+        "resource": raw_body.get("resource"),
+    }
+    if str(override_map.get("client_secret") or "").strip() == "********":
+        override_map["client_secret"] = None
+
+    has_override = any(v is not None and str(v).strip() != "" for v in override_map.values())
+    if has_override and not is_request_admin(request):
+        return None, (
+            {
+                "ok": False,
+                "error": "Admin mode is required to override Microsoft Entra ID connection settings.",
+            },
+            403,
+        )
+
+    eff_auth_mode_override = (
+        str(override_map["auth_mode"]).strip().lower()
+        if override_map["auth_mode"] is not None and str(override_map["auth_mode"]).strip()
+        else None
+    )
+    if eff_auth_mode_override is not None and eff_auth_mode_override not in MS_COPILOT_AUTH_MODES:
+        return None, (
+            {
+                "ok": False,
+                "error": f"Unsupported ms_auth_mode '{eff_auth_mode_override}'. Choose from: {', '.join(MS_COPILOT_AUTH_MODES)}",
+            },
+            400,
+        )
+
+    runtime_verify = runtime._resolve_runtime_verify_ssl_override()
+    try:
+        cfg = get_local_llm_config(
+            provider=target_prov,
+            verify_ssl=runtime_verify,
+            ms_auth_mode=eff_auth_mode_override,
+            ms_tenant_id=(str(override_map["tenant_id"]).strip() if override_map["tenant_id"] else None),
+            ms_client_id=(str(override_map["client_id"]).strip() if override_map["client_id"] else None),
+            ms_client_secret=(
+                str(override_map["client_secret"]).strip() if override_map["client_secret"] else None
+            ),
+            ms_oauth_scope=(
+                str(override_map["oauth_scope"]).strip() if override_map["oauth_scope"] else None
+            ),
+            ms_authority_host=(
+                str(override_map["authority_host"]).strip() if override_map["authority_host"] else None
+            ),
+        )
+    except ConfigurationError as exc:
+        return None, ({"ok": False, "error": str(redact_web_payload(str(exc)))}, 400)
+
+    if override_map["resource"] and str(override_map["resource"]).strip():
+        resource = str(override_map["resource"]).strip().rstrip("/")
+    elif target_prov == "m365_copilot":
+        g_parts = urlsplit(cfg.ms_graph_base_url or DEFAULT_M365_COPILOT_GRAPH_URL)
+        resource = (
+            f"{g_parts.scheme}://{g_parts.netloc}"
+            if g_parts.scheme and g_parts.netloc
+            else "https://graph.microsoft.com"
+        )
+    elif target_prov == "security_copilot":
+        resource = "https://api.securitycopilot.microsoft.com"
+    else:
+        resource = "https://api.powerplatform.com"
+
+    eff_mode = (cfg.ms_auth_mode or "token").strip().lower()
+    eff_scope = (
+        (cfg.ms_oauth_scope or "").strip()
+        or default_oauth_scope_for_resource(resource, auth_mode=eff_mode)
+    )
+    return {
+        "provider": target_prov,
+        "cfg": cfg,
+        "resource": resource,
+        "auth_mode": eff_mode,
+        "scope": eff_scope,
+    }, None
+
+
+def _ms_auth_status_payload(ctx: dict[str, Any]) -> dict[str, Any]:
+    cfg = ctx["cfg"]
+    mgr = get_microsoft_auth_manager()
+    st = mgr.get_status(
+        authority_host=cfg.ms_authority_host,
+        tenant_id=cfg.ms_tenant_id,
+        client_id=cfg.ms_client_id,
+        client_secret=cfg.ms_client_secret,
+        resource=ctx["resource"],
+        scope=ctx["scope"],
+        auth_mode=ctx["auth_mode"],
+    )
+    has_bearer = bool((cfg.ms_bearer_token or cfg.api_key or "").strip())
+    has_secret = bool((cfg.ms_client_secret or "").strip())
+    az_available = bool(shutil.which("az"))
+    pac_available = bool(shutil.which("pac"))
+    mode = ctx["auth_mode"]
+    cli_ready = (mode == "az_cli" and az_available) or (mode == "pac_cli" and pac_available)
+    signed_in = bool(st.get("signed_in")) or (mode == "token" and has_bearer)
+    payload = {
+        "ok": True,
+        "provider": ctx["provider"],
+        "auth_mode": st.get("auth_mode") or mode,
+        "resource": ctx["resource"],
+        "scope": st.get("scope") or ctx["scope"],
+        "authority_host": cfg.ms_authority_host,
+        "tenant_id": cfg.ms_tenant_id or "",
+        "client_id": cfg.ms_client_id or "",
+        "has_client_secret": has_secret,
+        "has_bearer_token": has_bearer,
+        "signed_in": signed_in,
+        "upn": st.get("upn"),
+        "display_name": st.get("display_name"),
+        "expires_at": st.get("expires_at"),
+        "expires_in_seconds": st.get("expires_in_seconds", 0),
+        "has_refresh_token": bool(st.get("has_refresh_token")),
+        "pending_interactive": st.get("pending_interactive"),
+        "cli_tools": {"az": az_available, "pac": pac_available},
+        "cli_ready": cli_ready,
+    }
+    redacted = redact_web_payload(payload)
+    return dict(redacted) if isinstance(redacted, dict) else payload
+
+
+async def ai_microsoft_auth_status_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    prov_qp = request.query_params.get("provider")
+
+    def _run() -> tuple[dict[str, Any], int]:
+        ctx, err = _resolve_ms_auth_context(request, runtime, provider_param=prov_qp)
+        if err is not None or ctx is None:
+            return err or ({"ok": False, "error": "Invalid auth context."}, 400)
+        return _ms_auth_status_payload(ctx), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_interactive_start_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        ctx, err = _resolve_ms_auth_context(request, runtime, body)
+        if err is not None or ctx is None:
+            return err or ({"ok": False, "error": "Invalid auth context."}, 400)
+        cfg = ctx["cfg"]
+        mgr = get_microsoft_auth_manager()
+        try:
+            started = mgr.start_interactive_pkce_flow(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                resource=ctx["resource"],
+                scope=ctx["scope"],
+                verify_ssl=cfg.verify_ssl,
+                timeout=max(10.0, float(cfg.timeout)),
+                open_browser=False,
+                wait=False,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        out = {
+            "ok": True,
+            "provider": ctx["provider"],
+            "flow_id": started.get("flow_id"),
+            "status": started.get("status") or "pending",
+            "auth_url": started.get("auth_url"),
+            "redirect_uri": started.get("redirect_uri"),
+            "expires_in": started.get("expires_in", 300),
+            "resource": ctx["resource"],
+            "scope": ctx["scope"],
+        }
+        red = redact_web_payload(out)
+        return (dict(red) if isinstance(red, dict) else out), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_interactive_poll_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    flow_id = str(request.query_params.get("flow_id") or "").strip()
+    if not flow_id:
+        return JSONResponse({"ok": False, "error": "flow_id query parameter is required."}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        mgr = get_microsoft_auth_manager()
+        polled = mgr.poll_interactive_pkce_flow(flow_id)
+        if polled.get("status") == "authenticated":
+            runtime.clear_ai_models_cache()
+        out = {
+            "ok": polled.get("status") not in ("error", "expired", "not_found"),
+            **polled,
+        }
+        red = redact_web_payload(out)
+        return (dict(red) if isinstance(red, dict) else out), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_interactive_complete_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    flow_id = str(body.get("flow_id") or "").strip()
+    raw_code = str(body.get("code") or "").strip()
+    redirect_url = str(body.get("redirect_url") or "").strip()
+    if not flow_id:
+        return JSONResponse({"ok": False, "error": "flow_id is required."}, status_code=400)
+    if not raw_code and redirect_url:
+        parsed_cb = urlsplit(redirect_url)
+        qs_cb = parse_qs(parsed_cb.query)
+        raw_code = str((qs_cb.get("code") or [""])[0] or "").strip()
+    if not raw_code:
+        return JSONResponse(
+            {"ok": False, "error": "Provide authorization 'code' or full callback 'redirect_url'."},
+            status_code=400,
+        )
+
+    def _run() -> tuple[dict[str, Any], int]:
+        ctx, err = _resolve_ms_auth_context(request, runtime, body)
+        cfg = ctx["cfg"] if ctx is not None and err is None else get_local_llm_config()
+        mgr = get_microsoft_auth_manager()
+        try:
+            entry = mgr.complete_interactive_pkce_code(
+                flow_id=flow_id,
+                code=raw_code,
+                verify_ssl=cfg.verify_ssl,
+                timeout=max(10.0, float(cfg.timeout)),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        runtime.clear_ai_models_cache()
+        out = {
+            "ok": True,
+            "status": "authenticated",
+            "signed_in": True,
+            "upn": entry.upn,
+            "display_name": entry.display_name,
+            "tenant_id": entry.tenant_id,
+            "expires_at": entry.expires_at,
+            "expires_in_seconds": max(0, int(entry.expires_at - time.time())),
+            "resource": entry.resource,
+            "scope": entry.scope,
+        }
+        red = redact_web_payload(out)
+        return (dict(red) if isinstance(red, dict) else out), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_device_code_start_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        ctx, err = _resolve_ms_auth_context(request, runtime, body)
+        if err is not None or ctx is None:
+            return err or ({"ok": False, "error": "Invalid auth context."}, 400)
+        cfg = ctx["cfg"]
+        mgr = get_microsoft_auth_manager()
+        try:
+            flow = mgr.start_device_code_flow(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                resource=ctx["resource"],
+                scope=ctx["scope"],
+                verify_ssl=cfg.verify_ssl,
+                timeout=max(10.0, float(cfg.timeout)),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        out = {
+            "ok": True,
+            "provider": ctx["provider"],
+            "flow_id": flow.get("flow_id"),
+            "user_code": flow.get("user_code"),
+            "verification_uri": flow.get("verification_uri"),
+            "verification_uri_complete": flow.get("verification_uri_complete"),
+            "interval": flow.get("interval", 5),
+            "expires_in": flow.get("expires_in", 900),
+            "message": flow.get("message", ""),
+            "resource": ctx["resource"],
+            "scope": ctx["scope"],
+        }
+        red = redact_web_payload(out)
+        return (dict(red) if isinstance(red, dict) else out), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_device_code_poll_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    flow_id = str(body.get("flow_id") or "").strip()
+    if not flow_id:
+        return JSONResponse({"ok": False, "error": "flow_id is required."}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        mgr = get_microsoft_auth_manager()
+        try:
+            polled = mgr.poll_device_code_flow(flow_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        pstatus = str(polled.get("status") or "")
+        if pstatus == "authenticated":
+            runtime.clear_ai_models_cache()
+        out = {
+            "ok": pstatus not in ("error", "expired", "not_found"),
+            **polled,
+        }
+        red = redact_web_payload(out)
+        return (dict(red) if isinstance(red, dict) else out), 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_acquire_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        ctx, err = _resolve_ms_auth_context(request, runtime, body)
+        if err is not None or ctx is None:
+            return err or ({"ok": False, "error": "Invalid auth context."}, 400)
+        cfg = ctx["cfg"]
+        resolver = CopilotTokenResolver.from_config(
+            cfg,
+            resource=ctx["resource"],
+            bearer_token=cfg.ms_bearer_token or cfg.api_key,
+        )
+        try:
+            resolver.get_token(error_cls=RuntimeError)
+        except Exception as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+        runtime.clear_ai_models_cache()
+        status_payload = _ms_auth_status_payload(ctx)
+        status_payload["signed_in"] = True
+        status_payload["status"] = "authenticated"
+        return status_payload, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def ai_microsoft_auth_logout_endpoint(request: Request) -> JSONResponse:
+    runtime: WebRuntimeState = request.app.state.runtime
+
+    def _run() -> tuple[dict[str, Any], int]:
+        cleared = clear_microsoft_auth_cache()
+        clear_cp = getattr(runtime, "clear_copilot_conversations", None)
+        if callable(clear_cp):
+            clear_cp()
+        runtime.clear_ai_models_cache()
+        return {"ok": True, "cleared": cleared, "signed_in": False}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 AI_ROUTES: list[Route] = [
+    Route("/api/ai/microsoft-auth/status", ai_microsoft_auth_status_endpoint, methods=["GET"]),
+    Route("/api/ai/microsoft-auth/interactive/start", ai_microsoft_auth_interactive_start_endpoint, methods=["POST"]),
+    Route("/api/ai/microsoft-auth/interactive/poll", ai_microsoft_auth_interactive_poll_endpoint, methods=["GET"]),
+    Route("/api/ai/microsoft-auth/interactive/complete", ai_microsoft_auth_interactive_complete_endpoint, methods=["POST"]),
+    Route("/api/ai/microsoft-auth/device-code/start", ai_microsoft_auth_device_code_start_endpoint, methods=["POST"]),
+    Route("/api/ai/microsoft-auth/device-code/poll", ai_microsoft_auth_device_code_poll_endpoint, methods=["POST"]),
+    Route("/api/ai/microsoft-auth/acquire", ai_microsoft_auth_acquire_endpoint, methods=["POST"]),
+    Route("/api/ai/microsoft-auth/logout", ai_microsoft_auth_logout_endpoint, methods=["POST"]),
     Route("/api/ai/threads", ai_threads_endpoint, methods=["GET", "POST"]),
     Route("/api/ai/threads/{thread_id:str}", ai_thread_detail_endpoint, methods=["GET", "PATCH", "DELETE"]),
     Route("/api/queue/chats", queue_chats_endpoint, methods=["GET", "POST"]),

@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from soclens.agent_tools import READONLY_TOOL_NAMES
 from soclens.client import RecordedFutureClient
 from soclens.logging_bridge import AppLogHandler
@@ -1786,4 +1788,229 @@ def test_headless_backend_keeps_live_sync_running_without_sse_subscribers(tmp_pa
         assert not th.is_alive()
     finally:
         rt.cleanup()
+
+
+def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    from unittest.mock import patch
+
+    from soclens.copilot import clear_microsoft_auth_cache
+
+    clear_microsoft_auth_cache()
+    monkeypatch.setenv("SOCLENS_HOME", str(tmp_path / "ws_ms_auth_web"))
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_AUTH_MODE", "entra_interactive")
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_CLIENT_ID", "22222222-2222-2222-2222-222222222222")
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_CLIENT_SECRET", "top-secret-client-val")
+
+    app = create_app(
+        workspace_dir=tmp_path / "ws_ms_auth_web",
+        admin_enabled=False,
+        bootstrap_token="ms-web-tok",
+        session_state={"preload_alerts": False},
+    )
+    hdrs = _auth_headers(app, token="ms-web-tok")
+    try:
+        # 1. Status must not expose client_secret
+        st_res = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/ai/microsoft-auth/status",
+                query_string="provider=copilot_studio",
+                headers=hdrs,
+            )
+        )
+        assert st_res.status == 200
+        assert "top-secret-client-val" not in st_res.text
+        st_json = st_res.json()
+        assert st_json["ok"] is True
+        assert st_json["signed_in"] is False
+        assert st_json["has_client_secret"] is True
+
+        # 2. Non-admin analyst cannot override client_id/tenant_id
+        forbidden_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/microsoft-auth/interactive/start",
+                headers=hdrs,
+                json_body={"provider": "copilot_studio", "client_id": "override-evil-id"},
+            )
+        )
+        assert forbidden_res.status == 403
+
+        # 3. Non-admin CAN start PKCE flow using server-configured Entra settings & complete it
+        start_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/microsoft-auth/interactive/start",
+                headers=hdrs,
+                json_body={"provider": "copilot_studio"},
+            )
+        )
+        assert start_res.status == 200
+        start_j = start_res.json()
+        flow_id = start_j["flow_id"]
+        assert "login.microsoftonline.com" in start_j["auth_url"]
+
+        hdr_b64 = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).decode().rstrip("=")
+        pay_b64 = base64.urlsafe_b64encode(
+            json.dumps({"exp": 4102444800, "upn": "web-analyst@example.com"}).encode()
+        ).decode().rstrip("=")
+        fake_jwt = f"{hdr_b64}.{pay_b64}.sig"
+
+        with patch(
+            "soclens.copilot.MicrosoftAuthManager._post_oauth_form",
+            return_value=(200, {"access_token": fake_jwt, "refresh_token": "secret-rt-1", "expires_in": 3600}),
+        ):
+            comp_res = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/microsoft-auth/interactive/complete",
+                    headers=hdrs,
+                    json_body={"flow_id": flow_id, "code": "code-from-redirect"},
+                )
+            )
+        assert comp_res.status == 200
+        comp_j = comp_res.json()
+        assert comp_j["signed_in"] is True
+        assert comp_j["upn"] == "web-analyst@example.com"
+        assert fake_jwt not in comp_res.text
+        assert "secret-rt-1" not in comp_res.text
+
+        # 4. Logout clears cached tokens cleanly
+        out_res = asyncio.run(_call_asgi(app, "POST", "/api/ai/microsoft-auth/logout", headers=hdrs, json_body={}))
+        assert out_res.status == 200
+        assert out_res.json()["signed_in"] is False
+    finally:
+        clear_microsoft_auth_cache()
+        app.state.runtime.cleanup()
+
+
+def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
+    tmp_path: Path,
+) -> None:
+    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+
+    seen_chat_calls: list[dict[str, Any]] = []
+    seen_inv_calls: list[dict[str, Any]] = []
+
+    class _StubOrch:
+        _llm_client_factory = None
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            seen_chat_calls.append(dict(kwargs))
+            turn = len(seen_chat_calls)
+            return ChatTurnResult(
+                run_id=f"ff-run-{turn}",
+                session_id=kwargs.get("session_id") or "chat-1",
+                provider="copilot_directline",
+                model="Copilot Studio Agent",
+                content=f"Freeform reply {turn}",
+                tool_calls=[],
+                blocked_actions=[],
+                status="completed",
+                conversation_id="dl-conv-shared-9",
+                conversation_token="secret-dl-conv-tok-should-not-leak",
+                watermark=str(turn * 2),
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            seen_inv_calls.append(dict(kwargs))
+            turn = len(seen_inv_calls)
+            return InvestigationResult(
+                run_id=f"q-run-{turn}",
+                event_key=kwargs["event_key"],
+                mode=kwargs["mode"],
+                provider="copilot_directline",
+                model="Copilot Studio Agent",
+                question=kwargs.get("question") or "",
+                answer_markdown=f"Queue reply {turn}",
+                tool_calls=[],
+                blocked_actions=[],
+                status="completed",
+                conversation_id="dl-queue-shared-9",
+                conversation_token="secret-q-conv-tok-should-not-leak",
+                watermark=str(turn * 3),
+            )
+
+    app = create_app(
+        workspace_dir=tmp_path / "ws_cp_parity",
+        admin_enabled=True,
+        bootstrap_token="cp-parity-tok",
+        session_state={"preload_alerts": False},
+    )
+    app.state.runtime.ai_orchestrator = _StubOrch()
+    hdrs = _auth_headers(app, token="cp-parity-tok")
+    try:
+        # 1. Free-Form Chat stateful Copilot continuity + token redaction
+        th = asyncio.run(_call_asgi(app, "POST", "/api/ai/threads", headers=hdrs, json_body={"title": "Copilot Hunt"}))
+        assert th.status in (200, 201)
+        tid = th.json()["thread"]["id"]
+
+        for idx in (1, 2):
+            r = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/chat/stream",
+                    headers=hdrs,
+                    json_body={"prompt": f"Turn {idx}", "thread_id": tid, "provider": "copilot_directline"},
+                )
+            )
+            assert r.status == 200
+            assert "secret-dl-conv-tok-should-not-leak" not in r.text
+
+        assert len(seen_chat_calls) == 2
+        assert seen_chat_calls[1]["conversation_id"] == "dl-conv-shared-9"
+        assert seen_chat_calls[1]["conversation_token"] == "secret-dl-conv-tok-should-not-leak"
+        assert seen_chat_calls[1]["watermark"] == "2"
+
+        # 2. Queue Triage Chat stateful Copilot continuity + token redaction
+        for idx in (1, 2):
+            qr = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/investigate",
+                    headers=hdrs,
+                    json_body={
+                        "event_key": "es::ev-cp-1",
+                        "chat_id": "triage-1",
+                        "event_context": "Alert ctx",
+                        "question": f"Queue Q{idx}",
+                        "provider": "copilot_directline",
+                    },
+                )
+            )
+            assert qr.status == 200
+            assert "secret-q-conv-tok-should-not-leak" not in qr.text
+            assert "conversation_token" not in qr.json()["result"]
+
+        assert len(seen_inv_calls) == 2
+        assert seen_inv_calls[1]["conversation_id"] == "dl-queue-shared-9"
+        assert seen_inv_calls[1]["conversation_token"] == "secret-q-conv-tok-should-not-leak"
+        assert seen_inv_calls[1]["watermark"] == "3"
+
+        # 3. Verify static UI parity between Free-Form Chat & Queue Triage & Settings
+        static_dir = Path("soclens/web/static")
+        index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        free_js = (static_dir / "views" / "free_chat.js").read_text(encoding="utf-8")
+        queue_js = (static_dir / "views" / "queue_closeout.js").read_text(encoding="utf-8")
+        settings_js = (static_dir / "views" / "settings_policy.js").read_text(encoding="utf-8")
+
+        assert 'id="ffMsAuthBtn"' in index_html
+        assert 'id="qMsAuthBtn"' in index_html
+        assert "buildAuthActionBanner" in free_js
+        assert "buildAuthActionBanner" in queue_js
+        assert 'id: "copilot_studio"' in settings_js
+        assert 'id: "copilot_directline"' in settings_js
+    finally:
+        app.state.runtime.cleanup()
 

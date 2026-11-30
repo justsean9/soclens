@@ -705,3 +705,57 @@ def test_database_settings_specs_validation_vault_keys_and_config(
     assert db_cfg.workstation_id == "ws-cfg-1"
     assert db_cfg.analyst_id == "analyst-cfg-1"
     assert "env-db-pw" not in repr(db_cfg)
+
+
+def test_copilot_entra_settings_specs_secret_keys_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert len(settings_mod.SECRET_MANAGED_SETTING_KEYS) == 14
+    assert settings_mod.COPILOT_SECRET_MANAGED_SETTING_KEYS == ("ms_copilot_client_secret",)
+    assert settings_mod.SETTING_SPECS_BY_KEY["ms_copilot_client_secret"].secret is True
+
+    for mode in (
+        "token",
+        "az_cli",
+        "pac_cli",
+        "entra_interactive",
+        "entra_device_code",
+        "entra_client_credentials",
+    ):
+        assert mode in settings_mod.MS_COPILOT_AUTH_MODES
+        assert not settings_mod.validate_settings_values({"ms_copilot_auth_mode": mode})
+
+    bad = settings_mod.validate_settings_values(
+        {
+            "ms_copilot_auth_mode": "invalid_mode",
+            "ms_copilot_authority_host": "ftp://login.example.com",
+            "ms_copilot_d2e_url": "not-a-url",
+        }
+    )
+    assert {k for k, _ in bad} == {
+        "ms_copilot_auth_mode",
+        "ms_copilot_authority_host",
+        "ms_copilot_d2e_url",
+    }
+
+    parsed_map = settings_mod.parse_vault_secret_map(
+        '{"ms_copilot_client_secret":"hashicorp_vault:soclens/ms:secret"}'
+    )
+    assert parsed_map == {"ms_copilot_client_secret": "hashicorp_vault:soclens/ms:secret"}
+
+    monkeypatch.setenv("SOCLENS_HOME", str(tmp_path / "ws_ms_settings"))
+    settings_mod.save_profile_settings(
+        {
+            "ms_copilot_auth_mode": "entra_interactive",
+            "ms_copilot_tenant_id": "11111111-1111-1111-1111-111111111111",
+            "ms_copilot_client_id": "22222222-2222-2222-2222-222222222222",
+            "ms_copilot_client_secret": "fake-ms-client-secret-99",
+            "ms_copilot_environment_id": "12345678-1234-1234-1234-1234567890ab",
+            "ms_copilot_agent_schema": "cr123_socBot",
+        },
+        profile="default",
+    )
+    loaded = settings_mod.get_profile_settings(profile="default")
+    assert loaded["ms_copilot_auth_mode"] == "entra_interactive"
+    assert loaded["ms_copilot_client_secret"] == "fake-ms-client-secret-99"

@@ -15,6 +15,7 @@ from starlette.routing import Route
 
 from soclens import settings as _settings_mod
 from soclens.config import (
+    COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
     ConfigurationError,
     _normalize_llm_provider,
@@ -32,6 +33,7 @@ from soclens.config import (
     hydrate_secrets_from_store,
     normalize_llm_model_name,
 )
+from soclens.copilot import clear_microsoft_auth_cache
 from soclens.llm import LocalLLMClient
 from soclens.osint import OSINTClient
 from soclens.sentinelone import SentinelOneClient
@@ -113,15 +115,35 @@ _AI_CACHE_INVALIDATION_KEYS: frozenset[str] = frozenset(
         "gemini_api_key",
         "llm_visible_providers",
         "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
         "ms_copilot_bearer_token",
         "ms_copilot_graph_base_url",
         "ms_copilot_web_grounding",
+        "ms_copilot_d2e_url",
+        "ms_copilot_environment_id",
+        "ms_copilot_agent_schema",
         "ms_copilot_directline_url",
         "ms_copilot_token_endpoint",
         "ms_copilot_directline_secret",
+        "ms_copilot_directline_user_id",
         "ms_copilot_agents_json",
         "ms_security_copilot_workspace",
         "ms_security_copilot_poll_interval",
+    }
+)
+_MS_AUTH_CACHE_CLEAR_KEYS: frozenset[str] = frozenset(
+    {
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_bearer_token",
     }
 )
 
@@ -603,7 +625,10 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
                         logger.warning("Storage rebind warning during session overrides: %s", redact_web_payload(str(exc)))
                 if any(k in _AI_CACHE_INVALIDATION_KEYS for k in cleaned_sess):
                     runtime.clear_ai_models_cache()
+                    runtime.clear_copilot_conversations()
                     logger.info("Cleared AI models discovery cache after session override update.")
+                if any(k in _MS_AUTH_CACHE_CLEAR_KEYS for k in cleaned_sess):
+                    clear_microsoft_auth_cache()
                 _clear_denials_for_setting_keys(runtime, list(cleaned_sess.keys()))
                 if "soclens_timezone" in cleaned_sess:
                     from soclens.timezone import reset_active_timezone, set_active_timezone
@@ -701,7 +726,10 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
 
         if any(k in _AI_CACHE_INVALIDATION_KEYS for k in to_save):
             runtime.clear_ai_models_cache()
+            runtime.clear_copilot_conversations()
             logger.info("Cleared AI models discovery cache after AI settings save.")
+        if any(k in _MS_AUTH_CACHE_CLEAR_KEYS for k in to_save):
+            clear_microsoft_auth_cache()
         _clear_denials_for_setting_keys(runtime, changed_keys)
         if "soclens_timezone" in to_save:
             from soclens.timezone import reset_active_timezone, set_active_timezone
@@ -762,6 +790,8 @@ async def lock_settings_endpoint(request: Request) -> JSONResponse:
     def _run() -> dict[str, Any]:
         lock_settings()
         clear_unlocked_keys(mark_locked=True)
+        clear_microsoft_auth_cache()
+        runtime.clear_copilot_conversations()
         runtime.reload_clients()
         return _build_sanitized_settings_snapshot(runtime)
 
@@ -905,6 +935,8 @@ async def activate_profile_endpoint(request: Request) -> JSONResponse:
             }, 403
         try:
             set_active_profile(profile, create=bool(create_profile or exists))
+            clear_microsoft_auth_cache()
+            runtime.clear_copilot_conversations()
             runtime.rebind_storage_from_settings()
             if user_unlocked and sess_uid and sess_dek is not None and runtime.storage_error is None:
                 creds = runtime.storage.get_user_credentials(
@@ -942,6 +974,8 @@ async def delete_profile_endpoint(request: Request) -> JSONResponse:
     def _run() -> tuple[dict[str, Any], int]:
         try:
             delete_profile(profile)
+            clear_microsoft_auth_cache()
+            runtime.clear_copilot_conversations()
             runtime.rebind_storage_from_settings()
             runtime.reload_clients(reset_ssl_override=True)
         except Exception as exc:
@@ -969,6 +1003,8 @@ async def clear_profile_endpoint(request: Request) -> JSONResponse:
     def _run() -> tuple[dict[str, Any], int]:
         try:
             clear_profile_settings(profile=profile)
+            clear_microsoft_auth_cache()
+            runtime.clear_copilot_conversations()
             runtime.rebind_storage_from_settings()
             runtime.reload_clients(reset_ssl_override=True)
         except Exception as exc:
@@ -1576,7 +1612,27 @@ async def settings_health_endpoint(request: Request) -> JSONResponse:
             or (DEFAULT_GEMINI_MODEL if llm_cfg.provider == "gemini" else "")
         )
         llm_detail = f"{llm_cfg.provider}/{eff_model}" if eff_model else str(llm_cfg.provider or "unconfigured")
-        ai_configured = bool(llm_cfg.provider and eff_model) or runtime.llm_client is not None
+        copilot_configured = llm_cfg.provider in COPILOT_LLM_PROVIDERS and (
+            bool(llm_cfg.agent_presets)
+            or (
+                llm_cfg.provider == "copilot_studio"
+                and bool(
+                    llm_cfg.ms_d2e_url
+                    or llm_cfg.ms_token_endpoint
+                    or (llm_cfg.ms_environment_id and llm_cfg.ms_agent_schema)
+                    or llm_cfg.base_url
+                )
+            )
+            or (
+                llm_cfg.provider == "copilot_directline"
+                and bool(llm_cfg.ms_directline_secret or llm_cfg.ms_token_endpoint or llm_cfg.ms_auth_mode != "token")
+            )
+            or (
+                llm_cfg.provider in ("m365_copilot", "security_copilot")
+                and bool(llm_cfg.ms_bearer_token or llm_cfg.api_key or llm_cfg.ms_auth_mode != "token")
+            )
+        )
+        ai_configured = bool(llm_cfg.provider and eff_model) or copilot_configured or runtime.llm_client is not None
         if not do_probe:
             services.append(
                 {

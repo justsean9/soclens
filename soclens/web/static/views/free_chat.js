@@ -227,6 +227,32 @@
     badge.title = detail || text;
   }
 
+  let ffMsAuthSeq = 0;
+
+  function syncFreeChatMsAuthBtn(providerArg) {
+    const btn = document.getElementById("ffMsAuthBtn");
+    if (!btn) return;
+    const prov = String(providerArg || getSelectedProvider() || "").trim().toLowerCase();
+    if (!API.microsoftAuth || !API.microsoftAuth.isMicrosoftProvider(prov)) {
+      btn.classList.add("sl-hidden");
+      return;
+    }
+    btn.classList.remove("sl-hidden");
+    const seq = ++ffMsAuthSeq;
+    API.microsoftAuth.fetchStatus(prov).then(function (st) {
+      if (seq !== ffMsAuthSeq) return;
+      if (st && st.signed_in) {
+        btn.className = "btn btn-xs btn-ok";
+        btn.textContent = "MS: " + (st.upn ? String(st.upn).split("@")[0] : "Signed In");
+        btn.title = "Microsoft Entra ID ready: " + API.microsoftAuth.formatExpiresSummary(st);
+      } else {
+        btn.className = "btn btn-xs btn-warn";
+        btn.textContent = "MS Sign-In";
+        btn.title = "Sign in with Microsoft Entra ID for " + API.microsoftAuth.formatProviderLabel(prov);
+      }
+    }).catch(function () {});
+  }
+
   function getSelectedTemplate() {
     const el = document.getElementById("ffTemplateSelect");
     return el ? String(el.value || "freeform") : "freeform";
@@ -459,7 +485,10 @@
       for (const p of providers) {
         const opt = document.createElement("option");
         opt.value = p;
-        opt.textContent = "Provider: " + p;
+        const disp = (API.microsoftAuth && typeof API.microsoftAuth.formatProviderLabel === "function")
+          ? API.microsoftAuth.formatProviderLabel(p)
+          : p;
+        opt.textContent = "Provider: " + disp;
         if (p === targetProv) opt.selected = true;
         provSel.appendChild(opt);
       }
@@ -467,6 +496,7 @@
     }
 
     const activeProvider = getSelectedProvider().toLowerCase();
+    syncFreeChatMsAuthBtn(activeProvider);
     if (modSel) {
       modSel.innerHTML = "";
       const provDefaults = modelInventory.provider_defaults || {};
@@ -1877,6 +1907,16 @@
         errDiv.style.color = "var(--danger-bright)";
         errDiv.textContent = "Error: " + m.error;
         msgDiv.appendChild(errDiv);
+        if (API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(m.error)) {
+          msgDiv.appendChild(API.microsoftAuth.buildAuthActionBanner(m.error, {
+            provider: getSelectedProvider() || "copilot_studio",
+            shell: shell,
+            onAuthenticated: function () {
+              syncFreeChatMsAuthBtn(getSelectedProvider());
+              loadModels({ probe: true, provider: getSelectedProvider(), preserveSelection: true });
+            },
+          }));
+        }
       }
 
       // Answer markdown body
@@ -2732,6 +2772,27 @@
           preserveSelection: true,
           userTriggered: true,
         });
+      });
+    }
+
+    const msAuthBtn = document.getElementById("ffMsAuthBtn");
+    if (msAuthBtn && API.microsoftAuth) {
+      msAuthBtn.addEventListener("click", function () {
+        const prov = getSelectedProvider() || "copilot_studio";
+        API.microsoftAuth.openSignInModal({
+          provider: prov,
+          shell: shell,
+          onAuthenticated: function () {
+            syncFreeChatMsAuthBtn(prov);
+            loadModels({ probe: true, provider: prov, preserveSelection: true });
+          },
+        });
+      });
+    }
+
+    if (typeof API.onStreamEvent === "function") {
+      API.onStreamEvent("microsoft_auth_updated", function () {
+        syncFreeChatMsAuthBtn(getSelectedProvider());
       });
     }
 

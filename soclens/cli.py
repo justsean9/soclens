@@ -3135,6 +3135,24 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="Named Copilot/LLM agent preset from ms_copilot_agents_json",
         )
+        p.add_argument(
+            "--auth-mode",
+            default=None,
+            choices=[
+                "token",
+                "az_cli",
+                "pac_cli",
+                "entra_interactive",
+                "entra_device_code",
+                "entra_client_credentials",
+            ],
+            help="Microsoft Copilot auth mode override",
+        )
+        p.add_argument("--tenant-id", default=None, help="Microsoft Entra ID tenant ID or domain")
+        p.add_argument("--client-id", default=None, help="Microsoft Entra ID application (client) ID")
+        p.add_argument("--d2e-url", default=None, help="Copilot Studio Direct-to-Engine URL")
+        p.add_argument("--env-id", default=None, help="Power Platform Environment ID for Copilot Studio D2E")
+        p.add_argument("--schema", default=None, help="Copilot Studio Agent schema name for D2E")
         p.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds")
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
@@ -3298,6 +3316,54 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="JSON output",
     )
+
+    llm_auth = llm_subparsers.add_parser(
+        "auth",
+        help="Sign in or inspect Microsoft Entra ID auth for Copilot Studio / M365 / Security Copilot",
+    )
+    llm_auth_sub = llm_auth.add_subparsers(dest="llm_auth_action", metavar="ACTION")
+
+    def _add_ms_auth_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--provider",
+            choices=["copilot_studio", "copilot_directline", "m365_copilot", "security_copilot"],
+            default="copilot_studio",
+            help="Target Microsoft Copilot provider (default: copilot_studio)",
+        )
+        p.add_argument(
+            "--auth-mode",
+            choices=[
+                "token",
+                "az_cli",
+                "pac_cli",
+                "entra_interactive",
+                "entra_device_code",
+                "entra_client_credentials",
+            ],
+            default=None,
+            help="Microsoft auth mode override (default: configured ms_copilot_auth_mode)",
+        )
+        p.add_argument("--tenant-id", default=None, help="Microsoft Entra ID tenant ID (or organizations/common)")
+        p.add_argument("--client-id", default=None, help="Microsoft Entra ID application (client) ID")
+        p.add_argument("--client-secret", default=None, help="Entra ID confidential client secret")
+        p.add_argument("--scope", default=None, help="Explicit OAuth2 scope(s) to request")
+        p.add_argument("--authority-host", default=None, help="Entra authority host (default: https://login.microsoftonline.com)")
+        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
+    llm_auth_status = llm_auth_sub.add_parser("status", help="Inspect current Microsoft Entra ID auth status")
+    _add_ms_auth_args(llm_auth_status)
+
+    llm_auth_login = llm_auth_sub.add_parser("login", help="Sign in via Entra PKCE, device code, client credentials, az, or pac CLI")
+    _add_ms_auth_args(llm_auth_login)
+    llm_auth_login.add_argument(
+        "--no-browser",
+        action="store_true",
+        default=False,
+        help="Print the Entra authorization URL without launching a local browser window",
+    )
+
+    llm_auth_logout = llm_auth_sub.add_parser("logout", help="Clear cached Microsoft Entra ID tokens")
+    llm_auth_logout.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
     # 8. Per-user settings & profile management subcommands
     settings_parser = subparsers.add_parser(
@@ -5488,6 +5554,12 @@ def _build_llm_client(args: argparse.Namespace) -> LocalLLMClient:
         verify_ssl=verify_ssl,
         temperature=getattr(args, "temperature", None),
         max_tokens=getattr(args, "max_tokens", None),
+        ms_auth_mode=getattr(args, "auth_mode", None),
+        ms_tenant_id=getattr(args, "tenant_id", None),
+        ms_client_id=getattr(args, "client_id", None),
+        ms_d2e_url=getattr(args, "d2e_url", None),
+        ms_environment_id=getattr(args, "env_id", None),
+        ms_agent_schema=getattr(args, "schema", None),
     )
 
 
@@ -5495,9 +5567,165 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
     subcmd = getattr(args, "llm_subcommand", None)
     if not subcmd:
         print(
-            "[-] Missing llm subcommand. Use: status, models, agents, chat, explain-sigma, kill, policy",
+            "[-] Missing llm subcommand. Use: status, models, agents, auth, chat, explain-sigma, kill, policy",
             file=sys.stderr,
         )
+        return 1
+
+    if subcmd == "auth":
+        import time as _time
+        from urllib.parse import urlsplit as _urlsplit
+
+        from soclens.config import DEFAULT_M365_COPILOT_GRAPH_URL, get_local_llm_config
+        from soclens.copilot import (
+            CopilotTokenResolver,
+            clear_microsoft_auth_cache,
+            default_oauth_scope_for_resource,
+            get_microsoft_auth_manager,
+        )
+
+        action = getattr(args, "llm_auth_action", None) or "status"
+        if action == "logout":
+            cleared = clear_microsoft_auth_cache()
+            if use_json:
+                _emit_json({"ok": True, "cleared": cleared})
+            else:
+                print(f"[+] Cleared {cleared} cached Microsoft Entra ID token(s).")
+            return 0
+
+        target_prov = getattr(args, "provider", "copilot_studio") or "copilot_studio"
+        cfg = get_local_llm_config(
+            provider=target_prov,
+            ms_auth_mode=getattr(args, "auth_mode", None),
+            ms_tenant_id=getattr(args, "tenant_id", None),
+            ms_client_id=getattr(args, "client_id", None),
+            ms_client_secret=getattr(args, "client_secret", None),
+            ms_oauth_scope=getattr(args, "scope", None),
+            ms_authority_host=getattr(args, "authority_host", None),
+        )
+        if target_prov == "m365_copilot":
+            g_parts = _urlsplit(cfg.ms_graph_base_url or DEFAULT_M365_COPILOT_GRAPH_URL)
+            resource = f"{g_parts.scheme}://{g_parts.netloc}" if g_parts.scheme and g_parts.netloc else "https://graph.microsoft.com"
+        elif target_prov == "security_copilot":
+            resource = "https://api.securitycopilot.microsoft.com"
+        else:
+            resource = "https://api.powerplatform.com"
+        mgr = get_microsoft_auth_manager()
+        eff_mode = cfg.ms_auth_mode or "token"
+        eff_scope = (
+            (cfg.ms_oauth_scope or "").strip()
+            or default_oauth_scope_for_resource(resource, auth_mode=eff_mode)
+        )
+
+        if action == "status":
+            status = mgr.get_status(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                resource=resource,
+                scope=eff_scope,
+                auth_mode=eff_mode,
+            )
+            status["provider"] = target_prov
+            if use_json:
+                _emit_json(status)
+            else:
+                print(f"Microsoft Auth Mode: {status.get('auth_mode')}")
+                print(f"Provider / Resource: {target_prov} ({status.get('resource')})")
+                print(f"Authority / Tenant: {status.get('authority_host')} / {status.get('tenant_id') or '<unset>'}")
+                print(f"Client ID: {status.get('client_id') or '<unset>'}")
+                print(f"Signed In: {bool(status.get('signed_in'))}")
+                if status.get("upn"):
+                    print(f"Account: {status.get('upn')}")
+                if status.get("expires_at"):
+                    print(f"Expires In: {status.get('expires_in_seconds')}s")
+            return 0
+
+        if action == "login":
+            if eff_mode == "entra_interactive":
+                started = mgr.start_interactive_pkce_flow(
+                    authority_host=cfg.ms_authority_host,
+                    tenant_id=cfg.ms_tenant_id,
+                    client_id=cfg.ms_client_id,
+                    client_secret=cfg.ms_client_secret,
+                    resource=resource,
+                    scope=eff_scope,
+                    verify_ssl=cfg.verify_ssl,
+                    open_browser=not bool(getattr(args, "no_browser", False)),
+                    wait=False,
+                )
+                flow_id = str(started["flow_id"])
+                if not use_json:
+                    print(
+                        f"Sign in to Microsoft Entra ID in your browser:\n"
+                        f"  {started.get('auth_url')}"
+                    )
+                deadline = _time.monotonic() + float(started.get("expires_in") or 300)
+                while _time.monotonic() < deadline:
+                    polled = mgr.poll_interactive_pkce_flow(flow_id)
+                    pstatus = polled.get("status")
+                    if pstatus == "authenticated":
+                        break
+                    if pstatus in ("error", "expired", "not_found"):
+                        msg = str(polled.get("error") or "Interactive browser sign-in did not complete.")
+                        print(f"[-] {msg}", file=sys.stderr)
+                        return 1
+                    _time.sleep(0.5)
+                else:
+                    print("[-] Timed out waiting for Microsoft interactive browser sign-in.", file=sys.stderr)
+                    return 1
+            elif eff_mode == "entra_device_code":
+                flow = mgr.start_device_code_flow(
+                    authority_host=cfg.ms_authority_host,
+                    tenant_id=cfg.ms_tenant_id,
+                    client_id=cfg.ms_client_id,
+                    client_secret=cfg.ms_client_secret,
+                    resource=resource,
+                    scope=eff_scope,
+                    verify_ssl=cfg.verify_ssl,
+                )
+                print(
+                    flow.get("message")
+                    or f"Open {flow.get('verification_uri')} and enter code: {flow.get('user_code')}"
+                )
+                deadline = _time.monotonic() + float(flow.get("expires_in") or 900)
+                interval = max(2.0, float(flow.get("interval") or 5))
+                while _time.monotonic() < deadline:
+                    polled = mgr.poll_device_code_flow(str(flow["flow_id"]))
+                    pstatus = polled.get("status")
+                    if pstatus == "authenticated":
+                        break
+                    if pstatus in ("error", "expired", "not_found"):
+                        print(f"[-] {polled.get('error') or 'Device-code sign-in failed.'}", file=sys.stderr)
+                        return 1
+                    _time.sleep(interval)
+                else:
+                    print("[-] Timed out waiting for Entra ID device-code sign-in.", file=sys.stderr)
+                    return 1
+            else:
+                resolver = CopilotTokenResolver.from_config(cfg, resource=resource)
+                resolver.get_token()
+
+            final_status = mgr.get_status(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                resource=resource,
+                scope=eff_scope,
+                auth_mode=eff_mode,
+            )
+            final_status["ok"] = True
+            final_status["provider"] = target_prov
+            if use_json:
+                _emit_json(final_status)
+            else:
+                acct = final_status.get("upn") or final_status.get("auth_mode")
+                print(f"[+] Microsoft authentication succeeded ({acct}).")
+            return 0
+
+        print(f"[-] Unsupported auth action: {action}", file=sys.stderr)
         return 1
 
     if subcmd == "kill":

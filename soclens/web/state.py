@@ -903,6 +903,8 @@ class WebRuntimeState:
         self._env_scan_lock = threading.Lock()
         self._env_scan_inflight = False
         self._env_scan_last_ts = 0.0
+        self._copilot_conv_lock = threading.Lock()
+        self._copilot_conversations: dict[str, dict[str, str | None]] = {}
 
         self.rf_client: RecordedFutureClient | None = _get_session_override_obj(
             session_state, "rf_client"
@@ -2526,6 +2528,56 @@ class WebRuntimeState:
             return
         with self._ai_models_cache_lock:
             self._ai_models_cache.clear()
+
+    def get_copilot_conversation(self, scope_key: str) -> dict[str, str | None]:
+        """Return persisted Copilot conversation_id/token/watermark for a chat scope."""
+        key = str(scope_key or "").strip()
+        if not key:
+            return {}
+        with self._copilot_conv_lock:
+            entry = self._copilot_conversations.get(key)
+            return dict(entry) if isinstance(entry, dict) else {}
+
+    def set_copilot_conversation(
+        self,
+        scope_key: str,
+        *,
+        conversation_id: str | None = None,
+        conversation_token: str | None = None,
+        watermark: str | None = None,
+    ) -> None:
+        """Persist Copilot server-side conversation state for stateful multi-turn chats."""
+        key = str(scope_key or "").strip()
+        cid = str(conversation_id or "").strip() or None
+        tok = str(conversation_token or "").strip() or None
+        wm = str(watermark or "").strip() or None
+        if not key or (cid is None and tok is None and wm is None):
+            return
+        with self._copilot_conv_lock:
+            prev = self._copilot_conversations.pop(key, {})
+            self._copilot_conversations[key] = {
+                "conversation_id": cid or prev.get("conversation_id"),
+                "conversation_token": tok or prev.get("conversation_token"),
+                "watermark": wm or prev.get("watermark"),
+            }
+            while len(self._copilot_conversations) > 500:
+                oldest = next(iter(self._copilot_conversations))
+                self._copilot_conversations.pop(oldest, None)
+
+    def clear_copilot_conversations(self, prefix: str | None = None) -> int:
+        """Clear cached Copilot conversation handles (all or matching prefix)."""
+        with self._copilot_conv_lock:
+            if prefix is None:
+                count = len(self._copilot_conversations)
+                self._copilot_conversations.clear()
+                return count
+            pfx = str(prefix).strip()
+            if not pfx:
+                return 0
+            keys = [k for k in self._copilot_conversations if k.startswith(pfx)]
+            for k in keys:
+                self._copilot_conversations.pop(k, None)
+            return len(keys)
 
     def discover_and_cache_ai_models(
         self,

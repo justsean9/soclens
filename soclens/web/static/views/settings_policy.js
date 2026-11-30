@@ -224,20 +224,71 @@
     {
       id: "m365_copilot",
       label: "Microsoft 365 Copilot (Graph Chat)",
-      desc: "Enterprise M365 Copilot Chat over Microsoft Graph.",
-      keys: ["ms_copilot_auth_mode", "ms_copilot_bearer_token", "ms_copilot_graph_base_url", "ms_copilot_web_grounding"],
+      desc: "Enterprise M365 Copilot Chat over Microsoft Graph with Entra ID OAuth 2.0.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_bearer_token",
+        "ms_copilot_graph_base_url",
+        "ms_copilot_web_grounding",
+      ],
     },
     {
       id: "copilot_studio",
-      label: "Copilot Studio (Direct Line)",
-      desc: "Bot Framework Direct Line v3, Token Endpoint, and multi-agent routing.",
-      keys: ["ms_copilot_directline_url", "ms_copilot_token_endpoint", "ms_copilot_directline_secret", "ms_copilot_agents_json"],
+      label: "Copilot Studio Direct (D2E + Microsoft Auth)",
+      desc: "Direct-to-Engine Power Platform SSE API — natively supports 'Authenticate with Microsoft' + Entra ID.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_d2e_url",
+        "ms_copilot_environment_id",
+        "ms_copilot_agent_schema",
+        "ms_copilot_bearer_token",
+        "ms_copilot_agents_json",
+      ],
+    },
+    {
+      id: "copilot_directline",
+      label: "Copilot Studio (Direct Line v3 + Microsoft SSO)",
+      desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID v2 OAuthCard SSO.",
+      keys: [
+        "ms_copilot_directline_url",
+        "ms_copilot_token_endpoint",
+        "ms_copilot_directline_secret",
+        "ms_copilot_directline_user_id",
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_bearer_token",
+        "ms_copilot_agents_json",
+      ],
     },
     {
       id: "security_copilot",
       label: "Microsoft Security Copilot",
-      desc: "Security Copilot workspace, polling interval, and Graph auth.",
-      keys: ["ms_copilot_auth_mode", "ms_copilot_bearer_token", "ms_security_copilot_workspace", "ms_security_copilot_poll_interval"],
+      desc: "Security Copilot workspace, polling interval, and Entra ID auth.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_bearer_token",
+        "ms_security_copilot_workspace",
+        "ms_security_copilot_poll_interval",
+      ],
     },
   ];
 
@@ -3745,7 +3796,12 @@
               secretsSelectedRef = "";
               secretsTestResult = null;
               renderMain();
-            } else if (s.key === "tss_auth_mode" || s.key === "vault_auth_mode" || s.key === "akeyless_auth_mode") {
+            } else if (
+              s.key === "tss_auth_mode" ||
+              s.key === "vault_auth_mode" ||
+              s.key === "akeyless_auth_mode" ||
+              s.key === "ms_copilot_auth_mode"
+            ) {
               renderMain();
             }
           },
@@ -4649,10 +4705,137 @@
       });
     }
 
+    function renderMsAuthControlsBar(body, provId, byKey) {
+      if (!API.microsoftAuth || !API.microsoftAuth.isMicrosoftProvider(provId)) return;
+      const isAdmin = Boolean(snapshot && snapshot.admin_mode);
+      const box = el("div", {
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "10px 12px",
+          marginBottom: "10px",
+          borderRadius: "6px",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--bg-panel)",
+        },
+      });
+      const topRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } });
+      const infoSpan = el("span", { style: { fontSize: "12px", fontWeight: "600", color: "var(--text-bright)" } }, "Microsoft Entra ID Session");
+      const statusBadge = el("span", { className: "status-pill" }, "Checking auth...");
+      topRow.appendChild(infoSpan);
+      topRow.appendChild(statusBadge);
+      box.appendChild(topRow);
+
+      const hint = el("div", { style: { fontSize: "11px", color: "var(--text-muted)" } },
+        provId === "copilot_directline"
+          ? "Direct Line v3 supports Entra ID v2 OAuthCard SSO ('Authenticate manually') or Token Endpoint without disabling auth."
+          : (provId === "copilot_studio"
+            ? "Direct-to-Engine natively supports Copilot Studio 'Authenticate with Microsoft' via Entra ID (PKCE, Device Code, Client Secret, or pac CLI)."
+            : "Sign in with Microsoft Entra ID (PKCE, Device Code, Client Credentials, az CLI, or pac CLI) to obtain API tokens."));
+      box.appendChild(hint);
+
+      function collectAuthOverrides() {
+        if (!isAdmin) return {};
+        const ovr = {};
+        const keys = [
+          "ms_copilot_auth_mode",
+          "ms_copilot_tenant_id",
+          "ms_copilot_client_id",
+          "ms_copilot_client_secret",
+          "ms_copilot_oauth_scope",
+          "ms_copilot_authority_host",
+        ];
+        for (const k of keys) {
+          if (dirtyEdits.has(k)) {
+            ovr[k] = dirtyEdits.get(k);
+          } else {
+            const sp = byKey.get(k);
+            if (sp) {
+              const cur = getSettingCurrentValue(sp);
+              if (cur) ovr[k] = cur;
+            }
+          }
+        }
+        return ovr;
+      }
+
+      function applyStatusBadge(st) {
+        if (!st) {
+          statusBadge.className = "status-pill";
+          statusBadge.textContent = "Status unavailable";
+          return;
+        }
+        if (st.signed_in) {
+          statusBadge.className = "readonly-badge";
+          statusBadge.textContent = "SIGNED IN: " + API.microsoftAuth.formatExpiresSummary(st);
+        } else if (st.cli_ready) {
+          statusBadge.className = "admin-pill-badge";
+          statusBadge.textContent = "CLI READY (" + (st.auth_mode || "cli") + ")";
+        } else {
+          statusBadge.className = "sev-pill sev-Medium";
+          statusBadge.textContent = "NOT SIGNED IN (" + (st.auth_mode || "token") + ")";
+        }
+      }
+
+      function refreshLocalStatus() {
+        API.microsoftAuth.fetchStatus(provId)
+          .then(applyStatusBadge)
+          .catch(function () { applyStatusBadge(null); });
+      }
+
+      const actionsRow = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" } });
+      const signInBtn = el("button", { type: "button", className: "btn btn-xs btn-primary" }, "Sign in with Microsoft...");
+      signInBtn.addEventListener("click", function () {
+        API.microsoftAuth.openSignInModal({
+          provider: provId,
+          overrides: collectAuthOverrides(),
+          shell: shell,
+          onAuthenticated: function () {
+            refreshLocalStatus();
+            loadAiModels({ probe: true, provider: provId, userTriggered: false });
+          },
+        });
+      });
+
+      const testAcqBtn = el("button", { type: "button", className: "btn btn-xs btn-cyan" }, "Acquire / Verify Token");
+      testAcqBtn.addEventListener("click", async function () {
+        testAcqBtn.disabled = true;
+        try {
+          const st = await API.microsoftAuth.acquireToken(provId, collectAuthOverrides());
+          applyStatusBadge(st);
+          if (shell) shell.showToast("Microsoft token verified for " + provId);
+          loadAiModels({ probe: true, provider: provId, userTriggered: false });
+        } catch (err) {
+          if (shell) shell.showToast("Microsoft auth check: " + (err ? err.message : "Failed"));
+        } finally {
+          testAcqBtn.disabled = false;
+        }
+      });
+
+      const signOutBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, "Sign Out");
+      signOutBtn.addEventListener("click", async function () {
+        try {
+          await API.microsoftAuth.logout(provId);
+          refreshLocalStatus();
+          if (shell) shell.showToast("Cleared cached Microsoft Entra ID tokens.");
+        } catch (err) {
+          if (shell) shell.showToast("Sign out failed: " + (err ? err.message : "Error"));
+        }
+      });
+
+      actionsRow.appendChild(signInBtn);
+      actionsRow.appendChild(testAcqBtn);
+      actionsRow.appendChild(signOutBtn);
+      box.appendChild(actionsRow);
+      body.appendChild(box);
+      refreshLocalStatus();
+    }
+
     function renderAiCategorySection(aiRows) {
       const byKey = new Map(aiRows.map(function (s) { return [s.key, s]; }));
       const effProv = getEffectiveAiProvider() || "ollama";
-      const mappedActive = effProv === "copilot_directline" ? "copilot_studio" : effProv;
+      const mappedActive = effProv;
 
       for (const gk of AI_GENERAL_KEYS) {
         const spec = byKey.get(gk);
@@ -4681,6 +4864,7 @@
           activeClass: isActive ? "active-llm" : "",
           defaultOpen: isActive,
           buildBody: function (body) {
+            renderMsAuthControlsBar(body, grp.id, byKey);
             renderCompactFieldGrid(body, grpRows);
           },
         }));

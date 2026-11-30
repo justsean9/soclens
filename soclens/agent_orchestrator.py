@@ -425,6 +425,9 @@ class InvestigationResult:
     status: Literal["completed", "cancelled", "error"]
     error: str = ""
     timestamp: str = ""
+    conversation_id: str | None = None
+    conversation_token: str | None = None
+    watermark: str | None = None
     matched_findings: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -1975,6 +1978,15 @@ class SocAgentOrchestrator:
                         or old.ms_security_poll_interval != 2.0
                         else None
                     ),
+                    ms_tenant_id=old.ms_tenant_id or None,
+                    ms_client_id=old.ms_client_id or None,
+                    ms_client_secret=old.ms_client_secret or None,
+                    ms_oauth_scope=old.ms_oauth_scope or None,
+                    ms_authority_host=old.ms_authority_host or None,
+                    ms_d2e_url=old.ms_d2e_url or None,
+                    ms_environment_id=old.ms_environment_id or None,
+                    ms_agent_schema=old.ms_agent_schema or None,
+                    ms_directline_user_id=old.ms_directline_user_id or None,
                     agent_presets=old.agent_presets,
                 )
                 preserved_session = None if client._owns_session else client.session
@@ -2201,6 +2213,9 @@ class SocAgentOrchestrator:
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
         system_prompt_override: str | None = None,
+        conversation_id: str | None = None,
+        conversation_token: str | None = None,
+        watermark: str | None = None,
     ) -> InvestigationResult:
         """Run a bounded, policy-gated read-only SOC investigation."""
         run_id = uuid.uuid4().hex
@@ -2375,7 +2390,10 @@ class SocAgentOrchestrator:
             thinking_callback=thinking_callback,
             supplied_client=None,
             prompt_builder=_build_prompts,
-            pass_initial_conversation_id=False,
+            pass_initial_conversation_id=bool(_str_or_none(conversation_id)),
+            initial_conversation_id=_str_or_none(conversation_id),
+            initial_conversation_token=_str_or_none(conversation_token),
+            initial_watermark=_str_or_none(watermark),
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2392,6 +2410,9 @@ class SocAgentOrchestrator:
             status=outcome.status,
             error=outcome.error,
             timestamp=outcome.timestamp,
+            conversation_id=outcome.conversation_id,
+            conversation_token=outcome.conversation_token,
+            watermark=outcome.watermark,
             matched_findings=outcome.matched_findings,
         )
 
@@ -2414,6 +2435,9 @@ class SocAgentOrchestrator:
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
+        conversation_id: str | None = None,
+        conversation_token: str | None = None,
+        watermark: str | None = None,
     ) -> ChatTurnResult:
         """Run a freeform chat turn with optional read-only SOC tool orchestration."""
         run_id = uuid.uuid4().hex
@@ -2568,6 +2592,9 @@ class SocAgentOrchestrator:
             supplied_client=client,
             prompt_builder=_build_prompts,
             pass_initial_conversation_id=True,
+            initial_conversation_id=_str_or_none(conversation_id),
+            initial_conversation_token=_str_or_none(conversation_token),
+            initial_watermark=_str_or_none(watermark),
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2608,6 +2635,9 @@ class SocAgentOrchestrator:
             tuple[str, list[dict[str, Any]], dict[str, Any]],
         ],
         pass_initial_conversation_id: bool = False,
+        initial_conversation_id: str | None = None,
+        initial_conversation_token: str | None = None,
+        initial_watermark: str | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         _raw_model: str | None = None,
@@ -2752,9 +2782,26 @@ class SocAgentOrchestrator:
             is_copilot = (provider_name in COPILOT_LLM_PROVIDERS) or (
                 isinstance(raw_is_copilot, bool) and raw_is_copilot
             )
-            latest_conv_id = _str_or_none(getattr(client, "conversation_id", None))
-            latest_conv_token = _str_or_none(getattr(client, "conversation_token", None))
-            latest_watermark = _str_or_none(getattr(client, "watermark", None))
+            eff_init_cid = _str_or_none(initial_conversation_id)
+            eff_init_tok = _str_or_none(initial_conversation_token)
+            eff_init_wm = _str_or_none(initial_watermark)
+            if isinstance(client, LocalLLMClient):
+                existing_tr = getattr(client, "_copilot_transport", None)
+                if eff_init_cid is not None:
+                    client._initial_conversation_id = eff_init_cid
+                    if existing_tr is not None:
+                        existing_tr.conversation_id = eff_init_cid
+                if eff_init_tok is not None:
+                    client._initial_conversation_token = eff_init_tok
+                    if existing_tr is not None and hasattr(existing_tr, "conversation_token"):
+                        existing_tr.conversation_token = eff_init_tok
+                if eff_init_wm is not None:
+                    client._initial_watermark = eff_init_wm
+                    if existing_tr is not None and hasattr(existing_tr, "watermark"):
+                        existing_tr.watermark = eff_init_wm
+            latest_conv_id = eff_init_cid or _str_or_none(getattr(client, "conversation_id", None))
+            latest_conv_token = eff_init_tok or _str_or_none(getattr(client, "conversation_token", None))
+            latest_watermark = eff_init_wm or _str_or_none(getattr(client, "watermark", None))
             latest_done = True
 
             policy = self._policy_store.load()

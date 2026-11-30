@@ -240,6 +240,43 @@
   let qTypingClearTimer = null;
   let qLastTypingPingAt = 0;
   let qLastTypingScope = "";
+  let activeQueueAiProvider = "";
+  let qMsAuthSeq = 0;
+
+  async function syncQueueMsAuthBtn(providerHint) {
+    const btn = document.getElementById("qMsAuthBtn");
+    if (!btn || !API.microsoftAuth) return;
+    const seq = ++qMsAuthSeq;
+    let prov = String(providerHint || "").trim().toLowerCase();
+    if (!prov) {
+      try {
+        const mData = await API.apiFetch("/api/ai/models");
+        if (seq !== qMsAuthSeq) return;
+        prov = String((mData && mData.default_provider) || "").trim().toLowerCase();
+      } catch (_err) {
+        return;
+      }
+    }
+    if (prov) activeQueueAiProvider = prov;
+    if (!API.microsoftAuth.isMicrosoftProvider(activeQueueAiProvider)) {
+      btn.classList.add("sl-hidden");
+      return;
+    }
+    btn.classList.remove("sl-hidden");
+    try {
+      const st = await API.microsoftAuth.fetchStatus(activeQueueAiProvider);
+      if (seq !== qMsAuthSeq) return;
+      if (st && st.signed_in) {
+        btn.className = "btn btn-xs btn-ok";
+        btn.textContent = "MS: " + (st.upn ? String(st.upn).split("@")[0] : "Signed In");
+        btn.title = "Microsoft Entra ID ready: " + API.microsoftAuth.formatExpiresSummary(st);
+      } else {
+        btn.className = "btn btn-xs btn-warn";
+        btn.textContent = "MS Sign-In";
+        btn.title = "Sign in with Microsoft Entra ID for " + API.microsoftAuth.formatProviderLabel(activeQueueAiProvider);
+      }
+    } catch (_err) {}
+  }
 
   function getTabClientId() {
     return (shell && typeof shell.getTabClientId === "function") ? String(shell.getTabClientId() || "") : "";
@@ -4145,6 +4182,19 @@
 
       aCard.appendChild(ab);
 
+      const errBannerSrc = p.error || (p.status === "error" ? p.answer_markdown : "");
+      if (errBannerSrc && API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(errBannerSrc)) {
+        aCard.appendChild(API.microsoftAuth.buildAuthActionBanner(errBannerSrc, {
+          provider: p.provider || activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderQueueChat();
+            renderInspector();
+          },
+        }));
+      }
+
       if (showTools && p.tool_calls && Array.isArray(p.tool_calls) && p.tool_calls.length > 0) {
         const tcNote = document.createElement("div");
         tcNote.style.fontSize = "10.5px";
@@ -4691,6 +4741,17 @@
       errDiv.style.color = "var(--danger-bright)";
       errDiv.textContent = st.error;
       wrap.appendChild(errDiv);
+      if (API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(st.error)) {
+        wrap.appendChild(API.microsoftAuth.buildAuthActionBanner(st.error, {
+          provider: activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderInspector();
+            renderQueueChat();
+          },
+        }));
+      }
       return;
     }
 
@@ -6078,6 +6139,31 @@
         if (cur) triageQueueItem(cur);
       });
     }
+
+    const qMsAuthBtn = document.getElementById("qMsAuthBtn");
+    if (qMsAuthBtn && API.microsoftAuth) {
+      qMsAuthBtn.addEventListener("click", function () {
+        API.microsoftAuth.openSignInModal({
+          provider: activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderQueueChat();
+            renderInspector();
+          },
+        });
+      });
+    }
+
+    if (typeof API.onStreamEvent === "function") {
+      API.onStreamEvent("microsoft_auth_updated", function () {
+        syncQueueMsAuthBtn();
+      });
+    }
+    window.addEventListener("soclens:settings_updated", function () {
+      syncQueueMsAuthBtn();
+    });
+    syncQueueMsAuthBtn();
 
     const qdRefreshBtn = document.getElementById("qdRefreshDetailBtn");
     if (qdRefreshBtn) {

@@ -219,6 +219,7 @@
               <input id="ffManualModelInput" class="input ff-manual-model-input sl-hidden" type="text" placeholder="Custom model ID..." autocomplete="off" aria-label="Manual LLM Model ID" />
               <button id="ffRefreshModelsBtn" class="btn btn-xs btn-cyan" type="button" title="Probe available models for selected provider">Refresh Models</button>
               <span id="ffModelStatusBadge" class="status-pill" title="AI model discovery status">Models: cached</span>
+              <button id="ffMsAuthBtn" class="btn btn-xs btn-warn sl-hidden" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button id="ffExpandTracesBtn" class="btn btn-xs btn-ghost" type="button">Expand Steps</button>
               <button id="ffCollapseTracesBtn" class="btn btn-xs btn-ghost" type="button">Collapse</button>
               <button id="ffInspectRunLogsBtn" class="btn btn-xs btn-purple" type="button">Inspect Run in Logs →</button>
@@ -416,6 +417,7 @@
                 <option value="ask_only">Ask Only (No Extra Tools)</option>
               </select>
               <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
+              <button class="btn btn-xs btn-warn sl-hidden" id="qMsAuthBtn" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button class="btn btn-xs btn-cyan" id="qOpenFreeChatBtn" type="button">Open AI Threat Hunt →</button>
               <button class="btn btn-xs btn-ghost" id="qChatVisibilityBtn" type="button" aria-expanded="false" aria-controls="qChatVisibilityPopover" title="Toggle Thinking Steps, Tool Usage, and Matched Findings visibility in chat">Display ▾</button>
             </div>
