@@ -1809,8 +1809,11 @@ class StorageManager:
         if self._dialect in ("postgres", "sqlite"):
             chunk_sz = _upsert_chunk_size(9)
             for start in range(0, len(history_rows), chunk_sz):
+                ins = _dialect_insert(self._dialect, alerts_history_table)
+                if ins is None:
+                    break
                 chunk = list(history_rows[start : start + chunk_sz])
-                stmt = _dialect_insert(self._dialect, alerts_history_table).values(chunk)
+                stmt = ins.values(chunk)
                 sess.execute(
                     stmt.on_conflict_do_update(
                         index_elements=["source", "alert_id"],
@@ -1930,8 +1933,11 @@ class StorageManager:
             ]
             chunk_sz = _upsert_chunk_size(9)
             for start in range(0, len(payloads), chunk_sz):
+                ins = _dialect_insert(self._dialect, ioc_sightings_table)
+                if ins is None:
+                    break
                 chunk = payloads[start : start + chunk_sz]
-                stmt = _dialect_insert(self._dialect, ioc_sightings_table).values(chunk)
+                stmt = ins.values(chunk)
                 sighting_expr = (
                     case(
                         (
@@ -1973,10 +1979,10 @@ class StorageManager:
             "FROM ioc_sightings WHERE source = :src AND indicator_norm IN :inds"
         ).bindparams(bindparam("inds", expanding=True))
         for chunk_start in range(0, len(norm_inds), 400):
-            chunk = norm_inds[chunk_start : chunk_start + 400]
+            ind_chunk = norm_inds[chunk_start : chunk_start + 400]
             existing_rows = sess.execute(
                 ioc_select_stmt,
-                {"src": clean_src, "inds": chunk},
+                {"src": clean_src, "inds": ind_chunk},
             ).mappings().all()
             for r in existing_rows:
                 existing_by_key[(str(r["indicator_norm"]), str(r["event_key"]))] = r

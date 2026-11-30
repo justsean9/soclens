@@ -3495,6 +3495,7 @@ def _resolve_queue_source_items(
     refresh: bool,
     locked: bool,
     cached_only: bool = False,
+    already_loaded: bool = False,
     limit: int,
     canon_tf: str,
     cache_tf: str,
@@ -3514,7 +3515,13 @@ def _resolve_queue_source_items(
             cur_entry, canon_tf, date_from=clean_from, date_to=clean_to
         )
     )
-    if (not cached_only) and (refresh or need_tf) and client_available and (refresh or not locked):
+    if (
+        (not cached_only)
+        and (not already_loaded)
+        and (refresh or need_tf)
+        and client_available
+        and (refresh or not locked)
+    ):
         if refresh or source_key not in pre_errors:
             runtime.ensure_source_loaded(
                 source_key,
@@ -3939,6 +3946,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             CACHE_SOURCE_RF: min(limit, 100),
             CACHE_SOURCE_RF_PLAYBOOK: min(limit, 100),
         }
+        prewarmed_keys: set[str] = set()
         if not cached_only and (refresh or not locked):
             keys_to_warm: list[str] = []
             for ck in target_cache_keys:
@@ -3972,6 +3980,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                         with contextlib.suppress(Exception):
                             wf.result()
                 pre_errors = runtime.get_source_errors()
+                prewarmed_keys.update(keys_to_warm)
 
         # 1. Splunk ES
         if "splunk_es" in selected_sources:
@@ -3985,6 +3994,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 refresh=refresh,
                 locked=locked,
                 cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_ES in prewarmed_keys),
                 limit=es_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4042,6 +4052,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 refresh=refresh,
                 locked=locked,
                 cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_S1 in prewarmed_keys),
                 limit=limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4086,24 +4097,24 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                         ts_val, canon_tf, date_from=clean_from, date_to=clean_to
                     ):
                         continue
-                ident = extract_s1_record_identifiers(item)
-                if ident.site_id and not ident.site_name and not ident.tenant_id:
-                    ukey = (ident.instance_id, ident.site_id)
+                s1_ident = extract_s1_record_identifiers(item)
+                if s1_ident.site_id and not s1_ident.site_name and not s1_ident.tenant_id:
+                    ukey = (s1_ident.instance_id, s1_ident.site_id)
                     ubucket = unmapped_buckets.get(ukey)
                     if ubucket is None:
                         ubucket = {
-                            "instance_id": ident.instance_id,
-                            "site_id": ident.site_id,
-                            "tenant_id": ident.tenant_id,
+                            "instance_id": s1_ident.instance_id,
+                            "site_id": s1_ident.site_id,
+                            "tenant_id": s1_ident.tenant_id,
                             "alert_count": 0,
                         }
                         unmapped_buckets[ukey] = ubucket
                     ubucket["alert_count"] += 1
                 ten = (
-                    ident.tenant_id
-                    or ident.site_name
-                    or ident.site_id
-                    or ident.account_name
+                    s1_ident.tenant_id
+                    or s1_ident.site_name
+                    or s1_ident.site_id
+                    or s1_ident.account_name
                     or None
                 )
                 tid = str(item.get("id") or "").strip()
@@ -4134,6 +4145,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 refresh=refresh,
                 locked=locked,
                 cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4169,6 +4181,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 refresh=refresh,
                 locked=locked,
                 cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF_PLAYBOOK in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
