@@ -727,6 +727,20 @@
 
   async function loadAdminSettingsSubtab() {
     if (!isAdminEnabled()) return;
+    if (window.SOCLensSettingsRenderer && typeof window.SOCLensSettingsRenderer.mount === "function") {
+      const container = document.getElementById("adminBodyContainer");
+      if (
+        typeof window.SOCLensSettingsRenderer.isMounted === "function" &&
+        container &&
+        window.SOCLensSettingsRenderer.isMounted(container) &&
+        typeof window.SOCLensSettingsRenderer.refresh === "function"
+      ) {
+        await window.SOCLensSettingsRenderer.refresh();
+      } else if (activeSubtab === "admin_settings") {
+        renderBody();
+      }
+      return;
+    }
     adminSettingsState.loading = true;
     adminSettingsState.error = "";
     if (activeSubtab === "admin_settings") renderBody();
@@ -4495,7 +4509,9 @@
         wlState.showCreateDrawer = false;
         wlState.editingEntityId = "";
         brandState.showAdvanced = false;
-        renderBody();
+        if (activeSubtab === "watchlists" || activeSubtab === "brands") {
+          renderBody();
+        }
       }
     },
   });

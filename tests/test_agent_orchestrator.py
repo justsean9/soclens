@@ -15,7 +15,12 @@ import pytest
 import requests
 
 from soclens.agent_audit import AuditLogStore
-from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult, SocAgentOrchestrator
+from soclens.agent_orchestrator import (
+    ChatTurnResult,
+    InvestigationResult,
+    SocAgentOrchestrator,
+    _TagStripStreamFilter,
+)
 from soclens.agent_policy import (
     SOURCE_CATEGORY_RF,
     SOURCE_CATEGORY_S1,
@@ -2874,6 +2879,204 @@ def test_chat_and_triage_learn_zero_tool_tenant_facts_with_parity(
         assert "jdoe_adm" in combined
         assert "ACME_FI 1042" in combined
         assert "Rubrik" in combined
+
+
+def test_copilot_directline_auto_continues_after_transitional_narration_and_recovers_fenced_tool_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copilot Direct Line must NOT complete prematurely on mid-step extraction narration + draft close note."""
+    _setup_workspace(tmp_path, monkeypatch)
+    reg = _build_test_registry()
+    policy_store = AIPolicyStore()
+    audit_store = AuditLogStore()
+
+    streamed_tokens: list[str] = []
+    thinking_steps: list[str] = []
+    statuses: list[str] = []
+
+    with MockAgenticLLMAndCopilotServer() as server:
+        server.configure_provider(monkeypatch, "copilot_directline")
+        # Turn 1: Copilot outputs transitional mid-step narration + draft ticket close note instead of final verdict.
+        server.queue_scripted_turn(
+            provider="copilot_directline",
+            content=(
+                "Now the notables and risk events - Extraction field\n\n"
+                "Draft ticket close note: Pending extraction check."
+            ),
+        )
+        # Turn 2: After orchestrator nudges continuation, Copilot emits an untagged fenced JSON tool call.
+        server.queue_scripted_turn(
+            provider="copilot_directline",
+            content='```json\n{"name": "splunk_search", "arguments": {"spl": "index=notable user=jdoe"}}\n```',
+        )
+        # Turn 3: Copilot completes investigation with verified findings after tool result.
+        server.queue_scripted_turn(
+            provider="copilot_directline",
+            content=(
+                "### Verified Verdict\n"
+                "VERDICT: False Positive\n"
+                "Correlated notable extraction field and Splunk risk events; authorized maintenance confirmed."
+            ),
+        )
+
+        orch = SocAgentOrchestrator(
+            registry=reg,
+            policy_store=policy_store,
+            audit_store=audit_store,
+            llm_client_factory=lambda: LocalLLMClient(get_local_llm_config()),
+        )
+        res = orch.investigate(
+            event_key="splunk_es::default::notable-copilot-1",
+            event_context="Rule: Suspicious extraction alert for user=jdoe host=wkst-12",
+            mode="full_investigation",
+            provider="copilot_directline",
+            stream_callback=streamed_tokens.append,
+            thinking_callback=thinking_steps.append,
+            status_callback=statuses.append,
+        )
+
+    assert res.status == "completed"
+    assert "False Positive" in res.answer_markdown
+    assert not res.answer_markdown.startswith("Now the notables and risk events")
+    assert len(res.tool_calls) == 1
+    assert res.tool_calls[0]["tool_name"] == "splunk_search"
+    assert any("continuing investigation" in s.lower() for s in statuses)
+    assert any("Extraction field" in t for t in thinking_steps)
+    assert "<tool_call>" not in "".join(streamed_tokens)
+    reqs = server.chat_requests("copilot_directline")
+    assert len(reqs) == 3
+    # Turn 3 (after tool execution) must remind Copilot of <tool_call> format if more lookups are needed.
+    assert "orchestrator_guidance" in _extract_llm_request_text(reqs[2])
+
+
+def test_copilot_thinking_only_auto_continues_in_ask_and_full_investigation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thinking-only or done=False Copilot responses auto-continue in ask_only, full_investigation, and chat."""
+    _setup_workspace(tmp_path, monkeypatch)
+    reg = _build_test_registry()
+    policy_store = AIPolicyStore()
+    audit_store = AuditLogStore()
+
+    scripted_turns = [
+        {
+            "content": "",
+            "thinking": "Analyzing sign-in timeline...",
+            "thinking_only": True,
+            "done": False,
+            "conversation_id": "dl-c1",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+        {
+            "content": "Completed Ask Only response.",
+            "thinking": "",
+            "done": True,
+            "conversation_id": "dl-c1",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+        {
+            "content": "",
+            "thinking": "Planning tool lookups...",
+            "thinking_only": True,
+            "done": False,
+            "conversation_id": "dl-c2",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+        {
+            "content": "Completed Full Investigation response.",
+            "thinking": "",
+            "done": True,
+            "conversation_id": "dl-c2",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+        {
+            "content": "",
+            "thinking": "Checking Free-Form attachments...",
+            "thinking_only": True,
+            "done": False,
+            "conversation_id": "dl-c3",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+        {
+            "content": "Completed Free-Form Chat response.",
+            "thinking": "",
+            "done": True,
+            "conversation_id": "dl-c3",
+            "model": "copilot-auto",
+            "provider": "copilot_directline",
+        },
+    ]
+    fake_client = MagicMock()
+    fake_client.config = get_local_llm_config(provider="copilot_directline")
+    fake_client._soclens_wire_attach = lambda new_c: fake_client
+    fake_client.chat.side_effect = scripted_turns
+
+    orch = SocAgentOrchestrator(
+        registry=reg,
+        policy_store=policy_store,
+        audit_store=audit_store,
+        llm_client_factory=lambda: fake_client,
+    )
+    ask_think: list[str] = []
+    res_ask = orch.investigate(
+        event_key="splunk_es::default::ask-cont",
+        event_context="test",
+        mode="ask_only",
+        provider="copilot_directline",
+        thinking_callback=ask_think.append,
+    )
+    assert res_ask.status == "completed"
+    assert res_ask.answer_markdown == "Completed Ask Only response."
+    assert any("Analyzing sign-in timeline..." in s for s in ask_think)
+
+    full_think: list[str] = []
+    res_full = orch.investigate(
+        event_key="splunk_es::default::full-cont",
+        event_context="test",
+        mode="full_investigation",
+        provider="copilot_directline",
+        thinking_callback=full_think.append,
+    )
+    assert res_full.status == "completed"
+    assert res_full.answer_markdown == "Completed Full Investigation response."
+    assert any("Planning tool lookups..." in s for s in full_think)
+
+    chat_think: list[str] = []
+    res_chat = orch.chat(
+        user_prompt="Summarize logs",
+        session_id="dl-ff-cont",
+        enable_tools=True,
+        provider="copilot_directline",
+        thinking_callback=chat_think.append,
+    )
+    assert res_chat.status == "completed"
+    assert res_chat.content == "Completed Free-Form Chat response."
+    assert any("Checking Free-Form attachments..." in s for s in chat_think)
+    assert fake_client.chat.call_count == 6
+
+
+def test_tag_strip_stream_filter_hides_tool_call_across_chunks() -> None:
+    """_TagStripStreamFilter removes <tool_call>...</tool_call> even across odd token splits."""
+    emitted: list[str] = []
+    flt = _TagStripStreamFilter(emitted.append)
+    chunks = [
+        "Intro <to",
+        'ol_call>{"name": "splunk_search",',
+        ' "arguments": {"query": "x"}}</tool_c',
+        "all> After.",
+    ]
+    for c in chunks:
+        flt.feed(c)
+    flt.flush()
+    assert "".join(emitted) == "Intro  After."
+
 
 
 

@@ -108,12 +108,15 @@ from soclens.settings import (
     ENCRYPTION_MODE_PASSPHRASE,
     MIN_PASSPHRASE_LENGTH,
     SECRET_MANAGED_SETTING_KEYS,
+    SETTING_CATEGORIES,
+    SETTING_SPECS,
     SETTING_SPECS_BY_KEY,
     SUPPORTED_ENCRYPTION_MODES,
     SUPPORTED_SECRET_PROVIDERS,
     SettingsCryptoError,
     SettingsLockedError,
     clear_profile_settings,
+    clear_session_overrides,
     collect_env_importable_settings,
     delete_profile,
     describe_all_settings,
@@ -3135,6 +3138,24 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="Named Copilot/LLM agent preset from ms_copilot_agents_json",
         )
+        p.add_argument(
+            "--auth-mode",
+            default=None,
+            choices=[
+                "token",
+                "az_cli",
+                "pac_cli",
+                "entra_interactive",
+                "entra_device_code",
+                "entra_client_credentials",
+            ],
+            help="Microsoft Copilot auth mode override",
+        )
+        p.add_argument("--tenant-id", default=None, help="Microsoft Entra ID tenant ID or domain")
+        p.add_argument("--client-id", default=None, help="Microsoft Entra ID application (client) ID")
+        p.add_argument("--d2e-url", default=None, help="Copilot Studio Direct-to-Engine URL")
+        p.add_argument("--env-id", default=None, help="Power Platform Environment ID for Copilot Studio D2E")
+        p.add_argument("--schema", default=None, help="Copilot Studio Agent schema name for D2E")
         p.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds")
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
@@ -3299,6 +3320,72 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON output",
     )
 
+    llm_auth = llm_subparsers.add_parser(
+        "auth",
+        help="Sign in or inspect Microsoft Entra ID auth for Copilot Studio / M365 / Security Copilot",
+    )
+    llm_auth_sub = llm_auth.add_subparsers(dest="llm_auth_action", metavar="ACTION")
+
+    def _add_ms_auth_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--provider",
+            choices=["copilot_studio", "copilot_directline", "m365_copilot", "security_copilot"],
+            default="copilot_studio",
+            help="Target Microsoft Copilot provider (default: copilot_studio)",
+        )
+        p.add_argument(
+            "--auth-mode",
+            choices=[
+                "token",
+                "az_cli",
+                "pac_cli",
+                "entra_interactive",
+                "entra_device_code",
+                "entra_client_credentials",
+            ],
+            default=None,
+            help="Microsoft auth mode override (default: configured ms_copilot_auth_mode)",
+        )
+        p.add_argument("--tenant-id", default=None, help="Microsoft Entra ID tenant ID (or organizations/common)")
+        p.add_argument("--client-id", default=None, help="Microsoft Entra ID application (client) ID")
+        p.add_argument("--client-secret", default=None, help="Entra ID confidential client secret")
+        p.add_argument(
+            "--client-cert",
+            default=None,
+            help="Path to X.509 PEM certificate + private key file for confidential client auth",
+        )
+        p.add_argument(
+            "--account",
+            default=None,
+            help="Preferred Entra account (UPN) to select from cache or hint on interactive sign-in",
+        )
+        p.add_argument("--scope", default=None, help="Explicit OAuth2 scope(s) to request")
+        p.add_argument("--authority-host", default=None, help="Entra authority host (default: https://login.microsoftonline.com)")
+        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
+    llm_auth_status = llm_auth_sub.add_parser("status", help="Inspect current Microsoft Entra ID auth status")
+    _add_ms_auth_args(llm_auth_status)
+
+    llm_auth_login = llm_auth_sub.add_parser("login", help="Sign in via Entra PKCE, device code, client credentials, az, or pac CLI")
+    _add_ms_auth_args(llm_auth_login)
+    llm_auth_login.add_argument(
+        "--no-browser",
+        action="store_true",
+        default=False,
+        help="Print the Entra authorization URL without launching a local browser window",
+    )
+
+    llm_auth_accounts = llm_auth_sub.add_parser("accounts", help="List cached Microsoft Entra ID accounts")
+    llm_auth_accounts.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
+    llm_auth_logout = llm_auth_sub.add_parser("logout", help="Clear cached Microsoft Entra ID tokens")
+    llm_auth_logout.add_argument(
+        "--account",
+        default=None,
+        help="Remove only this Entra account UPN from cache (default: sign out all accounts)",
+    )
+    llm_auth_logout.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
     # 8. Per-user settings & profile management subcommands
     settings_parser = subparsers.add_parser(
         "settings",
@@ -3357,8 +3444,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_set_del.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview without saving")
     p_set_del.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
-    p_set_reset = settings_sub.add_parser("reset", help="Clear all saved values in a settings profile")
-    p_set_reset.add_argument("--profile", default=None, help="Target profile to clear (default: active)")
+    p_set_reset = settings_sub.add_parser("reset", help="Clear saved values in a settings profile (all, by --category, or by --key)")
+    p_set_reset.add_argument("--profile", default=None, help="Target profile to reset (default: active)")
+    p_set_reset.add_argument("--key", action="append", default=[], help="Reset specific setting key or ENV alias (repeatable)")
+    p_set_reset.add_argument("--category", default=None, help="Reset all settings in a category (e.g. recorded_future, osint, ai)")
     p_set_reset.add_argument("--yes", action="store_true", default=False, help="Approve clearing saved profile values")
     p_set_reset.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview without modifying")
     p_set_reset.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
@@ -5488,6 +5577,12 @@ def _build_llm_client(args: argparse.Namespace) -> LocalLLMClient:
         verify_ssl=verify_ssl,
         temperature=getattr(args, "temperature", None),
         max_tokens=getattr(args, "max_tokens", None),
+        ms_auth_mode=getattr(args, "auth_mode", None),
+        ms_tenant_id=getattr(args, "tenant_id", None),
+        ms_client_id=getattr(args, "client_id", None),
+        ms_d2e_url=getattr(args, "d2e_url", None),
+        ms_environment_id=getattr(args, "env_id", None),
+        ms_agent_schema=getattr(args, "schema", None),
     )
 
 
@@ -5495,9 +5590,207 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
     subcmd = getattr(args, "llm_subcommand", None)
     if not subcmd:
         print(
-            "[-] Missing llm subcommand. Use: status, models, agents, chat, explain-sigma, kill, policy",
+            "[-] Missing llm subcommand. Use: status, models, agents, auth, chat, explain-sigma, kill, policy",
             file=sys.stderr,
         )
+        return 1
+
+    if subcmd == "auth":
+        import time as _time
+
+        from soclens.config import get_local_llm_config
+        from soclens.copilot import (
+            MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
+            CopilotTokenResolver,
+            clear_microsoft_auth_cache,
+            default_oauth_scope_for_resource,
+            default_resource_for_provider,
+            get_microsoft_auth_manager,
+        )
+
+        action = getattr(args, "llm_auth_action", None) or "status"
+        mgr = get_microsoft_auth_manager()
+        if action == "logout":
+            target_account = str(getattr(args, "account", None) or "").strip()
+            if target_account:
+                cleared = mgr.remove_account(target_account)
+            else:
+                cleared = clear_microsoft_auth_cache()
+            if use_json:
+                _emit_json({"ok": True, "cleared": cleared, "account": target_account or None})
+            else:
+                if target_account:
+                    print(f"[+] Removed cached Entra session entries for {target_account} ({cleared}).")
+                else:
+                    print(f"[+] Cleared {cleared} cached Microsoft Entra ID token(s).")
+            return 0
+
+        if action == "accounts":
+            accounts = mgr.list_accounts()
+            if use_json:
+                _emit_json({"ok": True, "auth_library": "msal", "accounts": accounts})
+            elif not accounts:
+                print("No cached Microsoft Entra ID accounts.")
+            else:
+                for acct in accounts:
+                    uname = acct.get("username") or ""
+                    tid = acct.get("tenant_id") or ""
+                    print(f"- {uname} (tenant={tid})" if tid else f"- {uname}")
+            return 0
+
+        target_prov = getattr(args, "provider", "copilot_studio") or "copilot_studio"
+        cfg = get_local_llm_config(
+            provider=target_prov,
+            ms_auth_mode=getattr(args, "auth_mode", None),
+            ms_tenant_id=getattr(args, "tenant_id", None),
+            ms_client_id=getattr(args, "client_id", None),
+            ms_client_secret=getattr(args, "client_secret", None),
+            ms_client_cert_path=getattr(args, "client_cert", None),
+            ms_oauth_scope=getattr(args, "scope", None),
+            ms_authority_host=getattr(args, "authority_host", None),
+            ms_account=getattr(args, "account", None),
+        )
+        resource = default_resource_for_provider(target_prov, cfg)
+        eff_mode = cfg.ms_auth_mode or "token"
+        eff_scope = (
+            (cfg.ms_oauth_scope or "").strip()
+            or default_oauth_scope_for_resource(resource, auth_mode=eff_mode, provider=target_prov)
+        )
+
+        if action == "status":
+            status = mgr.get_status(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                client_cert_path=cfg.ms_client_cert_path,
+                resource=resource,
+                scope=eff_scope,
+                auth_mode=eff_mode,
+                account=cfg.ms_account,
+                provider=target_prov,
+            )
+            status["provider"] = target_prov
+            status["required_scopes"] = list(
+                MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER.get(target_prov, ())
+            )
+            if use_json:
+                _emit_json(status)
+            else:
+                print(
+                    f"Microsoft Auth Mode: {status.get('auth_mode')} "
+                    f"({status.get('auth_library', 'msal')} {status.get('msal_version') or ''})".strip()
+                )
+                print(f"Provider / Resource: {target_prov} ({status.get('resource')})")
+                print(f"Authority / Tenant: {status.get('authority_host')} / {status.get('tenant_id') or '<unset>'}")
+                print(f"Client ID: {status.get('client_id') or '<unset>'}")
+                print(f"Signed In: {bool(status.get('signed_in'))}")
+                if status.get("upn"):
+                    print(f"Account: {status.get('upn')}")
+                if status.get("expires_at"):
+                    print(f"Expires In: {status.get('expires_in_seconds')}s")
+                accounts = status.get("accounts") or []
+                if len(accounts) > 1:
+                    print(
+                        "Cached Accounts: "
+                        + ", ".join(str(a.get("username") or "") for a in accounts if a.get("username"))
+                    )
+            return 0
+
+        if action == "login":
+            if eff_mode == "entra_interactive":
+                started = mgr.start_interactive_pkce_flow(
+                    authority_host=cfg.ms_authority_host,
+                    tenant_id=cfg.ms_tenant_id,
+                    client_id=cfg.ms_client_id,
+                    client_secret=cfg.ms_client_secret,
+                    client_cert_path=cfg.ms_client_cert_path,
+                    resource=resource,
+                    scope=eff_scope,
+                    account_hint=cfg.ms_account,
+                    provider=target_prov,
+                    verify_ssl=cfg.verify_ssl,
+                    open_browser=not bool(getattr(args, "no_browser", False)),
+                    wait=False,
+                )
+                flow_id = str(started["flow_id"])
+                if not use_json:
+                    print(
+                        f"Sign in to Microsoft Entra ID in your browser:\n"
+                        f"  {started.get('auth_url')}"
+                    )
+                deadline = _time.monotonic() + float(started.get("expires_in") or 300)
+                while _time.monotonic() < deadline:
+                    polled = mgr.poll_interactive_pkce_flow(flow_id)
+                    pstatus = polled.get("status")
+                    if pstatus == "authenticated":
+                        break
+                    if pstatus in ("error", "expired", "not_found"):
+                        msg = str(polled.get("error") or "Interactive browser sign-in did not complete.")
+                        print(f"[-] {msg}", file=sys.stderr)
+                        return 1
+                    _time.sleep(0.5)
+                else:
+                    print("[-] Timed out waiting for Microsoft interactive browser sign-in.", file=sys.stderr)
+                    return 1
+            elif eff_mode == "entra_device_code":
+                flow = mgr.start_device_code_flow(
+                    authority_host=cfg.ms_authority_host,
+                    tenant_id=cfg.ms_tenant_id,
+                    client_id=cfg.ms_client_id,
+                    client_secret=cfg.ms_client_secret,
+                    client_cert_path=cfg.ms_client_cert_path,
+                    resource=resource,
+                    scope=eff_scope,
+                    provider=target_prov,
+                    verify_ssl=cfg.verify_ssl,
+                )
+                print(
+                    flow.get("message")
+                    or f"Open {flow.get('verification_uri')} and enter code: {flow.get('user_code')}"
+                )
+                deadline = _time.monotonic() + float(flow.get("expires_in") or 900)
+                interval = max(2.0, float(flow.get("interval") or 5))
+                while _time.monotonic() < deadline:
+                    polled = mgr.poll_device_code_flow(str(flow["flow_id"]))
+                    pstatus = polled.get("status")
+                    if pstatus == "authenticated":
+                        break
+                    if pstatus in ("error", "expired", "not_found"):
+                        print(f"[-] {polled.get('error') or 'Device-code sign-in failed.'}", file=sys.stderr)
+                        return 1
+                    _time.sleep(interval)
+                else:
+                    print("[-] Timed out waiting for Entra ID device-code sign-in.", file=sys.stderr)
+                    return 1
+            else:
+                resolver = CopilotTokenResolver.from_config(
+                    cfg, resource=resource, provider=target_prov
+                )
+                resolver.get_token()
+
+            final_status = mgr.get_status(
+                authority_host=cfg.ms_authority_host,
+                tenant_id=cfg.ms_tenant_id,
+                client_id=cfg.ms_client_id,
+                client_secret=cfg.ms_client_secret,
+                client_cert_path=cfg.ms_client_cert_path,
+                resource=resource,
+                scope=eff_scope,
+                auth_mode=eff_mode,
+                account=cfg.ms_account,
+                provider=target_prov,
+            )
+            final_status["ok"] = True
+            final_status["provider"] = target_prov
+            if use_json:
+                _emit_json(final_status)
+            else:
+                signed_acct = final_status.get("upn") or final_status.get("auth_mode")
+                print(f"[+] Microsoft authentication succeeded ({signed_acct}).")
+            return 0
+
+        print(f"[-] Unsupported auth action: {action}", file=sys.stderr)
         return 1
 
     if subcmd == "kill":
@@ -9099,15 +9392,56 @@ def _handle_settings(
             target_profile = validate_profile_name(target_profile)
         else:
             target_profile = get_active_profile_name()
+        raw_reset_keys = list(getattr(args, "key", None) or [])
+        raw_reset_cat = str(getattr(args, "category", None) or "").strip()
+        scoped_keys: list[str] = []
+        seen_reset: set[str] = set()
+        for rk in raw_reset_keys:
+            canon = resolve_setting_key(str(rk))
+            if canon is None:
+                raise ValueError(f"Unknown setting key: {rk!r}")
+            if canon not in seen_reset:
+                seen_reset.add(canon)
+                scoped_keys.append(canon)
+        if raw_reset_cat:
+            valid_cats = {cid for cid, _clbl in SETTING_CATEGORIES}
+            if raw_reset_cat not in valid_cats:
+                raise ValueError(f"Unknown setting category: {raw_reset_cat!r}")
+            for spec in SETTING_SPECS:
+                if spec.category == raw_reset_cat and spec.key not in seen_reset:
+                    seen_reset.add(spec.key)
+                    scoped_keys.append(spec.key)
+
+        is_scoped = bool(raw_reset_keys or raw_reset_cat)
         if is_dry:
             if use_json:
-                _emit_json({"dry_run": True, "action": "reset", "profile": target_profile})
+                payload: dict[str, Any] = {
+                    "dry_run": True,
+                    "action": "reset",
+                    "profile": target_profile,
+                }
+                if is_scoped:
+                    payload["keys"] = scoped_keys
+                    if raw_reset_cat:
+                        payload["category"] = raw_reset_cat
+                _emit_json(payload)
             else:
-                print(f"[DRY-RUN] Would clear all saved settings in profile '{target_profile}'.")
+                if is_scoped:
+                    print(
+                        f"[DRY-RUN] Would reset {len(scoped_keys)} setting(s) in profile "
+                        f"'{target_profile}': {', '.join(scoped_keys)}"
+                    )
+                else:
+                    print(f"[DRY-RUN] Would clear all saved settings in profile '{target_profile}'.")
             return 0
         if not (bool(getattr(args, "yes", False)) or is_auto_approved()):
+            scope_desc = (
+                f"{len(scoped_keys)} setting(s) in profile '{target_profile}'"
+                if is_scoped
+                else f"saved settings in profile '{target_profile}'"
+            )
             msg = (
-                f"Approval required to clear saved settings in profile '{target_profile}'. "
+                f"Approval required to clear {scope_desc}. "
                 "Pass --yes or set SOCLENS_AUTO_APPROVE=true (or use --dry-run to preview)."
             )
             if use_json:
@@ -9121,6 +9455,26 @@ def _handle_settings(
             else:
                 print(f"[-] {msg}", file=sys.stderr)
             return 1
+        if is_scoped:
+            path = save_profile_settings({k: None for k in scoped_keys}, profile=target_profile)
+            if target_profile == get_active_profile_name():
+                clear_session_overrides(scoped_keys)
+            if use_json:
+                _emit_json(
+                    {
+                        "reset": True,
+                        "profile": target_profile,
+                        "keys": scoped_keys,
+                        "category": raw_reset_cat or None,
+                        "path": str(path),
+                    }
+                )
+            else:
+                print(
+                    f"[+] Reset {len(scoped_keys)} setting(s) in profile '{target_profile}' "
+                    f"({path}): {', '.join(scoped_keys)}"
+                )
+            return 0
         path = clear_profile_settings(profile=target_profile)
         if use_json:
             _emit_json({"reset": True, "profile": target_profile, "path": str(path)})

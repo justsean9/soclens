@@ -448,14 +448,19 @@ def test_store_adapters_scoping_and_learning_store_revisions(isolated_db_ws: Pat
     assert stor_a.load_workspace_layout()["mode"] == "tiling"
     assert stor_b.load_workspace_layout()["mode"] == "tabbed"
 
-    # AlertCacheStore with storage
+    # AlertCacheStore with storage: shared within same profile across workstations, isolated across profiles
+    stor_a_peer = StorageManager(
+        DatabaseConfig(sqlite_path=db_path, workstation_id="ws-peer", profile_name="p1", analyst_id="charlie")
+    )
     ac = AlertCacheStore(cache_dir=isolated_db_ws / "alerts_cache", load_on_init=False, storage=stor_a)
     ac.put("es_notables_24h", [{"finding_id": "es-adp-1", "rule_name": "Shared Alert"}])
     assert stor_b.search_alerts_history("Shared Alert")
-    ac_reloaded = AlertCacheStore(cache_dir=isolated_db_ws / "empty_alerts", load_on_init=True, storage=stor_b)
-    assert ac_reloaded.get("es_notables_24h") is not None
+    ac_same_prof = AlertCacheStore(cache_dir=isolated_db_ws / "empty_alerts_p1", load_on_init=True, storage=stor_a_peer)
+    assert ac_same_prof.get("es_notables_24h") is not None
+    ac_other_prof = AlertCacheStore(cache_dir=isolated_db_ws / "empty_alerts_p2", load_on_init=True, storage=stor_b)
+    assert ac_other_prof.get("es_notables_24h") is None
 
-    # EventAIStore with storage
+    # EventAIStore with storage: shared within same profile, isolated across profiles
     ev = UniqueEvent(
         event_key="splunk_es:default:es-adp-1",
         source_kind="splunk_es",
@@ -480,10 +485,12 @@ def test_store_adapters_scoping_and_learning_store_revisions(isolated_db_ws: Pat
             status="completed",
         ),
     )
+    ev_same_prof = EventAIStore(storage=stor_a_peer)
+    assert ev_same_prof.has_investigation(ev.event_key) is True
     ev_b = EventAIStore(storage=stor_b)
-    assert ev_b.has_investigation(ev.event_key) is True
+    assert ev_b.has_investigation(ev.event_key) is False
 
-    # AuditLogStore stamps analyst_id & workstation_id
+    # AuditLogStore stamps analyst_id & workstation_id, scoped per profile
     aud_a = AuditLogStore(storage=stor_a)
     saved_aud = aud_a.append(
         AuditEntry(
@@ -499,8 +506,11 @@ def test_store_adapters_scoping_and_learning_store_revisions(isolated_db_ws: Pat
     )
     assert saved_aud.analyst_id == "alice"
     assert saved_aud.workstation_id == "ws-a"
-    queried_b = stor_b.query_audit_entries(event_key=ev.event_key)
-    assert queried_b and queried_b[0].analyst_id == "alice"
+    queried_same = stor_a_peer.query_audit_entries(event_key=ev.event_key)
+    assert queried_same and queried_same[0].analyst_id == "alice"
+    assert stor_b.query_audit_entries(event_key=ev.event_key) == []
+    queried_all = stor_b.query_audit_entries(event_key=ev.event_key, profile_name="*")
+    assert queried_all and queried_all[0].analyst_id == "alice"
 
     # SOCLearningStore revisions
     lstore = SOCLearningStore(stor_a)

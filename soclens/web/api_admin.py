@@ -3335,12 +3335,27 @@ _CONTROLLED_AI_SETTING_KEYS: tuple[str, ...] = (
     "rf_llm_temperature",
     "rf_llm_verify_ssl",
     "llm_visible_providers",
+    "ms_copilot_auth_mode",
     "ms_copilot_tenant_id",
     "ms_copilot_client_id",
     "ms_copilot_client_secret",
+    "ms_copilot_client_cert_path",
+    "ms_copilot_account",
+    "ms_copilot_oauth_scope",
+    "ms_copilot_authority_host",
+    "ms_copilot_bearer_token",
+    "ms_copilot_graph_base_url",
+    "ms_copilot_web_grounding",
+    "ms_copilot_d2e_url",
+    "ms_copilot_environment_id",
+    "ms_copilot_agent_schema",
     "ms_copilot_directline_url",
     "ms_copilot_token_endpoint",
     "ms_copilot_directline_secret",
+    "ms_copilot_directline_user_id",
+    "ms_copilot_agents_json",
+    "ms_security_copilot_workspace",
+    "ms_security_copilot_poll_interval",
     "ms_security_copilot_endpoint",
 )
 
@@ -3743,9 +3758,29 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
         if active_profile:
             known_profs = set(list_profiles()) | set(runtime.storage.list_controlled_profiles()) | {"default"}
             if active_profile in known_profs:
+                prev_prof = str(
+                    getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                    or "default"
+                ).strip()
                 try:
                     set_active_profile(active_profile, create=True)
                     runtime.rebind_storage_from_settings()
+                    cur_prof = str(
+                        getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                        or "default"
+                    ).strip()
+                    if cur_prof != prev_prof:
+                        runtime.sse_bus.publish(
+                            "settings_updated",
+                            {
+                                "kind": "profile_switched",
+                                "previous_profile": prev_prof,
+                                "profile_name": cur_prof,
+                                "active_profile": cur_prof,
+                                "mock_isolation_active": runtime.is_mock_isolation_active(),
+                                "is_db_isolated": runtime.is_mock_db_isolated(),
+                            },
+                        )
                 except Exception:
                     pass
 

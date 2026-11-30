@@ -59,6 +59,13 @@
       </button>
 
       <div class="topbar-right">
+        <div id="topbarActiveAiWrap" class="topbar-active-ai-wrap sl-hidden">
+          <button id="topbarActiveAiBtn" class="topbar-active-ai-btn" type="button" title="Active AI sessions running across Free-Form Hunts and Queue Triage — click to jump or stop" aria-expanded="false" aria-controls="topbarActiveAiPopover">
+            <span class="ai-run-pulse-dot" aria-hidden="true"></span>
+            <span id="topbarActiveAiText">AI Active (0)</span>
+          </button>
+          <div id="topbarActiveAiPopover" class="topbar-active-ai-popover sl-hidden" role="dialog" aria-label="Active AI Sessions"></div>
+        </div>
         <button id="topbarUserKeyBtn" class="topbar-userkey-btn sl-hidden" type="button" title="Personal API key unlock status — click to unlock or manage in User Settings (Alt+3)">
           <span class="userkey-dot" aria-hidden="true"></span>
           <span id="topbarUserKeyText">Keys Locked</span>
@@ -156,6 +163,7 @@
               + New AI Threat Hunt
             </button>
             <input id="ffThreadSearch" class="input" type="search" placeholder="Filter threads..." autocomplete="off" />
+            <div id="ffBackgroundRunsBar" class="ff-bg-runs-bar sl-hidden" aria-live="polite"></div>
           </div>
           <div class="ff-thread-list" id="ffThreadList"></div>
           <div id="ffKnowledgeOverviewCard" class="ff-controls-card ff-know-overview-card">
@@ -219,12 +227,14 @@
               <input id="ffManualModelInput" class="input ff-manual-model-input sl-hidden" type="text" placeholder="Custom model ID..." autocomplete="off" aria-label="Manual LLM Model ID" />
               <button id="ffRefreshModelsBtn" class="btn btn-xs btn-cyan" type="button" title="Probe available models for selected provider">Refresh Models</button>
               <span id="ffModelStatusBadge" class="status-pill" title="AI model discovery status">Models: cached</span>
+              <button id="ffMsAuthBtn" class="btn btn-xs btn-warn sl-hidden" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button id="ffExpandTracesBtn" class="btn btn-xs btn-ghost" type="button">Expand Steps</button>
               <button id="ffCollapseTracesBtn" class="btn btn-xs btn-ghost" type="button">Collapse</button>
               <button id="ffInspectRunLogsBtn" class="btn btn-xs btn-purple" type="button">Inspect Run in Logs →</button>
             </div>
           </div>
 
+          <div id="ffActiveRunBanner" class="ai-active-run-banner sl-hidden" role="status" aria-live="polite"></div>
           <div class="ff-stream" id="ffStream"></div>
           <div id="ffLivePresenceBar" class="live-presence-bar sl-hidden" aria-live="polite"></div>
 
@@ -416,6 +426,7 @@
                 <option value="ask_only">Ask Only (No Extra Tools)</option>
               </select>
               <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
+              <button class="btn btn-xs btn-warn sl-hidden" id="qMsAuthBtn" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button class="btn btn-xs btn-cyan" id="qOpenFreeChatBtn" type="button">Open AI Threat Hunt →</button>
               <button class="btn btn-xs btn-ghost" id="qChatVisibilityBtn" type="button" aria-expanded="false" aria-controls="qChatVisibilityPopover" title="Toggle Thinking Steps, Tool Usage, and Matched Findings visibility in chat">Display ▾</button>
             </div>
@@ -435,11 +446,13 @@
             </label>
           </div>
           <div id="queueChatTabsBar" class="queue-chat-tabs-bar" aria-label="Unified Queue Item Chat Tabs"></div>
+          <div id="queueActiveRunBanner" class="ai-active-run-banner queue-active-run-banner sl-hidden" role="status" aria-live="polite"></div>
           <div class="chat-stream" id="queueChatStream"></div>
           <div id="queueChatLiveBar" class="live-presence-bar queue-live-bar sl-hidden" aria-live="polite"></div>
           <div id="queueLearnConfirmBar" class="ff-learn-bar sl-hidden"></div>
           <div class="chat-float-composer" id="queueChatComposerRow">
             <textarea id="queueChatInput" class="textarea" rows="1" placeholder="Ask about focused queue finding, request 3-4 line close note, or type /learn &lt;good/bad lesson&gt;... (Enter to send, Shift+Enter for newline)"></textarea>
+            <button class="btn btn-sm btn-danger sl-hidden" id="queueChatStopBtn" type="button" title="Stop active AI investigation for this Queue chat tab">Stop</button>
             <button class="btn btn-sm btn-primary" id="queueChatSendBtn" type="button">Send</button>
           </div>
         </div>

@@ -88,7 +88,14 @@ SUPPORTED_SECRET_PROVIDERS: tuple[str, ...] = (
 TSS_AUTH_MODES: tuple[str, ...] = ("password", "platform", "token")
 VAULT_AUTH_MODES: tuple[str, ...] = ("token", "approle")
 AKEYLESS_AUTH_MODES: tuple[str, ...] = ("access_key", "token")
-MS_COPILOT_AUTH_MODES: tuple[str, ...] = ("token", "az_cli")
+MS_COPILOT_AUTH_MODES: tuple[str, ...] = (
+    "token",
+    "az_cli",
+    "pac_cli",
+    "entra_interactive",
+    "entra_device_code",
+    "entra_client_credentials",
+)
 LLM_PROVIDER_CHOICES: tuple[str, ...] = (
     "ollama",
     "openai",
@@ -117,6 +124,9 @@ SECRET_MANAGED_SETTING_KEYS: tuple[str, ...] = (
 DB_SECRET_MANAGED_SETTING_KEYS: tuple[str, ...] = (
     "db_password",
     "db_dsn",
+)
+COPILOT_SECRET_MANAGED_SETTING_KEYS: tuple[str, ...] = (
+    "ms_copilot_client_secret",
 )
 DB_BACKEND_CHOICES: tuple[str, ...] = (
     "sqlite",
@@ -577,7 +587,65 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         env_vars=("SOCLENS_MS_COPILOT_AUTH_MODE",),
         default="token",
         choices=MS_COPILOT_AUTH_MODES,
-        description="Token source for M365 Copilot & Security Copilot: token (Bearer token) or az_cli (auto via az account get-access-token).",
+        description=(
+            "Microsoft Auth mode for Copilot Studio Direct (D2E), Direct Line SSO, M365 Copilot, "
+            "and Security Copilot: token, az_cli, pac_cli, entra_interactive (browser PKCE), "
+            "entra_device_code, or entra_client_credentials."
+        ),
+    ),
+    SettingSpec(
+        key="ms_copilot_tenant_id",
+        category="ai",
+        label="MS Entra ID Tenant ID",
+        env_vars=("SOCLENS_MS_COPILOT_TENANT_ID", "AZURE_TENANT_ID"),
+        default="",
+        description="Microsoft Entra ID Tenant GUID or domain (e.g. contoso.onmicrosoft.com, or blank/'organizations' for multi-tenant).",
+    ),
+    SettingSpec(
+        key="ms_copilot_client_id",
+        category="ai",
+        label="MS Entra ID App (Client) ID",
+        env_vars=("SOCLENS_MS_COPILOT_CLIENT_ID", "AZURE_CLIENT_ID"),
+        description="Microsoft Entra ID App Registration Client ID (grant Power Platform API CopilotStudio.Copilots.Invoke or Graph permissions).",
+    ),
+    SettingSpec(
+        key="ms_copilot_client_secret",
+        category="ai",
+        label="MS Entra ID Client Secret",
+        env_vars=("SOCLENS_MS_COPILOT_CLIENT_SECRET", "AZURE_CLIENT_SECRET"),
+        secret=True,
+        description="Optional Entra ID Client Secret (required for entra_client_credentials unless using a client certificate; leave blank for public-client PKCE / Device Code).",
+    ),
+    SettingSpec(
+        key="ms_copilot_client_cert_path",
+        category="ai",
+        label="MS Entra Client Cert (PEM Path)",
+        env_vars=("SOCLENS_MS_COPILOT_CLIENT_CERT_PATH", "AZURE_CLIENT_CERTIFICATE_PATH"),
+        value_type="path",
+        description="Optional path to a PEM X.509 certificate + private key for Entra ID Service Principal certificate auth (replaces static client secret).",
+    ),
+    SettingSpec(
+        key="ms_copilot_account",
+        category="ai",
+        label="Preferred MS Entra Account (UPN)",
+        env_vars=("SOCLENS_MS_COPILOT_ACCOUNT",),
+        description="Optional Microsoft Entra UPN / email login hint and preferred cached account when multiple M365 accounts are signed in.",
+    ),
+    SettingSpec(
+        key="ms_copilot_oauth_scope",
+        category="ai",
+        label="MS Entra ID OAuth Scope",
+        env_vars=("SOCLENS_MS_COPILOT_OAUTH_SCOPE",),
+        description="Optional custom Entra OAuth2 scope (blank = auto per provider, e.g. https://api.powerplatform.com/CopilotStudio.Copilots.Invoke or api://<app-id>/access_as_user).",
+    ),
+    SettingSpec(
+        key="ms_copilot_authority_host",
+        category="ai",
+        label="MS Entra Authority Host",
+        env_vars=("SOCLENS_MS_COPILOT_AUTHORITY_HOST",),
+        value_type="url",
+        default="https://login.microsoftonline.com",
+        description="Microsoft Entra ID login authority (use https://login.microsoftonline.us for GCC-High / DoD).",
     ),
     SettingSpec(
         key="ms_copilot_bearer_token",
@@ -585,7 +653,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         label="MS Copilot / Graph Bearer Token",
         env_vars=("SOCLENS_MS_COPILOT_TOKEN", "MS_COPILOT_BEARER_TOKEN"),
         secret=True,
-        description="Microsoft Graph Bearer token for Enterprise M365 Copilot Chat & Security Copilot (from Graph Explorer, az CLI, or PowerShell).",
+        description="Optional manual Microsoft Bearer token (used when MS Copilot Auth Mode is 'token').",
     ),
     SettingSpec(
         key="ms_copilot_graph_base_url",
@@ -606,6 +674,28 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         description="Enable web search grounding on M365 Copilot Chat turns (true/false).",
     ),
     SettingSpec(
+        key="ms_copilot_d2e_url",
+        category="ai",
+        label="Copilot Studio Direct (D2E) URL",
+        env_vars=("SOCLENS_MS_COPILOT_D2E_URL",),
+        value_type="url",
+        description="Copilot Studio Direct-to-Engine Connection String URL (Channels -> Native/Mobile App -> Connection String; supports 'Authenticate with Microsoft').",
+    ),
+    SettingSpec(
+        key="ms_copilot_environment_id",
+        category="ai",
+        label="Copilot Studio Environment ID",
+        env_vars=("SOCLENS_MS_COPILOT_ENVIRONMENT_ID",),
+        description="Power Platform Environment GUID (Settings -> Advanced -> Metadata) used with Agent Schema to auto-build the Direct-to-Engine URL.",
+    ),
+    SettingSpec(
+        key="ms_copilot_agent_schema",
+        category="ai",
+        label="Copilot Studio Agent Schema",
+        env_vars=("SOCLENS_MS_COPILOT_AGENT_SCHEMA",),
+        description="Copilot Studio Agent Schema Name (Settings -> Advanced -> Metadata, e.g. cr123_socAnalyst) used with Environment ID.",
+    ),
+    SettingSpec(
         key="ms_copilot_directline_url",
         category="ai",
         label="Copilot Studio Direct Line URL",
@@ -620,7 +710,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         label="Copilot Studio Token Endpoint",
         env_vars=("SOCLENS_MS_COPILOT_TOKEN_ENDPOINT",),
         secret=True,
-        description="Copilot Studio Mobile/Web Channel Token Endpoint URL (no Entra App Registration required).",
+        description="Copilot Studio Mobile/Web Channel Token Endpoint URL (or Direct-to-Engine Connection String URL).",
     ),
     SettingSpec(
         key="ms_copilot_directline_secret",
@@ -628,7 +718,14 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         label="Copilot Studio Direct Line Secret",
         env_vars=("SOCLENS_MS_COPILOT_DIRECTLINE_SECRET",),
         secret=True,
-        description="Optional Copilot Studio Direct Line channel secret (alternative to Token Endpoint).",
+        description="Copilot Studio Direct Line channel secret (combine with Microsoft Entra Auth for 'Authenticate manually' OAuthCard SSO).",
+    ),
+    SettingSpec(
+        key="ms_copilot_directline_user_id",
+        category="ai",
+        label="Direct Line User ID",
+        env_vars=("SOCLENS_MS_COPILOT_DIRECTLINE_USER_ID",),
+        description="Optional Direct Line user ID (auto-prefixed with dl_ during OAuth token binding; blank = auto from signed-in Microsoft user or analyst_id).",
     ),
     SettingSpec(
         key="ms_security_copilot_workspace",
@@ -1702,6 +1799,7 @@ def save_profile_settings(
                         (
                             canon in SECRET_MANAGED_SETTING_KEYS
                             or canon in DB_SECRET_MANAGED_SETTING_KEYS
+                            or canon in COPILOT_SECRET_MANAGED_SETTING_KEYS
                         )
                         and canon in _VAULT_HYDRATED_KEYS
                         and cleaned == _SESSION_OVERRIDES.get(canon)
@@ -1862,7 +1960,11 @@ def parse_vault_secret_map(
         if not isinstance(raw_k, str) or not raw_k.strip():
             raise ValueError("vault_secret_map keys must be non-empty strings.")
         canon = resolve_setting_key(raw_k) or raw_k.strip()
-        if canon not in SECRET_MANAGED_SETTING_KEYS and canon not in DB_SECRET_MANAGED_SETTING_KEYS:
+        if (
+            canon not in SECRET_MANAGED_SETTING_KEYS
+            and canon not in DB_SECRET_MANAGED_SETTING_KEYS
+            and canon not in COPILOT_SECRET_MANAGED_SETTING_KEYS
+        ):
             raise ValueError(f"Unsupported secret-managed setting key: {raw_k!r}.")
         if raw_v is None:
             if strict:
@@ -1888,7 +1990,11 @@ def serialize_vault_secret_map(mapping: Mapping[str, str | None]) -> str:
         if not isinstance(raw_k, str) or not raw_k.strip():
             raise ValueError("vault_secret_map keys must be non-empty strings.")
         canon = resolve_setting_key(raw_k) or raw_k.strip()
-        if canon not in SECRET_MANAGED_SETTING_KEYS and canon not in DB_SECRET_MANAGED_SETTING_KEYS:
+        if (
+            canon not in SECRET_MANAGED_SETTING_KEYS
+            and canon not in DB_SECRET_MANAGED_SETTING_KEYS
+            and canon not in COPILOT_SECRET_MANAGED_SETTING_KEYS
+        ):
             raise ValueError(f"Unsupported secret-managed setting key: {raw_k!r}.")
         if raw_v is None:
             continue
@@ -2133,6 +2239,25 @@ def validate_settings_values(values: Mapping[str, str | None]) -> list[tuple[str
                     isinstance(item, str) and item.strip() for item in loaded_list
                 ):
                     errors.append((canon, f"{label}: JSON list must contain non-empty strings."))
+        elif canon == "ms_copilot_environment_id":
+            low_env = cleaned.lower()
+            if low_env in ("default", "~default") or low_env.startswith("default-"):
+                errors.append(
+                    (
+                        canon,
+                        f"{label}: use the Power Platform Environment GUID from Copilot Studio "
+                        "(Settings -> Advanced -> Metadata), not 'default'.",
+                    )
+                )
+            else:
+                hex_only = re.sub(r"[^0-9a-f]", "", low_env)
+                if len(hex_only) != 32 or not re.fullmatch(r"[0-9a-f-]+", low_env):
+                    errors.append(
+                        (
+                            canon,
+                            f"{label}: must be a 32-hex/36-char Power Platform Environment GUID.",
+                        )
+                    )
         elif canon in {"rf_additional_tokens", "s1_instances", "splunk_instances"}:
             try:
                 loaded_insts: Any = json.loads(cleaned)
@@ -2409,6 +2534,7 @@ def describe_all_settings(
 
 __all__ = [
     "APP_CONFIG_DIR_NAME",
+    "COPILOT_SECRET_MANAGED_SETTING_KEYS",
     "DB_BACKEND_CHOICES",
     "DB_SECRET_MANAGED_SETTING_KEYS",
     "DB_SSL_MODE_CHOICES",

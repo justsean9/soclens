@@ -87,10 +87,13 @@
     chatShowThinking: readBoolStorage(CHAT_SHOW_THINKING_STORAGE_KEY, true),
     chatShowTools: readBoolStorage(CHAT_SHOW_TOOLS_STORAGE_KEY, true),
     chatShowMatchedFindings: readBoolStorage(CHAT_SHOW_MATCHED_STORAGE_KEY, true),
+    aiRuns: [],
   };
 
   const TAB_CLIENT_ID = API.generateId("tab") + "-" + Date.now().toString(36);
   let clockTimerId = null;
+  let aiRunTickerId = null;
+  let aiPopoverOpen = false;
   let tzPopoverOpen = false;
   let analystPopoverOpen = false;
   let uiPrefsHydrated = false;
@@ -985,9 +988,13 @@
     if (typeof status.learning_mode === "string" && status.learning_mode) {
       shellState.learningMode = status.learning_mode;
     }
+    const prevProfileName = String(shellState.profileName || "");
     if (typeof status.profile_name === "string" && status.profile_name) {
       shellState.profileName = status.profile_name;
     }
+    const profileChanged = Boolean(
+      prevProfileName && shellState.profileName && prevProfileName !== shellState.profileName
+    );
     if (typeof status.dialect === "string" && status.dialect) {
       shellState.dialect = status.dialect;
     }
@@ -1053,6 +1060,17 @@
     if (idChanged) {
       window.dispatchEvent(new CustomEvent("soclens:identity_updated", { detail: getAnalystIdentity() }));
     }
+    if (profileChanged) {
+      window.dispatchEvent(
+        new CustomEvent("soclens:profile_changed", {
+          detail: {
+            previousProfile: prevProfileName,
+            profileName: shellState.profileName,
+            status: shellState.status,
+          },
+        })
+      );
+    }
 
     const verEl = document.getElementById("sl-version-badge");
     if (verEl) verEl.textContent = "v" + shellState.version;
@@ -1109,6 +1127,11 @@
     }
 
     for (const handler of registry.values()) {
+      if (profileChanged && handler && typeof handler.onProfileChange === "function") {
+        try {
+          handler.onProfileChange(shellState.profileName, shellState.status);
+        } catch (_err) {}
+      }
       if (tzChanged && handler && typeof handler.onTimezoneChange === "function") {
         try {
           handler.onTimezoneChange(getTimezoneLabel(), shellState.status);
@@ -1737,6 +1760,158 @@
     showToast(String(msg || "Authentication failed."));
   }
 
+  function formatElapsedClock(startedAtSec, nowMs) {
+    const startNum = Number(startedAtSec || 0);
+    if (!Number.isFinite(startNum) || startNum <= 0) return "00:00";
+    const startMs = startNum > 1e12 ? startNum : startNum * 1000;
+    const refMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const totalSec = Math.max(0, Math.floor((refMs - startMs) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = function (n) { return (n < 10 ? "0" : "") + String(n); };
+    return hrs > 0 ? (String(hrs) + ":" + pad(mins) + ":" + pad(secs)) : (pad(mins) + ":" + pad(secs));
+  }
+
+  function syncAiRunTicker() {
+    const active = (shellState.aiRuns || []).filter(function (r) {
+      return r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling");
+    });
+    if (active.length === 0) {
+      if (aiRunTickerId !== null) {
+        clearInterval(aiRunTickerId);
+        aiRunTickerId = null;
+      }
+      return;
+    }
+    if (aiRunTickerId === null) {
+      aiRunTickerId = setInterval(function () {
+        if (aiPopoverOpen) renderTopbarActiveAi();
+      }, 1000);
+      if (aiRunTickerId && typeof aiRunTickerId.unref === "function") {
+        aiRunTickerId.unref();
+      }
+    }
+  }
+
+  async function stopAiRunById(runId) {
+    const cleanId = String(runId || "").trim();
+    if (!cleanId) return null;
+    try {
+      const res = await API.apiFetch("/api/ai/runs/" + encodeURIComponent(cleanId) + "/stop", {
+        method: "POST",
+      });
+      await refreshActiveAiRuns();
+      return res;
+    } catch (err) {
+      showToast("Failed to stop AI run: " + (err ? err.message : "Error"));
+      return null;
+    }
+  }
+
+  function jumpToAiRun(run) {
+    if (!run || typeof run !== "object") return;
+    aiPopoverOpen = false;
+    renderTopbarActiveAi();
+    const sType = String(run.scope_type || "freeform").toLowerCase();
+    const sId = String(run.scope_id || "");
+    const subId = String(run.sub_id || "default") || "default";
+    if (sType === "queue") {
+      switchView("queue-chat", { focusKey: sId, chatId: subId, openPopout: true });
+    } else {
+      switchView("free-chat", { threadId: sId });
+    }
+  }
+
+  function renderTopbarActiveAi() {
+    const wrap = document.getElementById("topbarActiveAiWrap");
+    const btn = document.getElementById("topbarActiveAiBtn");
+    const txt = document.getElementById("topbarActiveAiText");
+    const pop = document.getElementById("topbarActiveAiPopover");
+    if (!wrap || !btn || !txt) return;
+    const active = (shellState.aiRuns || []).filter(function (r) {
+      return r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling");
+    });
+    syncAiRunTicker();
+    if (active.length === 0) {
+      wrap.classList.add("sl-hidden");
+      aiPopoverOpen = false;
+      if (pop) pop.classList.add("sl-hidden");
+      btn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    wrap.classList.remove("sl-hidden");
+    txt.textContent = "AI Active (" + active.length + ")";
+    btn.setAttribute("aria-expanded", aiPopoverOpen ? "true" : "false");
+    if (!pop) return;
+    pop.classList.toggle("sl-hidden", !aiPopoverOpen);
+    if (!aiPopoverOpen) return;
+
+    pop.innerHTML = "";
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-bright);font-weight:700;";
+    head.textContent = "Running AI Sessions (" + active.length + ")";
+    pop.appendChild(head);
+
+    for (const r of active) {
+      const card = document.createElement("div");
+      card.className = "ai-pop-run-card";
+      const rHead = document.createElement("div");
+      rHead.className = "ai-pop-run-head";
+      const titleSp = document.createElement("strong");
+      titleSp.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      const surf = r.scope_type === "queue" ? "Queue" : "Hunt";
+      titleSp.textContent = surf + ": " + (r.scope_title || r.scope_id || "AI Chat");
+      const timerSp = document.createElement("span");
+      timerSp.className = "ai-active-run-timer";
+      timerSp.textContent = formatElapsedClock(r.started_at);
+      rHead.appendChild(titleSp);
+      rHead.appendChild(timerSp);
+      card.appendChild(rHead);
+
+      const phaseEl = document.createElement("div");
+      phaseEl.className = "ai-pop-run-phase";
+      phaseEl.textContent = (r.provider ? (r.provider + " • ") : "") + (r.phase || "Running…");
+      card.appendChild(phaseEl);
+
+      const actRow = document.createElement("div");
+      actRow.className = "ai-pop-run-actions";
+      const metaSp = document.createElement("span");
+      metaSp.style.cssText = "font-size:10px;color:var(--text-dim);";
+      metaSp.textContent = (r.actor_id || "analyst") + (r.active_tool ? (" • tool: " + r.active_tool) : "");
+      const btns = document.createElement("div");
+      btns.style.cssText = "display:flex;gap:5px;";
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "btn btn-xs btn-cyan";
+      jumpBtn.textContent = "Open →";
+      jumpBtn.addEventListener("click", function () { jumpToAiRun(r); });
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "btn btn-xs btn-danger";
+      stopBtn.disabled = r.status === "cancelling";
+      stopBtn.textContent = r.status === "cancelling" ? "Stopping…" : "Stop";
+      stopBtn.addEventListener("click", function () { stopAiRunById(r.run_id); });
+      btns.appendChild(jumpBtn);
+      btns.appendChild(stopBtn);
+      actRow.appendChild(metaSp);
+      actRow.appendChild(btns);
+      card.appendChild(actRow);
+      pop.appendChild(card);
+    }
+  }
+
+  async function refreshActiveAiRuns() {
+    try {
+      const res = await API.apiFetch("/api/ai/runs?active_only=1");
+      if (res && res.ok && Array.isArray(res.runs)) {
+        shellState.aiRuns = res.runs;
+        renderTopbarActiveAi();
+      }
+    } catch (_err) {}
+    return shellState.aiRuns;
+  }
+
   window.SOCLensViews = {
     register: function (id, handler) {
       if (!id || !handler) return;
@@ -1816,6 +1991,11 @@
     setAnalystTheme: setAnalystTheme,
     getChatVisibilityPrefs: getChatVisibilityPrefs,
     setChatVisibilityPrefs: setChatVisibilityPrefs,
+    formatElapsedClock: formatElapsedClock,
+    getActiveAiRuns: function () { return (shellState.aiRuns || []).slice(); },
+    refreshAiRuns: refreshActiveAiRuns,
+    stopAiRun: stopAiRunById,
+    jumpToAiRun: jumpToAiRun,
     listThemes: function () {
       return window.SOCLensThemes ? window.SOCLensThemes.listThemes() : [];
     },
@@ -1898,6 +2078,21 @@
     }
 
     const userKeyBtn = document.getElementById("topbarUserKeyBtn");
+    const topAiBtn = document.getElementById("topbarActiveAiBtn");
+    const topAiWrap = document.getElementById("topbarActiveAiWrap");
+    if (topAiBtn) {
+      topAiBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        aiPopoverOpen = !aiPopoverOpen;
+        renderTopbarActiveAi();
+      });
+      document.addEventListener("click", function (ev) {
+        if (aiPopoverOpen && topAiWrap && !topAiWrap.contains(ev.target)) {
+          aiPopoverOpen = false;
+          renderTopbarActiveAi();
+        }
+      });
+    }
     if (userKeyBtn) {
       userKeyBtn.addEventListener("click", function () {
         const st = shellState.status || {};
@@ -1958,6 +2153,14 @@
       applyStatusPayload(ev);
       notifyViews("ai_policy_updated", ev);
     });
+    API.onStreamEvent("settings_updated", function (ev) {
+      if (ev && typeof ev === "object") {
+        if (ev.kind === "profile_switched" || ev.kind === "mock_profile_switched") {
+          API.apiFetch("/api/status").then(applyStatusPayload).catch(function () {});
+        }
+      }
+      notifyViews("settings_updated", ev);
+    });
     API.onStreamEvent("triage_update", function (ev) {
       notifyViews("triage_update", ev);
     });
@@ -1973,6 +2176,11 @@
     API.onStreamEvent("chat_live_state", function (ev) {
       notifyViews("chat_live_state", ev);
     });
+    API.onStreamEvent("ai_run_updated", function (ev) {
+      refreshActiveAiRuns();
+      notifyViews("ai_run_updated", ev);
+    });
+    refreshActiveAiRuns();
     API.onStreamEvent("cache_updated", function (ev) {
       notifyViews("cache_updated", ev);
     });
@@ -2011,7 +2219,15 @@
       if (msg.type === "kill_switch" && msg.payload) {
         applyStatusPayload(msg.payload);
       } else if (msg.type === "view_sync") {
-        if (msg.payload && (msg.payload.kind === "timezone_updated" || msg.payload.kind === "identity_updated")) {
+        if (
+          msg.payload &&
+          (
+            msg.payload.kind === "timezone_updated" ||
+            msg.payload.kind === "identity_updated" ||
+            msg.payload.kind === "profile_switched" ||
+            msg.payload.kind === "mock_profile_switched"
+          )
+        ) {
           API.apiFetch("/api/status").then(applyStatusPayload).catch(function () {});
         } else if (msg.payload && msg.payload.kind === "chat_visibility_updated") {
           setChatVisibilityPrefs(msg.payload, { skipPersist: true, skipBroadcast: true });
