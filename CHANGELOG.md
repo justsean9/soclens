@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.4] - 2026-11-30
+
+### Added
+- **Windows `--onedir` Portable ZIP Packaging & Gated SignPath Foundation Support (`scripts/build_device_apps.py`, `.github/workflows/release.yml`, `SECURITY.md`)**:
+  - Switched `win_amd64` desktop app packaging to deterministic `--onedir` ZIP archives (`soclens-v3.0.4-app-win_amd64.zip` containing `SOCLens/SOCLens.exe` and `README.txt`) to avoid `%TEMP%` self-extraction SmartScreen/AV false positives.
+  - Added SignPath Foundation Authenticode signing workflow support (gated on `vars.SIGNPATH_ORGANIZATION_ID`), `.github/signpath/artifact-configuration.xml`, and the public Windows Code Signing Policy in `SECURITY.md`.
+- **Microsoft Entra ID Copilot Auth, Live Progress & Persistent AI Run Tracking (`soclens.copilot`, `soclens.web`, #35)**:
+  - Added MSAL Entra ID authentication (`entra_interactive`, `entra_device_code`, `entra_client_credentials`, `pac_cli`, `az_cli`, `token`) with encrypted token cache support and enterprise M365 Copilot integration.
+  - Persisted active AI run tracking across reconnects/tabs with live Copilot progress, dual-chat running banners, and separated thinking traces from final replies without premature Direct Line completion.
+- **Individual Setting Resets & Alert Current-State Caching (`soclens.web`, `soclens.alert_cache`, `soclens.cli`)**:
+  - Added per-setting, per-API-key, per-field, and per-section reset endpoints and Web UI/CLI controls.
+  - Cached alert current-state & note synchronization across Splunk ES, SentinelOne, and Recorded Future.
+
+### Fixed
+- **Multi-Profile AI Isolation, Session Identity Scoping & Queue Triage Retention (`soclens.storage`, `soclens.web`, `soclens.event_tracker`)**:
+  - Scoped `alert_snapshots` (`PK(profile_name, source)`), `queue_item_chats` (`PK(profile_name, chat_id, event_key)`), `event_ai_panels`, `audit_logs`, `chat_live_states`, `freeform_threads`, `ai_runs`, and `get_live_sync_watermark` by active settings profile, with idempotent SQLite/PostgreSQL/MySQL schema migrations and isolated non-`default` file caches under `.soclens_cache/profiles/`.
+  - Isolated per-session analyst identity (`_REQUEST_USER_SESSION` `ContextVar` + worker `copy_context().run`), synced live profile switches via SSE (`settings_updated` / `profile_switched`) across both Free-Form and Queue Triage chats, returned full panel metadata and persisted `chats` in `/api/queue/detail`, and added per-item mutation-epoch guards (`panelMutationEpochByKey`) so slow refreshes cannot clobber in-progress or completed triage results.
+- **SentinelOne Multi-Instance Routing, Per-Chat Isolation & Secret Manager Catalogs**:
+  - Preserved multi-instance routing and affected-count verification on SentinelOne closeouts, enforced strict per-chat panel isolation, and repaired Secret Manager provider dropdowns, catalog refs, and vault-hydrated token retention.
+
 ## [3.0.3] - 2026-11-30
 
 ### Changed
