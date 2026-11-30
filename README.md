@@ -119,14 +119,18 @@ flowchart LR
 
 Download the pre-packaged archive for your OS from [GitHub Releases](https://github.com/justsean9/soclens/releases):
 
-#### Option A: Single Portable Apps & Always-On Scanner Container (No Python Required)
+#### Option A: Portable Device Apps & Always-On Scanner Container (No Python Required)
 
-Download the single portable app for your device and launch directly:
+Download the portable app package for your device, extract/install, and launch directly:
 
 ```powershell
-# Windows x64: download and double-click (or run CLI subcommands in PowerShell)
-.\soclens-v3.0.3-app-win_amd64.exe
-.\soclens-v3.0.3-app-win_amd64.exe --help
+# Windows x64 (--onedir portable ZIP — extract and launch SOCLens.exe)
+Expand-Archive .\soclens-v3.0.3-app-win_amd64.zip -DestinationPath .\soclens-app
+.\soclens-app\SOCLens\SOCLens.exe
+.\soclens-app\SOCLens\SOCLens.exe --help
+
+# Verify Authenticode signature on SignPath-signed Windows releases:
+Get-AuthenticodeSignature .\soclens-app\SOCLens\SOCLens.exe
 ```
 ```bash
 # Linux x64: mark executable and launch directly (zero extraction / no _internal folder)

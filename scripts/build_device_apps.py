@@ -19,6 +19,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,8 @@ if str(REPO_ROOT) not in sys.path:
 
 APP_TARGETS: dict[str, dict[str, str]] = {
     "win_amd64": {
-        "description": "Windows x64 Portable App (Single `.exe`)",
-        "archive_ext": ".exe",
+        "description": "Windows x64 Portable App (ZIP with SOCLens.exe)",
+        "archive_ext": ".zip",
     },
     "linux_x86_64": {
         "description": "Linux x64 Portable App (Single Executable Binary)",
@@ -172,14 +173,15 @@ def _format_desktop_readme(*, version: str, target_platform: str) -> str:
         return (
             f"SOCLens {tag} — Windows x64 Portable App\n"
             "=========================================\n\n"
-            "Zero Python installation required. Single standalone executable.\n\n"
-            "Launch Desktop Web UI:\n"
-            f"  Double-click {win_name}\n"
+            "Zero Python installation required. Extract the portable folder and run.\n\n"
+            "Extract & Launch Desktop Web UI:\n"
+            f"  Expand-Archive .\\{win_name} -DestinationPath .\\soclens-app\n"
+            "  Double-click .\\soclens-app\\SOCLens\\SOCLens.exe (or run .\\SOCLens\\SOCLens.exe)\n"
             "  (Default workspace: %LOCALAPPDATA%\\soclens\\workspace)\n\n"
             "Run CLI Commands (PowerShell / CMD):\n"
-            f"  .\\{win_name} --help\n"
-            f"  .\\{win_name} web --admin\n"
-            f"  .\\{win_name} rf alerts --limit 20\n"
+            "  .\\SOCLens\\SOCLens.exe --help\n"
+            "  .\\SOCLens\\SOCLens.exe web --admin\n"
+            "  .\\SOCLens\\SOCLens.exe rf alerts --limit 20\n"
         )
     if target_platform == "linux_x86_64":
         return (
@@ -339,20 +341,25 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name='SOCLens',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     icon={ico_posix!r},
     version={gui_ver_posix!r},
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name='SOCLens',
 )
 """
         )
@@ -628,6 +635,25 @@ def _package_macos_app(
             raise RuntimeError(f"hdiutil DMG creation failed: {detail}")
 
 
+def _build_windows_zip(app_dir: Path, archive_path: Path, *, readme_text: str) -> None:
+    """Package PyInstaller Windows ``--onedir`` output into a deterministic portable ZIP."""
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    fixed_dt = (2026, 1, 1, 0, 0, 0)
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        readme_info = zipfile.ZipInfo("README.txt", date_time=fixed_dt)
+        readme_info.external_attr = 0o644 << 16
+        zf.writestr(readme_info, readme_text.encode("utf-8"))
+
+        for file_path in sorted(app_dir.rglob("*")):
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            rel = (Path("SOCLens") / file_path.relative_to(app_dir)).as_posix()
+            info = zipfile.ZipInfo(rel, date_time=fixed_dt)
+            mode = 0o755 if file_path.suffix.lower() in (".exe", ".dll", ".pyd") else 0o644
+            info.external_attr = mode << 16
+            zf.writestr(info, file_path.read_bytes())
+
+
 def build_device_app(
     *,
     repo_root: Path,
@@ -685,7 +711,7 @@ def build_device_app(
             assets_dir / "version_gui.txt",
             version=clean_ver,
             internal_name="SOCLens",
-            original_filename=app_archive_filename(clean_ver, "win_amd64"),
+            original_filename="SOCLens.exe",
             description="SOCLens Desktop & CLI Portable Workbench",
         )
 
@@ -729,11 +755,11 @@ def build_device_app(
 
         readme_text = _format_desktop_readme(version=clean_ver, target_platform=target)
         if target == "win_amd64":
-            main_exe = dist_dir / "SOCLens.exe"
+            app_dir = dist_dir / "SOCLens"
+            main_exe = app_dir / "SOCLens.exe"
             if not main_exe.is_file():
                 raise RuntimeError(f"Windows compiled executable missing at {main_exe}")
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(main_exe, archive_path)
+            _build_windows_zip(app_dir, archive_path, readme_text=readme_text)
         elif target == "linux_x86_64":
             main_bin = dist_dir / "SOCLens"
             if not main_bin.is_file():
@@ -1098,13 +1124,35 @@ def verify_device_app(
     with tempfile.TemporaryDirectory() as extract_tmp:
         extract_root = Path(extract_tmp)
         if target == "win_amd64":
-            with resolved.open("rb") as fh:
+            try:
+                with zipfile.ZipFile(resolved, "r") as zf:
+                    bad_member = zf.testzip()
+                    if bad_member is not None:
+                        raise RuntimeError(f"Corrupt ZIP entry '{bad_member}' in {resolved.name}")
+                    for member in zf.namelist():
+                        norm_member = member.replace("\\", "/")
+                        if norm_member.startswith("/") or ".." in Path(norm_member).parts or ":" in norm_member:
+                            raise RuntimeError(f"Unsafe ZIP path '{member}' in {resolved.name}")
+                    zf.extractall(extract_root)
+            except zipfile.BadZipFile as exc:
+                raise RuntimeError(f"{resolved.name} is not a valid Windows portable ZIP archive: {exc}") from exc
+
+            app_root = extract_root / "SOCLens"
+            main_exe = app_root / "SOCLens.exe"
+            if not app_root.is_dir() or not main_exe.is_file():
+                raise RuntimeError(f"{resolved.name} is missing required SOCLens/SOCLens.exe")
+            with main_exe.open("rb") as fh:
                 magic = fh.read(2)
             if magic != b"MZ":
-                raise RuntimeError(f"{resolved.name} is not a valid Windows PE executable (MZ header missing)")
-            _check_onefile_archive(resolved)
+                raise RuntimeError(
+                    f"{resolved.name} SOCLens/SOCLens.exe is not a valid Windows PE executable (MZ header missing)"
+                )
+            for required in ("LICENSE", "NOTICE", "soclens/web/static/index.html"):
+                if not any((base / required).is_file() for base in (app_root, app_root / "_internal")):
+                    raise RuntimeError(f"{resolved.name} missing required packaged member: {required}")
+            _check_extracted_app_tree(extract_root)
             if run_smoke and detect_host_target() == "win_amd64":
-                _run_binary_smoke_tests(resolved, expected_version=clean_ver)
+                _run_binary_smoke_tests(main_exe, expected_version=clean_ver)
         elif target == "linux_x86_64":
             if not (resolved.stat().st_mode & stat.S_IXUSR):
                 raise RuntimeError(f"{resolved.name} is missing POSIX executable permission")

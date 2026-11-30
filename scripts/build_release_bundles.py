@@ -39,8 +39,8 @@ RELEASE_TARGETS: tuple[tuple[str, str, str], ...] = (
 APP_RELEASE_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "win_amd64",
-        "Windows x64 Portable App (Single `.exe`)",
-        (".exe",),
+        "Windows x64 Portable App (ZIP with SOCLens.exe)",
+        (".zip",),
     ),
     (
         "linux_x86_64",
@@ -299,13 +299,11 @@ def _format_release_readme(
         present_app_targets = {str(rec.get("target_platform") or "") for rec in apps}
         launch_lines = [
             "",
-            "### Direct Launch (Single Portable Apps)",
+            "### Direct Launch (Portable Apps)",
             "",
-            "- **Windows x64**: Download `soclens-"
+            "- **Windows x64**: `Expand-Archive .\\soclens-"
             + tag
-            + "-app-win_amd64.exe` and double-click to launch (or run `.\\soclens-"
-            + tag
-            + "-app-win_amd64.exe --help` in PowerShell).",
+            + "-app-win_amd64.zip -DestinationPath .\\soclens-app` then double-click `.\\soclens-app\\SOCLens\\SOCLens.exe` (CLI: `.\\soclens-app\\SOCLens\\SOCLens.exe --help`).",
             "- **Linux x64**: `chmod +x soclens-"
             + tag
             + "-app-linux_x86_64 && ./soclens-"
@@ -382,7 +380,14 @@ def _format_release_readme(
             "",
             "## Cryptographic Signatures & SLSA Provenance Verification",
             "",
-            "All release binaries, offline bundles, `SHA256SUMS.txt`, and the GHCR container image are signed via **Sigstore Cosign** (keyless OIDC + Rekor) and backed by **SLSA Level 3 provenance** (`*.intoto.jsonl` + GitHub Artifact Attestations):",
+            "All release binaries, offline bundles, `SHA256SUMS.txt`, and the GHCR container image are signed via **Sigstore Cosign** (keyless OIDC + Rekor) and backed by **SLSA Level 3 provenance** (`*.intoto.jsonl` + GitHub Artifact Attestations). When Windows SignPath Foundation signing is enabled, `SOCLens.exe` inside `soclens-"
+            + tag
+            + "-app-win_amd64.zip` is also Authenticode-signed (free code signing provided by SignPath.io, certificate by SignPath Foundation):",
+            "",
+            "```powershell",
+            "# Verify Windows Authenticode signature on signed releases (PowerShell)",
+            "Get-AuthenticodeSignature .\\soclens-app\\SOCLens\\SOCLens.exe",
+            "```",
             "",
             "```bash",
             "# Verify Cosign signature bundle for any downloaded artifact (example: Linux app)",

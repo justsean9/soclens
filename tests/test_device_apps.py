@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -361,7 +362,7 @@ class TestAppIconsAndDeviceAppPackager:
     def test_build_device_apps_specs_and_cross_platform_verification(self, tmp_path: Path) -> None:
         mod = _load_script("build_device_apps.py", "soclens_test_build_device_apps")
 
-        assert mod.app_archive_filename("3.0.0", "win_amd64") == "soclens-v3.0.0-app-win_amd64.exe"
+        assert mod.app_archive_filename("3.0.0", "win_amd64") == "soclens-v3.0.0-app-win_amd64.zip"
         assert mod.app_archive_filename("3.0.0", "linux_x86_64") == "soclens-v3.0.0-app-linux_x86_64"
         assert mod.app_archive_filename("3.0.0", "macosx_arm64") == "soclens-v3.0.0-app-macosx_arm64.dmg"
         assert (
@@ -369,7 +370,11 @@ class TestAppIconsAndDeviceAppPackager:
             == "soclens-v3.0.0-app-macosx_arm64.zip"
         )
 
-        # Spec generation parses cleanly as Python across all 3 platforms (single-file for Win/Linux)
+        win_readme = mod._format_desktop_readme(version="3.0.0", target_platform="win_amd64")
+        assert "Expand-Archive .\\soclens-v3.0.0-app-win_amd64.zip" in win_readme
+        assert ".\\SOCLens\\SOCLens.exe" in win_readme
+
+        # Spec generation parses cleanly as Python across all 3 platforms (--onedir for Win/macOS, --onefile for Linux)
         for plat in ("win_amd64", "linux_x86_64", "macosx_arm64"):
             spec_text = mod._generate_spec_content(
                 repo_root=REPO_ROOT,
@@ -387,7 +392,12 @@ class TestAppIconsAndDeviceAppPackager:
             if plat == "win_amd64":
                 assert "name='SOCLens'" in spec_text
                 assert "console=False" in spec_text
-                assert "COLLECT(" not in spec_text
+                assert "exclude_binaries=True" in spec_text
+                assert "COLLECT(" in spec_text
+                assert "upx=False" in spec_text
+                assert "runtime_tmpdir" not in spec_text
+                assert "icon=" in spec_text
+                assert "version=" in spec_text
             elif plat == "linux_x86_64":
                 assert "name='SOCLens'" in spec_text
                 assert "console=True" in spec_text
@@ -398,69 +408,108 @@ class TestAppIconsAndDeviceAppPackager:
                 assert "SOCLens.app" in spec_text
                 assert "target_arch='arm64'" in spec_text
 
-        # Synthetic Windows single-file EXE verification + bad header / external-URL / forbidden checks
-        win_exe = tmp_path / "soclens-v3.0.0-app-win_amd64.exe"
-        win_exe.write_bytes(b"MZ-stub-pyinstaller-onefile")
-        good_entries = {
-            "LICENSE": b"PolyForm-Noncommercial-1.0.0",
-            "NOTICE": b"Required Notice",
-            "soclens/web/static/index.html": b"<html><body>SOCLens</body></html>",
-        }
-        with patch.object(
-            mod,
-            "_read_onefile_entries",
-            return_value=(list(good_entries), lambda name: good_entries[name]),
-        ):
-            win_info = mod.verify_device_app(
-                archive_path=win_exe,
+        # Synthetic Windows --onedir ZIP packaging + verification + bad header / external-URL / forbidden / traversal checks
+        win_dist = tmp_path / "win_dist" / "SOCLens"
+        internal_dir = win_dist / "_internal"
+        (internal_dir / "soclens" / "web" / "static").mkdir(parents=True)
+        (win_dist / "SOCLens.exe").write_bytes(b"MZ-stub-pyinstaller-onedir")
+        (internal_dir / "LICENSE").write_text("AGPL-3.0-only\n", encoding="utf-8")
+        (internal_dir / "NOTICE").write_text("Required Notice\n", encoding="utf-8")
+        (internal_dir / "soclens" / "web" / "static" / "index.html").write_text(
+            "<html><body>SOCLens</body></html>", encoding="utf-8"
+        )
+
+        win_zip = tmp_path / "soclens-v3.0.0-app-win_amd64.zip"
+        mod._build_windows_zip(win_dist, win_zip, readme_text=win_readme)
+        with zipfile.ZipFile(win_zip, "r") as zf:
+            members = set(zf.namelist())
+        assert "README.txt" in members
+        assert "SOCLens/SOCLens.exe" in members
+        assert "SOCLens/_internal/soclens/web/static/index.html" in members
+
+        win_info = mod.verify_device_app(
+            archive_path=win_zip,
+            target_platform="win_amd64",
+            expected_version="3.0.0",
+            run_smoke=False,
+        )
+        assert win_info["target_platform"] == "win_amd64"
+        assert win_info["filename"] == "soclens-v3.0.0-app-win_amd64.zip"
+
+        bad_url_zip = tmp_path / "bad_url_win.zip"
+        with zipfile.ZipFile(bad_url_zip, "w") as zf:
+            zf.writestr("SOCLens/SOCLens.exe", b"MZ-stub")
+            zf.writestr("SOCLens/_internal/LICENSE", "AGPL-3.0-only")
+            zf.writestr("SOCLens/_internal/NOTICE", "Notice")
+            zf.writestr("SOCLens/_internal/soclens/web/static/index.html", "<html>SOCLens</html>")
+            zf.writestr(
+                "SOCLens/_internal/soclens/web/static/bad.js",
+                "fetch('https://cdn.example/app.js');\n",
+            )
+        with pytest.raises(RuntimeError, match="External URL"):
+            mod.verify_device_app(
+                archive_path=bad_url_zip,
                 target_platform="win_amd64",
                 expected_version="3.0.0",
                 run_smoke=False,
             )
-            assert win_info["target_platform"] == "win_amd64"
 
-        bad_url_entries = {
-            **good_entries,
-            "soclens\\web\\static\\bad.js": b"fetch('https://cdn.example/app.js');\n",
-        }
-        with patch.object(
-            mod,
-            "_read_onefile_entries",
-            return_value=(list(bad_url_entries), lambda name: bad_url_entries[name]),
-        ):
-            with pytest.raises(RuntimeError, match="External URL"):
-                mod.verify_device_app(
-                    archive_path=win_exe,
-                    target_platform="win_amd64",
-                    expected_version="3.0.0",
-                    run_smoke=False,
-                )
+        bad_secret_zip = tmp_path / "bad_secret_win.zip"
+        with zipfile.ZipFile(bad_secret_zip, "w") as zf:
+            zf.writestr("SOCLens/SOCLens.exe", b"MZ-stub")
+            zf.writestr("SOCLens/_internal/LICENSE", "AGPL-3.0-only")
+            zf.writestr("SOCLens/_internal/NOTICE", "Notice")
+            zf.writestr("SOCLens/_internal/soclens/web/static/index.html", "<html>SOCLens</html>")
+            zf.writestr("SOCLens/_internal/settings.json", "{}")
+        with pytest.raises(RuntimeError, match="Forbidden file"):
+            mod.verify_device_app(
+                archive_path=bad_secret_zip,
+                target_platform="win_amd64",
+                expected_version="3.0.0",
+                run_smoke=False,
+            )
 
-        bad_secret_entries = {**good_entries, "settings.json": b"{}"}
-        with patch.object(
-            mod,
-            "_read_onefile_entries",
-            return_value=(list(bad_secret_entries), lambda name: bad_secret_entries[name]),
-        ):
-            with pytest.raises(RuntimeError, match="Forbidden file"):
-                mod.verify_device_app(
-                    archive_path=win_exe,
-                    target_platform="win_amd64",
-                    expected_version="3.0.0",
-                    run_smoke=False,
-                )
-
-        not_mz = tmp_path / "not_pe.exe"
-        not_mz.write_bytes(b"NOTPE")
+        not_mz_zip = tmp_path / "not_pe_win.zip"
+        with zipfile.ZipFile(not_mz_zip, "w") as zf:
+            zf.writestr("SOCLens/SOCLens.exe", b"NOTPE")
+            zf.writestr("SOCLens/_internal/LICENSE", "AGPL-3.0-only")
+            zf.writestr("SOCLens/_internal/NOTICE", "Notice")
+            zf.writestr("SOCLens/_internal/soclens/web/static/index.html", "<html>SOCLens</html>")
         with pytest.raises(RuntimeError, match="MZ header"):
             mod.verify_device_app(
-                archive_path=not_mz,
+                archive_path=not_mz_zip,
+                target_platform="win_amd64",
+                expected_version="3.0.0",
+                run_smoke=False,
+            )
+
+        not_zip = tmp_path / "not_zip.zip"
+        not_zip.write_bytes(b"NOTAZIP")
+        with pytest.raises(RuntimeError, match="not a valid Windows portable ZIP"):
+            mod.verify_device_app(
+                archive_path=not_zip,
+                target_platform="win_amd64",
+                expected_version="3.0.0",
+                run_smoke=False,
+            )
+
+        traversal_zip = tmp_path / "traversal_win.zip"
+        with zipfile.ZipFile(traversal_zip, "w") as zf:
+            zf.writestr("../evil.txt", "bad")
+        with pytest.raises(RuntimeError, match="Unsafe ZIP path"):
+            mod.verify_device_app(
+                archive_path=traversal_zip,
                 target_platform="win_amd64",
                 expected_version="3.0.0",
                 run_smoke=False,
             )
 
         # Synthetic Linux single-file executable verification (requires +x + bundled webview/icon)
+        good_entries = {
+            "LICENSE": b"AGPL-3.0-only",
+            "NOTICE": b"Required Notice",
+            "soclens/web/static/index.html": b"<html><body>SOCLens</body></html>",
+        }
         lin_bin = tmp_path / "soclens-v3.0.0-app-linux_x86_64"
         lin_bin.write_bytes(b"\x7fELF-stub")
         lin_bin.chmod(0o755)
@@ -505,8 +554,21 @@ class TestAppIconsAndDeviceAppPackager:
         jobs = release_yml["jobs"]
         assert "build-offline-bundles" in jobs
         assert "build-device-apps" in jobs
+        assert "sign-windows-app" in jobs
         assert "publish-container" in jobs
         assert "publish-release" in jobs
+
+        # Verify every action/reusable workflow in release.yml is pinned to a full 40-char commit SHA
+        sha_pin_re = re.compile(r"@[0-9a-f]{40}$")
+        for job_name, job_cfg in jobs.items():
+            if "uses" in job_cfg:
+                assert sha_pin_re.search(str(job_cfg["uses"])), f"Unpinned job uses in {job_name}"
+            for step in job_cfg.get("steps", []):
+                if "uses" in step:
+                    assert sha_pin_re.search(str(step["uses"])), (
+                        f"Unpinned step uses in {job_name}: {step['uses']}"
+                    )
+
         matrix_entries = jobs["build-device-apps"]["strategy"]["matrix"]["include"]
         assert {(item["target"], item["os"]) for item in matrix_entries} == {
             ("linux_x86_64", "ubuntu-latest"),
@@ -519,6 +581,33 @@ class TestAppIconsAndDeviceAppPackager:
             if "Upload compiled app artifact" in str(step.get("name") or "")
         )
         assert upload_step["with"]["path"].endswith("app-${{ matrix.target }}*")
+        assert "app-win_amd64-unsigned" in str(upload_step["with"]["name"])
+
+        sign_job = jobs["sign-windows-app"]
+        assert sign_job["needs"] == ["prepare", "build-device-apps"]
+        assert "SIGNPATH_ORGANIZATION_ID != ''" in str(sign_job.get("if") or "")
+        assert sign_job["runs-on"] == "windows-latest"
+        assert sign_job["permissions"]["actions"] == "read"
+        signpath_step = next(
+            step
+            for step in sign_job["steps"]
+            if str(step.get("uses") or "").startswith("SignPath/github-action-submit-signing-request@")
+        )
+        assert signpath_step["with"]["api-token"] == "${{ secrets.SIGNPATH_API_TOKEN }}"
+        assert signpath_step["with"]["organization-id"] == "${{ vars.SIGNPATH_ORGANIZATION_ID }}"
+        assert signpath_step["with"]["wait-for-completion"] is True
+        assert "output-artifact-directory" in signpath_step["with"]
+        assert any(
+            "Get-AuthenticodeSignature" in str(step.get("run") or "")
+            for step in sign_job["steps"]
+        )
+        signed_upload_step = next(
+            step
+            for step in sign_job["steps"]
+            if "Upload signed Windows app artifact" in str(step.get("name") or "")
+        )
+        assert signed_upload_step["with"]["name"] == "app-win_amd64"
+        assert signed_upload_step["with"]["path"].endswith("app-win_amd64.zip")
 
         container_job = jobs["publish-container"]
         assert container_job["permissions"]["packages"] == "write"
@@ -538,6 +627,10 @@ class TestAppIconsAndDeviceAppPackager:
             for step in container_job["steps"]
         )
         assert "publish-container" in jobs["publish-release"]["needs"]
+        assert "sign-windows-app" in jobs["publish-release"]["needs"]
+        assert "needs.sign-windows-app.result == 'skipped'" in str(
+            jobs["publish-release"].get("if") or ""
+        )
         assert "slsa-provenance" in jobs
         slsa_job = jobs["slsa-provenance"]
         assert slsa_job["needs"] == ["prepare", "publish-release"]
@@ -554,7 +647,8 @@ class TestAppIconsAndDeviceAppPackager:
             if "Sign release artifacts with Cosign" in str(step.get("name") or "")
         )
         cosign_run = str(cosign_step.get("run") or "")
-        assert "app-win_amd64.exe" in cosign_run
+        assert "app-win_amd64.zip" in cosign_run
+        assert "app-win_amd64.exe" not in cosign_run
         assert "app-linux_x86_64" in cosign_run
         assert "app-macosx_arm64.dmg" not in cosign_run
 
@@ -564,7 +658,8 @@ class TestAppIconsAndDeviceAppPackager:
             if "Attest SLSA build provenance" in str(step.get("name") or "")
         )
         attest_subjects = str(attest_step["with"]["subject-path"])
-        assert "app-win_amd64.exe" in attest_subjects
+        assert "app-win_amd64.zip" in attest_subjects
+        assert "app-win_amd64.exe" not in attest_subjects
         assert "app-linux_x86_64" in attest_subjects
         assert "app-macosx_arm64.dmg" not in attest_subjects
 
@@ -581,6 +676,26 @@ class TestAppIconsAndDeviceAppPackager:
             if "Compute base64 subjects" in str(step.get("name") or "")
         )
         assert "app-macosx_arm64.dmg" not in str(subjects_step.get("run") or "")
+
+        release_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Publish GitHub Release" in str(step.get("name") or "")
+        )
+        assert "app-win_amd64.zip" in str(release_step.get("run") or "")
+        subjects_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Compute base64 subjects" in str(step.get("name") or "")
+        )
+        assert "app-win_amd64.zip" in str(subjects_step.get("run") or "")
+
+        security_md = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        assert "Windows Code Signing Policy" in security_md
+        assert "Free code signing provided by" in security_md
+        assert "SignPath Foundation" in security_md
+        assert "SIGNPATH_API_TOKEN" in security_md
+        assert "SIGNPATH_ORGANIZATION_ID" in security_md
 
         publish_steps = jobs["publish-release"]["steps"]
         install_idx = next(
@@ -690,7 +805,10 @@ class TestAppIconsAndDeviceAppPackager:
             rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
 
         # Add synthetic compiled app deliverables for CI targets (win_amd64 + linux_x86_64)
-        (wh_dir / "soclens-v1.0.0-app-win_amd64.exe").write_bytes(b"MZ-stub")
+        win_app_zip = wh_dir / "soclens-v1.0.0-app-win_amd64.zip"
+        with zipfile.ZipFile(win_app_zip, "w") as zf:
+            zf.writestr("SOCLens/SOCLens.exe", b"MZ-stub")
+            zf.writestr("README.txt", "SOCLens v1.0.0")
         lin_app = wh_dir / "soclens-v1.0.0-app-linux_x86_64"
         lin_app.write_bytes(b"\x7fELF-stub")
         lin_app.chmod(0o755)
@@ -701,13 +819,14 @@ class TestAppIconsAndDeviceAppPackager:
 
         rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
         sums_text = (wh_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
-        assert "soclens-v1.0.0-app-win_amd64.exe" in sums_text
+        assert "soclens-v1.0.0-app-win_amd64.zip" in sums_text
         assert "soclens-v1.0.0-app-linux_x86_64" in sums_text
         assert "soclens-v1.0.0-app-macosx_arm64.dmg" not in sums_text
 
         readme_text = (wh_dir / "README.md").read_text(encoding="utf-8")
         assert "Compiled Standalone Device Apps" in readme_text
-        assert "soclens-v1.0.0-app-win_amd64.exe" in readme_text
+        assert "soclens-v1.0.0-app-win_amd64.zip" in readme_text
+        assert ".\\soclens-app\\SOCLens\\SOCLens.exe" in readme_text
         assert "soclens-v1.0.0-app-linux_x86_64" in readme_text
         assert "soclens-v1.0.0-offline-macosx_arm64.zip" in readme_text
         assert "soclens-v1.0.0-app-macosx_arm64.dmg" not in readme_text
