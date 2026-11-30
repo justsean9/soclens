@@ -123,8 +123,7 @@ jobs:
             os: ubuntu-latest
           - target: win_amd64
             os: windows-latest
-          - target: macosx_arm64
-            os: macos-latest
+          # macosx_arm64 (.dmg) build on macos-latest temporarily disabled.
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -305,7 +304,6 @@ jobs:
             "bundles/v${VERSION}/soclens-v${VERSION}-offline-"*.zip
             "bundles/v${VERSION}/soclens-v${VERSION}-app-linux_x86_64"
             "bundles/v${VERSION}/soclens-v${VERSION}-app-win_amd64.exe"
-            "bundles/v${VERSION}/soclens-v${VERSION}-app-macosx_arm64.dmg"
             "bundles/v${VERSION}/SHA256SUMS.txt"
           )
           for asset in "${ASSETS[@]}"; do
@@ -320,7 +318,6 @@ jobs:
             bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-offline-*.zip
             bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-linux_x86_64
             bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-win_amd64.exe
-            bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-macosx_arm64.dmg
             bundles/v${{ needs.prepare.outputs.version }}/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -335,7 +332,6 @@ jobs:
             "bundles/v${VERSION}/soclens-v${VERSION}-offline-"*.zip
             "bundles/v${VERSION}/soclens-v${VERSION}-app-linux_x86_64"
             "bundles/v${VERSION}/soclens-v${VERSION}-app-win_amd64.exe"
-            "bundles/v${VERSION}/soclens-v${VERSION}-app-macosx_arm64.dmg"
             "bundles/v${VERSION}/SHA256SUMS.txt"
             "${SIG_DIR}/"*.sigstore.json
           )
@@ -357,7 +353,6 @@ jobs:
             "soclens-v${VERSION}-offline-"*.zip \
             "soclens-v${VERSION}-app-linux_x86_64" \
             "soclens-v${VERSION}-app-win_amd64.exe" \
-            "soclens-v${VERSION}-app-macosx_arm64.dmg" \
             "SHA256SUMS.txt" | base64 -w0)"
           echo "base64=${SUBJECTS_B64}" >> "$GITHUB_OUTPUT"
 

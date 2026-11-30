@@ -41,9 +41,7 @@ jobs:
           - language: c-cpp
             build-mode: manual
             os: ubuntu-latest
-          - language: swift
-            build-mode: manual
-            os: macos-latest
+          # Swift CodeQL (macos-latest) temporarily disabled due to macOS runner queue timeouts.
 
     steps:
       - name: Checkout repository
@@ -59,15 +57,6 @@ jobs:
         if: matrix.language == 'c-cpp'
         run: |
           gcc -O2 -Wall -Wextra scripts/native/linux_webview.c -o "$RUNNER_TEMP/soclens-webview" -ldl
-
-      - name: Build native macOS webview helper (Swift)
-        if: matrix.language == 'swift'
-        run: |
-          ARCH="$(uname -m)"
-          if [ "$ARCH" = "aarch64" ]; then
-            ARCH="arm64"
-          fi
-          swiftc -Onone -target "${ARCH}-apple-macos12.0" scripts/native/macos_webview.swift -framework Cocoa -framework WebKit -o "$RUNNER_TEMP/SOCLens"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5

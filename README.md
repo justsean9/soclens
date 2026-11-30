@@ -135,10 +135,9 @@ chmod +x soclens-v3.0.3-app-linux_x86_64
 ./soclens-v3.0.3-app-linux_x86_64 --help
 ```
 ```bash
-# macOS Apple Silicon: open soclens-v3.0.3-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
-open /Applications/SOCLens.app
-# Optional CLI usage:
-/Applications/SOCLens.app/Contents/Resources/bin/soclens --help
+# macOS Apple Silicon: prebuilt .dmg is temporarily disabled in CI;
+# install from soclens-v3.0.3-offline-macosx_arm64.zip (Option B below) or build locally with:
+# python3 scripts/build_device_apps.py
 ```
 ```bash
 # Always-on headless background scanner container (Postgres sync, polling leases, env discovery)

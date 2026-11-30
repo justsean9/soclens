@@ -54,6 +54,8 @@ APP_RELEASE_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
 )
 
+REQUIRED_APP_TARGETS: tuple[str, ...] = ("win_amd64", "linux_x86_64")
+
 REQUIRED_BUNDLE_MEMBERS: tuple[str, ...] = (
     "BUNDLE_MANIFEST.json",
     "pyproject.toml",
@@ -294,32 +296,45 @@ def _format_release_readme(
                 f"| [`{fname}`]({fname}) | {rec['description']} | {size_mb:.2f} MB | `{rec['sha256']}` |"
             )
 
-        lines.extend(
-            [
-                "",
-                "### Direct Launch (Single Portable Apps)",
-                "",
-                "- **Windows x64**: Download `soclens-"
-                + tag
-                + "-app-win_amd64.exe` and double-click to launch (or run `.\\soclens-"
-                + tag
-                + "-app-win_amd64.exe --help` in PowerShell).",
-                "- **Linux x64**: `chmod +x soclens-"
-                + tag
-                + "-app-linux_x86_64 && ./soclens-"
-                + tag
-                + "-app-linux_x86_64` (CLI: `./soclens-"
-                + tag
-                + "-app-linux_x86_64 --help`).",
+        present_app_targets = {str(rec.get("target_platform") or "") for rec in apps}
+        launch_lines = [
+            "",
+            "### Direct Launch (Single Portable Apps)",
+            "",
+            "- **Windows x64**: Download `soclens-"
+            + tag
+            + "-app-win_amd64.exe` and double-click to launch (or run `.\\soclens-"
+            + tag
+            + "-app-win_amd64.exe --help` in PowerShell).",
+            "- **Linux x64**: `chmod +x soclens-"
+            + tag
+            + "-app-linux_x86_64 && ./soclens-"
+            + tag
+            + "-app-linux_x86_64` (CLI: `./soclens-"
+            + tag
+            + "-app-linux_x86_64 --help`).",
+        ]
+        if "macosx_arm64" in present_app_targets:
+            launch_lines.append(
                 "- **macOS Apple Silicon**: Open `soclens-"
                 + tag
-                + "-app-macosx_arm64.dmg`, drag `SOCLens.app` to `Applications`, and double-click `SOCLens.app` (first open if Gatekeeper prompts: Right-click -> Open, or `xattr -dr com.apple.quarantine /Applications/SOCLens.app`).",
+                + "-app-macosx_arm64.dmg`, drag `SOCLens.app` to `Applications`, and double-click `SOCLens.app` (first open if Gatekeeper prompts: Right-click -> Open, or `xattr -dr com.apple.quarantine /Applications/SOCLens.app`)."
+            )
+        else:
+            launch_lines.append(
+                "- **macOS Apple Silicon**: Prebuilt `.dmg` is temporarily disabled in CI; use `soclens-"
+                + tag
+                + "-offline-macosx_arm64.zip` below or build locally with `scripts/build_device_apps.py`."
+            )
+        launch_lines.extend(
+            [
                 "- **Always-On Headless Scanner Container (`linux/amd64`):** `docker pull ghcr.io/justsean9/soclens:"
                 + tag
                 + "` (runs `soclens web --headless-backend --no-browser` by default).",
                 "",
             ]
         )
+        lines.extend(launch_lines)
 
     lines.extend(
         [
@@ -664,7 +679,7 @@ def verify_release_bundles(
     app_records = discover_app_records(dest_dir, clean_ver)
     found_app_targets = {str(rec["target_platform"]) for rec in app_records}
     if require_apps:
-        missing_apps = [t for t, _desc, _exts in APP_RELEASE_TARGETS if t not in found_app_targets]
+        missing_apps = [t for t in REQUIRED_APP_TARGETS if t not in found_app_targets]
         if missing_apps:
             raise FileNotFoundError(
                 f"Expected compiled app archives missing for targets: {missing_apps} in {dest_dir}"
@@ -728,7 +743,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--require-apps",
         action="store_true",
-        help="Require all compiled device apps (win_amd64, linux_x86_64, macosx_arm64) during --verify",
+        help="Require CI compiled device apps (win_amd64, linux_x86_64) during --verify",
     )
     return parser
 
