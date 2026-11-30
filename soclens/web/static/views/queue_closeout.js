@@ -32,16 +32,33 @@
   let loadedScopeBySource = { SPLUNK: "", S1: "", RF: "" };
   let queueLoading = false;
   let queueLoadSeq = 0;
+  let liveRefreshActive = false;
+  let liveRefreshLabel = "";
+  let liveRefreshSources = {};
+  let pendingSseReloadTimer = null;
+  const pendingSseApiSources = new Set();
+  let pendingSseFullReload = false;
   let activeSyncLeases = [];
-  let pendingQueueLearn = null;
+  const pendingQueueLearnByScope = new Map();
+  const queueLearnLoadingScopes = new Set();
+  const queueChatDraftByScope = new Map();
+  const queueChatModeByScope = new Map();
+  const queueChatScrollByScope = new Map();
+  let currentRenderedQueueChatScope = "";
 
   function updateRefreshButtonState() {
     const refreshBtn = document.getElementById("qRefreshBtn");
     if (!refreshBtn) return;
     if (queueLoading) {
       refreshBtn.disabled = true;
-      refreshBtn.textContent = "Refreshing…";
-      refreshBtn.title = "Refreshing queue…";
+      refreshBtn.textContent = "Loading…";
+      refreshBtn.title = "Loading cached queue…";
+      return;
+    }
+    if (liveRefreshActive) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "Live Loading…";
+      refreshBtn.title = (liveRefreshLabel || "Live loading newest alerts first, then older history") + " (click to restart)";
       return;
     }
     const matching = activeSyncLeases.filter(function (l) {
@@ -188,7 +205,11 @@
             covHint = " • DB cached: " + (TIMEFRAME_LABELS[maxCov] || maxCov) + " (max " + queueMaxCacheDays + "d)";
           }
         }
-        noteEl.textContent = (queueLoading ? "Fetching " : "Pulls ") + labels.join("+") + " (" + tfLbl + ")" + covHint;
+        if (liveRefreshActive && liveRefreshLabel) {
+          noteEl.textContent = liveRefreshLabel + " (" + labels.join("+") + " • " + tfLbl + ")";
+        } else {
+          noteEl.textContent = (queueLoading ? "Fetching " : "Pulls ") + labels.join("+") + " (" + tfLbl + ")" + covHint;
+        }
         noteEl.classList.remove("empty");
       }
     }
@@ -219,11 +240,82 @@
   const queueChatsByEventKey = new Map();
   const activeQueueChatByEventKey = new Map();
   const liveStatesByQueueScope = new Map();
-  let editingQueueChatId = "";
+  let editingQueueChatScope = "";
   let _lastQueueStatusSig = "";
   let qTypingClearTimer = null;
   let qLastTypingPingAt = 0;
   let qLastTypingScope = "";
+  let activeQueueAiProvider = "";
+  let qMsAuthSeq = 0;
+  const queueAiRunsByScope = new Map();
+  const queueAiRunsByEventKey = new Map();
+  const completedUnreadQueueScopes = new Set();
+  const localRunStartedByScope = new Map();
+  let qRunTimerId = null;
+  const panelMutationEpochByKey = new Map();
+  let lastProfileResetSig = "";
+  let lastProfileResetAt = 0;
+
+  function currentProfileName() {
+    const raw = shell && typeof shell.getState === "function" ? shell.getState().profileName : "";
+    return String(raw || "default").trim() || "default";
+  }
+
+  function bumpPanelMutationEpoch(eventKey) {
+    const k = String(eventKey || "").trim();
+    if (!k) return 0;
+    const next = (panelMutationEpochByKey.get(k) || 0) + 1;
+    panelMutationEpochByKey.set(k, next);
+    return next;
+  }
+
+  function formatQueueRunElapsed(startedAtSec) {
+    if (shell && typeof shell.formatElapsedClock === "function") {
+      return shell.formatElapsedClock(startedAtSec);
+    }
+    const raw = Number(startedAtSec || 0);
+    if (!raw || raw <= 0) return "00:00";
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const total = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  async function syncQueueMsAuthBtn(providerHint) {
+    const btn = document.getElementById("qMsAuthBtn");
+    if (!btn || !API.microsoftAuth) return;
+    const seq = ++qMsAuthSeq;
+    let prov = String(providerHint || "").trim().toLowerCase();
+    if (!prov) {
+      try {
+        const mData = await API.apiFetch("/api/ai/models");
+        if (seq !== qMsAuthSeq) return;
+        prov = String((mData && mData.default_provider) || "").trim().toLowerCase();
+      } catch (_err) {
+        return;
+      }
+    }
+    if (prov) activeQueueAiProvider = prov;
+    if (!API.microsoftAuth.isMicrosoftProvider(activeQueueAiProvider)) {
+      btn.classList.add("sl-hidden");
+      return;
+    }
+    btn.classList.remove("sl-hidden");
+    try {
+      const st = await API.microsoftAuth.fetchStatus(activeQueueAiProvider);
+      if (seq !== qMsAuthSeq) return;
+      if (st && st.signed_in) {
+        btn.className = "btn btn-xs btn-ok";
+        btn.textContent = "MS: " + (st.upn ? String(st.upn).split("@")[0] : "Signed In");
+        btn.title = "Microsoft Entra ID ready: " + API.microsoftAuth.formatExpiresSummary(st);
+      } else {
+        btn.className = "btn btn-xs btn-warn";
+        btn.textContent = "MS Sign-In";
+        btn.title = "Sign in with Microsoft Entra ID for " + API.microsoftAuth.formatProviderLabel(activeQueueAiProvider);
+      }
+    } catch (_err) {}
+  }
 
   function getTabClientId() {
     return (shell && typeof shell.getTabClientId === "function") ? String(shell.getTabClientId() || "") : "";
@@ -335,18 +427,404 @@
     return activeQueueChatByEventKey.get(eventKey) || "default";
   }
 
+  function getEffectiveQueueRunInfo(eventKey, chatId) {
+    const ek = String(eventKey || "").trim();
+    if (!ek) return null;
+    const cid = normChatId(chatId || getActiveChatId(ek));
+    const sk = triageLockKey(ek, cid);
+    const localPending = triagingKeys.has(sk);
+    const serverRun = queueAiRunsByScope.get(sk) || null;
+    const serverActive = Boolean(
+      serverRun && (serverRun.is_active || serverRun.status === "running" || serverRun.status === "queued" || serverRun.status === "cancelling")
+    );
+    const liveList = liveStatesByQueueScope.get(queueLiveScopeKey(ek, cid)) || [];
+    const liveStream = liveList.find(function (s) {
+      return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+    }) || null;
+
+    if (!localPending && !serverActive && !liveStream) return null;
+    const lp = (liveStream && liveStream.payload) ? liveStream.payload : {};
+    const panels = panelsByEventKey.get(ek) || [];
+    const pendingPanel = panels.find(function (p) {
+      return p && p._pending && normChatId(p.chat_id) === cid;
+    }) || null;
+    const panelSteps = pendingPanel && Array.isArray(pendingPanel.thinking_steps) ? pendingPanel.thinking_steps.length : 0;
+    const panelTools = pendingPanel && Array.isArray(pendingPanel.tool_calls) ? pendingPanel.tool_calls.length : 0;
+    return {
+      eventKey: ek,
+      chatId: cid,
+      scopeKey: sk,
+      active: true,
+      hasLocal: localPending,
+      runId: (serverActive && serverRun.run_id) || String(lp.run_id || ""),
+      status: (serverActive && serverRun.status) || String(lp.status || "running"),
+      provider: (serverActive && serverRun.provider) || String(lp.provider || ""),
+      model: (serverActive && serverRun.model) || String(lp.model || ""),
+      phase: (pendingPanel && pendingPanel._phase) || (serverActive && serverRun.phase) || String(lp.phase || "Running AI triage…"),
+      activeTool: (pendingPanel && pendingPanel._activeTool) || (serverActive && serverRun.active_tool) || String(lp.active_tool || ""),
+      startedAt: localRunStartedByScope.get(sk) || (serverActive && serverRun.started_at) || Number(lp.started_at || 0),
+      stepCount: Math.max(
+        panelSteps + panelTools,
+        serverActive ? Number(serverRun.step_count || 0) : 0,
+        Number(lp.step_count || 0)
+      ),
+      actorId: (serverActive && serverRun.actor_id) || (liveStream && liveStream.actor_id) || currentAnalystId(),
+      clientId: (serverActive && serverRun.client_id) || (liveStream && liveStream.client_id) || "",
+      serverRun: serverActive ? serverRun : null,
+    };
+  }
+
+  function getActiveRunInfoForEvent(eventKey) {
+    const ek = String(eventKey || "").trim();
+    if (!ek) return null;
+    const activeCid = getActiveChatId(ek);
+    const preferred = getEffectiveQueueRunInfo(ek, activeCid);
+    if (preferred && preferred.active) return preferred;
+    const prefix = ek + "::";
+    for (const sk of triagingKeys) {
+      if (sk.startsWith(prefix)) {
+        const info = getEffectiveQueueRunInfo(ek, sk.slice(prefix.length));
+        if (info && info.active) return info;
+      }
+    }
+    for (const [sk, r] of queueAiRunsByScope.entries()) {
+      if (sk.startsWith(prefix) && r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling")) {
+        const info = getEffectiveQueueRunInfo(ek, r.sub_id || sk.slice(prefix.length));
+        if (info && info.active) return info;
+      }
+    }
+    for (const [sk, states] of liveStatesByQueueScope.entries()) {
+      if (sk.startsWith(prefix) && Array.isArray(states) && states.some(function (s) {
+        return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+      })) {
+        return getEffectiveQueueRunInfo(ek, sk.slice(prefix.length));
+      }
+    }
+    return null;
+  }
+
+  function anyQueueRunActive() {
+    if (triagingKeys.size > 0) return true;
+    for (const r of queueAiRunsByScope.values()) {
+      if (r && (r.is_active || r.status === "running" || r.status === "queued" || r.status === "cancelling")) {
+        return true;
+      }
+    }
+    for (const states of liveStatesByQueueScope.values()) {
+      if (Array.isArray(states) && states.some(function (s) {
+        return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+      })) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function updateLiveQueueElapsedNodes() {
+    const nodes = document.querySelectorAll(".ai-run-badge[data-run-started], #qInspRunTimer[data-run-started]");
+    for (const el of nodes) {
+      const started = Number(el.getAttribute("data-run-started") || 0);
+      const clock = formatQueueRunElapsed(started);
+      if (el.id === "qInspRunTimer") {
+        el.textContent = clock;
+      } else {
+        const prefix = el.getAttribute("data-run-prefix") || "RUNNING ";
+        el.textContent = prefix + clock;
+      }
+    }
+  }
+
+  function syncQueueRunTimer() {
+    if (!anyQueueRunActive()) {
+      if (qRunTimerId !== null) {
+        clearInterval(qRunTimerId);
+        qRunTimerId = null;
+      }
+      return;
+    }
+    if (qRunTimerId === null) {
+      qRunTimerId = setInterval(function () {
+        if (!anyQueueRunActive()) {
+          syncQueueRunTimer();
+          return;
+        }
+        renderQueueActiveRunBanner();
+        updateLiveQueueElapsedNodes();
+      }, 1000);
+      if (qRunTimerId && typeof qRunTimerId.unref === "function") {
+        qRunTimerId.unref();
+      }
+    }
+  }
+
+  function refreshQueueLivePresenceForScope(eventKey, chatId) {
+    const ek = String(eventKey || "").trim();
+    const cid = normChatId(chatId || "default");
+    if (!ek || typeof API.apiFetch !== "function") return;
+    API.apiFetch("/api/chat/presence?scope_type=queue&scope_id=" + encodeURIComponent(ek) + "&sub_id=" + encodeURIComponent(cid))
+      .then(function (res) {
+        if (!res || !Array.isArray(res.states)) return;
+        liveStatesByQueueScope.set(queueLiveScopeKey(ek, cid), res.states);
+        const curFocused = getExplicitFocusedItem() || getFocusedItem();
+        if (curFocused && curFocused.event_key === ek && chatPopoutOpen) {
+          renderQueueChat();
+        }
+      })
+      .catch(function () {});
+  }
+
+  async function stopQueueChatRun(eventKey, chatId, explicitRunId) {
+    const ek = String(eventKey || "").trim();
+    const cid = normChatId(chatId || (ek ? getActiveChatId(ek) : "default"));
+    if (!ek) return;
+    const sk = triageLockKey(ek, cid);
+    const info = getEffectiveQueueRunInfo(ek, cid);
+    let runId = String(explicitRunId || (info && info.runId) || "").trim();
+    const curRun = queueAiRunsByScope.get(sk);
+    if (curRun) {
+      curRun.status = "cancelling";
+      curRun.phase = "Stopping AI run…";
+    }
+    renderQueueActiveRunBanner();
+    renderInspector();
+    if (!runId) {
+      try {
+        const res = await API.apiFetch(
+          "/api/ai/runs?scope_type=queue&scope_id=" + encodeURIComponent(ek) + "&sub_id=" + encodeURIComponent(cid) + "&active_only=true"
+        );
+        if (res && Array.isArray(res.runs) && res.runs.length > 0 && res.runs[0].run_id) {
+          runId = String(res.runs[0].run_id);
+        }
+      } catch (_err) {}
+    }
+    if (!runId) {
+      if (shell) shell.showToast("AI run stop requested — waiting for active run ID…");
+      return;
+    }
+    try {
+      await API.apiFetch("/api/ai/runs/" + encodeURIComponent(runId) + "/stop", { method: "POST" });
+      if (shell && typeof shell.refreshAiRuns === "function") shell.refreshAiRuns();
+      loadQueueAiRuns();
+    } catch (err) {
+      if (shell) shell.showToast("Stop failed: " + (err ? err.message : "Error"));
+    }
+  }
+
+  async function loadQueueAiRuns() {
+    if (typeof API.apiFetch !== "function") return;
+    try {
+      const res = await API.apiFetch("/api/ai/runs?scope_type=queue&include_recent_seconds=180");
+      if (!res || !res.ok || !Array.isArray(res.runs)) return;
+      const prevActiveScopes = new Set();
+      for (const [sk, r] of queueAiRunsByScope.entries()) {
+        if (r && r.is_active) prevActiveScopes.add(sk);
+      }
+      const nextByScope = new Map();
+      const nextByEk = new Map();
+      for (const r of res.runs) {
+        if (!r || !r.scope_id) continue;
+        const ek = String(r.scope_id);
+        const cid = normChatId(r.sub_id || "default");
+        const sk = triageLockKey(ek, cid);
+        const cur = nextByScope.get(sk);
+        if (!cur || (r.is_active && !cur.is_active) || Number(r.started_at || 0) > Number(cur.started_at || 0)) {
+          nextByScope.set(sk, r);
+        }
+        if (r.is_active) {
+          if (!nextByEk.has(ek)) nextByEk.set(ek, []);
+          nextByEk.get(ek).push(r);
+        }
+      }
+      queueAiRunsByScope.clear();
+      queueAiRunsByEventKey.clear();
+      for (const [ek, list] of nextByEk.entries()) {
+        queueAiRunsByEventKey.set(ek, list);
+      }
+      const curFocused = getExplicitFocusedItem() || getFocusedItem();
+      const focusedSk = curFocused ? triageLockKey(curFocused.event_key, getActiveChatId(curFocused.event_key)) : "";
+      let activeSignature = [];
+      for (const [sk, r] of nextByScope.entries()) {
+        queueAiRunsByScope.set(sk, r);
+        if (r.is_active) {
+          activeSignature.push(sk + ":" + r.status);
+          if (!triagingKeys.has(sk) && !liveStatesByQueueScope.has(sk)) {
+            refreshQueueLivePresenceForScope(r.scope_id, r.sub_id || "default");
+          }
+        } else if (prevActiveScopes.has(sk) && r.status === "completed") {
+          if (!(chatPopoutOpen && !chatPopoutMinimized && focusedSk === sk)) {
+            completedUnreadQueueScopes.add(sk);
+          }
+          if (curFocused && curFocused.event_key === String(r.scope_id)) {
+            loadFocusedPanels(curFocused.id);
+          }
+        }
+      }
+      syncQueueRunTimer();
+      renderQueue();
+      renderInspector();
+      if (chatPopoutOpen) renderQueueChat();
+    } catch (_err) {}
+  }
+
+  function renderQueueActiveRunBanner(focusedItem, activeChatId) {
+    const banner = document.getElementById("queueActiveRunBanner");
+    if (!banner) return;
+    const a = focusedItem || getFocusedItem();
+    const cid = a ? normChatId(activeChatId || getActiveChatId(a.event_key)) : "default";
+    const info = a ? getEffectiveQueueRunInfo(a.event_key, cid) : null;
+    syncQueueRunTimer();
+    if (!a || !info || !info.active) {
+      banner.innerHTML = "";
+      banner.classList.add("sl-hidden");
+      return;
+    }
+    banner.innerHTML = "";
+    banner.classList.remove("sl-hidden");
+
+    const left = document.createElement("div");
+    left.className = "ai-active-run-left";
+    const dot = document.createElement("span");
+    dot.className = "ai-run-pulse-dot";
+    const lbl = document.createElement("strong");
+    lbl.textContent = info.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
+    const timer = document.createElement("span");
+    timer.className = "ai-active-run-timer";
+    timer.textContent = formatQueueRunElapsed(info.startedAt);
+    const provMod = document.createElement("span");
+    provMod.className = "readonly-badge";
+    provMod.textContent = [info.provider, info.model].filter(Boolean).join(" • ") || "AI";
+    const phase = document.createElement("span");
+    phase.className = "ai-active-run-phase";
+    phase.textContent = info.phase || "Running…";
+    left.appendChild(dot);
+    left.appendChild(lbl);
+    left.appendChild(timer);
+    if (provMod.textContent) left.appendChild(provMod);
+    left.appendChild(phase);
+
+    if (info.activeTool) {
+      const toolPill = document.createElement("span");
+      toolPill.className = "ai-run-badge";
+      toolPill.textContent = "tool: " + info.activeTool;
+      left.appendChild(toolPill);
+    }
+    if (info.stepCount > 0) {
+      const stepPill = document.createElement("span");
+      stepPill.className = "count-badge";
+      stepPill.textContent = info.stepCount + (info.stepCount === 1 ? " step" : " steps");
+      left.appendChild(stepPill);
+    }
+
+    const right = document.createElement("div");
+    right.className = "ai-active-run-right";
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "btn btn-xs btn-danger q-banner-stop-btn";
+    stopBtn.disabled = info.status === "cancelling";
+    stopBtn.textContent = info.status === "cancelling" ? "Stopping…" : "Stop AI";
+    stopBtn.addEventListener("click", function () {
+      stopQueueChatRun(info.eventKey, info.chatId, info.runId);
+    });
+    right.appendChild(stopBtn);
+
+    banner.appendChild(left);
+    banner.appendChild(right);
+  }
+
   function isChatBusy(eventKey, chatId) {
     if (!eventKey) return false;
-    return triagingKeys.has(triageLockKey(eventKey, chatId || getActiveChatId(eventKey)));
+    const cid = normChatId(chatId || getActiveChatId(eventKey));
+    const lockKey = triageLockKey(eventKey, cid);
+    if (triagingKeys.has(lockKey) || queueLearnLoadingScopes.has(lockKey)) return true;
+    const info = getEffectiveQueueRunInfo(eventKey, cid);
+    return Boolean(info && info.active);
+  }
+
+  function syncQueueLearnBarEditsToStore(scopeKey) {
+    const bar = document.getElementById("queueLearnConfirmBar");
+    if (!bar || !bar._learnInputs) return;
+    const inputs = bar._learnInputs;
+    const sk = String(scopeKey || inputs.scopeKey || "").trim();
+    if (!sk || inputs.scopeKey !== sk) return;
+    const entry = pendingQueueLearnByScope.get(sk);
+    if (!entry) return;
+    if (inputs.catSel) entry.category = inputs.catSel.value;
+    if (inputs.titleInp) entry.title = inputs.titleInp.value;
+    if (inputs.tagsInp) {
+      entry.tags = inputs.tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+    }
+    if (inputs.contentArea) entry.content = inputs.contentArea.value;
+    if (inputs.refineInp) entry.refineDraft = inputs.refineInp.value;
+  }
+
+  function persistRenderedQueueChatUiState() {
+    const sk = String(currentRenderedQueueChatScope || "").trim();
+    if (!sk) return;
+    const inp = document.getElementById("queueChatInput");
+    if (inp) {
+      const val = String(inp.value || "");
+      if (val) queueChatDraftByScope.set(sk, val);
+      else queueChatDraftByScope.delete(sk);
+    }
+    const modeSel = document.getElementById("queueChatModeSelect");
+    if (modeSel && modeSel.value) {
+      queueChatModeByScope.set(sk, String(modeSel.value));
+    }
+    const stream = document.getElementById("queueChatStream");
+    if (stream) {
+      queueChatScrollByScope.set(sk, Number(stream.scrollTop || 0));
+    }
+    syncQueueLearnBarEditsToStore(sk);
+  }
+
+  function restoreQueueChatUiState(scopeKey) {
+    const sk = String(scopeKey || "").trim();
+    currentRenderedQueueChatScope = sk;
+    const inp = document.getElementById("queueChatInput");
+    if (inp) {
+      const nextDraft = sk ? (queueChatDraftByScope.get(sk) || "") : "";
+      if (inp.value !== nextDraft) {
+        inp.value = nextDraft;
+      }
+      autoResizeQueueChatInput();
+    }
+    const modeSel = document.getElementById("queueChatModeSelect");
+    if (modeSel) {
+      const nextMode = sk ? (queueChatModeByScope.get(sk) || "full_investigation") : "full_investigation";
+      if (modeSel.value !== nextMode) {
+        modeSel.value = nextMode;
+      }
+    }
+  }
+
+  function deleteQueueChatUiState(scopeKey) {
+    const sk = String(scopeKey || "").trim();
+    if (!sk) return;
+    pendingQueueLearnByScope.delete(sk);
+    queueLearnLoadingScopes.delete(sk);
+    queueChatDraftByScope.delete(sk);
+    queueChatModeByScope.delete(sk);
+    queueChatScrollByScope.delete(sk);
+    liveStatesByQueueScope.delete(sk);
+    if (currentRenderedQueueChatScope === sk) {
+      currentRenderedQueueChatScope = "";
+    }
+    if (editingQueueChatScope === sk) {
+      editingQueueChatScope = "";
+    }
   }
 
   function isAnyChatBusy(eventKey) {
     if (!eventKey) return false;
-    const prefix = String(eventKey) + "::";
+    const ek = String(eventKey);
+    const prefix = ek + "::";
     for (const k of triagingKeys) {
       if (k.startsWith(prefix)) return true;
     }
-    return false;
+    for (const k of queueLearnLoadingScopes) {
+      if (k.startsWith(prefix)) return true;
+    }
+    return Boolean(getActiveRunInfoForEvent(ek));
   }
 
   function buildFallbackChats(eventKey) {
@@ -435,6 +913,7 @@
   const addingNoteKeys = new Set();
   let focusNoteComposerKey = "";
   let backgroundNotesSynced = false;
+  let lastNotesSyncScope = "";
   let backgroundNotesSyncing = false;
   let tableCustomizerOpen = false;
   let qChatVisibilityOpen = false;
@@ -951,8 +1430,68 @@
     return list.slice(0, 6);
   }
 
+  function extractRawInstanceMetadata(raw, meta) {
+    const r = (raw && typeof raw === "object") ? raw : {};
+    const m = (meta && typeof meta === "object")
+      ? meta
+      : ((r.metadata && typeof r.metadata === "object") ? r.metadata : {});
+    const nestedRaw = (r.raw && typeof r.raw === "object") ? r.raw : {};
+    const nestedMeta = (nestedRaw.metadata && typeof nestedRaw.metadata === "object") ? nestedRaw.metadata : {};
+    const instanceId = String(
+      r.instance_id
+      || r._instance_id
+      || nestedRaw.instance_id
+      || nestedRaw._instance_id
+      || m.instance_id
+      || m._instance_id
+      || nestedMeta._instance_id
+      || ""
+    ).trim();
+    const instanceLabel = String(
+      r.instance_label
+      || r._instance_label
+      || nestedRaw.instance_label
+      || nestedRaw._instance_label
+      || m.instance_label
+      || m._instance_label
+      || nestedMeta._instance_label
+      || ""
+    ).trim();
+    return { instanceId: instanceId, instanceLabel: instanceLabel };
+  }
+
+  function getItemInstanceId(item) {
+    if (!item || typeof item !== "object") return "";
+    if (item.instance_id && String(item.instance_id).trim()) return String(item.instance_id).trim();
+    return extractRawInstanceMetadata(item.raw, null).instanceId;
+  }
+
+  function getItemInstanceLabel(item) {
+    if (!item || typeof item !== "object") return "";
+    if (item.instance_label && String(item.instance_label).trim()) return String(item.instance_label).trim();
+    return extractRawInstanceMetadata(item.raw, null).instanceLabel;
+  }
+
+  function groupItemsByInstance(items) {
+    const groups = [];
+    const byKey = new Map();
+    for (const it of (Array.isArray(items) ? items : [])) {
+      if (!it) continue;
+      const instId = getItemInstanceId(it);
+      let grp = byKey.get(instId);
+      if (!grp) {
+        grp = { instanceId: instId, items: [] };
+        byKey.set(instId, grp);
+        groups.push(grp);
+      }
+      grp.items.push(it);
+    }
+    return groups;
+  }
+
   function normalizeQueueItem(raw, fallbackKind) {
     const meta = (raw && typeof raw.metadata === "object" && raw.metadata) ? raw.metadata : {};
+    const instMeta = extractRawInstanceMetadata(raw, meta);
     const sourceKind = String(raw.source_kind || meta.source_kind || fallbackKind || "splunk_es");
     const nativeId = String(
       raw.native_id || raw.event_id || raw.finding_id || raw.id || raw.playbook_alert_id || raw.case_id || API.generateId("item")
@@ -1017,6 +1556,8 @@
       native_id: nativeId,
       source: source,
       source_kind: sourceKind,
+      instance_id: instMeta.instanceId,
+      instance_label: instMeta.instanceLabel,
       category: category,
       severity: normalizeSeverity(raw.severity || raw.urgency || meta.severity),
       lifecycle: lifecycle,
@@ -1055,7 +1596,9 @@
     for (const ev of events) {
       if (!ev || !ev.event_key) continue;
       const pList = Array.isArray(ev.panels) ? ev.panels : [];
-      panelsByEventKey.set(ev.event_key, pList);
+      const merged = mergePanelsPreservingPending(ev.event_key, pList, { preserveUnseenLocal: true });
+      panelsByEventKey.set(ev.event_key, merged);
+      bumpPanelMutationEpoch(ev.event_key);
       if (pList.length > 0) {
         const latest = pList[pList.length - 1];
         const match = items.find(function (it) { return it.event_key === ev.event_key; });
@@ -1109,7 +1652,7 @@
     const warnItems = Array.isArray(queueWarnings) ? queueWarnings : [];
     const unmappedS1 = Array.isArray(queueUnmappedS1Sites) ? queueUnmappedS1Sites : [];
 
-    if (bannerDismissed || (errEntries.length === 0 && warnItems.length === 0 && warmingKeys.length === 0 && unmappedS1.length === 0)) {
+    if (bannerDismissed || (errEntries.length === 0 && warnItems.length === 0 && warmingKeys.length === 0 && unmappedS1.length === 0 && !liveRefreshActive)) {
       banner.classList.add("sl-hidden");
       banner.innerHTML = "";
       return;
@@ -1120,6 +1663,20 @@
 
     const listEl = document.createElement("div");
     listEl.className = "queue-status-list";
+
+    if (liveRefreshActive) {
+      const liveRow = document.createElement("div");
+      const stageDesc = liveRefreshLabel || "Live loading newest alerts first, then older ranges…";
+      const srcMap = liveRefreshSources && typeof liveRefreshSources === "object" ? Object.values(liveRefreshSources) : [];
+      const activeTags = srcMap
+        .filter(function (s) { return s && s.status !== "done"; })
+        .map(function (s) {
+          const shortLbl = SOURCE_SHORT_LABEL[CACHE_KEY_TO_SOURCE[s.source] || ""] || s.source;
+          return shortLbl + (s.stage ? (" (" + s.stage + ")") : "");
+        });
+      liveRow.textContent = stageDesc + (activeTags.length ? (" [" + activeTags.join(", ") + "]") : "");
+      listEl.appendChild(liveRow);
+    }
 
     for (const pair of errEntries) {
       const src = pair[0];
@@ -1209,6 +1766,126 @@
     banner.appendChild(actionsEl);
   }
 
+  function invalidateDetailsCacheForSource(updSrcUi) {
+    if (!updSrcUi) {
+      detailsCacheByKey.clear();
+      return;
+    }
+    const matchingKeys = new Set(
+      queueItems
+        .filter(function (it) { return it && it.source === updSrcUi; })
+        .map(function (it) { return it.event_key; })
+    );
+    for (const k of Array.from(detailsCacheByKey.keys())) {
+      if (matchingKeys.has(k)) {
+        detailsCacheByKey.delete(k);
+      }
+    }
+  }
+
+  function scheduleSseCacheReload(updSrcUi) {
+    if (updSrcUi && SOURCE_TO_API[updSrcUi]) {
+      pendingSseApiSources.add(SOURCE_TO_API[updSrcUi]);
+    } else {
+      pendingSseFullReload = true;
+    }
+    if (pendingSseReloadTimer) return;
+    pendingSseReloadTimer = setTimeout(function () {
+      pendingSseReloadTimer = null;
+      if (queueLoading) {
+        scheduleSseCacheReload("");
+        return;
+      }
+      if (!shell || shell.getState().activeView !== "queue-chat") {
+        pendingCacheReload = true;
+        pendingSseApiSources.clear();
+        pendingSseFullReload = false;
+        return;
+      }
+      const useFull = pendingSseFullReload || pendingSseApiSources.size === 0;
+      const srcs = Array.from(pendingSseApiSources);
+      pendingSseApiSources.clear();
+      pendingSseFullReload = false;
+      loadQueue({
+        refresh: false,
+        cachedOnly: true,
+        sourcesList: useFull ? undefined : srcs,
+        mergePartial: !useFull,
+        skipLiveTrigger: true,
+      });
+    }, 140);
+  }
+
+  function applyLiveRefreshProgress(progress) {
+    if (!progress || typeof progress !== "object") return;
+    const wasActive = liveRefreshActive;
+    liveRefreshActive = Boolean(progress.active);
+    liveRefreshLabel = String(progress.stage_label || (liveRefreshActive ? "Live loading newest alerts first…" : ""));
+    liveRefreshSources = (progress.sources && typeof progress.sources === "object") ? progress.sources : {};
+    updateRefreshButtonState();
+    syncTimePickerUi();
+    renderQueueStatusBanner();
+    if (wasActive && !liveRefreshActive && shell && shell.getState().activeView === "queue-chat") {
+      invalidateDetailsCacheForSource("");
+      backgroundNotesSynced = true;
+      scheduleSseCacheReload("");
+    }
+  }
+
+  async function triggerProgressiveLiveRefresh(requestedApiSources, forceRefresh) {
+    try {
+      liveRefreshActive = true;
+      liveRefreshLabel = forceRefresh
+        ? "Loading newest alerts first…"
+        : "Expanding window: newest first, then older…";
+      updateRefreshButtonState();
+      syncTimePickerUi();
+      renderQueueStatusBanner();
+      const res = await API.apiFetch("/api/queue/live-refresh", {
+        method: "POST",
+        body: {
+          sources: requestedApiSources,
+          timeframe: selectedTimeframe || "last_24h",
+          date_from: selectedTimeframe === "custom" ? customDateFrom : "",
+          date_to: selectedTimeframe === "custom" ? customDateTo : "",
+          force_refresh: Boolean(forceRefresh),
+          limit: 200,
+        },
+      });
+      if (res) {
+        applyLiveRefreshProgress(res);
+      }
+    } catch (err) {
+      liveRefreshActive = false;
+      liveRefreshLabel = "";
+      updateRefreshButtonState();
+      syncTimePickerUi();
+      renderQueueStatusBanner();
+    }
+  }
+
+  function coverageSatisfiesSelection(coverageMap, apiSources) {
+    if (!selectedTimeframe || selectedTimeframe === "custom" || selectedTimeframe === "any") {
+      return false;
+    }
+    const needSecs = timeframeWindowSeconds(selectedTimeframe);
+    if (!needSecs) return false;
+    const cov = coverageMap || {};
+    const wantedCacheKeys = [];
+    for (const src of apiSources || []) {
+      if (src === "splunk_es") wantedCacheKeys.push("es_notables_24h");
+      else if (src === "sentinelone") wantedCacheKeys.push("s1_threats_24h");
+      else if (src === "recorded_future") wantedCacheKeys.push("rf_alerts_24h", "rf_playbook_24h");
+    }
+    for (const ck of wantedCacheKeys) {
+      const status = queueCacheStatus && queueCacheStatus[ck];
+      if (status && status !== "cached" && status !== "warming") return false;
+      const covSecs = timeframeWindowSeconds(cov[ck]);
+      if (!covSecs || covSecs < needSecs) return false;
+    }
+    return wantedCacheKeys.length > 0;
+  }
+
   async function loadQueue(opts) {
     const o = opts || {};
     if (warmingRetryTimer) {
@@ -1245,6 +1922,17 @@
       return;
     }
 
+    const wantLiveRefresh = Boolean(o.refresh || o.live);
+    const useCachedOnly = Boolean(o.cachedOnly || wantLiveRefresh || !o.syncBlock);
+    const notesSyncScopeKey = (selectedTimeframe || "last_24h") + "|" + requestedApiSources.slice().sort().join(",");
+    if (o.refresh) {
+      backgroundNotesSynced = false;
+      invalidateDetailsCacheForSource("");
+    } else if (notesSyncScopeKey !== lastNotesSyncScope) {
+      backgroundNotesSynced = false;
+    }
+    lastNotesSyncScope = notesSyncScopeKey;
+
     const params = new URLSearchParams();
     params.set("sources", requestedApiSources.join(","));
     params.set("timeframe", selectedTimeframe || "last_24h");
@@ -1252,8 +1940,12 @@
       if (customDateFrom) params.set("date_from", customDateFrom);
       if (customDateTo) params.set("date_to", customDateTo);
     }
-    if (o.refresh) params.set("refresh", "1");
-    if (o.hydrateNotes) params.set("hydrate_notes", "1");
+    if (useCachedOnly) {
+      params.set("cached_only", "1");
+    } else if (o.refresh) {
+      params.set("refresh", "1");
+    }
+    if (o.hydrateNotes && !useCachedOnly) params.set("hydrate_notes", "1");
     params.set("limit", "200");
 
     const refreshBtn = document.getElementById("qRefreshBtn");
@@ -1299,6 +1991,14 @@
           if (!reqUiSet.has(uiSrc)) loadedScopeBySource[uiSrc] = "";
         }
       }
+      for (const it of queueItems) {
+        if (it && it.event_key && panelsByEventKey.has(it.event_key)) {
+          const cachedPanels = panelsByEventKey.get(it.event_key) || [];
+          if (cachedPanels.length > Number(it.panelCount || 0)) {
+            it.panelCount = cachedPanels.length;
+          }
+        }
+      }
 
       const returnedScope = (typeof data.cache_timeframe === "string" && data.cache_timeframe)
         ? data.cache_timeframe
@@ -1341,27 +2041,46 @@
       const hasWarming = Object.values(queueCacheStatus).some(function (st) {
         return st === "warming" || st === "running" || st === "loading";
       });
-      if (hasWarming && warmingRetryCount < 6) {
+      if (data.live_refresh && typeof data.live_refresh === "object") {
+        liveRefreshActive = Boolean(data.live_refresh.active);
+        liveRefreshLabel = String(data.live_refresh.stage_label || "");
+        liveRefreshSources = (data.live_refresh.sources && typeof data.live_refresh.sources === "object")
+          ? data.live_refresh.sources
+          : {};
+      }
+      const needCoverageBackfill = !o.cachedOnly && !coverageSatisfiesSelection(queueCacheCoverage, requestedApiSources);
+      if ((wantLiveRefresh || needCoverageBackfill) && !o.skipLiveTrigger) {
+        triggerProgressiveLiveRefresh(requestedApiSources, Boolean(o.refresh));
+      } else if (hasWarming && !liveRefreshActive && warmingRetryCount < 6) {
         warmingRetryCount += 1;
         warmingRetryTimer = setTimeout(function () {
-          loadQueue({ refresh: false });
+          loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
         }, 1500);
-      } else if (!hasWarming) {
+      } else if (!hasWarming && !liveRefreshActive) {
         warmingRetryCount = 0;
         if (!o.hydrateNotes && !backgroundNotesSynced && !backgroundNotesSyncing && queueItems.length > 0) {
           backgroundNotesSyncing = true;
           backgroundNotesSynced = true;
           API.apiFetch("/api/queue/notes/sync", {
             method: "POST",
-            body: { sources: requestedApiSources },
+            body: { sources: requestedApiSources, sync_state: true },
           }).then(function (syncRes) {
             backgroundNotesSyncing = false;
-            if (syncRes && Number(syncRes.updated || 0) > 0 && !queueLoading) {
-              loadQueue({ refresh: false });
+            if (syncRes && Number(syncRes.updated || 0) > 0) {
+              invalidateDetailsCacheForSource("");
+              if (!queueLoading) {
+                loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
+              }
             }
           }).catch(function () {
             backgroundNotesSyncing = false;
           });
+        }
+      }
+      if (detailsDrawerOpen && focusedItemId) {
+        const focusedAfter = getExplicitFocusedItem() || getFocusedItem();
+        if (focusedAfter && !detailsCacheByKey.has(focusedAfter.event_key) && !detailLoadingKeys.has(focusedAfter.event_key)) {
+          loadQueueDetail(focusedAfter, { refresh: false });
         }
       }
     } catch (err) {
@@ -1882,6 +2601,32 @@
       stPill.textContent = a.platformStatus;
       ruleSub.appendChild(stPill);
 
+      const activeRowRun = getActiveRunInfoForEvent(a.event_key);
+      if (activeRowRun && activeRowRun.active) {
+        const runBadge = document.createElement("span");
+        runBadge.className = "ai-run-badge";
+        runBadge.setAttribute("data-run-started", String(activeRowRun.startedAt || 0));
+        runBadge.setAttribute("data-run-prefix", activeRowRun.status === "cancelling" ? "STOPPING " : "RUNNING ");
+        runBadge.title = activeRowRun.phase || "AI triage running";
+        runBadge.textContent = (activeRowRun.status === "cancelling" ? "STOPPING " : "RUNNING ") + formatQueueRunElapsed(activeRowRun.startedAt);
+        ruleSub.appendChild(runBadge);
+      } else {
+        const ekPrefix = String(a.event_key || "") + "::";
+        let hasUnreadDone = false;
+        for (const sk of completedUnreadQueueScopes) {
+          if (sk.startsWith(ekPrefix)) {
+            hasUnreadDone = true;
+            break;
+          }
+        }
+        if (hasUnreadDone) {
+          const doneBadge = document.createElement("span");
+          doneBadge.className = "ai-done-badge";
+          doneBadge.textContent = "DONE";
+          ruleSub.appendChild(doneBadge);
+        }
+      }
+
       const sf = a.summaryFields || {};
       function addMetaChip(labelTxt, valTxt) {
         const v = String(valTxt == null ? "" : valTxt).trim();
@@ -2227,8 +2972,18 @@
   function openChatPopout(item, opts) {
     const o = opts || {};
     if (item && item.id) {
+      if (item.id !== focusedItemId) {
+        const prevItem = getExplicitFocusedItem() || getFocusedItem();
+        if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+        persistRenderedQueueChatUiState();
+        editingQueueChatScope = "";
+      }
       focusedItemId = item.id;
       syncQueueFocusedRowDom(item.id);
+      if (o.chatId) {
+        activeQueueChatByEventKey.set(item.event_key, normChatId(o.chatId));
+      }
+      completedUnreadQueueScopes.delete(triageLockKey(item.event_key, getActiveChatId(item.event_key)));
     } else if (!focusedItemId) {
       const first = getFilteredItems()[0];
       if (first) {
@@ -2239,10 +2994,6 @@
     chatPopoutOpen = true;
     chatPopoutMinimized = false;
     syncChatPopoutUi();
-    const modeSel = document.getElementById("queueChatModeSelect");
-    if (modeSel && !modeSel.dataset.userChanged) {
-      modeSel.value = "full_investigation";
-    }
     renderQueueChat();
     if (focusedItemId && !o.skipPanelReload) {
       loadFocusedPanels(focusedItemId);
@@ -2587,6 +3338,8 @@
       return detailsCacheByKey.get(item.event_key);
     }
     const seq = ++detailRequestSeq;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
     detailLoadingKeys.add(item.event_key);
     if (detailsDrawerOpen && focusedItemId === item.id) {
       renderInspector();
@@ -2596,16 +3349,26 @@
       qs.set("event_key", item.event_key);
       if (o.refresh) qs.set("refresh", "1");
       const res = await API.apiFetch("/api/queue/detail?" + qs.toString());
+      if (reqProfile !== currentProfileName()) {
+        return null;
+      }
       if (res && res.ok) {
         detailsCacheByKey.set(item.event_key, res);
         if (Array.isArray(res.image_keys) && res.image_keys.length > 0) {
           item.imageKeys = res.image_keys.slice();
         }
         if (res.detail_loaded) item.detailLoaded = true;
-        if (Array.isArray(res.panels)) {
-          panelsByEventKey.set(item.event_key, res.panels);
-          item.panelCount = res.panels.length;
-        }
+        applyServerEventPanels(
+          item,
+          Array.isArray(res.panels) ? res.panels : null,
+          Array.isArray(res.chats) ? res.chats : null,
+          {
+            startEpoch: startEpoch,
+            expectedProfile: reqProfile,
+            fallbackShortNote: res.short_note,
+            fallbackVerdict: res.ai_verdict,
+          }
+        );
         if (Array.isArray(res.notes)) {
           item.notes = res.notes.slice();
           item.notesCount = Number(res.notes_count != null ? res.notes_count : res.notes.length) || res.notes.length;
@@ -2613,14 +3376,24 @@
         }
         if (res.assignee_display != null && String(res.assignee_display).trim()) {
           item.assignee = String(res.assignee_display).trim();
-        } else if (res.assignee != null && String(res.assignee).trim()) {
+        } else if (res.assignee != null) {
           item.assignee = String(res.assignee).trim();
         }
-        if (res.short_note) item.shortNote = String(res.short_note);
-        if (res.ai_verdict && res.ai_verdict !== "untriaged") {
-          item.verdict = normalizeVerdict(res.ai_verdict);
+        if (res.status_label) {
+          item.platformStatus = String(res.status_label);
+          item.status = res.is_closed ? "CLOSED" : "OPEN";
+        }
+        if (res.priority && item.summaryFields) {
+          item.summaryFields.urgency = item.summaryFields.urgency || String(res.priority);
+        }
+        if (res.platform_verdict != null && item.summaryFields) {
+          if (item.source === "SentinelOne") item.summaryFields.analyst_verdict = String(res.platform_verdict);
+          else if (item.source === "Splunk ES") item.summaryFields.disposition = String(res.platform_verdict);
         }
         renderQueue();
+        if (focusedItemId === item.id && chatPopoutOpen) {
+          renderQueueChat();
+        }
       }
       return res;
     } catch (_err) {
@@ -2681,7 +3454,8 @@
         native_id: item.native_id,
       };
       if (item.category) payload.category = item.category;
-      if (item.raw && item.raw._instance_id) payload.instance_id = item.raw._instance_id;
+      const instId = getItemInstanceId(item);
+      if (instId) payload.instance_id = instId;
       const res = await API.apiFetch("/api/queue/assign-self", {
         method: "POST",
         body: payload,
@@ -2749,7 +3523,8 @@
       };
       if (titleText && String(titleText).trim()) payload.title = String(titleText).trim();
       if (item.category) payload.category = item.category;
-      if (item.raw && item.raw._instance_id) payload.instance_id = item.raw._instance_id;
+      const instId = getItemInstanceId(item);
+      if (instId) payload.instance_id = instId;
       const res = await API.apiFetch("/api/queue/note", {
         method: "POST",
         body: payload,
@@ -2987,6 +3762,54 @@
     aiBody.style.display = "flex";
     aiBody.style.flexDirection = "column";
     aiBody.style.gap = "8px";
+    const activeInspRun = getActiveRunInfoForEvent(a.event_key);
+    if (activeInspRun && activeInspRun.active) {
+      const runBox = document.createElement("div");
+      runBox.className = "ai-active-run-banner";
+      runBox.style.borderRadius = "7px";
+      runBox.style.border = "1px solid var(--border-accent)";
+      const rLeft = document.createElement("div");
+      rLeft.className = "ai-active-run-left";
+      const rDot = document.createElement("span");
+      rDot.className = "ai-run-pulse-dot";
+      const rLbl = document.createElement("strong");
+      rLbl.textContent = activeInspRun.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
+      const rTimer = document.createElement("span");
+      rTimer.id = "qInspRunTimer";
+      rTimer.className = "ai-active-run-timer";
+      rTimer.setAttribute("data-run-started", String(activeInspRun.startedAt || 0));
+      rTimer.textContent = formatQueueRunElapsed(activeInspRun.startedAt);
+      const rPhase = document.createElement("span");
+      rPhase.className = "ai-active-run-phase";
+      rPhase.textContent = activeInspRun.phase || "Running AI triage…";
+      rLeft.appendChild(rDot);
+      rLeft.appendChild(rLbl);
+      rLeft.appendChild(rTimer);
+      rLeft.appendChild(rPhase);
+
+      const rRight = document.createElement("div");
+      rRight.className = "ai-active-run-right";
+      const openRunBtn = document.createElement("button");
+      openRunBtn.type = "button";
+      openRunBtn.className = "btn btn-xs btn-cyan";
+      openRunBtn.textContent = "Open AI Chat";
+      openRunBtn.addEventListener("click", function () {
+        openChatPopout(a, { chatId: activeInspRun.chatId });
+      });
+      const stopInspBtn = document.createElement("button");
+      stopInspBtn.type = "button";
+      stopInspBtn.className = "btn btn-xs btn-danger";
+      stopInspBtn.disabled = activeInspRun.status === "cancelling";
+      stopInspBtn.textContent = activeInspRun.status === "cancelling" ? "Stopping…" : "Stop AI";
+      stopInspBtn.addEventListener("click", function () {
+        stopQueueChatRun(activeInspRun.eventKey, activeInspRun.chatId, activeInspRun.runId);
+      });
+      rRight.appendChild(openRunBtn);
+      rRight.appendChild(stopInspBtn);
+      runBox.appendChild(rLeft);
+      runBox.appendChild(rRight);
+      aiBody.appendChild(runBox);
+    }
     const panelsForInsp = panelsByEventKey.get(a.event_key) || [];
     const latestInspPanel = panelsForInsp.length > 0 ? panelsForInsp[panelsForInsp.length - 1] : null;
     if (hasRealAiOutput(a)) {
@@ -3233,10 +4056,16 @@
   async function loadFocusedPanels(itemId) {
     const item = queueItems.find(function (x) { return x.id === itemId; });
     if (!item) return;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
     try {
       const res = await API.apiFetch("/api/ai/panels?event_key=" + encodeURIComponent(item.event_key));
+      if (reqProfile !== currentProfileName()) {
+        return;
+      }
       API.apiFetch("/api/chat/presence?scope_type=queue&scope_id=" + encodeURIComponent(item.event_key))
         .then(function (pRes) {
+          if (reqProfile !== currentProfileName()) return;
           if (pRes && Array.isArray(pRes.states)) {
             const bySub = new Map();
             for (const st of pRes.states) {
@@ -3255,42 +4084,14 @@
           }
         })
         .catch(function () {});
-      if (res && Array.isArray(res.chats)) {
-        const chats = res.chats.map(function (c) {
-          return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
-        });
-        if (!chats.some(function (c) { return c.chat_id === "default"; })) {
-          chats.unshift({
-            chat_id: "default",
-            event_key: item.event_key,
-            title: "Main Triage Chat",
-            panel_count: 0,
-          });
-        }
-        queueChatsByEventKey.set(item.event_key, chats);
-        const curCid = getActiveChatId(item.event_key);
-        if (!chats.some(function (c) { return c.chat_id === curCid; })) {
-          activeQueueChatByEventKey.set(item.event_key, chats[0].chat_id);
-        }
-      }
-      if (res && Array.isArray(res.panels)) {
-        const curList = panelsByEventKey.get(item.event_key) || [];
-        const pendingList = curList.filter(function (p) { return Boolean(p && p._pending); });
-        if (pendingList.length > 0) {
-          panelsByEventKey.set(item.event_key, res.panels.concat(pendingList));
-        } else {
-          panelsByEventKey.set(item.event_key, res.panels);
-        }
-        item.panelCount = res.panels.length;
-        if (res.panels.length > 0) {
-          const latest = res.panels[res.panels.length - 1];
-          if (latest && latest.answer_markdown) {
-            item.shortNote = extractConciseLines(latest.answer_markdown);
-            const v = normalizeVerdict(latest.answer_markdown);
-            if (v !== "Untriaged") item.verdict = v;
-          }
-        }
-        if (focusedItemId === item.id) {
+      if (res && (Array.isArray(res.panels) || Array.isArray(res.chats))) {
+        const applied = applyServerEventPanels(
+          item,
+          Array.isArray(res.panels) ? res.panels : null,
+          Array.isArray(res.chats) ? res.chats : null,
+          { startEpoch: startEpoch, expectedProfile: reqProfile }
+        );
+        if (applied && focusedItemId === item.id) {
           const tbody = document.getElementById("queueTableBody");
           const tableWrap = tbody ? tbody.closest(".queue-table-wrap") : null;
           const savedScrollTop = tableWrap ? tableWrap.scrollTop : 0;
@@ -3306,27 +4107,121 @@
     if (!eventKey) return;
     const item = queueItems.find(function (x) { return x.event_key === eventKey; });
     if (!item) return;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(eventKey) || 0;
     try {
       const res = await API.apiFetch("/api/ai/panels?event_key=" + encodeURIComponent(eventKey));
-      if (res && Array.isArray(res.chats)) {
-        queueChatsByEventKey.set(eventKey, res.chats.map(function (c) {
-          return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
-        }));
-      }
-      if (res && Array.isArray(res.panels)) {
-        panelsByEventKey.set(eventKey, res.panels);
-        item.panelCount = res.panels.length;
-        if (res.panels.length > 0) {
-          const latest = res.panels[res.panels.length - 1];
-          if (latest && latest.answer_markdown) {
-            item.shortNote = extractConciseLines(latest.answer_markdown);
-            const v = normalizeVerdict(latest.answer_markdown);
-            if (v !== "Untriaged") item.verdict = v;
-          }
+      if (reqProfile !== currentProfileName()) return;
+      if (res && (Array.isArray(res.panels) || Array.isArray(res.chats))) {
+        if (
+          applyServerEventPanels(
+            item,
+            Array.isArray(res.panels) ? res.panels : null,
+            Array.isArray(res.chats) ? res.chats : null,
+            { startEpoch: startEpoch, expectedProfile: reqProfile }
+          )
+        ) {
+          renderQueue();
         }
-        renderQueue();
       }
     } catch (_err) {}
+  }
+
+  function applyServerEventPanels(item, serverPanels, serverChats, opts) {
+    if (!item || !item.event_key) return false;
+    const o = opts || {};
+    if (o.expectedProfile && o.expectedProfile !== currentProfileName()) {
+      return false;
+    }
+    if (Array.isArray(serverChats)) {
+      const chats = serverChats.map(function (c) {
+        return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
+      });
+      if (!chats.some(function (c) { return c.chat_id === "default"; })) {
+        chats.unshift({
+          chat_id: "default",
+          event_key: item.event_key,
+          title: "Main Triage Chat",
+          panel_count: 0,
+        });
+      }
+      queueChatsByEventKey.set(item.event_key, chats);
+      const curCid = getActiveChatId(item.event_key);
+      const curPanelsCheck = panelsByEventKey.get(item.event_key) || [];
+      const curHasLocalOrBusy = curPanelsCheck.some(function (p) {
+        return p && normChatId(p.chat_id) === curCid;
+      }) || triagingKeys.has(triageLockKey(item.event_key, curCid));
+      if (!curHasLocalOrBusy && !chats.some(function (c) { return c.chat_id === curCid; })) {
+        activeQueueChatByEventKey.set(item.event_key, chats[0].chat_id);
+      }
+    }
+    const curEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
+    const mutatedDuringFetch = typeof o.startEpoch === "number" && curEpoch !== o.startEpoch;
+    if (Array.isArray(serverPanels)) {
+      const merged = mergePanelsPreservingPending(item.event_key, serverPanels, {
+        preserveUnseenLocal: mutatedDuringFetch,
+      });
+      panelsByEventKey.set(item.event_key, merged);
+      item.panelCount = merged.length;
+      let latestCompleted = null;
+      for (let i = merged.length - 1; i >= 0; i--) {
+        if (merged[i] && !merged[i]._pending && merged[i].answer_markdown) {
+          latestCompleted = merged[i];
+          break;
+        }
+      }
+      if (latestCompleted) {
+        const noteSrc = latestCompleted.short_note || latestCompleted.answer_markdown || "";
+        if (noteSrc) {
+          item.shortNote = latestCompleted.short_note
+            ? String(latestCompleted.short_note)
+            : extractConciseLines(noteSrc);
+        }
+        const v = normalizeVerdict(
+          latestCompleted.ai_verdict || latestCompleted.answer_markdown || ""
+        );
+        if (v !== "Untriaged") item.verdict = v;
+      } else if (!mutatedDuringFetch) {
+        if (o.fallbackShortNote) item.shortNote = String(o.fallbackShortNote);
+        if (o.fallbackVerdict && o.fallbackVerdict !== "untriaged") {
+          item.verdict = normalizeVerdict(o.fallbackVerdict);
+        }
+      }
+    } else if (!mutatedDuringFetch) {
+      if (o.fallbackShortNote) item.shortNote = String(o.fallbackShortNote);
+      if (o.fallbackVerdict && o.fallbackVerdict !== "untriaged") {
+        item.verdict = normalizeVerdict(o.fallbackVerdict);
+      }
+    }
+    return true;
+  }
+
+  function mergePanelsPreservingPending(eventKey, serverPanels, opts) {
+    const srvList = Array.isArray(serverPanels) ? serverPanels : [];
+    const curList = panelsByEventKey.get(eventKey) || [];
+    if (curList.length === 0) return srvList;
+    const o = opts || {};
+    let extraCompleted = [];
+    if (o.preserveUnseenLocal) {
+      const srvEntryIds = new Set();
+      const srvRunIds = new Set();
+      for (const sp of srvList) {
+        if (!sp || typeof sp !== "object") continue;
+        if (sp.entry_id) srvEntryIds.add(String(sp.entry_id));
+        if (sp.run_id) srvRunIds.add(String(sp.run_id));
+      }
+      extraCompleted = curList.filter(function (lp) {
+        if (!lp || lp._pending) return false;
+        const eid = lp.entry_id ? String(lp.entry_id) : "";
+        const rid = lp.run_id ? String(lp.run_id) : "";
+        if (eid && srvEntryIds.has(eid)) return false;
+        if (rid && srvRunIds.has(rid)) return false;
+        return Boolean(eid || rid || lp.answer_markdown || lp.timestamp);
+      });
+    }
+    const pendingList = curList.filter(function (p) { return Boolean(p && p._pending); });
+    if (extraCompleted.length === 0 && pendingList.length === 0) return srvList;
+    return srvList.concat(extraCompleted, pendingList);
   }
 
   function syncQueueFocusedRowDom(targetId) {
@@ -3346,6 +4241,12 @@
 
   function focusQueueRow(id, opts) {
     const o = opts || {};
+    if (id !== focusedItemId) {
+      const prevItem = getExplicitFocusedItem() || getFocusedItem();
+      if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+      persistRenderedQueueChatUiState();
+      editingQueueChatScope = "";
+    }
     focusedItemId = id;
     jumpedItemId = "";
     detailsDrawerOpen = o.openDetails !== undefined ? Boolean(o.openDetails) : true;
@@ -3375,9 +4276,15 @@
   }
 
   function selectQueueChat(eventKey, chatId) {
-    emitQueueTyping({ event_key: eventKey }, getActiveChatId(eventKey), false);
-    activeQueueChatByEventKey.set(eventKey, normChatId(chatId));
-    editingQueueChatId = "";
+    const nextCid = normChatId(chatId);
+    const prevCid = getActiveChatId(eventKey);
+    if (prevCid !== nextCid) {
+      emitQueueTyping({ event_key: eventKey }, prevCid, false);
+      persistRenderedQueueChatUiState();
+    }
+    activeQueueChatByEventKey.set(eventKey, nextCid);
+    completedUnreadQueueScopes.delete(triageLockKey(eventKey, nextCid));
+    editingQueueChatScope = "";
     renderQueueChat();
     const cur = getExplicitFocusedItem() || getFocusedItem();
     if (cur && cur.event_key === eventKey) {
@@ -3387,6 +4294,8 @@
 
   async function createQueueChat(a) {
     if (!a) return;
+    emitQueueTyping(a, getActiveChatId(a.event_key), false);
+    persistRenderedQueueChatUiState();
     const chats = getChatsForEvent(a.event_key);
     const title = "Investigation #" + (chats.length + 1);
     try {
@@ -3402,7 +4311,7 @@
       if (res && res.chat && res.chat.chat_id) {
         activeQueueChatByEventKey.set(a.event_key, normChatId(res.chat.chat_id));
       }
-      editingQueueChatId = "";
+      editingQueueChatScope = "";
       renderQueueChat();
       const inp = document.getElementById("queueChatInput");
       if (inp && !inp.disabled) inp.focus();
@@ -3413,7 +4322,7 @@
 
   async function renameQueueChat(a, chatId, newTitle) {
     const clean = String(newTitle || "").trim();
-    editingQueueChatId = "";
+    editingQueueChatScope = "";
     if (!a || !clean) {
       renderQueueChat();
       return;
@@ -3441,10 +4350,12 @@
     if (!a) return;
     const cid = normChatId(chatId);
     if (cid === "default") return;
+    const delScope = triageLockKey(a.event_key, cid);
     try {
       await API.apiFetch("/api/queue/chats/" + encodeURIComponent(cid) + "?event_key=" + encodeURIComponent(a.event_key), {
         method: "DELETE",
       });
+      deleteQueueChatUiState(delScope);
       if (getActiveChatId(a.event_key) === cid) {
         activeQueueChatByEventKey.set(a.event_key, "default");
       }
@@ -3463,13 +4374,15 @@
     const chats = getChatsForEvent(a.event_key);
     for (const c of chats) {
       const cid = normChatId(c.chat_id);
+      const tabScopeKey = triageLockKey(a.event_key, cid);
+      const tabRunInfo = getEffectiveQueueRunInfo(a.event_key, cid);
       const isAct = cid === activeChatId;
       const busy = isChatBusy(a.event_key, cid);
       const tab = document.createElement("div");
       tab.className = "q-chat-tab" + (isAct ? " active" : "");
       tab.title = (c.title || cid) + " (Unified Team Chat • Double-click to rename)";
 
-      if (editingQueueChatId === cid) {
+      if (editingQueueChatScope === tabScopeKey) {
         const inp = document.createElement("input");
         inp.type = "text";
         inp.className = "input q-chat-tab-rename-inp";
@@ -3480,7 +4393,7 @@
             ev.preventDefault();
             renameQueueChat(a, cid, inp.value);
           } else if (ev.key === "Escape") {
-            editingQueueChatId = "";
+            editingQueueChatScope = "";
             renderQueueChat();
           }
         });
@@ -3492,8 +4405,24 @@
       } else {
         const titleSpan = document.createElement("span");
         titleSpan.className = "q-chat-tab-title";
-        titleSpan.textContent = (busy ? "⏳ " : "") + (c.title || "Main Triage Chat");
+        titleSpan.textContent = (c.title || "Main Triage Chat");
         tab.appendChild(titleSpan);
+
+        if (busy) {
+          const runPill = document.createElement("span");
+          runPill.className = "ai-run-badge";
+          const stAt = tabRunInfo ? Number(tabRunInfo.startedAt || 0) : 0;
+          const prefix = (tabRunInfo && tabRunInfo.status === "cancelling") ? "STOPPING " : "RUNNING ";
+          runPill.setAttribute("data-run-started", String(stAt));
+          runPill.setAttribute("data-run-prefix", prefix);
+          runPill.textContent = prefix + formatQueueRunElapsed(stAt);
+          tab.appendChild(runPill);
+        } else if (completedUnreadQueueScopes.has(tabScopeKey)) {
+          const donePill = document.createElement("span");
+          donePill.className = "ai-done-badge";
+          donePill.textContent = "DONE";
+          tab.appendChild(donePill);
+        }
 
         const cntSpan = document.createElement("span");
         cntSpan.className = "q-chat-tab-count";
@@ -3507,7 +4436,7 @@
         renBtn.textContent = "✎";
         renBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          editingQueueChatId = cid;
+          editingQueueChatScope = tabScopeKey;
           renderQueueChat();
         });
         tab.appendChild(renBtn);
@@ -3530,7 +4459,7 @@
         });
         tab.addEventListener("dblclick", function (ev) {
           ev.stopPropagation();
-          editingQueueChatId = cid;
+          editingQueueChatScope = tabScopeKey;
           renderQueueChat();
         });
       }
@@ -3562,14 +4491,26 @@
     return String(a.native_id || "Finding");
   }
 
-  function renderQueueLearnConfirmBar(focusedItem) {
+  function renderQueueLearnConfirmBar(focusedItem, activeChatId) {
     const bar = document.getElementById("queueLearnConfirmBar");
     if (!bar) return;
-    if (!pendingQueueLearn || (focusedItem && pendingQueueLearn.event_key && pendingQueueLearn.event_key !== focusedItem.event_key)) {
+    if (!focusedItem || !focusedItem.event_key) {
+      bar._learnInputs = null;
       bar.classList.add("sl-hidden");
       bar.innerHTML = "";
       return;
     }
+    const targetEventKey = String(focusedItem.event_key);
+    const targetChatId = normChatId(activeChatId || getActiveChatId(targetEventKey));
+    const scopeKey = triageLockKey(targetEventKey, targetChatId);
+    const pendingQueueLearn = pendingQueueLearnByScope.get(scopeKey) || null;
+    if (!pendingQueueLearn) {
+      bar._learnInputs = null;
+      bar.classList.add("sl-hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const isLearnBusy = queueLearnLoadingScopes.has(scopeKey);
     bar.innerHTML = "";
     bar.classList.remove("sl-hidden");
     bar.style.flexDirection = "column";
@@ -3641,67 +4582,100 @@
     refineInp.className = "input";
     refineInp.style.flex = "1 1 160px";
     refineInp.placeholder = "Ask AI to adjust draft...";
+    refineInp.value = String(pendingQueueLearn.refineDraft || "");
+
+    bar._learnInputs = {
+      scopeKey: scopeKey,
+      catSel: catSel,
+      titleInp: titleInp,
+      tagsInp: tagsInp,
+      contentArea: contentArea,
+      refineInp: refineInp,
+    };
+    const syncDraftNow = function () {
+      syncQueueLearnBarEditsToStore(scopeKey);
+    };
+    catSel.addEventListener("change", syncDraftNow);
+    titleInp.addEventListener("input", syncDraftNow);
+    tagsInp.addEventListener("input", syncDraftNow);
+    contentArea.addEventListener("input", syncDraftNow);
+    refineInp.addEventListener("input", syncDraftNow);
+
+    const targetItem = focusedItem;
 
     const refineBtn = document.createElement("button");
     refineBtn.type = "button";
     refineBtn.className = "btn btn-xs btn-cyan";
-    refineBtn.textContent = "Refine with AI";
+    refineBtn.disabled = isLearnBusy;
+    refineBtn.textContent = isLearnBusy ? "Refining..." : "Refine with AI";
     refineBtn.addEventListener("click", async function () {
-      const targetItem = focusedItem || getFocusedItem();
-      if (!targetItem) return;
-      const chatId = pendingQueueLearn.chat_id || getActiveChatId(targetItem.event_key);
-      const detObj = detailsCacheByKey.get(targetItem.event_key) || null;
+      if (queueLearnLoadingScopes.has(scopeKey)) return;
+      syncQueueLearnBarEditsToStore(scopeKey);
+      const curEntry = pendingQueueLearnByScope.get(scopeKey) || pendingQueueLearn;
+      const detObj = detailsCacheByKey.get(targetEventKey) || null;
+      const chosenRefine = refineInp.value.trim() || "Make clearer and more actionable for SOC triage";
+      const prevDraft = {
+        title: titleInp.value.trim(),
+        category: catSel.value,
+        tags: tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean),
+        content: contentArea.value.trim(),
+      };
+      queueLearnLoadingScopes.add(scopeKey);
+      renderQueueChat();
       try {
         const res = await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: targetItem.event_key,
-            chat_id: chatId,
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(targetItem, detObj),
-            question: pendingQueueLearn.originalQuestion || ("/learn " + (pendingQueueLearn.note || contentArea.value)),
-            category: catSel.value,
-            disposition: pendingQueueLearn.disposition || "",
-            refinement: refineInp.value.trim() || "Make clearer and more actionable for SOC triage",
-            previous_draft: {
-              title: titleInp.value.trim(),
-              category: catSel.value,
-              tags: tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean),
-              content: contentArea.value.trim(),
-            },
+            question: curEntry.originalQuestion || ("/learn " + (curEntry.note || prevDraft.content)),
+            category: prevDraft.category,
+            disposition: curEntry.disposition || "",
+            refinement: chosenRefine,
+            previous_draft: prevDraft,
           },
         });
         if (res && res.learn_preview) {
-          pendingQueueLearn = Object.assign({}, res.learn_preview, {
-            originalQuestion: pendingQueueLearn.originalQuestion,
-          });
-          renderQueueLearnConfirmBar(targetItem);
+          pendingQueueLearnByScope.set(scopeKey, Object.assign({}, res.learn_preview, {
+            event_key: targetEventKey,
+            chat_id: targetChatId,
+            originalQuestion: curEntry.originalQuestion,
+            refineDraft: "",
+          }));
         }
       } catch (err) {
         if (shell) shell.showToast("AI refine failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
     });
 
     const confirmBtn = document.createElement("button");
     confirmBtn.type = "button";
     confirmBtn.className = "btn btn-xs btn-ok";
+    confirmBtn.disabled = isLearnBusy;
     confirmBtn.textContent = "Confirm Save to SOC Knowledge";
     confirmBtn.addEventListener("click", async function () {
-      const targetItem = focusedItem || getFocusedItem();
-      if (!targetItem) return;
-      const snap = Object.assign({}, pendingQueueLearn);
+      if (queueLearnLoadingScopes.has(scopeKey)) return;
+      syncQueueLearnBarEditsToStore(scopeKey);
+      const snap = Object.assign({}, pendingQueueLearnByScope.get(scopeKey) || pendingQueueLearn);
       const chosenCat = catSel.value;
       const chosenTitle = titleInp.value.trim();
       const chosenContent = contentArea.value.trim();
       const chosenTags = tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
-      pendingQueueLearn = null;
-      renderQueueLearnConfirmBar(targetItem);
+      pendingQueueLearnByScope.delete(scopeKey);
+      bar._learnInputs = null;
+      queueLearnLoadingScopes.add(scopeKey);
+      renderQueueChat();
       try {
-        const detObj = detailsCacheByKey.get(targetItem.event_key) || null;
+        const detObj = detailsCacheByKey.get(targetEventKey) || null;
         await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: targetItem.event_key,
-            chat_id: snap.chat_id || getActiveChatId(targetItem.event_key),
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(targetItem, detObj),
             question: snap.originalQuestion || ("/learn " + chosenContent),
             confirm_learn: true,
@@ -3714,7 +4688,11 @@
         API.broadcastSync("view_sync", { kind: "knowledge_updated" });
         if (shell) shell.showToast("Saved lesson to SOC Knowledge: " + (chosenTitle || "New Lesson"));
       } catch (err) {
+        pendingQueueLearnByScope.set(scopeKey, snap);
         if (shell) shell.showToast("Save failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
     });
 
@@ -3723,8 +4701,9 @@
     cancelBtn.className = "btn btn-xs btn-ghost";
     cancelBtn.textContent = "Dismiss";
     cancelBtn.addEventListener("click", function () {
-      pendingQueueLearn = null;
-      renderQueueLearnConfirmBar(focusedItem);
+      pendingQueueLearnByScope.delete(scopeKey);
+      bar._learnInputs = null;
+      renderQueueChat();
     });
 
     actions.appendChild(refineInp);
@@ -3784,15 +4763,32 @@
     const runTriageBtn = document.getElementById("qRunTriageBtn");
     const chatInp = document.getElementById("queueChatInput");
     const chatSendBtn = document.getElementById("queueChatSendBtn");
+    const chatStopBtn = document.getElementById("queueChatStopBtn");
     const chatModeSel = document.getElementById("queueChatModeSelect");
     if (!stream) return;
 
     const a = getFocusedItem();
     const activeChatId = a ? getActiveChatId(a.event_key) : "default";
+    const nextScopeKey = a ? triageLockKey(a.event_key, activeChatId) : "";
+    const switchedScope = currentRenderedQueueChatScope !== nextScopeKey;
+    if (switchedScope) {
+      persistRenderedQueueChatUiState();
+      restoreQueueChatUiState(nextScopeKey);
+    }
     const activeChatTitle = a ? getChatTitleForEvent(a.event_key, activeChatId) : "";
-    const isBusy = Boolean(a && isChatBusy(a.event_key, activeChatId));
+    const activeRunInfo = a ? getEffectiveQueueRunInfo(a.event_key, activeChatId) : null;
+    const isBusy = Boolean(a && (isChatBusy(a.event_key, activeChatId) || (activeRunInfo && activeRunInfo.active)));
+    if (a) {
+      completedUnreadQueueScopes.delete(nextScopeKey);
+    }
     renderQueueChatTabsBar(a, activeChatId);
-    renderQueueLearnConfirmBar(a);
+    renderQueueLearnConfirmBar(a, activeChatId);
+    renderQueueActiveRunBanner(a, activeChatId);
+    if (chatStopBtn) {
+      chatStopBtn.classList.toggle("sl-hidden", !a || !isBusy);
+      chatStopBtn.disabled = Boolean(activeRunInfo && activeRunInfo.status === "cancelling");
+      chatStopBtn.textContent = (activeRunInfo && activeRunInfo.status === "cancelling") ? "Stopping…" : "Stop";
+    }
     if (runTriageBtn) {
       runTriageBtn.disabled = !a || isBusy;
       runTriageBtn.textContent = isBusy ? "Triaging…" : (a && hasRealAiOutput(a) ? "Re-Run AI Triage" : "Run AI Triage");
@@ -3841,12 +4837,19 @@
     stream.innerHTML = "";
 
     const panels = getPanelsForChat(a.event_key, activeChatId);
-    const liveStates = !isBusy ? (liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, activeChatId)) || []) : [];
+    const hasLocalPending = panels.some(function (p) { return Boolean(p && p._pending); });
+    const liveStates = liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, activeChatId)) || [];
     const myCid = getTabClientId();
-    const remoteStreams = liveStates.filter(function (s) {
-      return s && s.kind === "stream" && (!myCid || s.client_id !== myCid) && s.payload && s.payload.status === "running";
-    });
-    if (panels.length === 0 && remoteStreams.length === 0) {
+    const remoteStreams = !hasLocalPending
+      ? liveStates.filter(function (s) {
+          return s && s.kind === "stream" && s.payload && (s.payload.status === "running" || s.payload.status === "cancelling");
+        })
+      : [];
+    const fallbackRun = (!hasLocalPending && remoteStreams.length === 0) ? queueAiRunsByScope.get(nextScopeKey) : null;
+    const hasFallbackActiveRun = Boolean(
+      fallbackRun && (fallbackRun.is_active || fallbackRun.status === "running" || fallbackRun.status === "queued" || fallbackRun.status === "cancelling")
+    );
+    if (panels.length === 0 && remoteStreams.length === 0 && !hasFallbackActiveRun) {
       const initCard = document.createElement("div");
       initCard.className = "ff-msg assistant";
       initCard.style.padding = "10px 12px";
@@ -3931,6 +4934,19 @@
 
       aCard.appendChild(ab);
 
+      const errBannerSrc = p.error || (p.status === "error" ? p.answer_markdown : "");
+      if (errBannerSrc && API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(errBannerSrc)) {
+        aCard.appendChild(API.microsoftAuth.buildAuthActionBanner(errBannerSrc, {
+          provider: p.provider || activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderQueueChat();
+            renderInspector();
+          },
+        }));
+      }
+
       if (showTools && p.tool_calls && Array.isArray(p.tool_calls) && p.tool_calls.length > 0) {
         const tcNote = document.createElement("div");
         tcNote.style.fontSize = "10.5px";
@@ -3973,12 +4989,15 @@
       lh.style.display = "flex";
       lh.style.justifyContent = "space-between";
       lh.innerHTML = "";
+      const isOwnReconnect = Boolean(myCid && rs.client_id && rs.client_id === myCid);
       const lLeft = document.createElement("strong");
       lLeft.style.color = "var(--cyan-bright)";
-      lLeft.textContent = "⏳ " + (rs.actor_id || "Teammate") + " — Live Shared Triage";
+      lLeft.textContent = isOwnReconnect
+        ? ("⏳ " + (rs.actor_id || "You") + " — Reconnected Live AI Triage")
+        : ("⏳ " + (rs.actor_id || "Teammate") + " — Live Shared Triage");
       const lRight = document.createElement("span");
       lRight.style.color = "var(--text-muted)";
-      lRight.textContent = "in_progress";
+      lRight.textContent = rp.phase || (rp.status === "cancelling" ? "stopping…" : "in_progress");
       lh.appendChild(lLeft);
       lh.appendChild(lRight);
       lCard.appendChild(lh);
@@ -4004,9 +5023,9 @@
       const lb = document.createElement("div");
       lb.className = "ff-md-body";
       if (shell && typeof shell.renderSafeMarkdown === "function") {
-        lb.innerHTML = shell.renderSafeMarkdown(rp.content || "*Running live investigation across team workspace…*");
+        lb.innerHTML = shell.renderSafeMarkdown(rp.content || ("*" + (rp.phase || "Running live investigation across team workspace…") + "*"));
       } else {
-        lb.textContent = rp.content || "Running live investigation...";
+        lb.textContent = rp.content || rp.phase || "Running live investigation...";
       }
       lCard.appendChild(lb);
 
@@ -4022,7 +5041,39 @@
       stream.appendChild(lCard);
     }
 
-    if (wasNearBottom || isBusy) {
+    if (hasFallbackActiveRun) {
+      const fbCard = document.createElement("div");
+      fbCard.className = "ff-msg assistant live-preview";
+      fbCard.style.padding = "9px 11px";
+      const fbHead = document.createElement("div");
+      fbHead.style.fontSize = "10.5px";
+      fbHead.style.display = "flex";
+      fbHead.style.justifyContent = "space-between";
+      const fbLeft = document.createElement("strong");
+      fbLeft.style.color = "var(--cyan-bright)";
+      fbLeft.textContent = "⏳ Reconnected Active AI Run — " + (fallbackRun.phase || "Running…");
+      const fbRight = document.createElement("span");
+      fbRight.style.color = "var(--text-muted)";
+      fbRight.textContent = [fallbackRun.provider, fallbackRun.model].filter(Boolean).join(" • ");
+      fbHead.appendChild(fbLeft);
+      fbHead.appendChild(fbRight);
+      fbCard.appendChild(fbHead);
+      const fbBody = document.createElement("div");
+      fbBody.className = "ff-md-body";
+      const fbTxt = fallbackRun.partial_content || ("*" + (fallbackRun.phase || "Running AI investigation in background…") + "*");
+      if (shell && typeof shell.renderSafeMarkdown === "function") {
+        fbBody.innerHTML = shell.renderSafeMarkdown(fbTxt);
+      } else {
+        fbBody.textContent = fbTxt;
+      }
+      fbCard.appendChild(fbBody);
+      stream.appendChild(fbCard);
+    }
+
+    const savedScroll = nextScopeKey ? queueChatScrollByScope.get(nextScopeKey) : null;
+    if (switchedScope && typeof savedScroll === "number" && savedScroll > 0 && !isBusy) {
+      stream.scrollTop = savedScroll;
+    } else if (wasNearBottom || isBusy) {
       stream.scrollTop = stream.scrollHeight;
     }
   }
@@ -4133,14 +5184,19 @@
     }
 
     triagingKeys.add(lockKey);
+    localRunStartedByScope.set(lockKey, Date.now() / 1000);
+    completedUnreadQueueScopes.delete(lockKey);
     emitQueueTyping(a, chatId, false);
+    syncQueueRunTimer();
     if (o.focusDetails !== false) {
       focusedItemId = a.id;
       detailsDrawerOpen = true;
     }
 
     const existing = panelsByEventKey.get(a.event_key) || [];
+    const reqProfile = currentProfileName();
     const analystId = currentAnalystId();
+    const pendingAnswerText = "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.";
     const pendingEntry = {
       _pending: true,
       chat_id: chatId,
@@ -4149,12 +5205,15 @@
       question: questionText,
       mode: mode,
       template: o.template || undefined,
+      _phase: "Preparing alert context…",
+      _defaultPendingText: pendingAnswerText,
       tool_calls: [],
       timestamp: new Date().toISOString(),
-      answer_markdown: "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.",
+      answer_markdown: pendingAnswerText,
     };
     existing.push(pendingEntry);
     panelsByEventKey.set(a.event_key, existing);
+    bumpPanelMutationEpoch(a.event_key);
 
     if (o.openPopout !== false) {
       openChatPopout(a, { skipPanelReload: true });
@@ -4163,6 +5222,7 @@
     renderInspector();
     renderQueueChat();
 
+    const myCid = getTabClientId();
     try {
       API.apiFetch("/api/chat/presence", {
         method: "POST",
@@ -4203,12 +5263,29 @@
         method: "POST",
         body: invBody,
       });
+      if (reqProfile !== currentProfileName()) {
+        return res;
+      }
       if (res && res.result) {
-        const curArr = panelsByEventKey.get(a.event_key) || existing;
+        const curArr = (panelsByEventKey.get(a.event_key) || existing).slice();
+        const resEntryId = res.result.entry_id ? String(res.result.entry_id) : "";
+        const resRunId = res.result.run_id ? String(res.result.run_id) : "";
+        const dupIdx = curArr.findIndex(function (p) {
+          if (!p || p._pending) return false;
+          if (resEntryId && p.entry_id && String(p.entry_id) === resEntryId) return true;
+          return Boolean(resRunId && p.run_id && String(p.run_id) === resRunId);
+        });
         const idx = curArr.indexOf(pendingEntry);
-        if (idx >= 0) curArr[idx] = res.result;
-        else curArr.push(res.result);
+        if (dupIdx >= 0) {
+          if (idx >= 0) curArr.splice(idx, 1);
+          curArr[dupIdx >= 0 && idx >= 0 && idx < dupIdx ? dupIdx - 1 : dupIdx] = res.result;
+        } else if (idx >= 0) {
+          curArr[idx] = res.result;
+        } else {
+          curArr.push(res.result);
+        }
         panelsByEventKey.set(a.event_key, curArr);
+        bumpPanelMutationEpoch(a.event_key);
         a.panelCount = curArr.length;
         const noteSrc = res.result.short_note || res.result.answer_markdown || "";
         if (noteSrc) {
@@ -4226,7 +5303,10 @@
       }
       return res;
     } catch (err) {
-      const curArr = panelsByEventKey.get(a.event_key) || existing;
+      if (reqProfile !== currentProfileName()) {
+        return null;
+      }
+      const curArr = (panelsByEventKey.get(a.event_key) || existing).slice();
       const errEntry = {
         _pending: false,
         chat_id: chatId,
@@ -4241,9 +5321,33 @@
       if (idx >= 0) curArr[idx] = errEntry;
       else curArr.push(errEntry);
       panelsByEventKey.set(a.event_key, curArr);
+      bumpPanelMutationEpoch(a.event_key);
       return null;
     } finally {
       triagingKeys.delete(lockKey);
+      localRunStartedByScope.delete(lockKey);
+      const curSrvRun = queueAiRunsByScope.get(lockKey);
+      if (curSrvRun && curSrvRun.is_active) {
+        curSrvRun.is_active = false;
+        curSrvRun.status = "completed";
+      }
+      const curLive = liveStatesByQueueScope.get(queueLiveScopeKey(a.event_key, chatId));
+      if (Array.isArray(curLive)) {
+        liveStatesByQueueScope.set(queueLiveScopeKey(a.event_key, chatId), curLive.filter(function (s) {
+          return !(s && s.kind === "stream" && (!myCid || s.client_id === myCid));
+        }));
+      }
+      const curFocus = getExplicitFocusedItem() || getFocusedItem();
+      const viewingThisChat = Boolean(
+        shell && shell.getState().activeView === "queue-chat"
+        && chatPopoutOpen && !chatPopoutMinimized
+        && curFocus && curFocus.event_key === a.event_key
+        && getActiveChatId(a.event_key) === chatId
+      );
+      if (!viewingThisChat && res && res.result) {
+        completedUnreadQueueScopes.add(lockKey);
+      }
+      syncQueueRunTimer();
       renderQueue();
       renderInspector();
       renderQueueChat();
@@ -4273,6 +5377,7 @@
       return;
     }
     const chatId = getActiveChatId(a.event_key);
+    const scopeKey = triageLockKey(a.event_key, chatId);
     if (isChatBusy(a.event_key, chatId)) {
       if (shell) shell.showToast("AI investigation already running in active chat for " + a.native_id + " — wait or open a + New Chat tab.");
       return;
@@ -4281,6 +5386,7 @@
     const modeSel = document.getElementById("queueChatModeSelect");
     const txt = inp ? inp.value.trim() : "";
     if (!txt) return;
+    queueChatDraftByScope.delete(scopeKey);
     if (inp) {
       inp.value = "";
       autoResizeQueueChatInput();
@@ -4292,28 +5398,40 @@
         if (shell) shell.showToast("Usage: /learn <what is good/bad or institutional takeaway>");
         return;
       }
-      const detObj = detailsCacheByKey.get(a.event_key) || await loadQueueDetail(a, { refresh: false });
+      const targetEventKey = a.event_key;
+      const targetChatId = chatId;
+      queueLearnLoadingScopes.add(scopeKey);
+      emitQueueTyping(a, targetChatId, false);
+      renderQueueChat();
       try {
+        const detObj = detailsCacheByKey.get(targetEventKey) || await loadQueueDetail(a, { refresh: false });
         const res = await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: a.event_key,
-            chat_id: chatId,
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(a, detObj),
             question: txt,
           },
         });
         if (res && res.learn_preview) {
-          pendingQueueLearn = Object.assign({}, res.learn_preview, { originalQuestion: txt });
-          renderQueueLearnConfirmBar(a);
+          pendingQueueLearnByScope.set(scopeKey, Object.assign({}, res.learn_preview, {
+            event_key: targetEventKey,
+            chat_id: targetChatId,
+            originalQuestion: txt,
+            refineDraft: "",
+          }));
         }
       } catch (err) {
         if (shell) shell.showToast("Learn preview failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
       return;
     }
 
-    const mode = (modeSel && modeSel.value) ? modeSel.value : "full_investigation";
+    const mode = (modeSel && modeSel.value) ? modeSel.value : (queueChatModeByScope.get(scopeKey) || "full_investigation");
     await runEventInvestigation(a, mode, txt, chatId);
   }
 
@@ -4477,6 +5595,17 @@
       errDiv.style.color = "var(--danger-bright)";
       errDiv.textContent = st.error;
       wrap.appendChild(errDiv);
+      if (API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(st.error)) {
+        wrap.appendChild(API.microsoftAuth.buildAuthActionBanner(st.error, {
+          provider: activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderInspector();
+            renderQueueChat();
+          },
+        }));
+      }
       return;
     }
 
@@ -4543,7 +5672,15 @@
 
   function getS1TargetType(item) {
     if (!item) return "threat";
-    if (item.source_kind === "s1_cloud_alert" || (item.raw && item.raw.recordType === "cloud_alert")) {
+    const raw = (item.raw && typeof item.raw === "object") ? item.raw : {};
+    const nestedRaw = (raw.raw && typeof raw.raw === "object") ? raw.raw : {};
+    if (
+      item.source_kind === "s1_cloud_alert"
+      || raw.recordType === "cloud_alert"
+      || nestedRaw.recordType === "cloud_alert"
+      || (raw.alertInfo && !raw.threatInfo)
+      || (nestedRaw.alertInfo && !nestedRaw.threatInfo)
+    ) {
       return "cloud_alert";
     }
     return "threat";
@@ -4612,10 +5749,15 @@
 
     const epHint = document.getElementById("cmEndpointHint");
     if (epHint) {
+      const instGroups = groupItemsByInstance(targetItems);
+      const instHintTxt = instGroups.length > 1
+        ? "multiple instances"
+        : (getItemInstanceLabel(primary) || getItemInstanceId(primary));
+      const instSuffix = instHintTxt ? (" [" + instHintTxt + "]") : "";
       const epMap = {
-        SPLUNK: "POST /api/splunk-es/action (triage_findings_hybrid + create_note)",
-        S1: "POST /api/sentinelone/action (Case-Only: close_case • " + getS1TargetType(primary) + ")",
-        RF: "POST /api/rf/alerts/close (" + detectRfKind(primary) + ")",
+        SPLUNK: "POST /api/splunk-es/action (triage_findings_hybrid + create_note)" + instSuffix,
+        S1: "POST /api/sentinelone/action (Case-Only: close_case • " + getS1TargetType(primary) + ")" + instSuffix,
+        RF: "POST /api/rf/alerts/close (" + detectRfKind(primary) + ")" + instSuffix,
       };
       epHint.textContent = epMap[primary.source] || "";
     }
@@ -4666,7 +5808,7 @@
     if (primary.source === "SPLUNK") {
       activeEsSchema = { source: "fallback", statuses: ES_FALLBACK_STATUSES, dispositions: ES_FALLBACK_DISPOSITIONS, default_owner: "soc_analyst" };
       try {
-        const instId = primary.instance_id || (primary.raw && primary.raw._instance_id) || "";
+        const instId = getItemInstanceId(primary);
         const baseSchemaPath = "/api/splunk-es/closing-schema" + (instId ? ("?instance_id=" + encodeURIComponent(instId)) : "");
         let schema = await API.apiFetch(baseSchemaPath);
         if (schema && schema.source === "fallback") {
@@ -5105,6 +6247,12 @@
         enable_tools: enableTools,
         mode: mode,
       }, {
+        on_phase: function (ev) {
+          if (ev && ev.reset_stream) {
+            collected = "";
+            targetCallback("", false);
+          }
+        },
         on_token: function (ev) {
           const tok = ev && ev.token ? String(ev.token) : "";
           if (tok) {
@@ -5134,6 +6282,8 @@
   }
 
   function triggerCloseNoteGeneration(regenReason) {
+    const primary = closingTargetItems[0];
+    const targetEventKey = primary ? primary.event_key : "";
     const ta = document.getElementById("cmTicketNote");
     const regenBtn = document.getElementById("cmRegenNoteBtn");
     if (regenBtn) {
@@ -5142,6 +6292,7 @@
       syncGenerateNoteButtonLabel();
     }
     streamTemplateNote("concise_ticket_note", "draft_closing_note", function (txt, isDone) {
+      if (targetEventKey && !isCloseModalOpenFor(targetEventKey)) return;
       if (ta && txt) ta.value = txt;
       updateNoteLineBadge();
       if (isDone && regenBtn) {
@@ -5257,100 +6408,162 @@
 
     try {
       let res = null;
-      const primaryInstId = primary.instance_id || (primary.raw && primary.raw._instance_id) || undefined;
+      const primaryInstId = getItemInstanceId(primary) || undefined;
       if (primary.source === "SPLUNK") {
         const statusVal = (document.getElementById("esCloseStatus") || {}).value || "5";
         const dispVal = (document.getElementById("esCloseDisposition") || {}).value || "disposition:6";
         const ownerVal = (document.getElementById("esOwner") || {}).value || "soc_analyst";
         const condVal = (document.getElementById("esCondInput") || {}).value || "";
+        const esGroups = groupItemsByInstance(closingTargetItems);
+        const esResults = [];
+        const esDryBatches = [];
 
-        try {
-          res = await API.apiFetch("/api/splunk-es/action", {
-            method: "POST",
-            body: {
-              record_ids: targetIds,
-              status: statusVal,
-              disposition: dispVal,
-              owner: ownerVal,
-              comment: note,
-              custom_field_value: condVal,
-              create_investigation_note: true,
-              instance_id: primaryInstId,
-              double_confirmed: true,
-              dry_run: isDry,
-            },
-          });
-        } catch (err) {
-          if (err && (err.status === 404 || err.status === 405)) {
-            for (const rid of targetIds) {
-              res = await API.apiFetch("/api/splunk-es/triage", {
-                method: "POST",
-                body: {
-                  event_id: rid,
-                  status: statusVal,
-                  owner: ownerVal,
-                  comment: note,
-                  double_confirmed: true,
-                },
-              });
+        for (const esGrp of esGroups) {
+          const grpInstId = esGrp.instanceId || primaryInstId;
+          const grpIds = esGrp.items.map(function (it) { return it.native_id; });
+          let grpRes = null;
+          try {
+            grpRes = await API.apiFetch("/api/splunk-es/action", {
+              method: "POST",
+              body: {
+                record_ids: grpIds,
+                event_key: esGrp.items.length === 1 ? esGrp.items[0].event_key : undefined,
+                status: statusVal,
+                disposition: dispVal,
+                owner: ownerVal,
+                comment: note,
+                custom_field_value: condVal,
+                create_investigation_note: true,
+                instance_id: grpInstId,
+                double_confirmed: true,
+                dry_run: isDry,
+              },
+            });
+          } catch (err) {
+            if (err && (err.status === 404 || err.status === 405)) {
+              for (const esItem of esGrp.items) {
+                grpRes = await API.apiFetch("/api/splunk-es/triage", {
+                  method: "POST",
+                  body: {
+                    event_id: esItem.native_id,
+                    event_key: esItem.event_key,
+                    status: statusVal,
+                    owner: ownerVal,
+                    comment: note,
+                    instance_id: getItemInstanceId(esItem) || grpInstId,
+                    double_confirmed: true,
+                  },
+                });
+              }
+            } else {
+              throw err;
             }
-          } else {
-            throw err;
           }
+          if (isDry && grpRes && grpRes.dry_run) {
+            esDryBatches.push(grpRes);
+          } else {
+            for (const esItem of esGrp.items) {
+              esResults.push({ id: esItem.native_id, instance_id: grpInstId, response: grpRes });
+            }
+            res = grpRes;
+          }
+        }
+        if (isDry && esDryBatches.length > 0) {
+          res = esDryBatches.length === 1
+            ? esDryBatches[0]
+            : { ok: true, dry_run: true, batches: esDryBatches };
+        } else if (esGroups.length > 1) {
+          res = { ok: true, dry_run: false, count: esResults.length, results: esResults };
         }
       } else if (primary.source === "S1") {
         const s1Status = (document.getElementById("s1CloseStatus") || {}).value || "resolved";
         const s1Verdict = (document.getElementById("s1CloseVerdict") || {}).value || "true_positive";
         const targetType = getS1TargetType(primary);
+        const s1Groups = groupItemsByInstance(closingTargetItems);
+        const s1Results = [];
+        const s1DryBatches = [];
 
-        try {
-          res = await API.apiFetch("/api/sentinelone/action", {
-            method: "POST",
-            body: {
-              action: "close_case",
-              target_type: targetType,
-              ids: targetIds,
-              verdict: s1Verdict,
-              status: s1Status,
-              note: note,
-              instance_id: primaryInstId,
-              double_confirmed: true,
-              dry_run: isDry,
-            },
-          });
-        } catch (err) {
-          const isUnsupportedCloseCase = Boolean(
-            err && (
-              err.status === 404 ||
-              (err.status === 400 && /unsupported/i.test(String(err.message || "")))
-            )
-          );
-          if (isUnsupportedCloseCase) {
-            const verdictAction = targetType === "cloud_alert" ? "update_cloud_alert_verdict" : "update_threat_verdict";
-            const statusAction = targetType === "cloud_alert" ? "update_cloud_alert_status" : "update_threat_status";
-            await API.apiFetch("/api/sentinelone/action", {
+        for (const s1Grp of s1Groups) {
+          const grpInstId = s1Grp.instanceId || primaryInstId;
+          const grpIds = s1Grp.items.map(function (it) { return it.native_id; });
+          const singleEventKey = s1Grp.items.length === 1 ? s1Grp.items[0].event_key : undefined;
+          let grpRes = null;
+          try {
+            grpRes = await API.apiFetch("/api/sentinelone/action", {
               method: "POST",
               body: {
-                action: verdictAction,
-                ids: targetIds,
+                action: "close_case",
+                target_type: targetType,
+                ids: grpIds,
+                event_key: singleEventKey,
                 verdict: s1Verdict,
-                double_confirmed: true,
-                dry_run: isDry,
-              },
-            });
-            res = await API.apiFetch("/api/sentinelone/action", {
-              method: "POST",
-              body: {
-                action: statusAction,
-                ids: targetIds,
                 status: s1Status,
+                note: note,
+                instance_id: grpInstId,
                 double_confirmed: true,
                 dry_run: isDry,
               },
             });
-          } else {
-            throw err;
+          } catch (err) {
+            const isUnsupportedCloseCase = Boolean(
+              err && (
+                err.status === 404 ||
+                (err.status === 400 && /unsupported/i.test(String(err.message || "")))
+              )
+            );
+            if (isUnsupportedCloseCase) {
+              const verdictAction = targetType === "cloud_alert" ? "update_cloud_alert_verdict" : "update_threat_verdict";
+              const statusAction = targetType === "cloud_alert" ? "update_cloud_alert_status" : "update_threat_status";
+              await API.apiFetch("/api/sentinelone/action", {
+                method: "POST",
+                body: {
+                  action: verdictAction,
+                  ids: grpIds,
+                  event_key: singleEventKey,
+                  verdict: s1Verdict,
+                  instance_id: grpInstId,
+                  double_confirmed: true,
+                  dry_run: isDry,
+                },
+              });
+              grpRes = await API.apiFetch("/api/sentinelone/action", {
+                method: "POST",
+                body: {
+                  action: statusAction,
+                  ids: grpIds,
+                  event_key: singleEventKey,
+                  status: s1Status,
+                  instance_id: grpInstId,
+                  double_confirmed: true,
+                  dry_run: isDry,
+                },
+              });
+            } else {
+              throw err;
+            }
           }
+          if (isDry && grpRes && grpRes.dry_run) {
+            s1DryBatches.push(grpRes);
+          } else {
+            for (const s1Item of s1Grp.items) {
+              s1Results.push({ id: s1Item.native_id, instance_id: grpInstId, response: grpRes });
+            }
+            res = grpRes;
+          }
+        }
+        if (isDry && s1DryBatches.length > 0) {
+          res = s1DryBatches.length === 1
+            ? s1DryBatches[0]
+            : {
+                ok: true,
+                dry_run: true,
+                target_type: targetType,
+                planned_calls: s1DryBatches.reduce(function (acc, b) {
+                  return acc.concat(Array.isArray(b.planned_calls) ? b.planned_calls : []);
+                }, []),
+              };
+        } else if (s1Groups.length > 1) {
+          res = { ok: true, dry_run: false, count: s1Results.length, results: s1Results };
         }
       } else {
         const rfStatus = (document.getElementById("rfCloseStatus") || {}).value || "Resolved";
@@ -5361,12 +6574,13 @@
         try {
           for (const item of closingTargetItems) {
             const itemKind = detectRfKind(item);
-            const itemInstId = item.instance_id || (item.raw && item.raw._instance_id) || primaryInstId;
+            const itemInstId = getItemInstanceId(item) || primaryInstId;
             const itemRes = await API.apiFetch("/api/rf/alerts/close", {
               method: "POST",
               body: {
                 alert_kind: itemKind,
                 id: item.native_id,
+                event_key: item.event_key,
                 category: item.category || undefined,
                 status: rfStatus,
                 priority: itemKind === "playbook" ? rfPrio : undefined,
@@ -5474,9 +6688,34 @@
           displayStatus = (stMeta && stMeta.label) ? String(stMeta.label) : selectedOptionText(stSel) || displayStatus;
         } else if (primary.source === "S1") {
           const s1Sel = document.getElementById("s1CloseStatus");
+          const s1VerdSel = document.getElementById("s1CloseVerdict");
           const chosenS1 = s1Sel ? String(s1Sel.value || "resolved").toLowerCase() : "resolved";
+          const chosenS1Verdict = s1VerdSel ? String(s1VerdSel.value || "true_positive").toLowerCase() : "true_positive";
           isClosedAction = chosenS1 === "resolved";
           displayStatus = chosenS1 === "in_progress" ? "In Progress" : (chosenS1 === "unresolved" ? "Unresolved" : "Resolved");
+          if (item.raw && typeof item.raw === "object") {
+            const isCloudItem = getS1TargetType(item) === "cloud_alert";
+            const storedStatus = isCloudItem ? chosenS1.toUpperCase() : chosenS1;
+            const storedVerdict = isCloudItem ? chosenS1Verdict.toUpperCase() : chosenS1Verdict;
+            item.raw.status = chosenS1;
+            item.raw.status_label = chosenS1;
+            item.raw.incidentStatus = storedStatus;
+            item.raw.analystVerdict = storedVerdict;
+            const subKey = isCloudItem ? "alertInfo" : "threatInfo";
+            if (item.raw[subKey] && typeof item.raw[subKey] === "object") {
+              item.raw[subKey].incidentStatus = storedStatus;
+              item.raw[subKey].analystVerdict = storedVerdict;
+            }
+            if (item.raw.raw && typeof item.raw.raw === "object") {
+              item.raw.raw.incidentStatus = storedStatus;
+              item.raw.raw.analystVerdict = storedVerdict;
+              item.raw.raw.status = chosenS1;
+              if (item.raw.raw[subKey] && typeof item.raw.raw[subKey] === "object") {
+                item.raw.raw[subKey].incidentStatus = storedStatus;
+                item.raw.raw[subKey].analystVerdict = storedVerdict;
+              }
+            }
+          }
         } else {
           const rfSel = document.getElementById("rfCloseStatus");
           const chosenRf = rfSel ? String(rfSel.value || "Resolved") : "Resolved";
@@ -5593,7 +6832,7 @@
         customDateTo = swap;
       }
       syncTimePickerUi();
-      loadQueue({ refresh: Boolean(forceRefresh), hydrateNotes: Boolean(forceRefresh) });
+      loadQueue({ refresh: Boolean(forceRefresh), live: true });
     }
 
     if (tfSel) {
@@ -5648,7 +6887,7 @@
           applyCustomRangeRefresh(true);
           return;
         }
-        loadQueue({ refresh: true, hydrateNotes: true });
+        loadQueue({ refresh: true, live: true });
       });
     }
 
@@ -5764,6 +7003,31 @@
       });
     }
 
+    const qMsAuthBtn = document.getElementById("qMsAuthBtn");
+    if (qMsAuthBtn && API.microsoftAuth) {
+      qMsAuthBtn.addEventListener("click", function () {
+        API.microsoftAuth.openSignInModal({
+          provider: activeQueueAiProvider || "copilot_studio",
+          shell: shell,
+          onAuthenticated: function () {
+            syncQueueMsAuthBtn();
+            renderQueueChat();
+            renderInspector();
+          },
+        });
+      });
+    }
+
+    if (typeof API.onStreamEvent === "function") {
+      API.onStreamEvent("microsoft_auth_updated", function () {
+        syncQueueMsAuthBtn();
+      });
+    }
+    window.addEventListener("soclens:settings_updated", function () {
+      syncQueueMsAuthBtn();
+    });
+    syncQueueMsAuthBtn();
+
     const qdRefreshBtn = document.getElementById("qdRefreshDetailBtn");
     if (qdRefreshBtn) {
       qdRefreshBtn.addEventListener("click", function () {
@@ -5865,6 +7129,10 @@
       qModeSel.value = "full_investigation";
       qModeSel.addEventListener("change", function () {
         qModeSel.dataset.userChanged = "1";
+        const cur = getFocusedItem();
+        if (cur && cur.event_key) {
+          queueChatModeByScope.set(triageLockKey(cur.event_key, getActiveChatId(cur.event_key)), String(qModeSel.value || "full_investigation"));
+        }
       });
     }
 
@@ -5884,12 +7152,27 @@
     const qChatSend = document.getElementById("queueChatSendBtn");
     if (qChatSend) qChatSend.addEventListener("click", sendQueueChat);
 
+    const qChatStop = document.getElementById("queueChatStopBtn");
+    if (qChatStop) {
+      qChatStop.addEventListener("click", function () {
+        const cur = getFocusedItem();
+        if (!cur) return;
+        stopQueueChatRun(cur.event_key, getActiveChatId(cur.event_key));
+      });
+    }
+
     const qChatInp = document.getElementById("queueChatInput");
     if (qChatInp) {
       autoResizeQueueChatInput();
       qChatInp.addEventListener("input", function () {
         autoResizeQueueChatInput();
         const cur = getFocusedItem();
+        if (cur && cur.event_key) {
+          const sk = triageLockKey(cur.event_key, getActiveChatId(cur.event_key));
+          const val = String(qChatInp.value || "");
+          if (val) queueChatDraftByScope.set(sk, val);
+          else queueChatDraftByScope.delete(sk);
+        }
         if (cur && qChatInp.value.trim()) {
           emitQueueTyping(cur, getActiveChatId(cur.event_key), true);
         } else if (cur) {
@@ -6009,6 +7292,66 @@
     });
   }
 
+  function resetAndReloadForProfileSwitch(data, opts) {
+    const o = opts || {};
+    const d = data || {};
+    const nextProf = String(d.profile_name || d.active_profile || currentProfileName() || "default").trim() || "default";
+    const mockFlag = typeof d.mock_isolation_active === "boolean"
+      ? d.mock_isolation_active
+      : Boolean(shell && shell.getState && shell.getState().mockIsolationActive);
+    const sig = nextProf + "|" + (mockFlag ? "1" : "0");
+    const now = Date.now();
+    if (!o.force && sig === lastProfileResetSig && (now - lastProfileResetAt) < 500) {
+      return;
+    }
+    lastProfileResetSig = sig;
+    lastProfileResetAt = now;
+
+    const mockBadge = document.getElementById("qMockIsolationBadge");
+    if (mockBadge) {
+      mockBadge.classList.toggle("sl-hidden", !mockFlag);
+    }
+    detailsCacheByKey.clear();
+    panelsByEventKey.clear();
+    panelMutationEpochByKey.clear();
+    queueAiRunsByScope.clear();
+    queueAiRunsByEventKey.clear();
+    completedUnreadQueueScopes.clear();
+    localRunStartedByScope.clear();
+    triagingKeys.clear();
+    checkedItemIds.clear();
+    pendingQueueLearnByScope.clear();
+    queueLearnLoadingScopes.clear();
+    queueChatDraftByScope.clear();
+    queueChatModeByScope.clear();
+    queueChatScrollByScope.clear();
+    queueChatsByEventKey.clear();
+    activeQueueChatByEventKey.clear();
+    liveStatesByQueueScope.clear();
+    queueItems = [];
+    for (const srcKey of Object.keys(loadedScopeBySource)) {
+      loadedScopeBySource[srcKey] = "";
+    }
+    editingQueueChatScope = "";
+    currentRenderedQueueChatScope = "";
+    focusedItemId = "";
+    restoreQueueChatUiState("");
+    syncQueueRunTimer();
+    bannerDismissed = false;
+    pendingCacheReload = true;
+    pendingForceRefresh = true;
+    loadQueueAiRuns();
+    if (shell && shell.getState().activeView === "queue-chat") {
+      pendingCacheReload = false;
+      pendingForceRefresh = false;
+      loadQueue({ refresh: true });
+    } else {
+      renderQueue();
+      if (detailsDrawerOpen) renderInspector();
+      if (chatPopoutOpen) renderQueueChat();
+    }
+  }
+
   Views.register("queue-chat", {
     title: "Queue & Closeout",
     init: function (shellApi) {
@@ -6021,20 +7364,35 @@
       syncQueueChatVisibilityUi();
       syncTimePickerUi();
       loadQueue({ refresh: false });
+      loadQueueAiRuns();
     },
     onShow: function (payload) {
       syncQueueChatVisibilityUi();
+      loadQueueAiRuns();
       const pending = shell ? shell.consumePendingPivot("queue-chat") : null;
       const pivot = payload || pending;
       if (pivot && pivot.focusKey) {
         const item = shell ? shell.findQueueItem(pivot.focusKey) : null;
         if (item) {
+          if (item.id !== focusedItemId) {
+            const prevItem = getExplicitFocusedItem() || getFocusedItem();
+            if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+            persistRenderedQueueChatUiState();
+            editingQueueChatScope = "";
+          }
           queueSources[item.source] = true;
           focusedItemId = item.id;
           jumpedItemId = item.id;
           detailsDrawerOpen = true;
+          if (pivot.chatId) {
+            activeQueueChatByEventKey.set(item.event_key, normChatId(pivot.chatId));
+          }
+          completedUnreadQueueScopes.delete(triageLockKey(item.event_key, getActiveChatId(item.event_key)));
           renderQueueStatusBanner();
           renderQueue();
+          if (pivot.openPopout || pivot.chatId) {
+            openChatPopout(item, { chatId: pivot.chatId, skipPanelReload: true });
+          }
           loadFocusedPanels(item.id);
           loadQueueDetail(item);
           setTimeout(function () {
@@ -6058,6 +7416,14 @@
       } else {
         renderQueueStatusBanner();
         renderQueue();
+      }
+    },
+    onProfileChange: function (profileName, status) {
+      if (initialized) {
+        resetAndReloadForProfileSwitch({
+          profile_name: profileName,
+          mock_isolation_active: status && status.mock_isolation_active,
+        });
       }
     },
     onTimezoneChange: function () {
@@ -6134,7 +7500,102 @@
             if (isCloseModalOpenFor(data.event_key)) renderCloseModalDetailedReport();
           }
         }
+      } else if (eventType === "ai_run_updated" && data) {
+        const rawRun = (data.run && typeof data.run === "object") ? data.run : data;
+        const rProf = rawRun && rawRun.profile_name
+          ? String(rawRun.profile_name).trim()
+          : (data && data.profile_name ? String(data.profile_name).trim() : "");
+        if (rProf && rProf !== currentProfileName()) return;
+        if (!rawRun || rawRun.scope_type !== "queue") return;
+        const ek = String(rawRun.scope_id || "").trim();
+        const cid = normChatId(rawRun.sub_id || "default");
+        const sk = triageLockKey(ek, cid);
+        if (rawRun.action === "deleted") {
+          queueAiRunsByScope.delete(sk);
+          completedUnreadQueueScopes.delete(sk);
+          if (ek) {
+            const remList = (queueAiRunsByEventKey.get(ek) || []).filter(function (x) {
+              return x && normChatId(x.sub_id) !== cid;
+            });
+            if (remList.length > 0) queueAiRunsByEventKey.set(ek, remList);
+            else queueAiRunsByEventKey.delete(ek);
+          }
+          syncQueueRunTimer();
+          renderQueue();
+          const curDel = getExplicitFocusedItem() || getFocusedItem();
+          if (curDel && curDel.event_key === ek) {
+            renderInspector();
+            if (chatPopoutOpen) renderQueueChat();
+          }
+          return;
+        }
+        const isActiveRun = typeof rawRun.is_active === "boolean"
+          ? rawRun.is_active
+          : (rawRun.status === "running" || rawRun.status === "queued" || rawRun.status === "cancelling");
+        const r = Object.assign({}, rawRun, { is_active: isActiveRun });
+        const prev = queueAiRunsByScope.get(sk);
+        const wasActive = Boolean(prev && prev.is_active);
+        queueAiRunsByScope.set(sk, r);
+        const curList = (queueAiRunsByEventKey.get(ek) || []).filter(function (x) {
+          return x && normChatId(x.sub_id) !== cid;
+        });
+        if (r.is_active) curList.push(r);
+        if (curList.length > 0) queueAiRunsByEventKey.set(ek, curList);
+        else queueAiRunsByEventKey.delete(ek);
+
+        const curFocused = getExplicitFocusedItem() || getFocusedItem();
+        const viewingThisChat = Boolean(
+          shell && shell.getState().activeView === "queue-chat"
+          && chatPopoutOpen && !chatPopoutMinimized
+          && curFocused && curFocused.event_key === ek
+          && getActiveChatId(ek) === cid
+        );
+        if (r.is_active) {
+          completedUnreadQueueScopes.delete(sk);
+          const pList = panelsByEventKey.get(ek) || [];
+          for (let i = pList.length - 1; i >= 0; i--) {
+            const itemP = pList[i];
+            if (itemP && itemP._pending && normChatId(itemP.chat_id) === cid) {
+              if (r.phase) itemP._phase = r.phase;
+              if (r.active_tool) itemP._activeTool = r.active_tool;
+              break;
+            }
+          }
+          if (!triagingKeys.has(sk) && !liveStatesByQueueScope.has(sk)) {
+            refreshQueueLivePresenceForScope(ek, cid);
+          }
+        } else {
+          const liveK = queueLiveScopeKey(ek, cid);
+          const curLiveList = liveStatesByQueueScope.get(liveK);
+          if (Array.isArray(curLiveList) && curLiveList.length > 0) {
+            liveStatesByQueueScope.set(liveK, curLiveList.filter(function (s) {
+              if (!s || s.kind !== "stream") return true;
+              const sRunId = (s.payload && s.payload.run_id) ? String(s.payload.run_id) : "";
+              return Boolean(r.run_id && sRunId && sRunId !== String(r.run_id));
+            }));
+          }
+          if (wasActive && r.status === "completed") {
+            if (!viewingThisChat) {
+              completedUnreadQueueScopes.add(sk);
+            }
+            if (curFocused && curFocused.event_key === ek && !triagingKeys.has(sk)) {
+              loadFocusedPanels(curFocused.id);
+            } else if (!triagingKeys.has(sk)) {
+              refreshBackgroundQueueItemPanels(ek);
+            }
+          } else if (curFocused && curFocused.event_key === ek && !triagingKeys.has(sk)) {
+            loadFocusedPanels(curFocused.id);
+          }
+        }
+        syncQueueRunTimer();
+        renderQueue();
+        if (curFocused && curFocused.event_key === ek) {
+          renderInspector();
+          if (chatPopoutOpen) renderQueueChat();
+        }
       } else if (eventType === "chat_live_state" && data && data.scope_type === "queue" && data.scope_id) {
+        const evProf = data.profile_name ? String(data.profile_name).trim() : "";
+        if (evProf && evProf !== currentProfileName()) return;
         const subId = normChatId(data.sub_id || "default");
         const sk = queueLiveScopeKey(data.scope_id, subId);
         const states = Array.isArray(data.states) ? data.states : [];
@@ -6151,6 +7612,12 @@
               if (itemP && itemP._pending && normChatId(itemP.chat_id) === subId) {
                 if (ownLive.payload.content) {
                   itemP.answer_markdown = ownLive.payload.content;
+                } else if (
+                  ownLive.payload.phase
+                  && String(ownLive.payload.phase).toLowerCase().indexOf("continuing investigation") >= 0
+                  && itemP._defaultPendingText
+                ) {
+                  itemP.answer_markdown = itemP._defaultPendingText;
                 }
                 if (Array.isArray(ownLive.payload.thinking) && ownLive.payload.thinking.length > 0) {
                   itemP.thinking_steps = ownLive.payload.thinking;
@@ -6176,12 +7643,20 @@
         }
         const curFocused = getExplicitFocusedItem() || getFocusedItem();
         if (curFocused && curFocused.event_key === data.scope_id) {
-          renderQueueLiveBar(curFocused, getActiveChatId(curFocused.event_key));
-          if (chatPopoutOpen) {
-            renderQueueChat();
+          const activeCid = getActiveChatId(curFocused.event_key);
+          if (subId === activeCid) {
+            renderQueueLiveBar(curFocused, activeCid);
+            if (chatPopoutOpen) {
+              renderQueueChat();
+            }
           }
         }
       } else if ((eventType === "triage_update" || eventType === "queue_chat_updated") && data && data.event_key) {
+        const evProf = data.profile_name ? String(data.profile_name).trim() : "";
+        if (evProf && evProf !== currentProfileName()) return;
+        if (eventType === "queue_chat_updated" && data.action === "deleted" && data.chat_id) {
+          deleteQueueChatUiState(triageLockKey(data.event_key, data.chat_id));
+        }
         const curFocused = getExplicitFocusedItem() || getFocusedItem();
         if (curFocused && curFocused.event_key === data.event_key) {
           loadFocusedPanels(curFocused.id);
@@ -6191,6 +7666,8 @@
       } else if (eventType === "sync_status" && data) {
         activeSyncLeases = Array.isArray(data.leases) ? data.leases : [];
         updateRefreshButtonState();
+      } else if (eventType === "live_refresh_progress" && data) {
+        applyLiveRefreshProgress(data);
       } else if (eventType === "cache_updated") {
         const updSrcUi = data && data.source ? (CACHE_KEY_TO_SOURCE[data.source] || "") : "";
         const isSrcEnabled = !updSrcUi || Boolean(queueSources[updSrcUi]);
@@ -6199,42 +7676,35 @@
         const coveredTf = data && data.covered_timeframe ? String(data.covered_timeframe) : "";
         const coveredSecs = Number((data && data.covered_seconds) || 0);
         const selSecs = timeframeWindowSeconds(selectedTimeframe);
-        const isPollMatch = (pollKind === "15m" || pollKind === "24h")
+        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || pollKind === "sync" || liveRefreshActive)
           && selectedTimeframe !== "custom"
           && !String(selectedTimeframe || "").startsWith("older_");
         const sameTf = !data || !data.timeframe || data.timeframe === scopeKey
           || (coveredTf && coveredTf === scopeKey)
           || (selSecs > 0 && coveredSecs >= selSecs && selectedTimeframe !== "custom")
-          || isPollMatch;
+          || isPollMatch
+          || (selectedTimeframe === "custom" && liveRefreshActive);
         if (!isSrcEnabled || !sameTf) {
           return;
         }
-        if (queueLoading) return;
+        invalidateDetailsCacheForSource(updSrcUi);
         if (shell && shell.getState().activeView === "queue-chat") {
-          loadQueue({
-            refresh: false,
-            sourcesList: updSrcUi && SOURCE_TO_API[updSrcUi] ? [SOURCE_TO_API[updSrcUi]] : undefined,
-            mergePartial: Boolean(updSrcUi && SOURCE_TO_API[updSrcUi]),
-          });
+          scheduleSseCacheReload(updSrcUi);
         } else {
           pendingCacheReload = true;
         }
-      } else if (eventType === "settings_updated" && data && data.kind === "mock_profile_switched") {
-        const mockBadge = document.getElementById("qMockIsolationBadge");
-        if (mockBadge && typeof data.mock_isolation_active === "boolean") {
-          mockBadge.classList.toggle("sl-hidden", !data.mock_isolation_active);
-        }
-        detailsCacheByKey.clear();
-        panelsByEventKey.clear();
-        focusedItemId = "";
-        bannerDismissed = false;
-        pendingCacheReload = true;
-        pendingForceRefresh = true;
-        if (shell && shell.getState().activeView === "queue-chat") {
-          pendingCacheReload = false;
-          pendingForceRefresh = false;
-          loadQueue({ refresh: true });
-        }
+      } else if (
+        eventType === "settings_updated" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
+      } else if (
+        eventType === "broadcast" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
       } else if (eventType === "broadcast" && data && data.kind === "settings_updated") {
         const keys = Array.isArray(data.keys) ? data.keys : [];
         const affectsAlerts = keys.length === 0 || keys.some(function (k) {
@@ -6264,7 +7734,7 @@
     },
     onRefresh: async function (opts) {
       const force = !opts || opts.force !== false;
-      await loadQueue({ refresh: force });
+      await loadQueue({ refresh: force, live: force });
       const focused = getExplicitFocusedItem() || getFocusedItem();
       if (focused) {
         await Promise.allSettled([

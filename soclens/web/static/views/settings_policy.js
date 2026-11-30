@@ -97,6 +97,92 @@
   let aiModelsLoaded = false;
   let aiModelsLastError = "";
   const dropdownState = new Map();
+  let secretsStatusData = null;
+  let secretsTestLoading = false;
+  let secretsTestResult = null;
+  let secretsCatalogData = null;
+  let secretsCatalogLoading = false;
+  let secretsCatalogError = "";
+  let secretsCatalogQuery = "";
+  let secretsSelectedItemId = "";
+  let secretsFieldsList = [];
+  let secretsFieldsLoading = false;
+  let secretsSelectedRef = "";
+  let secretsTargetType = "admin";
+  let secretsTargetKey = "rf_api_token";
+  let secretsOverwriteEnv = false;
+  const secretsInlineCreds = new Map();
+
+  const SECRET_PROVIDER_QUICK_SPECS = {
+    hashicorp_vault: {
+      label: "HashiCorp Vault / OpenBao",
+      urlKey: "vault_addr",
+      urlLabel: "Vault Address URL",
+      urlPlaceholder: "vault.internal:8200",
+      authModeKey: "vault_auth_mode",
+      authModes: ["token", "approle"],
+      authFields: {
+        token: [{ key: "vault_token", label: "Vault Token", type: "password", placeholder: "hvs...." }],
+        approle: [
+          { key: "vault_role_id", label: "AppRole Role ID", type: "text", placeholder: "Role ID" },
+          { key: "vault_secret_id", label: "AppRole Secret ID", type: "password", placeholder: "Secret ID" },
+        ],
+      },
+    },
+    secret_server: {
+      label: "Delinea / Thycotic Secret Server",
+      urlKey: "tss_base_url",
+      urlLabel: "Secret Server Base URL",
+      urlPlaceholder: "tss.internal/SecretServer",
+      authModeKey: "tss_auth_mode",
+      authModes: ["password", "platform", "token"],
+      authFields: {
+        password: [
+          { key: "tss_username", label: "Username", type: "text", placeholder: "DOMAIN\\user" },
+          { key: "tss_password", label: "Password", type: "password", placeholder: "Password" },
+          { key: "tss_domain", label: "Domain (Optional)", type: "text", placeholder: "AD Domain" },
+        ],
+        platform: [
+          { key: "tss_client_id", label: "Platform Client ID", type: "text", placeholder: "Client ID" },
+          { key: "tss_client_secret", label: "Platform Client Secret", type: "password", placeholder: "Client Secret" },
+        ],
+        token: [{ key: "tss_access_token", label: "Access Token", type: "password", placeholder: "Bearer token" }],
+      },
+    },
+    onepassword_connect: {
+      label: "1Password Connect",
+      urlKey: "op_connect_url",
+      urlLabel: "1Password Connect URL",
+      urlPlaceholder: "op-connect.internal:8080",
+      authFields: {
+        default: [{ key: "op_connect_token", label: "Connect API Token", type: "password", placeholder: "Connect token" }],
+      },
+    },
+    bitwarden: {
+      label: "Bitwarden (bw serve)",
+      urlKey: "bw_serve_url",
+      urlLabel: "Bitwarden bw serve URL",
+      urlPlaceholder: "127.0.0.1:8087",
+      authFields: {
+        default: [{ key: "bw_master_password", label: "Bitwarden Master Password", type: "password", placeholder: "Master password" }],
+      },
+    },
+    akeyless: {
+      label: "Akeyless Vault",
+      urlKey: "akeyless_api_url",
+      urlLabel: "Akeyless Gateway URL",
+      urlPlaceholder: "api.akeyless.io",
+      authModeKey: "akeyless_auth_mode",
+      authModes: ["access_key", "token"],
+      authFields: {
+        access_key: [
+          { key: "akeyless_access_id", label: "Access ID", type: "text", placeholder: "p-..." },
+          { key: "akeyless_access_key", label: "Access Key", type: "password", placeholder: "Access key" },
+        ],
+        token: [{ key: "akeyless_token", label: "Akeyless Token", type: "password", placeholder: "Token" }],
+      },
+    },
+  };
   let multiInstancesDraft = {
     rf_additional_tokens: [],
     s1_instances: [],
@@ -113,6 +199,7 @@
     "rf_llm_provider",
     "rf_llm_model",
     "llm_visible_providers",
+    "rf_llm_verify_ssl",
   ];
 
   const AI_PROVIDER_DROPDOWNS = [
@@ -137,20 +224,79 @@
     {
       id: "m365_copilot",
       label: "Microsoft 365 Copilot (Graph Chat)",
-      desc: "Enterprise M365 Copilot Chat over Microsoft Graph.",
-      keys: ["ms_copilot_auth_mode", "ms_copilot_bearer_token", "ms_copilot_graph_base_url", "ms_copilot_web_grounding"],
+      desc: "Enterprise M365 Copilot Chat over Microsoft Graph with MSAL Entra ID delegated OAuth 2.0.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_account",
+        "ms_copilot_bearer_token",
+        "ms_copilot_graph_base_url",
+        "ms_copilot_web_grounding",
+      ],
     },
     {
       id: "copilot_studio",
-      label: "Copilot Studio (Direct Line)",
-      desc: "Bot Framework Direct Line v3, Token Endpoint, and multi-agent routing.",
-      keys: ["ms_copilot_directline_url", "ms_copilot_token_endpoint", "ms_copilot_directline_secret", "ms_copilot_agents_json"],
+      label: "Copilot Studio Direct (D2E + Microsoft Auth)",
+      desc: "Direct-to-Engine Power Platform SSE API — natively supports 'Authenticate with Microsoft' via MSAL + Entra ID.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_account",
+        "ms_copilot_d2e_url",
+        "ms_copilot_environment_id",
+        "ms_copilot_agent_schema",
+        "ms_copilot_bearer_token",
+        "ms_copilot_agents_json",
+      ],
+    },
+    {
+      id: "copilot_directline",
+      label: "Copilot Studio (Direct Line v3 + Microsoft SSO)",
+      desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID v2 OAuthCard SSO via MSAL.",
+      keys: [
+        "ms_copilot_directline_url",
+        "ms_copilot_token_endpoint",
+        "ms_copilot_directline_secret",
+        "ms_copilot_directline_user_id",
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_account",
+        "ms_copilot_bearer_token",
+        "ms_copilot_agents_json",
+      ],
     },
     {
       id: "security_copilot",
       label: "Microsoft Security Copilot",
-      desc: "Security Copilot workspace, polling interval, and Graph auth.",
-      keys: ["ms_copilot_auth_mode", "ms_copilot_bearer_token", "ms_security_copilot_workspace", "ms_security_copilot_poll_interval"],
+      desc: "Security Copilot workspace, polling interval, and MSAL Entra ID auth.",
+      keys: [
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
+        "ms_copilot_oauth_scope",
+        "ms_copilot_authority_host",
+        "ms_copilot_account",
+        "ms_copilot_bearer_token",
+        "ms_security_copilot_workspace",
+        "ms_security_copilot_poll_interval",
+      ],
     },
   ];
 
@@ -235,9 +381,55 @@
     }
     const raw = String((item && item.source) || "default").trim().toUpperCase();
     if (raw === "SESSION") return { label: "SESSION", cls: "origin-SESSION" };
-    if (raw === "ENV") return { label: "ENV", cls: "origin-ENV" };
-    if (raw === "PROFILE") return { label: "PROFILE", cls: "origin-PROFILE" };
+    if (raw === "ENV" || raw.startsWith("ENV:")) return { label: "ENV", cls: "origin-ENV" };
+    if (raw === "PROFILE" || raw === "SETTINGS") return { label: "PROFILE", cls: "origin-PROFILE" };
+    if (raw === "UNSET") return { label: "UNSET", cls: "origin-DEFAULT" };
     return { label: "DEFAULT", cls: "origin-DEFAULT" };
+  }
+
+  function getSettingSpecByKey(key) {
+    const list = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+    return list.find(function (s) { return s && s.key === key; }) || null;
+  }
+
+  function canResetSetting(item) {
+    if (!item) return false;
+    const src = String(item.source || "").trim().toLowerCase();
+    if (
+      item.has_saved ||
+      item.vault_hydrated ||
+      item.admin_controlled ||
+      src === "session"
+    ) {
+      return true;
+    }
+    if (item.env_override) return false;
+    if (item.secret && item.configured) return true;
+    const curVal = item.value != null ? String(item.value) : "";
+    const defVal = item.default != null ? String(item.default) : "";
+    return Boolean(curVal && curVal !== defVal);
+  }
+
+  function canResetKey(key) {
+    return canResetSetting(getSettingSpecByKey(key));
+  }
+
+  function createMiniResetBtn(opts) {
+    const o = opts || {};
+    const attrs = {
+      type: "button",
+      className: "btn btn-xs " + (o.variant || "btn-ghost") + " setting-mini-btn",
+      title: o.title || "Reset",
+    };
+    if (o.disabled) attrs.disabled = true;
+    if (o.resetKey) attrs["data-reset-key"] = o.resetKey;
+    if (o.resetField) attrs["data-reset-field"] = o.resetField;
+    const btn = el("button", attrs, o.label || "Reset");
+    btn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (typeof o.onClick === "function") o.onClick(ev);
+    });
+    return btn;
   }
 
   function getSettingCurrentValue(item) {
@@ -263,6 +455,9 @@
 
   function clearUnsavedSettings() {
     dirtyEdits.clear();
+    secretsInlineCreds.clear();
+    secretsTestResult = null;
+    secretsCatalogError = "";
     aiManualModelMode = false;
     if (policyData && policyData.policy) {
       policyDraft = clonePolicy(policyData.policy);
@@ -380,24 +575,32 @@
     const profileParam = "?" + params.join("&");
     const healthPath = cfg.probeHealth ? "/api/settings/health?probe=1&refresh=1" : "/api/settings/health";
     try {
-      const [snapRes, healthRes, polRes, knowRes, modelsRes, userProfRes] = await Promise.allSettled([
+      const [snapRes, healthRes, polRes, knowRes, modelsRes, userProfRes, secretsStRes] = await Promise.allSettled([
         API.apiFetch("/api/settings" + profileParam),
         API.apiFetch(healthPath),
         API.apiFetch("/api/ai/policy"),
         API.apiFetch("/api/knowledge?status=pending&limit=50"),
         API.apiFetch("/api/ai/models"),
         API.apiFetch("/api/user/profile"),
+        API.apiFetch("/api/settings/secrets/status"),
       ]);
 
       if (userProfRes.status === "fulfilled" && userProfRes.value) {
         userProfileData = userProfRes.value;
+      }
+      if (secretsStRes.status === "fulfilled" && secretsStRes.value) {
+        secretsStatusData = secretsStRes.value;
       }
       if (snapRes.status === "fulfilled" && snapRes.value) {
         snapshot = snapRes.value;
         if (snapshot.locked === false) showUnlockPrompt = false;
         if (Array.isArray(snapshot.categories) && snapshot.categories.length) {
           const validCats = snapshot.categories.map(function (c) { return c.id; });
-          if (!adminMountMode && activeCat === "recorded_future" && validCats.indexOf(activeCat) === -1) {
+          if (adminMountMode) {
+            if (validCats.indexOf(activeCat) === -1) {
+              activeCat = snapshot.categories[0].id;
+            }
+          } else if (activeCat === "recorded_future" && validCats.indexOf(activeCat) === -1) {
             activeCat = "user_credentials";
           } else if (activeCat !== "appearance" && activeCat !== "ai_policy" && activeCat !== "user_credentials" && validCats.indexOf(activeCat) === -1) {
             activeCat = snapshot.categories[0].id;
@@ -467,19 +670,953 @@
     }
   }
 
-  async function hydrateVaultSecrets() {
+  function isAdminPrivilegeActive() {
+    return Boolean(
+      adminMountMode ||
+      (shell && shell.getState().adminEnabled) ||
+      (secretsStatusData && secretsStatusData.is_admin)
+    );
+  }
+
+  function isActiveSettingsSurface() {
+    if (!shell) return false;
+    const st = shell.getState();
+    return Boolean(st.activeView === "settings" || (adminMountMode && st.activeView === "admin"));
+  }
+
+  function buildSecretKeySets() {
+    const authOnly = new Set();
+    const allKnown = new Set([
+      "secret_provider",
+      "secret_store_verify_ssl",
+      "secret_store_timeout",
+      "vault_secret_map",
+      "user_secret_map",
+    ]);
+    if (snapshot && Array.isArray(snapshot.settings)) {
+      snapshot.settings.forEach(function (s) {
+        if (s && s.category === "secret_manager" && s.key) allKnown.add(s.key);
+      });
+    }
+    Object.values(SECRET_PROVIDER_QUICK_SPECS).forEach(function (spec) {
+      if (spec.urlKey) allKnown.add(spec.urlKey);
+      if (spec.authModeKey) allKnown.add(spec.authModeKey);
+      Object.values(spec.authFields || {}).forEach(function (arr) {
+        arr.forEach(function (f) {
+          authOnly.add(f.key);
+          allKnown.add(f.key);
+        });
+      });
+    });
+    return { authOnly: authOnly, allKnown: allKnown };
+  }
+
+  function getEffectiveSecretSettingVal(key, fallback) {
+    const isAdminNow = isAdminPrivilegeActive();
+    if (isAdminNow && dirtyEdits.has(key)) return String(dirtyEdits.get(key) || "");
+    if ((isAdminNow || buildSecretKeySets().authOnly.has(key)) && secretsInlineCreds.has(key)) {
+      return String(secretsInlineCreds.get(key) || "");
+    }
+    if (isAdminNow && snapshot && Array.isArray(snapshot.settings)) {
+      const spec = snapshot.settings.find(function (s) { return s && s.key === key; });
+      if (spec) {
+        if (spec.secret) return "";
+        if (spec.value !== undefined && spec.value !== null && String(spec.value) !== "") return String(spec.value);
+        if (spec.default !== undefined && spec.default !== null) return String(spec.default);
+      }
+    }
+    if (key === "secret_provider" && secretsStatusData && secretsStatusData.provider) {
+      return String(secretsStatusData.provider);
+    }
+    return fallback !== undefined ? String(fallback) : "";
+  }
+
+  function collectSecretStoreOverrides(opts) {
+    const includeNonAuth = Boolean(!opts || opts.includeNonAuth !== false);
+    const sets = buildSecretKeySets();
+    const out = {};
+    for (const key of sets.allKnown) {
+      if (!includeNonAuth && !sets.authOnly.has(key)) continue;
+      let val = "";
+      if (dirtyEdits.has(key)) {
+        val = String(dirtyEdits.get(key) || "").trim();
+      } else if (secretsInlineCreds.has(key)) {
+        val = String(secretsInlineCreds.get(key) || "").trim();
+      }
+      if (!val || val === "********") continue;
+      out[key] = val;
+    }
+    return out;
+  }
+
+  function buildChoicesSelect(choices, curVal, opts) {
+    const o = opts || {};
+    const attrs = { className: o.className || "select" };
+    if (o.id) attrs.id = o.id;
+    const sel = el("select", attrs);
+    const norm = String(curVal == null ? "" : curVal).trim();
+    const normLow = norm.toLowerCase();
+    const normalizedChoices = Array.isArray(choices) ? choices.map(function (c) {
+      if (c && typeof c === "object") return { value: String(c.value || ""), label: String(c.label || c.value || "") };
+      return { value: String(c), label: String(c) };
+    }) : [];
+    const matched = normalizedChoices.find(function (c) { return c.value.toLowerCase() === normLow; });
+    if (norm && !matched && o.preserveUnknown !== false) {
+      sel.appendChild(el("option", { value: norm, selected: true }, norm));
+    }
+    if (!norm && o.allowEmpty !== false) {
+      sel.appendChild(el("option", { value: "", selected: true }, o.emptyLabel || "-- Select --"));
+    }
+    for (const ch of normalizedChoices) {
+      const isSel = Boolean(matched && ch.value === matched.value);
+      sel.appendChild(el("option", { value: ch.value, selected: isSel }, ch.label));
+    }
+    sel.value = matched ? matched.value : (norm || "");
+    if (typeof o.onChange === "function") {
+      sel.addEventListener("change", function () {
+        o.onChange(sel.value, sel);
+      });
+    }
+    return sel;
+  }
+
+  async function refreshSecretsStatus() {
     try {
+      secretsStatusData = await API.apiFetch("/api/settings/secrets/status");
+    } catch (_err) {}
+  }
+
+  async function hydratePersonalUserPam(opts) {
+    const o = opts || {};
+    const authOvr = collectSecretStoreOverrides({ includeNonAuth: false });
+    const body = Object.assign({}, authOvr);
+    if (o.sessionSlotRefs && typeof o.sessionSlotRefs === "object") {
+      body.session_slot_refs = o.sessionSlotRefs;
+    }
+    try {
+      userProfileData = await API.apiFetch("/api/user/hydrate-secrets", { method: "POST", body: body });
+      await refreshSecretsStatus();
+      if (o.syncShellUserStatus && typeof o.syncShellUserStatus === "function") {
+        o.syncShellUserStatus(userProfileData);
+      } else if (shell && typeof shell.applyStatusPayload === "function" && userProfileData) {
+        shell.applyStatusPayload({
+          user_unlocked: Boolean(userProfileData.user_unlocked),
+          user_analyst_id: userProfileData.analyst_id || "",
+          personal_credentials_active: userProfileData.personal_credentials_active || {},
+        });
+      }
+      if (shell) shell.showToast(userProfileData.message || "Personal keys hydrated from PAM.");
+      renderSidebar();
+      renderMain();
+    } catch (err) {
+      if (shell) shell.showToast("PAM hydration failed: " + err.message);
+    }
+  }
+
+  async function hydrateVaultSecrets() {
+    if (!adminMountMode && !isAdminPrivilegeActive()) {
+      return hydratePersonalUserPam();
+    }
+    try {
+      const ovr = collectSecretStoreOverrides({ includeNonAuth: true });
+      const body = { force: true, overwrite_existing: Boolean(secretsOverwriteEnv) };
+      if (Object.keys(ovr).length > 0) {
+        body.secret_store = ovr;
+      }
       const res = await API.apiFetch("/api/settings/hydrate-secrets", {
         method: "POST",
-        body: { force: true, overwrite_existing: false },
+        body: body,
       });
       if (shell) {
-        shell.showToast("Hydrated " + (res.count || 0) + " secret(s) from configured vault/PAM store.");
+        if ((res.count || 0) > 0) {
+          shell.showToast("Hydrated " + res.count + " secret(s): " + (res.hydrated_keys || []).join(", "));
+        } else if (res.warning) {
+          shell.showToast(res.warning);
+        } else {
+          shell.showToast("Hydrated " + (res.count || 0) + " secret(s) from configured vault/PAM store.");
+        }
       }
       await loadAllData({ probeHealth: false });
     } catch (err) {
       if (shell) shell.showToast("Vault hydration failed: " + err.message);
     }
+  }
+
+  async function runTestSecretStore() {
+    const isAdmin = isAdminPrivilegeActive();
+    secretsTestLoading = true;
+    secretsTestResult = null;
+    renderMain();
+    try {
+      const ovr = collectSecretStoreOverrides({ includeNonAuth: isAdmin });
+      const res = await API.apiFetch("/api/settings/secrets/test", {
+        method: "POST",
+        body: ovr,
+      });
+      secretsTestResult = res;
+      if (shell) shell.showToast("Secret Store connected (" + (res.provider || "ok") + ").");
+    } catch (err) {
+      secretsTestResult = { ok: false, error: err.message || String(err) };
+      if (shell) shell.showToast("Secret Store test failed: " + secretsTestResult.error);
+    } finally {
+      secretsTestLoading = false;
+      renderMain();
+    }
+  }
+
+  async function runLoadSecretFields(itemId) {
+    if (!itemId) {
+      secretsFieldsList = [];
+      secretsSelectedRef = "";
+      renderMain();
+      return;
+    }
+    const isAdmin = isAdminPrivilegeActive();
+    secretsFieldsLoading = true;
+    renderMain();
+    try {
+      const ovr = collectSecretStoreOverrides({ includeNonAuth: isAdmin });
+      const res = await API.apiFetch("/api/settings/secrets/fields", {
+        method: "POST",
+        body: Object.assign({ item_id: itemId }, ovr),
+      });
+      secretsFieldsList = Array.isArray(res.fields) ? res.fields : [];
+      secretsSelectedRef = secretsFieldsList.length ? String(secretsFieldsList[0].ref || "") : "";
+    } catch (err) {
+      secretsFieldsList = [];
+      secretsSelectedRef = "";
+      secretsCatalogError = err.message || String(err);
+    } finally {
+      secretsFieldsLoading = false;
+      renderMain();
+    }
+  }
+
+  async function runLoadSecretsCatalog() {
+    const isAdmin = isAdminPrivilegeActive();
+    secretsCatalogLoading = true;
+    secretsCatalogError = "";
+    renderMain();
+    try {
+      const ovr = collectSecretStoreOverrides({ includeNonAuth: isAdmin });
+      const res = await API.apiFetch("/api/settings/secrets/catalog", {
+        method: "POST",
+        body: Object.assign({ query: secretsCatalogQuery, limit: 150 }, ovr),
+      });
+      secretsCatalogData = res;
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (!items.length) {
+        secretsSelectedItemId = "";
+        secretsFieldsList = [];
+        secretsSelectedRef = "";
+        if (shell) shell.showToast("No secret entries matched in " + (res.provider || "store") + ".");
+      } else {
+        const curItem = items.find(function (it) { return it.item_id === secretsSelectedItemId; }) || items[0];
+        secretsSelectedItemId = curItem.item_id;
+        if (Array.isArray(curItem.fields) && curItem.fields.length) {
+          secretsFieldsList = curItem.fields;
+          secretsSelectedRef = String(curItem.fields[0].ref || "");
+        } else {
+          secretsCatalogLoading = false;
+          await runLoadSecretFields(curItem.item_id);
+          return;
+        }
+        if (shell) shell.showToast("Loaded " + items.length + " secret item(s) from " + (res.provider || "store") + ".");
+      }
+    } catch (err) {
+      secretsCatalogError = err.message || String(err);
+      if (shell) shell.showToast("Secret discovery failed: " + secretsCatalogError);
+    } finally {
+      secretsCatalogLoading = false;
+      renderMain();
+    }
+  }
+
+  async function runMapOrUnmapSecret(opts) {
+    const o = opts || {};
+    const isAdmin = isAdminPrivilegeActive();
+    if (!isAdmin) {
+      if (o.action === "map" && o.targetKey && o.secretRef) {
+        const slotMap = {};
+        slotMap[o.targetKey] = o.secretRef;
+        return hydratePersonalUserPam({ sessionSlotRefs: slotMap });
+      }
+      if (shell) shell.showToast("Admin mode is required to modify saved secret mappings.");
+      return;
+    }
+    const ovr = collectSecretStoreOverrides({ includeNonAuth: true });
+    try {
+      const res = await API.apiFetch("/api/settings/secrets/map", {
+        method: "POST",
+        body: Object.assign({
+          action: o.action || "map",
+          target_type: o.targetType || secretsTargetType || "admin",
+          target_key: o.targetKey || secretsTargetKey,
+          secret_ref: o.secretRef || secretsSelectedRef,
+          hydrate_now: o.hydrateNow !== false,
+          overwrite_existing: Boolean(secretsOverwriteEnv),
+          save_store_config: true,
+        }, Object.keys(ovr).length ? { secret_store: ovr } : {}),
+      });
+      secretsStatusData = res;
+      if (o.action !== "unmap") {
+        const sets = buildSecretKeySets();
+        for (const k of sets.allKnown) {
+          dirtyEdits.delete(k);
+          secretsInlineCreds.delete(k);
+        }
+        updateDirtyBadges();
+      }
+      if (shell) {
+        shell.showToast(res.warning || res.message || "Updated secret mapping.");
+      }
+      await loadAllData({ probeHealth: false });
+    } catch (err) {
+      if (shell) shell.showToast("Secret mapping failed: " + err.message);
+    }
+  }
+
+  function buildTargetOptionsForScope(targetType, ssMeta) {
+    const FALLBACK_ADMIN = [
+      { key: "rf_api_token", label: "Recorded Future API Token", category: "recorded_future" },
+      { key: "s1_api_token", label: "SentinelOne API Token", category: "sentinelone" },
+      { key: "splunk_token", label: "Splunk Bearer Token", category: "splunk" },
+      { key: "splunk_password", label: "Splunk Password", category: "splunk" },
+      { key: "splunk_username", label: "Splunk Username", category: "splunk" },
+      { key: "rf_sandbox_token", label: "RF Sandbox API Token", category: "recorded_future" },
+      { key: "rf_llm_api_key", label: "Local / OpenAI LLM API Key", category: "ai" },
+      { key: "gemini_api_key", label: "Google Gemini API Key", category: "ai" },
+      { key: "db_password", label: "Database Password", category: "database" },
+      { key: "db_dsn", label: "Custom Database DSN", category: "database" },
+    ];
+    if (targetType === "admin") {
+      const src = (secretsStatusData && Array.isArray(secretsStatusData.admin_targets) && secretsStatusData.admin_targets.length)
+        ? secretsStatusData.admin_targets
+        : FALLBACK_ADMIN;
+      return src.map(function (t) {
+        const flags = [];
+        if (t.vault_hydrated) flags.push("HYDRATED");
+        else if (t.mapped) flags.push("MAPPED");
+        else if (t.configured) flags.push("SET");
+        return {
+          value: t.key,
+          label: (t.label || t.key) + " (" + t.key + ")" + (flags.length ? (" [" + flags.join("/") + "]") : ""),
+        };
+      });
+    }
+    const out = [];
+    const userSlots = (secretsStatusData && Array.isArray(secretsStatusData.user_slots))
+      ? secretsStatusData.user_slots
+      : [];
+    if (userSlots.length > 0) {
+      userSlots.forEach(function (sl) {
+        const fields = Array.isArray(sl.available_fields) && sl.available_fields.length
+          ? sl.available_fields
+          : ["api_token"];
+        fields.forEach(function (fld) {
+          const fullKey = sl.slot_key + ":" + fld;
+          const isMapped = Array.isArray(sl.fields) && sl.fields.includes(fld);
+          out.push({
+            value: fullKey,
+            label: (sl.label || sl.slot_key) + " — " + fld + " (" + fullKey + ")" + (isMapped ? " [MAPPED]" : ""),
+          });
+        });
+      });
+    } else if (userProfileData && userProfileData.slots) {
+      const slotGroups = [
+        ["sentinelone", userProfileData.slots.sentinelone || [], ["api_token"]],
+        ["splunk", userProfileData.slots.splunk || [], ["token", "password", "username"]],
+        ["recorded_future", userProfileData.slots.recorded_future || [], ["api_token", "sandbox_token"]],
+      ];
+      slotGroups.forEach(function (g) {
+        const svc = g[0], list = g[1], defFields = g[2];
+        list.forEach(function (sl) {
+          const fields = svc === "recorded_future" && sl.instance_id !== "primary" ? ["api_token"] : defFields;
+          fields.forEach(function (fld) {
+            const fullKey = svc + ":" + sl.instance_id + ":" + fld;
+            out.push({
+              value: fullKey,
+              label: (sl.label || fullKey) + " — " + fld + " (" + fullKey + ")",
+            });
+          });
+        });
+      });
+    }
+    if (!out.length) {
+      out.push(
+        { value: "sentinelone:primary:api_token", label: "Primary SentinelOne — api_token" },
+        { value: "splunk:primary:token", label: "Primary Splunk / ES — token" },
+        { value: "recorded_future:primary:api_token", label: "Primary Recorded Future — api_token" }
+      );
+    }
+    return out;
+  }
+
+  function renderSecretManagerWorkbench(parentEl, opts) {
+    const o = opts || {};
+    const surface = o.surface || "admin";
+    const data = o.data || userProfileData || {};
+    const ssMeta = (data && data.secret_store) || {};
+    const isAdmin = isAdminPrivilegeActive();
+    const stData = secretsStatusData || {};
+    const effProv = (getEffectiveSecretSettingVal("secret_provider", ssMeta.provider || stData.provider || "none") || "none").trim().toLowerCase();
+    const provSpec = SECRET_PROVIDER_QUICK_SPECS[effProv] || null;
+    const effAuthMode = provSpec && provSpec.authModeKey
+      ? (getEffectiveSecretSettingVal(provSpec.authModeKey, ssMeta.auth_mode || stData.auth_mode || provSpec.authModes[0]) || provSpec.authModes[0]).trim().toLowerCase()
+      : (provSpec ? Object.keys(provSpec.authFields || {})[0] || "default" : "");
+
+    const card = el("div", {
+      id: "secretManagerWorkbench",
+      className: "es-context-card",
+      style: { marginBottom: "12px", borderColor: "rgba(137, 87, 229, 0.45)" },
+    });
+
+    const head = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } });
+    const titleTxt = surface === "user"
+      ? ("Secret Management & Backend Token Rehydration (" + (effProv !== "none" ? effProv.toUpperCase() : "NOT CONFIGURED") + ")")
+      : ("Secret Store Catalog, Mapping & Token Rehydration (" + (effProv !== "none" ? effProv.toUpperCase() : "SELECT PROVIDER") + ")");
+    head.appendChild(el("strong", { style: { color: "var(--warn-bright)" } }, titleTxt));
+
+    const badgeWrap = el("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" } });
+    const adminHydCount = Array.isArray(stData.hydrated_admin_keys) ? stData.hydrated_admin_keys.length : 0;
+    const userHydCount = Array.isArray(stData.hydrated_user_slots)
+      ? stData.hydrated_user_slots.length
+      : (Array.isArray(ssMeta.hydrated_slots) ? ssMeta.hydrated_slots.length : 0);
+    if (isAdmin) {
+      badgeWrap.appendChild(el("span", {
+        className: adminHydCount > 0 ? "origin-badge origin-HYDRATED" : "admin-pill-badge",
+      }, adminHydCount > 0 ? ("ADMIN TOKENS HYDRATED: " + adminHydCount) : "0 ADMIN TOKENS HYDRATED"));
+    }
+    badgeWrap.appendChild(el("span", {
+      className: userHydCount > 0 ? "readonly-badge" : "sev-pill sev-Medium",
+    }, userHydCount > 0 ? ("PERSONAL PAM SLOTS: " + userHydCount) : "PERSONAL PAM: NOT HYDRATED"));
+    head.appendChild(badgeWrap);
+    card.appendChild(head);
+
+    card.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-muted)", marginTop: "3px" } },
+      isAdmin
+        ? "Select your Secret Manager provider, set the auth key, discover secret entries/fields from the catalog dropdowns, map them to Admin Backend Service API Tokens or Personal Slots, and rehydrate directly into memory (never saved as plaintext)."
+        : "Authenticate against the configured PAM / Secret Manager to discover allowed secrets and hydrate your personal service tokens in memory."));
+
+    if ((stData.last_error || ssMeta.last_error)) {
+      card.appendChild(el("div", { style: { fontSize: "11.5px", color: "var(--danger-bright)", marginTop: "4px" } },
+        "Last PAM Error: " + (stData.last_error || ssMeta.last_error)));
+    }
+
+    if (!isAdmin && !ssMeta.enabled && !stData.enabled) {
+      const noAdminRow = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "8px" } });
+      noAdminRow.appendChild(el("span", { style: { fontSize: "11.5px", color: "var(--text-muted)" } },
+        "No Secret Manager provider is currently enabled on this profile. Unlock Admin Mode to configure a Secret Manager provider and Admin backend service API tokens."));
+      if (shell && typeof shell.switchView === "function") {
+        const goAdmBtn = el("button", { type: "button", className: "btn btn-xs btn-cyan" }, "Open Admin Mode (Alt+4)");
+        goAdmBtn.addEventListener("click", function () { shell.switchView("admin"); });
+        noAdminRow.appendChild(goAdmBtn);
+      }
+      card.appendChild(noAdminRow);
+      parentEl.appendChild(card);
+      return;
+    }
+
+    // Inline Provider / Endpoint / Auth Key section (full controls in User Settings for Admin; auth inputs in User Settings for Analysts)
+    const showQuickProviderControls = Boolean(isAdmin && surface === "user");
+    const authFieldsList = provSpec
+      ? (provSpec.authFields[effAuthMode] || provSpec.authFields.default || [])
+      : (Array.isArray(ssMeta.required_fields) ? ssMeta.required_fields : []);
+
+    if (showQuickProviderControls || (!isAdmin && authFieldsList.length > 0)) {
+      const cfgGrid = el("div", { className: "settings-instance-grid", style: { marginTop: "8px" } });
+      if (showQuickProviderControls) {
+        const provFg = el("div", { className: "field-group" });
+        provFg.appendChild(el("label", { className: "field-label" }, "Secret Manager Provider"));
+        const provSel = buildChoicesSelect(
+          [
+            { value: "none", label: "none (Disabled)" },
+            { value: "hashicorp_vault", label: "HashiCorp Vault / OpenBao" },
+            { value: "secret_server", label: "Delinea / Thycotic Secret Server" },
+            { value: "onepassword_connect", label: "1Password Connect" },
+            { value: "bitwarden", label: "Bitwarden (bw serve)" },
+            { value: "akeyless", label: "Akeyless Vault" },
+          ],
+          effProv,
+          {
+            id: "secretsQuickProviderSelect",
+            allowEmpty: false,
+            onChange: function (val) {
+              dirtyEdits.set("secret_provider", val);
+              secretsInlineCreds.set("secret_provider", val);
+              secretsCatalogData = null;
+              secretsFieldsList = [];
+              secretsSelectedItemId = "";
+              secretsSelectedRef = "";
+              secretsTestResult = null;
+              updateDirtyBadges();
+              renderMain();
+            },
+          }
+        );
+        provFg.appendChild(provSel);
+        cfgGrid.appendChild(provFg);
+
+        if (provSpec && provSpec.urlKey) {
+          const urlFg = el("div", { className: "field-group" });
+          const urlLblRow = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px" } });
+          urlLblRow.appendChild(el("label", { className: "field-label" }, provSpec.urlLabel));
+          const urlBtns = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
+          if (dirtyEdits.has(provSpec.urlKey)) {
+            urlBtns.appendChild(createMiniResetBtn({
+              label: "\u21BA",
+              title: "Discard unsaved edit",
+              onClick: function () {
+                dirtyEdits.delete(provSpec.urlKey);
+                secretsInlineCreds.delete(provSpec.urlKey);
+                updateDirtyBadges();
+                renderMain();
+              },
+            }));
+          }
+          if (canResetKey(provSpec.urlKey)) {
+            urlBtns.appendChild(createMiniResetBtn({
+              label: "Reset",
+              resetKey: provSpec.urlKey,
+              title: "Reset " + provSpec.urlLabel + " (" + provSpec.urlKey + ")",
+              onClick: function () { resetSettingsKeys([provSpec.urlKey]); },
+            }));
+          }
+          if (urlBtns.children.length) urlLblRow.appendChild(urlBtns);
+          urlFg.appendChild(urlLblRow);
+          const urlInp = el("input", {
+            id: "secretsQuickUrlInput",
+            type: "text",
+            className: "input",
+            style: { fontFamily: "var(--font-mono)" },
+            value: getEffectiveSecretSettingVal(provSpec.urlKey, stData.url || ssMeta.url || ""),
+            placeholder: provSpec.urlPlaceholder || "Enter Secret Store endpoint URL...",
+            autocomplete: "off",
+          });
+          urlInp.addEventListener("input", function () {
+            dirtyEdits.set(provSpec.urlKey, urlInp.value);
+            secretsInlineCreds.set(provSpec.urlKey, urlInp.value);
+            updateDirtyBadges();
+          });
+          urlFg.appendChild(urlInp);
+          cfgGrid.appendChild(urlFg);
+        }
+
+        if (provSpec && provSpec.authModeKey && Array.isArray(provSpec.authModes)) {
+          const amFg = el("div", { className: "field-group" });
+          amFg.appendChild(el("label", { className: "field-label" }, "Auth Mode"));
+          const amSel = buildChoicesSelect(provSpec.authModes, effAuthMode, {
+            id: "secretsQuickAuthModeSelect",
+            allowEmpty: false,
+            onChange: function (val) {
+              dirtyEdits.set(provSpec.authModeKey, val);
+              secretsInlineCreds.set(provSpec.authModeKey, val);
+              updateDirtyBadges();
+              renderMain();
+            },
+          });
+          amFg.appendChild(amSel);
+          cfgGrid.appendChild(amFg);
+        }
+      }
+
+      for (const rf of authFieldsList) {
+        const keyFg = el("div", { className: "field-group" });
+        const lblRow = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px" } });
+        lblRow.appendChild(el("label", { className: "field-label" }, rf.label || rf.key));
+        const stRf = Array.isArray(stData.required_fields)
+          ? stData.required_fields.find(function (x) { return x && x.key === rf.key; })
+          : null;
+        const rfBadges = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
+        if (rf.type === "password" && stRf && stRf.configured) {
+          rfBadges.appendChild(el("span", { className: "readonly-badge", style: { fontSize: "9.5px", padding: "1px 5px" } }, "SET"));
+        }
+        if (isAdmin) {
+          if (dirtyEdits.has(rf.key)) {
+            rfBadges.appendChild(createMiniResetBtn({
+              label: "\u21BA",
+              title: "Discard unsaved edit",
+              onClick: function () {
+                dirtyEdits.delete(rf.key);
+                secretsInlineCreds.delete(rf.key);
+                updateDirtyBadges();
+                renderMain();
+              },
+            }));
+          }
+          if (canResetKey(rf.key) || (stRf && stRf.configured && !getSettingSpecByKey(rf.key))) {
+            rfBadges.appendChild(createMiniResetBtn({
+              label: "Reset",
+              resetKey: rf.key,
+              title: "Clear " + (rf.label || rf.key) + " (" + rf.key + ")",
+              onClick: function () { resetSettingsKeys([rf.key]); },
+            }));
+          }
+        } else if (secretsInlineCreds.has(rf.key)) {
+          rfBadges.appendChild(createMiniResetBtn({
+            label: "Clear",
+            title: "Clear entered transient secret",
+            onClick: function () {
+              secretsInlineCreds.delete(rf.key);
+              renderMain();
+            },
+          }));
+        }
+        if (rfBadges.children.length) lblRow.appendChild(rfBadges);
+        keyFg.appendChild(lblRow);
+        const curRfVal = rf.type === "password"
+          ? (secretsInlineCreds.has(rf.key) ? secretsInlineCreds.get(rf.key) : (dirtyEdits.has(rf.key) ? dirtyEdits.get(rf.key) : ""))
+          : getEffectiveSecretSettingVal(rf.key, "");
+        const rfInp = el("input", {
+          id: "secretsAuthInput_" + rf.key,
+          type: rf.type === "password" && !showSecretInputs ? "password" : "text",
+          className: "input",
+          style: { fontFamily: "var(--font-mono)" },
+          value: curRfVal || "",
+          placeholder: (stRf && stRf.configured && rf.type === "password") ? "******** (saved — enter to override)" : (rf.placeholder || ""),
+          autocomplete: "off",
+        });
+        rfInp.addEventListener("input", function () {
+          const val = rfInp.value;
+          if (!val || val === "********") {
+            secretsInlineCreds.delete(rf.key);
+            if (isAdmin) dirtyEdits.delete(rf.key);
+          } else {
+            secretsInlineCreds.set(rf.key, val);
+            if (isAdmin) dirtyEdits.set(rf.key, val);
+          }
+          if (isAdmin) updateDirtyBadges();
+        });
+        keyFg.appendChild(rfInp);
+        cfgGrid.appendChild(keyFg);
+      }
+      card.appendChild(cfgGrid);
+    }
+
+    // Step 1: Connection Test, Catalog Discovery & Direct Rehydrate Action Row
+    const actionBar = el("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "9px" } });
+    const filterInp = el("input", {
+      id: "secretsCatalogFilterInput",
+      type: "search",
+      className: "input",
+      style: { width: "175px" },
+      value: secretsCatalogQuery,
+      placeholder: "Filter catalog secrets...",
+      autocomplete: "off",
+    });
+    filterInp.addEventListener("input", function () {
+      secretsCatalogQuery = filterInp.value;
+    });
+    filterInp.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        runLoadSecretsCatalog();
+      }
+    });
+    actionBar.appendChild(filterInp);
+
+    if (showQuickProviderControls) {
+      const saveStoreBtn = el("button", {
+        id: "btnSaveSecretStoreQuick",
+        type: "button",
+        className: "btn btn-xs btn-ok",
+      }, "Save Provider & Key");
+      saveStoreBtn.addEventListener("click", function () {
+        applySettingsChanges("PROFILE");
+      });
+      actionBar.appendChild(saveStoreBtn);
+    }
+
+    const testBtn = el("button", {
+      id: "btnTestSecretStore",
+      type: "button",
+      className: "btn btn-xs btn-cyan",
+      disabled: secretsTestLoading || effProv === "none",
+    }, secretsTestLoading ? "Testing..." : "Test Connection");
+    testBtn.addEventListener("click", runTestSecretStore);
+    actionBar.appendChild(testBtn);
+
+    const loadCatBtn = el("button", {
+      id: "btnLoadSecretsCatalog",
+      type: "button",
+      className: "btn btn-xs btn-primary",
+      disabled: secretsCatalogLoading || effProv === "none",
+    }, secretsCatalogLoading ? "Loading..." : "Load Secrets Catalog");
+    loadCatBtn.addEventListener("click", runLoadSecretsCatalog);
+    actionBar.appendChild(loadCatBtn);
+
+    if (isAdmin) {
+      const hydAdminBtn = el("button", {
+        id: "btnRehydrateAdminTokens",
+        type: "button",
+        className: "btn btn-xs btn-purple",
+        disabled: effProv === "none",
+      }, "Rehydrate Admin Backend Tokens");
+      hydAdminBtn.addEventListener("click", hydrateVaultSecrets);
+      actionBar.appendChild(hydAdminBtn);
+
+      const ovrLbl = el("label", { style: { display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--text-muted)", cursor: "pointer" } });
+      const ovrChk = el("input", { type: "checkbox", checked: secretsOverwriteEnv });
+      ovrChk.addEventListener("change", function () { secretsOverwriteEnv = Boolean(ovrChk.checked); });
+      ovrLbl.appendChild(ovrChk);
+      ovrLbl.appendChild(el("span", null, "Overwrite ENV"));
+      actionBar.appendChild(ovrLbl);
+    }
+
+    const hydUserBtn = el("button", {
+      id: "btnHydratePersonalPam",
+      type: "button",
+      className: "btn btn-xs " + (isAdmin ? "btn-ghost" : "btn-purple"),
+      disabled: effProv === "none",
+    }, "Authenticate & Hydrate Personal Keys");
+    hydUserBtn.addEventListener("click", function () {
+      hydratePersonalUserPam({ syncShellUserStatus: o.syncShellUserStatus });
+    });
+    actionBar.appendChild(hydUserBtn);
+    card.appendChild(actionBar);
+
+    if (secretsTestResult) {
+      card.appendChild(el("div", {
+        style: {
+          marginTop: "6px",
+          fontSize: "11px",
+          color: secretsTestResult.ok ? "var(--ok-bright)" : "var(--danger-bright)",
+        },
+      }, secretsTestResult.ok
+        ? ("CONNECTED: " + String(secretsTestResult.provider || effProv).toUpperCase() + (secretsTestResult.auth_mode ? (" (" + secretsTestResult.auth_mode + ")") : ""))
+        : ("CONNECTION FAILED: " + (secretsTestResult.error || "Unknown error"))));
+    }
+    if (secretsCatalogError) {
+      card.appendChild(el("div", { style: { marginTop: "4px", fontSize: "11px", color: "var(--danger-bright)" } },
+        "Catalog Error: " + secretsCatalogError));
+    }
+
+    // Step 2: Secret Item -> Field -> Target Token / Slot Mapping Dropdowns
+    if (!isAdmin) secretsTargetType = "user";
+    const items = (secretsCatalogData && Array.isArray(secretsCatalogData.items)) ? secretsCatalogData.items : [];
+    const targetOpts = buildTargetOptionsForScope(secretsTargetType, ssMeta);
+    if (!targetOpts.some(function (t) { return t.value === secretsTargetKey; })) {
+      secretsTargetKey = targetOpts.length ? targetOpts[0].value : "";
+    }
+
+    const pickerGrid = el("div", { className: "settings-instance-grid", style: { marginTop: "10px", paddingTop: "8px", borderTop: "1px solid var(--border)" } });
+
+    const itemFg = el("div", { className: "field-group" });
+    itemFg.appendChild(el("label", { className: "field-label" }, "1. Secret Catalog Item (" + items.length + ")"));
+    const itemChoices = items.map(function (it) {
+      const fCnt = Array.isArray(it.fields) ? it.fields.length : 0;
+      const title = it.item_title || it.path || it.item_id;
+      return {
+        value: it.item_id,
+        label: fCnt ? (title + " (" + fCnt + " field" + (fCnt === 1 ? "" : "s") + ")") : title,
+      };
+    });
+    const itemSel = buildChoicesSelect(itemChoices, secretsSelectedItemId, {
+      id: "secretsItemSelect",
+      emptyLabel: items.length ? "-- Select Secret Item --" : "-- Click 'Load Secrets Catalog' --",
+      onChange: function (val) {
+        secretsSelectedItemId = val;
+        const found = items.find(function (it) { return it.item_id === val; });
+        if (found && Array.isArray(found.fields) && found.fields.length) {
+          secretsFieldsList = found.fields;
+          secretsSelectedRef = String(found.fields[0].ref || "");
+          renderMain();
+        } else {
+          runLoadSecretFields(val);
+        }
+      },
+    });
+    itemFg.appendChild(itemSel);
+    pickerGrid.appendChild(itemFg);
+
+    const fldFg = el("div", { className: "field-group" });
+    fldFg.appendChild(el("label", { className: "field-label" }, secretsFieldsLoading ? "2. Secret Field (loading...)" : "2. Secret Field (" + secretsFieldsList.length + ")"));
+    const fldChoices = secretsFieldsList.map(function (f) {
+      return {
+        value: f.ref,
+        label: (f.field_key || f.display_label || f.ref) + (f.is_secret ? " (secret)" : ""),
+      };
+    });
+    if (!fldChoices.some(function (c) { return c.value === secretsSelectedRef; })) {
+      secretsSelectedRef = fldChoices.length ? fldChoices[0].value : "";
+    }
+    const fldSel = buildChoicesSelect(fldChoices, secretsSelectedRef, {
+      id: "secretsFieldSelect",
+      emptyLabel: secretsFieldsList.length ? "-- Select Field --" : "-- Select an Item first --",
+      onChange: function (val) {
+        secretsSelectedRef = val;
+        const previewEl = document.getElementById("secretsSelectedRefPreview");
+        if (previewEl) {
+          previewEl.textContent = val ? ("Selected Vault Ref: " + val) : "";
+        }
+        const mBtn = document.getElementById("btnMapAndHydrateSecret");
+        if (mBtn) {
+          mBtn.disabled = !secretsSelectedRef || !secretsTargetKey;
+        }
+      },
+    });
+    fldFg.appendChild(fldSel);
+    pickerGrid.appendChild(fldFg);
+
+    if (isAdmin) {
+      const scopeFg = el("div", { className: "field-group" });
+      scopeFg.appendChild(el("label", { className: "field-label" }, "3. Target Token Scope"));
+      const scopeSel = buildChoicesSelect([
+        { value: "admin", label: "Admin Backend Service Token (Global)" },
+        { value: "user", label: "Personal Analyst Slot (User PAM)" },
+      ], secretsTargetType, {
+        id: "secretsTargetTypeSelect",
+        allowEmpty: false,
+        onChange: function (val) {
+          secretsTargetType = val || "admin";
+          const nextOpts = buildTargetOptionsForScope(secretsTargetType, ssMeta);
+          secretsTargetKey = nextOpts.length ? nextOpts[0].value : "";
+          renderMain();
+        },
+      });
+      scopeFg.appendChild(scopeSel);
+      pickerGrid.appendChild(scopeFg);
+    }
+
+    const tgtFg = el("div", { className: "field-group" });
+    tgtFg.appendChild(el("label", { className: "field-label" },
+      isAdmin ? (secretsTargetType === "admin" ? "4. Admin Backend Service Token" : "4. Personal Credential Slot") : "3. Personal Credential Slot"));
+    const tgtSel = buildChoicesSelect(targetOpts, secretsTargetKey, {
+      id: "secretsTargetKeySelect",
+      allowEmpty: false,
+      onChange: function (val) {
+        secretsTargetKey = val;
+      },
+    });
+    tgtFg.appendChild(tgtSel);
+    pickerGrid.appendChild(tgtFg);
+    card.appendChild(pickerGrid);
+
+    const mapBar = el("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "8px" } });
+    const mapBtn = el("button", {
+      id: "btnMapAndHydrateSecret",
+      type: "button",
+      className: "btn btn-xs btn-ok",
+      disabled: !secretsSelectedRef || !secretsTargetKey,
+    }, isAdmin
+      ? (secretsTargetType === "admin" ? "Map to Admin Token & Rehydrate Now" : "Save User Slot Mapping")
+      : "Hydrate Selected Personal Slot");
+    mapBtn.addEventListener("click", function () {
+      runMapOrUnmapSecret({
+        action: "map",
+        targetType: secretsTargetType,
+        targetKey: secretsTargetKey,
+        secretRef: secretsSelectedRef,
+        hydrateNow: true,
+      });
+    });
+    mapBar.appendChild(mapBtn);
+    mapBar.appendChild(el("span", {
+      id: "secretsSelectedRefPreview",
+      style: { fontSize: "10.5px", fontFamily: "var(--font-mono)", color: "var(--accent-soft)" },
+    }, secretsSelectedRef ? ("Selected Vault Ref: " + secretsSelectedRef) : ""));
+    card.appendChild(mapBar);
+
+    // Step 3: Current Admin Backend Service API Tokens & Mapped User Slots Status Table
+    if (isAdmin && Array.isArray(stData.admin_targets) && stData.admin_targets.length) {
+      const importantKeys = new Set([
+        "rf_api_token",
+        "s1_api_token",
+        "splunk_token",
+        "splunk_password",
+        "rf_llm_api_key",
+        "gemini_api_key",
+        "db_password",
+      ]);
+      const visibleTargets = stData.admin_targets.filter(function (t) {
+        return t.mapped || t.vault_hydrated || t.configured || importantKeys.has(t.key);
+      });
+      const stWrap = el("div", { style: { marginTop: "10px", paddingTop: "8px", borderTop: "1px solid var(--border)" } });
+      stWrap.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "700", color: "var(--text-bright)", marginBottom: "6px" } },
+        "Admin Backend Service API Token Posture"));
+      const grid = el("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "6px" } });
+      visibleTargets.forEach(function (t) {
+        const chip = el("div", {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "6px",
+            padding: "5px 8px",
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border)",
+            borderRadius: "4px",
+          },
+        });
+        const leftInfo = el("div", { style: { minWidth: "0" } });
+        leftInfo.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "600", color: "var(--text-bright)" } }, t.label || t.key));
+        leftInfo.appendChild(el("div", { style: { fontSize: "10px", fontFamily: "var(--font-mono)", color: "var(--text-muted)" } },
+          t.key + (t.mapped_summary ? (" • " + t.mapped_summary) : "")));
+        chip.appendChild(leftInfo);
+
+        const rightInfo = el("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 } });
+        let stCls = "admin-pill-badge";
+        let stTxt = "UNSET";
+        if (t.vault_hydrated) {
+          stCls = "origin-badge origin-HYDRATED";
+          stTxt = "HYDRATED";
+        } else if (t.env_override) {
+          stCls = "origin-badge origin-ENV";
+          stTxt = "ENV";
+        } else if (t.configured) {
+          stCls = "readonly-badge";
+          stTxt = String(t.source || "PROFILE").toUpperCase();
+        } else if (t.mapped) {
+          stCls = "sev-pill sev-Medium";
+          stTxt = "MAPPED";
+        }
+        rightInfo.appendChild(el("span", { className: stCls, style: { fontSize: "9.5px", padding: "1px 5px" } }, stTxt));
+        if (canResetKey(t.key) || t.vault_hydrated || (t.configured && !t.env_override)) {
+          rightInfo.appendChild(createMiniResetBtn({
+            label: "Reset",
+            variant: "btn-warn",
+            resetKey: t.key,
+            title: "Clear saved/session key for " + t.key,
+            onClick: function () { resetSettingsKeys([t.key]); },
+          }));
+        }
+        if (t.mapped) {
+          const unBtn = el("button", { type: "button", className: "btn btn-xs btn-danger", style: { padding: "1px 5px", fontSize: "9.5px" } }, "Unmap");
+          unBtn.addEventListener("click", function () {
+            runMapOrUnmapSecret({ action: "unmap", targetType: "admin", targetKey: t.key, hydrateNow: false });
+          });
+          rightInfo.appendChild(unBtn);
+        }
+        chip.appendChild(rightInfo);
+        grid.appendChild(chip);
+      });
+      stWrap.appendChild(grid);
+      card.appendChild(stWrap);
+    }
+
+    const mappedUserSlots = Array.isArray(stData.user_slots)
+      ? stData.user_slots.filter(function (sl) { return sl.managed; })
+      : [];
+    if (isAdmin && mappedUserSlots.length) {
+      const uWrap = el("div", { style: { marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" } });
+      uWrap.appendChild(el("span", { style: { fontSize: "10.5px", color: "var(--text-muted)", fontWeight: "600" } }, "Mapped User PAM Slots:"));
+      mappedUserSlots.forEach(function (sl) {
+        (sl.fields || []).forEach(function (fld) {
+          const fullSlotKey = sl.slot_key + ":" + fld;
+          const chip = el("span", { className: "readonly-badge", style: { display: "inline-flex", alignItems: "center", gap: "5px" } });
+          chip.appendChild(el("span", null, fullSlotKey));
+          const xBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost", style: { padding: "0 4px", fontSize: "9.5px" }, title: "Unmap " + fullSlotKey }, "x");
+          xBtn.addEventListener("click", function () {
+            runMapOrUnmapSecret({ action: "unmap", targetType: "user", targetKey: fullSlotKey, hydrateNow: false });
+          });
+          chip.appendChild(xBtn);
+          uWrap.appendChild(chip);
+        });
+      });
+      card.appendChild(uWrap);
+    }
+
+    parentEl.appendChild(card);
   }
 
   async function applySettingsChanges(mode) {
@@ -510,12 +1647,14 @@
 
     const aiChanged = Object.keys(edits).some(isAiRelatedKey);
     try {
+      const scopeMode = adminMountMode ? "admin" : "user";
       const body = mode === "SESSION"
-        ? { session_overrides: edits }
-        : { settings: edits, profile: (snapshot && snapshot.active_profile) || undefined };
+        ? { session_overrides: edits, scope: scopeMode }
+        : { settings: edits, profile: (snapshot && snapshot.active_profile) || undefined, scope: scopeMode };
       const res = await API.apiFetch("/api/settings", { method: "POST", body: body });
       snapshot = res;
       dirtyEdits.clear();
+      secretsInlineCreds.clear();
       syncMultiInstancesDraftFromSnapshot();
       if (aiChanged) {
         aiDiscoveredByProvider.clear();
@@ -540,9 +1679,270 @@
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
+      await refreshSecretsStatus();
       render();
     } catch (err) {
       if (shell) shell.showToast("Save failed: " + err.message);
+    }
+  }
+
+  async function finalizeResetResponse(res, resetKeysList) {
+    const resetSet = new Set(Array.isArray(resetKeysList) ? resetKeysList : []);
+    snapshot = res;
+    for (const rk of resetSet) {
+      dirtyEdits.delete(rk);
+      secretsInlineCreds.delete(rk);
+      if (rk === "rf_llm_model") aiManualModelMode = false;
+    }
+    const mi = (snapshot && snapshot.multi_instances) ? snapshot.multi_instances : {};
+    for (const miKey of MULTI_INSTANCE_KEYS) {
+      if (resetSet.has(miKey) || !dirtyEdits.has(miKey)) {
+        const src = Array.isArray(mi[miKey]) ? mi[miKey] : [];
+        multiInstancesDraft[miKey] = src.map(function (item) {
+          return Object.assign({}, item);
+        });
+      }
+    }
+    const aiChanged = Array.from(resetSet).some(isAiRelatedKey);
+    if (aiChanged) {
+      aiDiscoveredByProvider.clear();
+      aiModelsLoaded = false;
+      aiManualModelMode = false;
+      const effProv = getEffectiveAiProvider();
+      await loadAiModels({
+        probe: Boolean(activeCat === "ai" && effProv),
+        provider: effProv || undefined,
+        userTriggered: false,
+        skipPreRender: true,
+        skipRender: true,
+      });
+    }
+    if (shell) {
+      shell.showToast((res && res.message) || ("Reset " + resetSet.size + " setting(s)."));
+    }
+    API.broadcastSync("view_sync", { kind: "settings_updated", keys: Array.from(resetSet) });
+    window.dispatchEvent(new CustomEvent("soclens:settings_updated", { detail: { keys: Array.from(resetSet) } }));
+    await refreshStatusAndHealth();
+    try {
+      userProfileData = await API.apiFetch("/api/user/profile");
+    } catch (_err) {}
+    await refreshSecretsStatus();
+    updateDirtyBadges();
+    render();
+  }
+
+  async function resetSettingsKeys(rawKeys, opts) {
+    const o = opts || {};
+    const uniqKeys = [];
+    const seen = new Set();
+    for (const rk of (Array.isArray(rawKeys) ? rawKeys : [rawKeys])) {
+      const k = String(rk || "").trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        uniqKeys.push(k);
+      }
+    }
+    if (!uniqKeys.length && !o.category) return false;
+
+    const serverKeys = uniqKeys.filter(canResetKey);
+    const dirtyOnlyKeys = uniqKeys.filter(function (k) {
+      return !canResetKey(k) && (dirtyEdits.has(k) || secretsInlineCreds.has(k));
+    });
+
+    if (!serverKeys.length && !o.category) {
+      if (!dirtyOnlyKeys.length) {
+        if (shell) shell.showToast("Already at default / unset state.");
+        return false;
+      }
+      for (const dk of dirtyOnlyKeys) {
+        dirtyEdits.delete(dk);
+        secretsInlineCreds.delete(dk);
+        if (dk === "rf_llm_model") aiManualModelMode = false;
+      }
+      syncMultiInstancesDraftFromSnapshot();
+      updateDirtyBadges();
+      renderMain();
+      if (shell) shell.showToast("Discarded unsaved edit(s) for " + dirtyOnlyKeys.join(", ") + ".");
+      return true;
+    }
+
+    if (shell && typeof shell.confirmDouble === "function" && !o.skipConfirm) {
+      let title = o.title;
+      let desc = o.description;
+      let confirmLabel = o.confirmLabel || "Reset";
+      if (serverKeys.length === 1 && !o.category) {
+        const spec = getSettingSpecByKey(serverKeys[0]);
+        const lbl = (spec && spec.label) || serverKeys[0];
+        const defVal = spec && spec.default != null && String(spec.default) !== ""
+          ? ("default ('" + spec.default + "')")
+          : "unset";
+        title = title || ("Reset " + lbl);
+        desc = desc || (
+          "Reset '" + lbl + "' (" + serverKeys[0] + ") to " + defVal +
+          "? This clears any saved profile value, session/PAM override, and DB admin override." +
+          (spec && spec.env_override ? (" Note: OS ENV override " + spec.env_override + " will remain active.") : "")
+        );
+        confirmLabel = o.confirmLabel || (spec && spec.secret ? "Clear Key" : "Reset Setting");
+      } else {
+        title = title || "Reset Settings Section";
+        const preview = serverKeys.slice(0, 6).join(", ") + (serverKeys.length > 6 ? (" +" + (serverKeys.length - 6) + " more") : "");
+        desc = desc || (
+          "Reset " + serverKeys.length + " configured setting(s) back to defaults/unset" +
+          (preview ? (" (" + preview + ")") : "") +
+          "? Environment variables and built-in defaults will remain active."
+        );
+      }
+      const ok = await shell.confirmDouble(title, desc, confirmLabel);
+      if (!ok) return false;
+    }
+
+    try {
+      const scopeMode = adminMountMode ? "admin" : "user";
+      const body = {
+        profile: (snapshot && snapshot.active_profile) || undefined,
+        scope: scopeMode,
+      };
+      if (o.category && !o.explicitKeysOnly) {
+        body.category = o.category;
+      } else {
+        body.keys = serverKeys;
+      }
+      const res = await API.apiFetch("/api/settings/reset", { method: "POST", body: body });
+      const returnedKeys = Array.isArray(res && res.reset_keys) && res.reset_keys.length
+        ? res.reset_keys
+        : uniqKeys;
+      await finalizeResetResponse(res, returnedKeys.concat(dirtyOnlyKeys));
+      return true;
+    } catch (err) {
+      if (shell) shell.showToast("Reset failed: " + err.message);
+      return false;
+    }
+  }
+
+  async function resetCategoryLocation(catId, catLabel) {
+    const allSettings = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+    const catKeys = allSettings
+      .filter(function (s) { return s && s.category === catId; })
+      .map(function (s) { return s.key; });
+    const resettable = catKeys.filter(function (k) {
+      return canResetKey(k) || dirtyEdits.has(k);
+    });
+    if (!resettable.length) {
+      if (shell) shell.showToast("No configured or modified settings to reset in " + (catLabel || catId) + ".");
+      return false;
+    }
+    return resetSettingsKeys(resettable, {
+      category: catId,
+      title: "Reset Category: " + (catLabel || catId),
+      confirmLabel: "Reset Category",
+      description: "Reset all " + resettable.length + " configured/modified setting(s) in '" + (catLabel || catId) + "' (including any saved keys, session/PAM overrides, and DB overrides)?",
+    });
+  }
+
+  async function resetMultiInstanceLocation(multiKey, inst, idx, fieldsList, opts) {
+    const o = opts || {};
+    const instId = String((inst && inst.id) || "");
+    const miSaved = (snapshot && snapshot.multi_instances && Array.isArray(snapshot.multi_instances[multiKey]))
+      ? snapshot.multi_instances[multiKey]
+      : [];
+    const savedInst = miSaved.find(function (x) { return x && x.id === instId; }) || null;
+    const isSingleField = Array.isArray(fieldsList) && fieldsList.length === 1;
+    const fldName = isSingleField ? fieldsList[0] : "";
+
+    const DEFAULTS = {
+      rf_additional_tokens: { api_token: "", base_url: "" },
+      s1_instances: { console_url: "", api_token: "", account_id: "", site_id: "", verify_ssl: "", timeout: "30.0" },
+      splunk_instances: { host: "", token: "", username: "", password: "", app: "SplunkEnterpriseSecuritySuite", verify_ssl: "false" },
+    };
+    const defMap = DEFAULTS[multiKey] || {};
+
+    function applyDraftFieldReset(targetInst) {
+      for (const fld of fieldsList) {
+        if (fld === "label") {
+          const pfx = multiKey === "rf_additional_tokens" ? "RF Token" : (multiKey === "s1_instances" ? "SentinelOne" : "Splunk");
+          targetInst.label = pfx + " " + (idx + 2);
+        } else if (fld === "enabled") {
+          targetInst.enabled = true;
+        } else {
+          targetInst[fld] = Object.prototype.hasOwnProperty.call(defMap, fld) ? defMap[fld] : "";
+          if (fld === "api_token" || fld === "token") targetInst.cred_configured = false;
+          if (fld === "password") targetInst.pass_configured = false;
+        }
+      }
+    }
+
+    function isSavedFieldActive(sItem, fld) {
+      if (!sItem) return false;
+      if (fld === "api_token" || fld === "token") return Boolean(sItem.cred_configured);
+      if (fld === "password") return Boolean(sItem.pass_configured);
+      const cur = sItem[fld] != null ? String(sItem[fld]).trim() : "";
+      const def = Object.prototype.hasOwnProperty.call(defMap, fld) ? String(defMap[fld]) : "";
+      return Boolean(cur && cur !== def);
+    }
+
+    const needsServerReset = Boolean(
+      savedInst && fieldsList.some(function (fld) { return isSavedFieldActive(savedInst, fld); })
+    );
+
+    if (!needsServerReset) {
+      applyDraftFieldReset(inst);
+      commitMultiInstancesEdit(multiKey);
+      renderMain();
+      if (shell) {
+        shell.showToast(
+          isSingleField
+            ? ("Reset unsaved " + fldName + " on " + (inst.label || instId) + ".")
+            : ("Reset unsaved fields on " + (inst.label || instId) + ".")
+        );
+      }
+      return true;
+    }
+
+    if (shell && typeof shell.confirmDouble === "function" && !o.skipConfirm) {
+      const lbl = (inst && inst.label) || instId;
+      const title = o.title || (isSingleField ? ("Reset " + lbl + " — " + fldName) : ("Reset Instance Fields: " + lbl));
+      const desc = o.description || (
+        isSingleField
+          ? ("Reset '" + fldName + "' on '" + lbl + "' back to default/unset?")
+          : ("Reset all configurable fields and credentials on '" + lbl + "' back to defaults/unset (keeping the instance slot)?")
+      );
+      const ok = await shell.confirmDouble(title, desc, o.confirmLabel || "Reset");
+      if (!ok) return false;
+    }
+
+    try {
+      const scopeMode = adminMountMode ? "admin" : "user";
+      const hadDirtyMulti = dirtyEdits.has(multiKey);
+      const res = await API.apiFetch("/api/settings/reset", {
+        method: "POST",
+        body: {
+          multi_instance: { key: multiKey, instance_id: instId, fields: fieldsList },
+          profile: (snapshot && snapshot.active_profile) || undefined,
+          scope: scopeMode,
+        },
+      });
+      snapshot = res;
+      if (hadDirtyMulti) {
+        applyDraftFieldReset(inst);
+        commitMultiInstancesEdit(multiKey);
+      } else {
+        dirtyEdits.delete(multiKey);
+        syncMultiInstancesDraftFromSnapshot();
+      }
+      if (shell) shell.showToast((res && res.message) || "Updated multi-instance settings.");
+      API.broadcastSync("view_sync", { kind: "settings_updated", keys: [multiKey] });
+      window.dispatchEvent(new CustomEvent("soclens:settings_updated", { detail: { keys: [multiKey] } }));
+      await refreshStatusAndHealth();
+      try {
+        userProfileData = await API.apiFetch("/api/user/profile");
+      } catch (_err) {}
+      await refreshSecretsStatus();
+      updateDirtyBadges();
+      render();
+      return true;
+    } catch (err) {
+      if (shell) shell.showToast("Reset instance field failed: " + err.message);
+      return false;
     }
   }
 
@@ -573,6 +1973,10 @@
       syncMultiInstancesDraftFromSnapshot();
       showCreateProfile = false;
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        profile_name: (res && res.active_profile) || profileName,
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
@@ -602,6 +2006,11 @@
       dirtyEdits.clear();
       syncMultiInstancesDraftFromSnapshot();
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        action: "cleared",
+        profile_name: (res && res.active_profile) || prof,
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
@@ -635,6 +2044,10 @@
       dirtyEdits.clear();
       syncMultiInstancesDraftFromSnapshot();
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        profile_name: (res && res.active_profile) || "default",
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
@@ -916,8 +2329,16 @@
         disabled: !dirtyEdits.has(item.key),
         onClick: function () {
           dirtyEdits.delete(item.key);
+          if (item.key === "rf_llm_model") aiManualModelMode = false;
           updateDirtyBadges();
           renderMain();
+        },
+      },
+      {
+        label: item.secret ? "Clear Key / Reset Setting" : "Reset to Default / Unset",
+        disabled: !canResetSetting(item),
+        onClick: function () {
+          resetSettingsKeys([item.key]);
         },
       },
     ];
@@ -1415,9 +2836,58 @@
     });
     const pWarn = el("input", { type: "number", min: "1", max: "365", className: "input", value: String(prof.token_expiry_warn_days || 14) });
 
-    function mkProfField(lbl, inner) {
+    const initAid = String(prof.analyst_id || data.analyst_id || "").trim();
+    const canResetAid = canResetKey("analyst_id");
+    async function resetProfileFieldsPatch(fieldLabel, payloadPatch) {
+      const ok = (!shell || typeof shell.confirmDouble !== "function")
+        ? true
+        : await shell.confirmDouble(
+            "Reset " + fieldLabel,
+            "Reset '" + fieldLabel + "' on your User Profile back to its default/unset value?",
+            "Reset"
+          );
+      if (!ok) return;
+      try {
+        const body = Object.assign({ analyst_id: pAid.value.trim() || initAid }, payloadPatch);
+        userProfileData = await API.apiFetch("/api/user/profile", {
+          method: "POST",
+          body: body,
+        });
+        rfMappingsData = null;
+        if (shell) shell.showToast("Reset " + fieldLabel + ".");
+        renderSidebar();
+        renderMain();
+      } catch (err) {
+        if (shell) shell.showToast("Reset failed: " + err.message);
+      }
+    }
+
+    function mkProfField(lbl, inner, resetOpts) {
       const g = el("div", { className: "field-group" });
-      g.appendChild(el("label", { className: "field-label" }, lbl));
+      if (resetOpts && (resetOpts.onReset || resetOpts.canReset !== undefined)) {
+        const lblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } });
+        lblRow.appendChild(el("label", { className: "field-label" }, lbl));
+        const rWrap = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
+        if (resetOpts.badgeText) {
+          rWrap.appendChild(el("span", {
+            className: resetOpts.badgeCls || "readonly-badge",
+            style: { fontSize: "9.5px", padding: "1px 5px" },
+          }, resetOpts.badgeText));
+        }
+        rWrap.appendChild(createMiniResetBtn({
+          label: resetOpts.label || "Reset",
+          title: resetOpts.title || ("Reset " + lbl),
+          variant: resetOpts.variant || "btn-ghost",
+          disabled: Boolean(resetOpts.disabled),
+          resetField: resetOpts.resetField,
+          resetKey: resetOpts.resetKey,
+          onClick: resetOpts.onReset,
+        }));
+        lblRow.appendChild(rWrap);
+        g.appendChild(lblRow);
+      } else {
+        g.appendChild(el("label", { className: "field-label" }, lbl));
+      }
       if (Array.isArray(inner)) {
         inner.forEach(function (x) { if (x) g.appendChild(x); });
       } else {
@@ -1425,14 +2895,50 @@
       }
       return g;
     }
-    profGrid.appendChild(mkProfField("Analyst ID", pAid));
-    profGrid.appendChild(mkProfField("Display Name", pDisp));
-    profGrid.appendChild(mkProfField("Splunk ES User Profile (Default Owner)", [pEsSelect, pEsInput]));
-    profGrid.appendChild(mkProfField("Recorded Future User Account (Global Fallback)", [pRfSelect, pRfInput]));
-    profGrid.appendChild(mkProfField("Token Expiration Warning (Days)", pWarn));
+    profGrid.appendChild(mkProfField("Analyst ID", pAid, {
+      resetKey: "analyst_id",
+      disabled: !canResetAid,
+      title: canResetAid ? "Reset Analyst ID setting to system/environment default" : "Already at default",
+      onReset: function () {
+        resetSettingsKeys(["analyst_id"], {
+          explicitKeysOnly: true,
+          title: "Reset Analyst ID",
+          confirmLabel: "Reset Analyst ID",
+        });
+      },
+    }));
+    profGrid.appendChild(mkProfField("Display Name", pDisp, {
+      resetField: "display_name",
+      disabled: !String(prof.display_name || "").trim(),
+      onReset: function () { resetProfileFieldsPatch("Display Name", { display_name: "" }); },
+    }));
+    profGrid.appendChild(mkProfField("Splunk ES User Profile (Default Owner)", [pEsSelect, pEsInput], {
+      resetField: "splunk_es_user",
+      disabled: !String(prof.splunk_es_user || "").trim(),
+      onReset: function () { resetProfileFieldsPatch("Splunk ES User Profile", { splunk_es_user: "" }); },
+    }));
+    profGrid.appendChild(mkProfField("Recorded Future User Account (Global Fallback)", [pRfSelect, pRfInput], {
+      resetField: "rf_user",
+      disabled: !String(initRfVal || "").trim(),
+      onReset: function () {
+        resetProfileFieldsPatch("Recorded Future User Account", {
+          rf_user: "",
+          rf_user_id: "",
+          rf_email: "",
+          rf_username: "",
+          rf_display_name: "",
+        });
+      },
+    }));
+    profGrid.appendChild(mkProfField("Token Expiration Warning (Days)", pWarn, {
+      resetField: "token_expiry_warn_days",
+      disabled: Number(prof.token_expiry_warn_days || 14) === 14,
+      onReset: function () { resetProfileFieldsPatch("Token Expiration Warning (Days)", { token_expiry_warn_days: 14 }); },
+    }));
     profCard.appendChild(profGrid);
 
-    const saveProfBtn = el("button", { type: "button", className: "btn btn-xs btn-ok", style: { marginTop: "8px" } }, "Save User Profile");
+    const profActs = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "8px" } });
+    const saveProfBtn = el("button", { type: "button", className: "btn btn-xs btn-ok" }, "Save User Profile");
     saveProfBtn.addEventListener("click", async function () {
       try {
         const cleanRf = pRfInput.value.trim();
@@ -1461,65 +2967,42 @@
         if (shell) shell.showToast("Save profile failed: " + err.message);
       }
     });
-    profCard.appendChild(saveProfBtn);
+    profActs.appendChild(saveProfBtn);
+    const hasCustomProfFields = Boolean(
+      String(prof.display_name || "").trim() ||
+      String(prof.splunk_es_user || "").trim() ||
+      String(initRfVal || "").trim() ||
+      Number(prof.token_expiry_warn_days || 14) !== 14
+    );
+    const resetProfFieldsBtn = el("button", {
+      type: "button",
+      className: "btn btn-xs btn-ghost",
+      disabled: !hasCustomProfFields,
+      title: "Clear display name, Splunk ES owner, RF fallback account, and reset expiry warning days to 14",
+    }, "Reset Profile Fields");
+    resetProfFieldsBtn.addEventListener("click", function () {
+      resetProfileFieldsPatch("All User Profile Fields", {
+        display_name: "",
+        splunk_es_user: "",
+        rf_user: "",
+        rf_user_id: "",
+        rf_email: "",
+        rf_username: "",
+        rf_display_name: "",
+        token_expiry_warn_days: 14,
+      });
+    });
+    profActs.appendChild(resetProfFieldsBtn);
+    profCard.appendChild(profActs);
     container.appendChild(profCard);
 
-    // 2b. Secret Management (PAM) Authentication & Hydration (when configured on profile by Admin)
-    const ssMeta = data.secret_store || {};
-    if (ssMeta.enabled) {
-      const pamCard = el("div", { className: "es-context-card", style: { marginBottom: "12px" } });
-      const pamHead = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } });
-      pamHead.appendChild(el("strong", { style: { color: "var(--warn-bright)" } },
-        "Secret Management (" + String(ssMeta.provider || "pam").toUpperCase() + " • " + String(ssMeta.auth_mode || "auth") + ")"));
-      pamHead.appendChild(el("span", {
-        className: ssMeta.hydrated ? "readonly-badge" : "sev-pill sev-Medium",
-      }, ssMeta.hydrated ? ("HYDRATED (" + (ssMeta.hydrated_slots || []).length + " slot(s))") : "NOT HYDRATED"));
-      pamCard.appendChild(pamHead);
-      if (ssMeta.url) {
-        pamCard.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-muted)", marginTop: "3px" } },
-          "Endpoint: " + ssMeta.url + " — Credentials are kept strictly in memory and never written to disk."));
-      }
-      if (ssMeta.last_error) {
-        pamCard.appendChild(el("div", { style: { fontSize: "11.5px", color: "var(--danger-bright)", marginTop: "4px" } },
-          "Last PAM Error: " + ssMeta.last_error));
-      }
-
-      const pamGrid = el("div", { className: "settings-instance-grid", style: { marginTop: "8px" } });
-      const pamInputs = {};
-      const reqFields = Array.isArray(ssMeta.required_fields) ? ssMeta.required_fields : [];
-      for (const rf of reqFields) {
-        const inp = el("input", {
-          type: rf.type === "password" ? "password" : "text",
-          className: "input",
-          placeholder: rf.placeholder || "",
-          autocomplete: rf.type === "password" ? "current-password" : "username",
-        });
-        pamInputs[rf.key] = inp;
-        pamGrid.appendChild(mkProfField(rf.label || rf.key, inp));
-      }
-      if (reqFields.length) pamCard.appendChild(pamGrid);
-
-      const pamBtn = el("button", { type: "button", className: "btn btn-xs btn-purple", style: { marginTop: "8px" } },
-        "Authenticate & Hydrate Personal Keys");
-      pamBtn.addEventListener("click", async function () {
-        const body = {};
-        for (const k of Object.keys(pamInputs)) {
-          const v = pamInputs[k].value;
-          if (v != null && String(v).trim() !== "") body[k] = String(v).trim();
-        }
-        try {
-          userProfileData = await API.apiFetch("/api/user/hydrate-secrets", { method: "POST", body: body });
-          syncShellUserStatus(userProfileData);
-          if (shell) shell.showToast(userProfileData.message || "Personal keys hydrated from PAM.");
-          renderSidebar();
-          renderMain();
-        } catch (err) {
-          if (shell) shell.showToast("PAM hydration failed: " + err.message);
-        }
-      });
-      pamCard.appendChild(pamBtn);
-      container.appendChild(pamCard);
-    }
+    // 2b. Secret Management (PAM / Vault) Discovery, Mapping & Hydration (Admin + User)
+    renderSecretManagerWorkbench(container, {
+      surface: "user",
+      data: data,
+      syncShellUserStatus: syncShellUserStatus,
+      refreshUserPanel: refreshUserPanel,
+    });
 
     // 3. Personal Multi-Instance Credentials (S1, Splunk, RF)
     function renderServiceSlots(serviceKey, title, subtitle, slotsList) {
@@ -1580,22 +3063,78 @@
         row.appendChild(head);
 
         const inputs = el("div", { className: "settings-instance-grid", style: { marginTop: "6px" } });
+        const pwSet = typeof cred.password_configured === "boolean" ? cred.password_configured : Boolean(cred.cred_configured);
+        const tokSet = typeof cred.token_configured === "boolean" ? cred.token_configured : Boolean(cred.cred_configured);
+        const apiTokSet = typeof cred.api_token_configured === "boolean" ? cred.api_token_configured : Boolean(cred.cred_configured);
+
+        async function resetPersonalField(fieldName, fieldLabel) {
+          if (shell && typeof shell.confirmDouble === "function") {
+            const ok = await shell.confirmDouble(
+              "Reset Personal " + slot.label + " — " + fieldLabel,
+              "Clear only '" + fieldLabel + "' for personal " + slot.label + " without clearing other saved fields on this slot?",
+              "Clear Field"
+            );
+            if (!ok) return;
+          }
+          try {
+            userProfileData = await API.apiFetch(
+              "/api/user/credentials?service=" + encodeURIComponent(serviceKey) +
+                "&instance_id=" + encodeURIComponent(slot.instance_id) +
+                "&field=" + encodeURIComponent(fieldName),
+              { method: "DELETE" }
+            );
+            await refreshUserPanel("Cleared " + fieldLabel + " on personal " + slot.label + ".");
+          } catch (err) {
+            if (shell) shell.showToast("Clear failed: " + err.message);
+          }
+        }
+
         let inpUser = null;
         let inpPass = null;
         let inpTok = null;
         if (serviceKey === "splunk") {
           inpUser = el("input", { type: "text", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM" : "Personal Splunk username", value: cred.username || "" });
-          inpPass = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal Splunk password") });
-          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal Splunk Bearer token") });
-          inputs.appendChild(mkProfField("Username", inpUser));
-          inputs.appendChild(mkProfField("Password", inpPass));
-          inputs.appendChild(mkProfField("Bearer Token", inpTok));
+          inpPass = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (pwSet ? "******** (leave blank to keep)" : "Personal Splunk password") });
+          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (tokSet ? "******** (leave blank to keep)" : "Personal Splunk Bearer token") });
+          inputs.appendChild(mkProfField("Username", inpUser, {
+            label: "Reset",
+            resetField: "username",
+            disabled: isPamManaged || !unlocked || !cred.username,
+            title: isPamManaged ? "Managed by PAM" : (cred.username ? "Clear personal Splunk username" : "Not set"),
+            onReset: function () { resetPersonalField("username", "Username"); },
+          }));
+          inputs.appendChild(mkProfField("Password", inpPass, {
+            label: "Clear",
+            resetField: "password",
+            disabled: isPamManaged || !unlocked || !pwSet,
+            title: isPamManaged ? "Managed by PAM" : (pwSet ? "Clear personal Splunk password" : "Not set"),
+            onReset: function () { resetPersonalField("password", "Password"); },
+          }));
+          inputs.appendChild(mkProfField("Bearer Token", inpTok, {
+            label: "Clear",
+            resetField: "token",
+            disabled: isPamManaged || !unlocked || !tokSet,
+            title: isPamManaged ? "Managed by PAM" : (tokSet ? "Clear personal Splunk Bearer token" : "Not set"),
+            onReset: function () { resetPersonalField("token", "Bearer Token"); },
+          }));
         } else {
-          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal API token...") });
-          inputs.appendChild(mkProfField("Personal API Token", inpTok));
+          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (apiTokSet ? "******** (leave blank to keep)" : "Personal API token...") });
+          inputs.appendChild(mkProfField("Personal API Token", inpTok, {
+            label: "Clear",
+            resetField: "api_token",
+            disabled: isPamManaged || !unlocked || !apiTokSet,
+            title: isPamManaged ? "Managed by PAM" : (apiTokSet ? "Clear personal API token" : "Not set"),
+            onReset: function () { resetPersonalField("api_token", "Personal API Token"); },
+          }));
         }
         const inpExp = el("input", { type: "date", className: "input", disabled: isPamManaged, value: cred.expires_at_iso || "" });
-        inputs.appendChild(mkProfField("Expiration Date (Optional)", inpExp));
+        inputs.appendChild(mkProfField("Expiration Date (Optional)", inpExp, {
+          label: "Reset",
+          resetField: "expires_at",
+          disabled: isPamManaged || !unlocked || !cred.expires_at_iso,
+          title: isPamManaged ? "Managed by PAM" : (cred.expires_at_iso ? "Clear expiration date" : "Not set"),
+          onReset: function () { resetPersonalField("expires_at", "Expiration Date"); },
+        }));
         row.appendChild(inputs);
 
         if (isPamManaged) {
@@ -1628,7 +3167,7 @@
           }
         });
         acts.appendChild(saveBtn);
-        if (cred.cred_configured || cred.username) {
+        if (cred.cred_configured || cred.username || cred.expires_at_iso) {
           const delBtn = el("button", { type: "button", className: "btn btn-xs btn-danger", disabled: !unlocked }, "Clear");
           delBtn.addEventListener("click", async function () {
             try {
@@ -2262,6 +3801,23 @@
       }
     }
 
+    const resetCatBtn = document.getElementById("btnResetSettingsCategory");
+    if (resetCatBtn) {
+      const isStdCat = !searchQuery && Boolean(cats.find(function (c) { return c.id === activeCat; }));
+      resetCatBtn.classList.toggle("sl-hidden", !isStdCat);
+      if (isStdCat) {
+        const allSettings = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+        const hasResettable = allSettings.some(function (s) {
+          return s && s.category === activeCat && (canResetSetting(s) || dirtyEdits.has(s.key));
+        });
+        resetCatBtn.disabled = !hasResettable;
+        resetCatBtn.textContent = "Reset " + catObj.label;
+        resetCatBtn.title = hasResettable
+          ? ("Reset all configured/modified settings in '" + catObj.label + "' to defaults/unset")
+          : ("All settings in '" + catObj.label + "' are already at default/unset");
+      }
+    }
+
     container.innerHTML = "";
 
     const totalDirtyMain = dirtyEdits.size + (policyDirty ? 1 : 0);
@@ -2493,6 +4049,21 @@
       const body = el("div", { className: "settings-dropdown-body" + (open ? "" : " sl-hidden") });
       if (typeof opts.buildBody === "function") {
         opts.buildBody(body);
+      }
+      if (typeof opts.onResetSection === "function") {
+        const foot = el("div", { className: "settings-dropdown-footer" });
+        const secResetBtn = el("button", {
+          type: "button",
+          className: "btn btn-xs btn-ghost",
+          disabled: Boolean(opts.resetSectionDisabled),
+          title: opts.resetSectionTitle || "Reset configured settings in this section back to defaults/unset",
+        }, opts.resetSectionLabel || "Reset Section");
+        secResetBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          opts.onResetSection();
+        });
+        foot.appendChild(secResetBtn);
+        body.appendChild(foot);
       }
 
       header.addEventListener("click", function () {
@@ -2799,32 +4370,41 @@
           row.classList.add("modified");
         }));
       } else if (choices.length > 0) {
-        const sel = el("select", { className: "select" });
-        if (curVal && !choices.includes(curVal)) {
-          sel.appendChild(el("option", { value: curVal, selected: true }, curVal));
-        }
-        if (!curVal) {
-          sel.appendChild(el("option", { value: "", selected: true }, "-- Select --"));
-        }
-        for (const opt of choices) {
-          sel.appendChild(el("option", { value: opt, selected: opt === curVal }, opt));
-        }
-        sel.addEventListener("change", function () {
-          dirtyEdits.set(s.key, sel.value);
-          updateDirtyBadges();
-          row.classList.add("modified");
-          if (s.key === "rf_llm_provider") {
-            aiManualModelMode = false;
-            for (const dKey of Array.from(dropdownState.keys())) {
-              if (dKey.startsWith("ai_llm_")) dropdownState.delete(dKey);
-            }
-            const nextProv = String(sel.value || "").trim().toLowerCase();
-            if (nextProv && !aiDiscoveredByProvider.has(nextProv)) {
-              loadAiModels({ probe: true, provider: nextProv, userTriggered: false });
-            } else {
+        const sel = buildChoicesSelect(choices, curVal, {
+          onChange: function (val) {
+            dirtyEdits.set(s.key, val);
+            updateDirtyBadges();
+            row.classList.add("modified");
+            if (s.key === "rf_llm_provider") {
+              aiManualModelMode = false;
+              for (const dKey of Array.from(dropdownState.keys())) {
+                if (dKey.startsWith("ai_llm_")) dropdownState.delete(dKey);
+              }
+              const nextProv = String(val || "").trim().toLowerCase();
+              if (nextProv && !aiDiscoveredByProvider.has(nextProv)) {
+                loadAiModels({ probe: true, provider: nextProv, userTriggered: false });
+              } else {
+                renderMain();
+              }
+            } else if (s.key === "secret_provider") {
+              for (const dKey of Array.from(dropdownState.keys())) {
+                if (dKey.startsWith("sm_")) dropdownState.delete(dKey);
+              }
+              secretsCatalogData = null;
+              secretsFieldsList = [];
+              secretsSelectedItemId = "";
+              secretsSelectedRef = "";
+              secretsTestResult = null;
+              renderMain();
+            } else if (
+              s.key === "tss_auth_mode" ||
+              s.key === "vault_auth_mode" ||
+              s.key === "akeyless_auth_mode" ||
+              s.key === "ms_copilot_auth_mode"
+            ) {
               renderMain();
             }
-          }
+          },
         });
         mid.appendChild(sel);
       } else if (s.value_type === "bool") {
@@ -2892,7 +4472,8 @@
       const resetBtn = el("button", {
         type: "button",
         className: "btn btn-xs btn-ghost",
-        title: "Reset unsaved edit",
+        title: "Discard unsaved edit",
+        disabled: !isModified,
       }, "\u21BA");
       resetBtn.addEventListener("click", function () {
         dirtyEdits.delete(s.key);
@@ -2901,9 +4482,22 @@
         }
         updateDirtyBadges();
         renderMain();
-        if (shell) shell.showToast("Reset " + s.key);
+        if (shell) shell.showToast("Discarded unsaved edit for " + s.key);
       });
       right.appendChild(resetBtn);
+
+      const canRowReset = canResetSetting(s);
+      right.appendChild(createMiniResetBtn({
+        label: s.secret ? "Clear Key" : "Reset",
+        title: canRowReset
+          ? ("Reset " + s.key + " to default/unset (clears saved, session/PAM, and DB overrides)")
+          : (s.env_override ? ("Set via environment variable " + s.env_override) : "Already at default / unset"),
+        disabled: !canRowReset,
+        resetKey: s.key,
+        onClick: function () {
+          resetSettingsKeys([s.key], { explicitKeysOnly: true });
+        },
+      }));
 
       if (Ctx) {
         right.appendChild(Ctx.createParityButton(function () { return buildSettingRowMenu(s); }));
@@ -2916,9 +4510,22 @@
       return row;
     }
 
-    function renderInstanceField(grid, labelTxt, inputType, value, placeholder, onChange) {
+    function renderInstanceField(grid, labelTxt, inputType, value, placeholder, onChange, resetOpts) {
       const fg = el("div", { className: "field-group" });
-      fg.appendChild(el("label", { className: "field-label" }, labelTxt));
+      if (resetOpts && (resetOpts.onReset || resetOpts.canReset !== undefined)) {
+        const lblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } });
+        lblRow.appendChild(el("label", { className: "field-label" }, labelTxt));
+        lblRow.appendChild(createMiniResetBtn({
+          label: resetOpts.label || "Reset",
+          title: resetOpts.title || ("Reset " + labelTxt),
+          disabled: resetOpts.disabled !== undefined ? Boolean(resetOpts.disabled) : !resetOpts.canReset,
+          resetField: resetOpts.resetField,
+          onClick: resetOpts.onReset,
+        }));
+        fg.appendChild(lblRow);
+      } else {
+        fg.appendChild(el("label", { className: "field-label" }, labelTxt));
+      }
       const inp = el("input", {
         type: inputType,
         className: "input",
@@ -2944,10 +4551,17 @@
         lblRow.appendChild(el("label", { className: "field-label" }, s.label || s.key));
         const badgesWrap = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
         if (s.secret) {
-          badgesWrap.appendChild(el("span", {
-            className: s.configured ? "readonly-badge" : "admin-pill-badge",
-            style: { fontSize: "9.5px", padding: "1px 5px" },
-          }, s.configured ? "SET" : "UNSET"));
+          if (s.vault_hydrated) {
+            badgesWrap.appendChild(el("span", {
+              className: "origin-badge origin-HYDRATED",
+              style: { fontSize: "9.5px", padding: "1px 5px" },
+            }, "HYDRATED"));
+          } else {
+            badgesWrap.appendChild(el("span", {
+              className: s.configured ? "readonly-badge" : "admin-pill-badge",
+              style: { fontSize: "9.5px", padding: "1px 5px" },
+            }, s.configured ? "SET" : "UNSET"));
+          }
         }
         if (s.env_override) {
           badgesWrap.appendChild(el("span", {
@@ -2960,7 +4574,34 @@
             className: "origin-badge origin-SESSION",
             style: { fontSize: "9.5px", padding: "1px 5px" },
           }, "MODIFIED"));
+          const undoMini = el("button", {
+            type: "button",
+            className: "btn btn-xs btn-ghost setting-mini-btn",
+            title: "Discard unsaved edit for " + s.key,
+          }, "\u21BA");
+          undoMini.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            dirtyEdits.delete(s.key);
+            if (s.category === "secret_manager") secretsInlineCreds.delete(s.key);
+            if (s.key === "rf_llm_model") aiManualModelMode = false;
+            updateDirtyBadges();
+            renderMain();
+            if (shell) shell.showToast("Discarded unsaved edit for " + s.key);
+          });
+          badgesWrap.appendChild(undoMini);
         }
+        const canRstField = canResetSetting(s);
+        badgesWrap.appendChild(createMiniResetBtn({
+          label: s.secret ? "Clear Key" : "Reset",
+          title: canRstField
+            ? ("Reset " + (s.label || s.key) + " (" + s.key + ") to default/unset")
+            : (s.env_override ? ("Set via environment variable " + s.env_override) : "Already at default / unset"),
+          disabled: !canRstField,
+          resetKey: s.key,
+          onClick: function () {
+            resetSettingsKeys([s.key], { explicitKeysOnly: true });
+          },
+        }));
         lblRow.appendChild(badgesWrap);
         fg.appendChild(lblRow);
 
@@ -3023,25 +4664,26 @@
             updateDirtyBadges();
           }));
         } else if (choices.length > 0) {
-          const sel = el("select", { className: "select" });
-          if (curVal && !choices.includes(curVal)) {
-            sel.appendChild(el("option", { value: curVal, selected: true }, curVal));
-          }
-          if (!curVal) {
-            sel.appendChild(el("option", { value: "", selected: true }, "-- Select --"));
-          }
-          for (const opt of choices) {
-            sel.appendChild(el("option", { value: opt, selected: opt === curVal }, opt));
-          }
-          sel.addEventListener("change", function () {
-            dirtyEdits.set(s.key, sel.value);
-            updateDirtyBadges();
-            if (s.key === "secret_provider") {
-              for (const dKey of Array.from(dropdownState.keys())) {
-                if (dKey.startsWith("sm_")) dropdownState.delete(dKey);
+          const sel = buildChoicesSelect(choices, curVal, {
+            id: "settingSelect_" + s.key,
+            onChange: function (val) {
+              dirtyEdits.set(s.key, val);
+              if (s.category === "secret_manager") secretsInlineCreds.set(s.key, val);
+              updateDirtyBadges();
+              if (s.key === "secret_provider") {
+                for (const dKey of Array.from(dropdownState.keys())) {
+                  if (dKey.startsWith("sm_")) dropdownState.delete(dKey);
+                }
+                secretsCatalogData = null;
+                secretsFieldsList = [];
+                secretsSelectedItemId = "";
+                secretsSelectedRef = "";
+                secretsTestResult = null;
+                renderMain();
+              } else if (s.key === "tss_auth_mode" || s.key === "vault_auth_mode" || s.key === "akeyless_auth_mode") {
+                renderMain();
               }
-              renderMain();
-            }
+            },
           });
           fg.appendChild(sel);
         } else if (s.value_type === "bool") {
@@ -3059,6 +4701,7 @@
           fg.appendChild(lbl);
         } else if (s.secret) {
           const inp = el("input", {
+            id: "settingInput_" + s.key,
             type: showSecretInputs ? "text" : "password",
             className: "input",
             style: { fontFamily: "var(--font-mono)" },
@@ -3070,14 +4713,17 @@
             const val = inp.value;
             if (!val || val === "********") {
               dirtyEdits.delete(s.key);
+              if (s.category === "secret_manager") secretsInlineCreds.delete(s.key);
             } else {
               dirtyEdits.set(s.key, val);
+              if (s.category === "secret_manager") secretsInlineCreds.set(s.key, val);
             }
             updateDirtyBadges();
           });
           fg.appendChild(inp);
         } else {
           const inp = el("input", {
+            id: "settingInput_" + s.key,
             type: "text",
             className: "input",
             style: { fontFamily: "var(--font-mono)" },
@@ -3087,6 +4733,7 @@
           });
           inp.addEventListener("input", function () {
             dirtyEdits.set(s.key, inp.value);
+            if (s.category === "secret_manager") secretsInlineCreds.set(s.key, inp.value);
             updateDirtyBadges();
           });
           fg.appendChild(inp);
@@ -3484,6 +5131,9 @@
       const primarySub = primaryHostSpec
         ? (getSettingCurrentValue(primaryHostSpec) || primaryHostSpec.default || "")
         : (primaryRows.length + " settings");
+      const primaryResettable = primaryRows.filter(function (s) {
+        return canResetSetting(s) || dirtyEdits.has(s.key);
+      });
       container.appendChild(createCollapsibleDropdown({
         id: catId + "_primary",
         title: primaryTitles[catId] || "Primary Settings",
@@ -3496,6 +5146,14 @@
           },
         ],
         defaultOpen: true,
+        resetSectionLabel: "Reset " + (primaryTitles[catId] || "Primary Settings"),
+        resetSectionDisabled: primaryResettable.length === 0,
+        onResetSection: function () {
+          resetSettingsKeys(
+            primaryRows.map(function (s) { return s.key; }),
+            { explicitKeysOnly: true, title: "Reset " + (primaryTitles[catId] || "Primary Settings") }
+          );
+        },
         buildBody: function (body) {
           renderCompactFieldGrid(body, primaryRows);
         },
@@ -3590,6 +5248,48 @@
             enLbl.appendChild(el("span", null, "Sync to Unified Queue (Enabled)"));
             topControls.appendChild(enLbl);
 
+            const miSavedList = (snapshot && snapshot.multi_instances && Array.isArray(snapshot.multi_instances[multiKey]))
+              ? snapshot.multi_instances[multiKey]
+              : [];
+            const savedInst = miSavedList.find(function (x) { return x && x.id === inst.id; }) || null;
+            const instDefMap = multiKey === "rf_additional_tokens"
+              ? { api_token: "", base_url: "" }
+              : (multiKey === "s1_instances"
+                ? { console_url: "", api_token: "", account_id: "", site_id: "", verify_ssl: "", timeout: "30.0" }
+                : { host: "", token: "", username: "", password: "", app: "SplunkEnterpriseSecuritySuite", verify_ssl: "false" });
+            const pfxLabel = multiKey === "rf_additional_tokens" ? "RF Token" : (multiKey === "s1_instances" ? "SentinelOne" : "Splunk");
+            const defaultLabel = pfxLabel + " " + (idx + 2);
+            function isInstFieldResettable(fld) {
+              if (fld === "label") {
+                const curL = String(inst.label || "").trim();
+                const savL = savedInst ? String(savedInst.label || "").trim() : "";
+                return Boolean((curL && curL !== defaultLabel) || (savL && savL !== defaultLabel));
+              }
+              if (fld === "api_token" || fld === "token") {
+                return Boolean((savedInst && savedInst.cred_configured) || inst.cred_configured || inst[fld]);
+              }
+              if (fld === "password") {
+                return Boolean((savedInst && savedInst.pass_configured) || inst.pass_configured || inst.password);
+              }
+              const defVal = Object.prototype.hasOwnProperty.call(instDefMap, fld) ? String(instDefMap[fld]) : "";
+              const curV = inst[fld] != null ? String(inst[fld]).trim() : "";
+              const savV = (savedInst && savedInst[fld] != null) ? String(savedInst[fld]).trim() : "";
+              return Boolean((curV && curV !== defVal) || (savV && savV !== defVal));
+            }
+            const instResettableFields = Object.keys(instDefMap);
+
+            const topRightActs = el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } });
+            const resetInstBtn = el("button", {
+              type: "button",
+              className: "btn btn-xs btn-ghost",
+              disabled: !instResettableFields.some(isInstFieldResettable),
+              title: "Reset credential and connection fields on this instance without removing the slot",
+            }, "Reset Fields");
+            resetInstBtn.addEventListener("click", function () {
+              resetMultiInstanceLocation(multiKey, inst, idx, instResettableFields);
+            });
+            topRightActs.appendChild(resetInstBtn);
+
             const remBtn = el("button", { type: "button", className: "btn btn-xs btn-danger" }, "Remove");
             remBtn.addEventListener("click", function () {
               multiInstancesDraft[multiKey].splice(idx, 1);
@@ -3597,13 +5297,18 @@
               commitMultiInstancesEdit(multiKey);
               renderMain();
             });
-            topControls.appendChild(remBtn);
+            topRightActs.appendChild(remBtn);
+            topControls.appendChild(topRightActs);
             body.appendChild(topControls);
 
             const grid = el("div", { className: "settings-instance-grid" });
             renderInstanceField(grid, "Instance Label", "text", inst.label, "e.g. Prod / MSSP Client", function (val) {
               inst.label = val;
               commitMultiInstancesEdit(multiKey);
+            }, {
+              resetField: "label",
+              canReset: isInstFieldResettable("label"),
+              onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["label"]); },
             });
 
             if (multiKey === "rf_additional_tokens") {
@@ -3616,16 +5321,30 @@
                 function (val) {
                   inst.api_token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "api_token",
+                  canReset: isInstFieldResettable("api_token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["api_token"]); },
                 }
               );
               renderInstanceField(grid, "RF Core Base URL", "text", inst.base_url, "api.recordedfuture.com (optional)", function (val) {
                 inst.base_url = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "base_url",
+                canReset: isInstFieldResettable("base_url"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["base_url"]); },
               });
             } else if (multiKey === "s1_instances") {
               renderInstanceField(grid, "Console URL", "text", inst.console_url, "tenant.sentinelone.net", function (val) {
                 inst.console_url = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "console_url",
+                canReset: isInstFieldResettable("console_url"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["console_url"]); },
               });
               renderInstanceField(
                 grid,
@@ -3636,18 +5355,40 @@
                 function (val) {
                   inst.api_token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "api_token",
+                  canReset: isInstFieldResettable("api_token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["api_token"]); },
                 }
               );
               renderInstanceField(grid, "Account ID (Optional)", "text", inst.account_id, "Optional account filter", function (val) {
                 inst.account_id = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "account_id",
+                canReset: isInstFieldResettable("account_id"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["account_id"]); },
               });
               renderInstanceField(grid, "Site ID (Optional)", "text", inst.site_id, "Optional site filter", function (val) {
                 inst.site_id = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "site_id",
+                canReset: isInstFieldResettable("site_id"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["site_id"]); },
               });
               const sslFg = el("div", { className: "field-group" });
-              sslFg.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              const s1SslLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              s1SslLblRow.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              s1SslLblRow.appendChild(createMiniResetBtn({
+                resetField: "verify_ssl",
+                disabled: !isInstFieldResettable("verify_ssl"),
+                title: "Reset SSL Verification to Inherit Primary S1 SSL",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["verify_ssl"]); },
+              }));
+              sslFg.appendChild(s1SslLblRow);
               sslFg.appendChild(createSslVerifyControl(inst.verify_ssl, "Inherit Primary S1 SSL", function (val) {
                 inst.verify_ssl = val;
                 commitMultiInstancesEdit(multiKey);
@@ -3656,11 +5397,19 @@
               renderInstanceField(grid, "Timeout (sec)", "text", inst.timeout, "30.0", function (val) {
                 inst.timeout = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "timeout",
+                canReset: isInstFieldResettable("timeout"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["timeout"]); },
               });
             } else {
               renderInstanceField(grid, "Splunk Management Host", "text", inst.host, "splunk.example.com:8089", function (val) {
                 inst.host = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "host",
+                canReset: isInstFieldResettable("host"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["host"]); },
               });
               renderInstanceField(
                 grid,
@@ -3671,11 +5420,21 @@
                 function (val) {
                   inst.token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "token",
+                  canReset: isInstFieldResettable("token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["token"]); },
                 }
               );
               renderInstanceField(grid, "Username (Optional)", "text", inst.username, "Used if no Bearer token", function (val) {
                 inst.username = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "username",
+                canReset: isInstFieldResettable("username"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["username"]); },
               });
               renderInstanceField(
                 grid,
@@ -3686,10 +5445,24 @@
                 function (val) {
                   inst.password = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "password",
+                  canReset: isInstFieldResettable("password"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["password"]); },
                 }
               );
               const appFg = el("div", { className: "field-group" });
-              appFg.appendChild(el("label", { className: "field-label" }, "Splunk App Namespace"));
+              const appLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              appLblRow.appendChild(el("label", { className: "field-label" }, "Splunk App Namespace"));
+              appLblRow.appendChild(createMiniResetBtn({
+                resetField: "app",
+                disabled: !isInstFieldResettable("app"),
+                title: "Reset Splunk App Namespace to SplunkEnterpriseSecuritySuite",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["app"]); },
+              }));
+              appFg.appendChild(appLblRow);
               appFg.appendChild(createChoicesWithCustomControl(inst.app || "SplunkEnterpriseSecuritySuite", [
                 { value: "SplunkEnterpriseSecuritySuite", label: "SplunkEnterpriseSecuritySuite (Splunk ES)" },
                 { value: "search", label: "search (Splunk Core)" },
@@ -3699,7 +5472,15 @@
               }));
               grid.appendChild(appFg);
               const spSslFg = el("div", { className: "field-group" });
-              spSslFg.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              const spSslLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              spSslLblRow.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              spSslLblRow.appendChild(createMiniResetBtn({
+                resetField: "verify_ssl",
+                disabled: !isInstFieldResettable("verify_ssl"),
+                title: "Reset SSL Verification to Default (false)",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["verify_ssl"]); },
+              }));
+              spSslFg.appendChild(spSslLblRow);
               spSslFg.appendChild(createSslVerifyControl(inst.verify_ssl || "false", "Default (false)", function (val) {
                 inst.verify_ssl = val;
                 commitMultiInstancesEdit(multiKey);
@@ -3712,10 +5493,202 @@
       });
     }
 
+    function renderMsAuthControlsBar(body, provId, byKey) {
+      if (!API.microsoftAuth || !API.microsoftAuth.isMicrosoftProvider(provId)) return;
+      const isAdmin = Boolean(snapshot && snapshot.admin_mode);
+      const box = el("div", {
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          padding: "10px 12px",
+          marginBottom: "10px",
+          borderRadius: "6px",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--bg-panel)",
+        },
+      });
+      const topRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } });
+      const infoSpan = el("span", { style: { fontSize: "12px", fontWeight: "600", color: "var(--text-bright)" } }, "Microsoft Entra ID Session");
+      const statusBadge = el("span", { className: "status-pill" }, "Checking auth...");
+      topRow.appendChild(infoSpan);
+      topRow.appendChild(statusBadge);
+      box.appendChild(topRow);
+
+      const hint = el("div", { style: { fontSize: "11px", color: "var(--text-muted)" } },
+        provId === "copilot_directline"
+          ? "Direct Line v3 supports Entra ID v2 OAuthCard SSO ('Authenticate manually') or Token Endpoint without Windows Hello/WAM brokers."
+          : (provId === "copilot_studio"
+            ? "Direct-to-Engine uses official MSAL Entra ID authentication (Browser PKCE, Device Code, Client Secret/PEM Cert, or pac CLI; no Windows Hello broker)."
+            : (provId === "m365_copilot"
+              ? "M365 Copilot Chat requires delegated MSAL Entra ID user sign-in (Browser PKCE, Device Code, or az CLI; no app-only client credentials or Windows Hello)."
+              : "Sign in with Microsoft Entra ID via official MSAL (PKCE, Device Code, Client Secret/PEM Cert, or az CLI; persistent encrypted token cache).")));
+      box.appendChild(hint);
+
+      const metaRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", fontSize: "11px" } });
+      box.appendChild(metaRow);
+
+      const setupDetails = el("details", { style: { fontSize: "11px", color: "var(--text-muted)" } });
+      box.appendChild(setupDetails);
+
+      function collectAuthOverrides() {
+        const ovr = {};
+        const readVal = function (k) {
+          if (dirtyEdits.has(k)) return dirtyEdits.get(k);
+          const sp = byKey.get(k);
+          return sp ? getSettingCurrentValue(sp) : "";
+        };
+        const acctVal = readVal("ms_copilot_account");
+        if (acctVal) ovr.ms_copilot_account = acctVal;
+        if (!isAdmin) return ovr;
+        const keys = [
+          "ms_copilot_auth_mode",
+          "ms_copilot_tenant_id",
+          "ms_copilot_client_id",
+          "ms_copilot_client_secret",
+          "ms_copilot_client_cert_path",
+          "ms_copilot_oauth_scope",
+          "ms_copilot_authority_host",
+        ];
+        for (const k of keys) {
+          const cur = readVal(k);
+          if (cur) ovr[k] = cur;
+        }
+        return ovr;
+      }
+
+      function applyStatusBadge(st) {
+        metaRow.innerHTML = "";
+        setupDetails.innerHTML = "";
+        if (!st) {
+          statusBadge.className = "status-pill";
+          statusBadge.textContent = "Status unavailable";
+          return;
+        }
+        if (st.signed_in) {
+          statusBadge.className = "readonly-badge";
+          statusBadge.textContent = "SIGNED IN: " + API.microsoftAuth.formatExpiresSummary(st);
+        } else if (st.cli_ready) {
+          statusBadge.className = "admin-pill-badge";
+          statusBadge.textContent = "CLI READY (" + (st.auth_mode || "cli") + ")";
+        } else {
+          statusBadge.className = "sev-pill sev-Medium";
+          statusBadge.textContent = "NOT SIGNED IN (" + (st.auth_mode || "token") + ")";
+        }
+
+        if (st.auth_library) {
+          metaRow.appendChild(el("span", { className: "kbd" },
+            "MSAL " + (st.msal_version || "") + (st.persistent_cache ? " · Encrypted Cache" : "")));
+        }
+        if (st.has_client_cert) {
+          metaRow.appendChild(el("span", { className: "admin-pill-badge" }, "X.509 Cert Configured"));
+        }
+        if (Array.isArray(st.accounts) && st.accounts.length > 0) {
+          st.accounts.forEach(function (acct) {
+            const uname = String((acct && acct.username) || "").trim();
+            if (!uname) return;
+            const isActive = st.upn && uname.toLowerCase() === String(st.upn).toLowerCase();
+            const chip = el("span", {
+              className: isActive ? "readonly-badge" : "status-pill",
+              style: { display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10.5px" },
+            });
+            chip.appendChild(el("span", null, uname));
+            const rmBtn = el("button", {
+              type: "button",
+              className: "btn btn-xs btn-ghost",
+              title: "Remove cached account " + uname,
+              style: { padding: "0 4px", lineHeight: "1.2", fontSize: "10px" },
+            }, "×");
+            rmBtn.addEventListener("click", async function (ev) {
+              ev.stopPropagation();
+              try {
+                await API.microsoftAuth.logout(provId, uname);
+                refreshLocalStatus();
+                if (shell) shell.showToast("Removed cached Entra account " + uname);
+              } catch (err) {
+                if (shell) shell.showToast("Account removal failed: " + (err ? err.message : "Error"));
+              }
+            });
+            chip.appendChild(rmBtn);
+            metaRow.appendChild(chip);
+          });
+        }
+
+        if (st.entra_setup && Array.isArray(st.entra_setup.required_scopes) && st.entra_setup.required_scopes.length > 0) {
+          setupDetails.appendChild(el("summary", { style: { cursor: "pointer", fontWeight: "600", color: "var(--text-secondary)" } },
+            "Entra App Registration & Required Scopes (" + st.entra_setup.required_scopes.length + ")"));
+          const setupInner = el("div", { style: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" } });
+          setupInner.appendChild(el("div", null,
+            "Platform: " + (st.entra_setup.platform_type || "Public client/native") +
+            " · Redirect URI: " + (st.entra_setup.redirect_uri || "localhost") +
+            " · OS Broker: Disabled (Entra-only)"));
+          const scopeList = el("div", { style: { display: "flex", gap: "4px", flexWrap: "wrap" } });
+          st.entra_setup.required_scopes.forEach(function (sc) {
+            scopeList.appendChild(el("code", { className: "kbd", style: { fontSize: "10px" } }, sc));
+          });
+          setupInner.appendChild(scopeList);
+          setupDetails.appendChild(setupInner);
+        }
+      }
+
+      function refreshLocalStatus() {
+        API.microsoftAuth.fetchStatus(provId)
+          .then(applyStatusBadge)
+          .catch(function () { applyStatusBadge(null); });
+      }
+
+      const actionsRow = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" } });
+      const signInBtn = el("button", { type: "button", className: "btn btn-xs btn-primary" }, "Sign in with Microsoft...");
+      signInBtn.addEventListener("click", function () {
+        API.microsoftAuth.openSignInModal({
+          provider: provId,
+          overrides: collectAuthOverrides(),
+          shell: shell,
+          onAuthenticated: function () {
+            refreshLocalStatus();
+            loadAiModels({ probe: true, provider: provId, userTriggered: false });
+          },
+        });
+      });
+
+      const testAcqBtn = el("button", { type: "button", className: "btn btn-xs btn-cyan" }, "Acquire / Verify Token");
+      testAcqBtn.addEventListener("click", async function () {
+        testAcqBtn.disabled = true;
+        try {
+          const st = await API.microsoftAuth.acquireToken(provId, collectAuthOverrides());
+          applyStatusBadge(st);
+          if (shell) shell.showToast("Microsoft token verified for " + provId);
+          loadAiModels({ probe: true, provider: provId, userTriggered: false });
+        } catch (err) {
+          if (shell) shell.showToast("Microsoft auth check: " + (err ? err.message : "Failed"));
+        } finally {
+          testAcqBtn.disabled = false;
+        }
+      });
+
+      const signOutBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, "Sign Out");
+      signOutBtn.addEventListener("click", async function () {
+        try {
+          await API.microsoftAuth.logout(provId);
+          refreshLocalStatus();
+          if (shell) shell.showToast("Cleared cached Microsoft Entra ID tokens.");
+        } catch (err) {
+          if (shell) shell.showToast("Sign out failed: " + (err ? err.message : "Error"));
+        }
+      });
+
+      actionsRow.appendChild(signInBtn);
+      actionsRow.appendChild(testAcqBtn);
+      actionsRow.appendChild(signOutBtn);
+      box.appendChild(actionsRow);
+      body.appendChild(box);
+      refreshLocalStatus();
+    }
+
     function renderAiCategorySection(aiRows) {
       const byKey = new Map(aiRows.map(function (s) { return [s.key, s]; }));
       const effProv = getEffectiveAiProvider() || "ollama";
-      const mappedActive = effProv === "copilot_directline" ? "copilot_studio" : effProv;
+      const mappedActive = effProv;
 
       for (const gk of AI_GENERAL_KEYS) {
         const spec = byKey.get(gk);
@@ -3736,6 +5709,9 @@
         const badges = isActive
           ? [{ text: "ACTIVE PROVIDER", cls: "readonly-badge" }]
           : [{ text: grpRows.length + " settings", cls: "admin-pill-badge" }];
+        const grpResettable = grpRows.filter(function (s) {
+          return canResetSetting(s) || dirtyEdits.has(s.key);
+        });
         container.appendChild(createCollapsibleDropdown({
           id: "ai_llm_" + grp.id,
           title: grp.label,
@@ -3743,7 +5719,16 @@
           badges: badges,
           activeClass: isActive ? "active-llm" : "",
           defaultOpen: isActive,
+          resetSectionLabel: "Reset " + grp.label,
+          resetSectionDisabled: grpResettable.length === 0,
+          onResetSection: function () {
+            resetSettingsKeys(
+              grpRows.map(function (s) { return s.key; }),
+              { explicitKeysOnly: true, title: "Reset " + grp.label }
+            );
+          },
           buildBody: function (body) {
+            renderMsAuthControlsBar(body, grp.id, byKey);
             renderCompactFieldGrid(body, grpRows);
           },
         }));
@@ -3763,7 +5748,7 @@
           { id: "ws_brand_files", title: "Brand Logo & Ignored Hash Files", desc: "Local file paths for overrides and ignored hashes", keys: ["rf_logo_overrides_file", "rf_ignored_hashes_file"], defaultOpen: false },
         ],
         secret_manager: [
-          { id: "sm_general", title: "Active Secret Manager & Mapping", desc: "Select PAM / Vault provider and SSL/timeout", keys: ["secret_provider", "secret_store_verify_ssl", "secret_store_timeout", "vault_secret_map"], defaultOpen: true },
+          { id: "sm_general", title: "Active Secret Manager & Mapping", desc: "Select PAM / Vault provider, SSL/timeout, and JSON maps", keys: ["secret_provider", "secret_store_verify_ssl", "secret_store_timeout", "vault_secret_map", "user_secret_map"], defaultOpen: true },
           { id: "sm_secret_server", provider: "secret_server", title: "Delinea / Thycotic Secret Server", desc: "Secret Server URL, OAuth/password, and folder scope", keys: ["tss_base_url", "tss_auth_mode", "tss_username", "tss_password", "tss_domain", "tss_client_id", "tss_client_secret", "tss_access_token", "tss_platform_url", "tss_folder_id"] },
           { id: "sm_hashicorp_vault", provider: "hashicorp_vault", title: "HashiCorp Vault / OpenBao", desc: "Vault address, token/AppRole, and KV v2 mount", keys: ["vault_addr", "vault_auth_mode", "vault_token", "vault_role_id", "vault_secret_id", "vault_auth_mount", "vault_kv_mount", "vault_namespace", "vault_prefix"] },
           { id: "sm_onepassword_connect", provider: "onepassword_connect", title: "1Password Connect", desc: "Connect server URL, token, and vault UUID", keys: ["op_connect_url", "op_connect_token", "op_vault_id"] },
@@ -3780,6 +5765,10 @@
           { id: "db_pool", title: "Pool, Retention & Analyst Identity", desc: "Connection pool sizing, history retention, workstation & analyst ID", keys: ["db_pool_size", "db_max_overflow", "db_retention_days", "workstation_id", "analyst_id"], defaultOpen: false },
         ],
       };
+
+      if (catId === "secret_manager") {
+        renderSecretManagerWorkbench(container, { surface: "admin" });
+      }
 
       const groups = GROUPS_BY_CAT[catId];
       if (!groups) {
@@ -3800,6 +5789,9 @@
         const badges = isProvActive
           ? [{ text: "ACTIVE PROVIDER", cls: "readonly-badge" }]
           : [{ text: grpRows.length + " settings", cls: "admin-pill-badge" }];
+        const grpResettable = grpRows.filter(function (s) {
+          return canResetSetting(s) || dirtyEdits.has(s.key);
+        });
         container.appendChild(createCollapsibleDropdown({
           id: grp.id,
           title: grp.title,
@@ -3807,6 +5799,14 @@
           badges: badges,
           activeClass: isProvActive ? "active-llm" : "",
           defaultOpen: defOpen,
+          resetSectionLabel: "Reset " + grp.title,
+          resetSectionDisabled: grpResettable.length === 0,
+          onResetSection: function () {
+            resetSettingsKeys(
+              grpRows.map(function (s) { return s.key; }),
+              { explicitKeysOnly: true, title: "Reset " + grp.title }
+            );
+          },
           buildBody: function (body) {
             renderCompactFieldGrid(body, grpRows);
           },
@@ -4040,6 +6040,21 @@
     const paneHeader = el("div", { className: "pane-header" });
     paneHeader.appendChild(el("div", { id: "settingsActiveCatTitle", className: "pane-title" }, "Settings"));
     const headerRight = el("div", { style: { display: "flex", alignItems: "center", gap: "7px" } });
+    const resetCatBtn = el("button", {
+      id: "btnResetSettingsCategory",
+      type: "button",
+      className: "btn btn-xs btn-ghost sl-hidden",
+      title: "Reset all configured settings in this category to defaults/unset",
+    }, "Reset Category");
+    resetCatBtn.addEventListener("click", function () {
+      if (resetCatBtn.disabled) return;
+      const cats = (snapshot && Array.isArray(snapshot.categories)) ? snapshot.categories : [];
+      const catObj = cats.find(function (c) { return c.id === activeCat; });
+      if (catObj) {
+        resetCategoryLocation(catObj.id, catObj.label);
+      }
+    });
+    headerRight.appendChild(resetCatBtn);
     headerRight.appendChild(el("span", {
       style: { fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" },
     }, "GET / POST /api/settings"));
@@ -4078,6 +6093,12 @@
       });
     },
     onShow: function (payload) {
+      if (mountTargetEl && mountTargetEl.id !== "view-settings") {
+        if (mountTargetEl.classList && typeof mountTargetEl.classList.remove === "function") {
+          mountTargetEl.classList.remove("admin-body-settings");
+        }
+        mountTargetEl.innerHTML = "";
+      }
       mountTargetEl = null;
       adminMountMode = false;
       const pending = shell ? shell.consumePendingPivot("settings") : null;
@@ -4085,7 +6106,10 @@
       if (pivot && pivot.category) {
         activeCat = String(pivot.category);
         searchQuery = "";
+      } else if (activeCat === "recorded_future" && snapshot && Array.isArray(snapshot.categories) && !snapshot.categories.some(function (c) { return c.id === activeCat; })) {
+        activeCat = "user_credentials";
       }
+      if (snapshot) render();
       loadAllData({ probeHealth: false });
       if (activeCat === "ai" && !aiModelsLoaded) {
         loadAiModels({ probe: false });
@@ -4121,16 +6145,16 @@
             policyDraft.env_tenant_fields = data.env_tenant_fields.slice();
           }
         }
-        if (shell && shell.getState().activeView === "settings") {
+        if (isActiveSettingsSurface()) {
           loadAllData({ probeHealth: false });
         }
       } else if (eventType === "broadcast" && data && data.kind === "settings_updated") {
-        if (shell && shell.getState().activeView === "settings") {
+        if (isActiveSettingsSurface()) {
           aiDiscoveredByProvider.clear();
           loadAllData({ probeHealth: false });
         }
       } else if (eventType === "broadcast" && data && data.kind === "knowledge_updated") {
-        if (shell && shell.getState().activeView === "settings") {
+        if (isActiveSettingsSurface()) {
           API.apiFetch("/api/knowledge?status=pending&limit=50").then(function (res) {
             pendingKnowledge = Array.isArray(res.entries) ? res.entries : [];
             if (activeCat === "ai_policy") renderMain();
@@ -4176,13 +6200,29 @@
       if (userView && userView !== targetEl) userView.innerHTML = "";
       mountTargetEl = targetEl;
       adminMountMode = Boolean(opts && opts.isAdminView);
-      if (adminMountMode && activeCat === "appearance") {
+      if (targetEl.classList) {
+        if (adminMountMode && typeof targetEl.classList.add === "function") {
+          targetEl.classList.add("admin-body-settings");
+        } else if (!adminMountMode && typeof targetEl.classList.remove === "function") {
+          targetEl.classList.remove("admin-body-settings");
+        }
+      }
+      if (adminMountMode && (activeCat === "appearance" || activeCat === "user_credentials" || activeCat === "ai_policy")) {
         activeCat = "recorded_future";
+      } else if (adminMountMode && snapshot && Array.isArray(snapshot.categories) && snapshot.categories.length && !snapshot.categories.some(function (c) { return c.id === activeCat; })) {
+        activeCat = snapshot.categories[0].id;
       }
       if (opts && opts.shellApi) shell = opts.shellApi;
       initialized = true;
       render();
       loadAllData({ probeHealth: false });
+    },
+    isMounted: function (targetEl) {
+      return Boolean(initialized && targetEl && mountTargetEl === targetEl && typeof targetEl.querySelector === "function" && targetEl.querySelector(".settings-shell"));
+    },
+    refresh: function (opts) {
+      if (!initialized) return Promise.resolve();
+      return loadAllData({ probeHealth: Boolean(opts && opts.probeHealth) });
     },
   };
 })();

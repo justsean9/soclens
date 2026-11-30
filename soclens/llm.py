@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -31,6 +32,7 @@ from soclens.config import (
     get_local_llm_config,
     normalize_llm_model_name,
     parse_copilot_agent_presets,
+    parse_ssl_verify,
     suppress_insecure_ssl_warnings,
 )
 from soclens.copilot import (
@@ -654,6 +656,17 @@ class LocalLLMClient:
         ms_directline_secret: str | None = None,
         ms_security_workspace: str | None = None,
         ms_security_poll_interval: float | str | None = None,
+        ms_tenant_id: str | None = None,
+        ms_client_id: str | None = None,
+        ms_client_secret: str | None = None,
+        ms_client_cert_path: str | None = None,
+        ms_account: str | None = None,
+        ms_oauth_scope: str | None = None,
+        ms_authority_host: str | None = None,
+        ms_d2e_url: str | None = None,
+        ms_environment_id: str | None = None,
+        ms_agent_schema: str | None = None,
+        ms_directline_user_id: str | None = None,
         agent_name: str | None = None,
         conversation_id: str | None = None,
         conversation_token: str | None = None,
@@ -685,6 +698,17 @@ class LocalLLMClient:
                         ms_directline_secret,
                         ms_security_workspace,
                         ms_security_poll_interval,
+                        ms_tenant_id,
+                        ms_client_id,
+                        ms_client_secret,
+                        ms_client_cert_path,
+                        ms_account,
+                        ms_oauth_scope,
+                        ms_authority_host,
+                        ms_d2e_url,
+                        ms_environment_id,
+                        ms_agent_schema,
+                        ms_directline_user_id,
                     )
                 )
                 if has_overrides:
@@ -736,6 +760,41 @@ class LocalLLMClient:
                             if ms_security_poll_interval is not None
                             else config.ms_security_poll_interval
                         ),
+                        ms_tenant_id=ms_tenant_id if ms_tenant_id is not None else config.ms_tenant_id,
+                        ms_client_id=ms_client_id if ms_client_id is not None else config.ms_client_id,
+                        ms_client_secret=(
+                            ms_client_secret
+                            if ms_client_secret is not None
+                            else config.ms_client_secret
+                        ),
+                        ms_client_cert_path=(
+                            ms_client_cert_path
+                            if ms_client_cert_path is not None
+                            else config.ms_client_cert_path
+                        ),
+                        ms_account=ms_account if ms_account is not None else config.ms_account,
+                        ms_oauth_scope=(
+                            ms_oauth_scope if ms_oauth_scope is not None else config.ms_oauth_scope
+                        ),
+                        ms_authority_host=(
+                            ms_authority_host
+                            if ms_authority_host is not None
+                            else config.ms_authority_host
+                        ),
+                        ms_d2e_url=ms_d2e_url if ms_d2e_url is not None else config.ms_d2e_url,
+                        ms_environment_id=(
+                            ms_environment_id
+                            if ms_environment_id is not None
+                            else config.ms_environment_id
+                        ),
+                        ms_agent_schema=(
+                            ms_agent_schema if ms_agent_schema is not None else config.ms_agent_schema
+                        ),
+                        ms_directline_user_id=(
+                            ms_directline_user_id
+                            if ms_directline_user_id is not None
+                            else config.ms_directline_user_id
+                        ),
                         agent_presets=config.agent_presets,
                     )
                 else:
@@ -759,6 +818,17 @@ class LocalLLMClient:
                     ms_directline_secret=ms_directline_secret,
                     ms_security_workspace=ms_security_workspace,
                     ms_security_poll_interval=ms_security_poll_interval,
+                    ms_tenant_id=ms_tenant_id,
+                    ms_client_id=ms_client_id,
+                    ms_client_secret=ms_client_secret,
+                    ms_client_cert_path=ms_client_cert_path,
+                    ms_account=ms_account,
+                    ms_oauth_scope=ms_oauth_scope,
+                    ms_authority_host=ms_authority_host,
+                    ms_d2e_url=ms_d2e_url,
+                    ms_environment_id=ms_environment_id,
+                    ms_agent_schema=ms_agent_schema,
+                    ms_directline_user_id=ms_directline_user_id,
                 )
         except ConfigurationError as exc:
             raise LocalLLMConfigError(str(exc)) from exc
@@ -828,7 +898,7 @@ class LocalLLMClient:
             verify_ssl=cfg.verify_ssl,
             temperature=cfg.temperature,
             max_tokens=cfg.max_tokens,
-            ms_auth_mode=cfg.ms_auth_mode,
+            ms_auth_mode=preset.auth_mode or cfg.ms_auth_mode,
             ms_bearer_token=preset.bearer_token or cfg.ms_bearer_token,
             ms_graph_base_url=cfg.ms_graph_base_url,
             ms_web_grounding=(
@@ -839,6 +909,17 @@ class LocalLLMClient:
             ms_directline_secret=preset.directline_secret or cfg.ms_directline_secret,
             ms_security_workspace=preset.workspace or cfg.ms_security_workspace,
             ms_security_poll_interval=cfg.ms_security_poll_interval,
+            ms_tenant_id=preset.tenant_id or cfg.ms_tenant_id,
+            ms_client_id=preset.client_id or cfg.ms_client_id,
+            ms_client_secret=preset.client_secret or cfg.ms_client_secret,
+            ms_client_cert_path=preset.client_cert_path or cfg.ms_client_cert_path,
+            ms_account=preset.account or cfg.ms_account,
+            ms_oauth_scope=preset.oauth_scope or cfg.ms_oauth_scope,
+            ms_authority_host=preset.authority_host or cfg.ms_authority_host,
+            ms_d2e_url=preset.d2e_url or cfg.ms_d2e_url,
+            ms_environment_id=preset.environment_id or cfg.ms_environment_id,
+            ms_agent_schema=preset.agent_schema or cfg.ms_agent_schema,
+            ms_directline_user_id=preset.directline_user_id or cfg.ms_directline_user_id,
             agent_presets=cfg.agent_presets,
         )
 
@@ -852,11 +933,37 @@ class LocalLLMClient:
             return self._copilot_transport.conversation_id
         return self._initial_conversation_id
 
+    @property
+    def conversation_token(self) -> str | None:
+        if self._copilot_transport is not None:
+            return getattr(self._copilot_transport, "conversation_token", None)
+        return self._initial_conversation_token
+
+    @property
+    def watermark(self) -> str | None:
+        if self._copilot_transport is not None:
+            return getattr(self._copilot_transport, "watermark", None)
+        return self._initial_watermark
+
     def reset_conversation(self) -> None:
         """Reset server-side Copilot / Security Copilot conversation state."""
         self._initial_conversation_id = None
+        self._initial_conversation_token = None
+        self._initial_watermark = None
         if self._copilot_transport is not None:
             self._copilot_transport.reset_conversation()
+
+    def set_verify_ssl(self, verify_ssl: bool | str) -> bool | str:
+        """Update SSL verification mode for both standard LLM and Copilot transports."""
+        target: bool | str = parse_ssl_verify(verify_ssl, default=True)
+        self.config = replace(self.config, verify_ssl=target)
+        if hasattr(self.session, "verify"):
+            self.session.verify = target
+        if self._copilot_transport is not None:
+            self._copilot_transport.config = self.config
+        if target is False:
+            suppress_insecure_ssl_warnings()
+        return target
 
     def _get_copilot_transport(
         self,
@@ -1134,7 +1241,8 @@ class LocalLLMClient:
         if self.config.provider == "m365_copilot":
             return "M365 Copilot Chat"
         if self.config.provider in ("copilot_studio", "copilot_directline"):
-            return "Copilot Studio Agent"
+            schema = _clean_optional_str(self.config.ms_agent_schema)
+            return schema or "Copilot Studio Agent"
         if self.config.provider == "security_copilot":
             return f"Security Copilot ({self.config.ms_security_workspace})"
         return self.config.provider
@@ -1635,6 +1743,7 @@ class LocalLLMClient:
         max_tokens: int | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         conversation_id: str | None = None,
         tools: Sequence[Mapping[str, Any]] | None = None,
         tool_choice: str | Mapping[str, Any] | None = None,
@@ -1681,15 +1790,46 @@ class LocalLLMClient:
                 if not latest_user:
                     latest_user = str(messages[-1].get("content") or "").strip()
             else:
-                # Extract latest user prompt
+                # Extract latest user prompt and, when no server conversation_id exists,
+                # preserve bounded prior conversation turns so multi-turn context isn't lost.
+                latest_idx = -1
                 latest_user = ""
-                for msg in reversed(messages):
+                for idx in range(len(messages) - 1, -1, -1):
+                    msg = messages[idx]
                     if str(msg.get("role") or "user").strip().lower() == "user":
-                        latest_user = str(msg.get("content") or "").strip()
-                        if latest_user:
+                        candidate = str(msg.get("content") or "").strip()
+                        if candidate:
+                            latest_idx = idx
+                            latest_user = candidate
                             break
                 if not latest_user:
+                    latest_idx = len(messages) - 1
                     latest_user = str(messages[-1].get("content") or "").strip()
+
+                prior_block = ""
+                active_conv_id = (conversation_id or "").strip() or self.conversation_id
+                if not active_conv_id and latest_idx > 0:
+                    history_lines: list[str] = []
+                    total_chars = 0
+                    for prev in messages[max(0, latest_idx - 8) : latest_idx]:
+                        role = str(prev.get("role") or "").strip().lower()
+                        if role not in ("user", "assistant"):
+                            continue
+                        content_str = str(prev.get("content") or "").strip()
+                        if not content_str:
+                            continue
+                        label = "Analyst" if role == "user" else "Assistant"
+                        snippet = content_str[:800]
+                        entry = f"{label}: {snippet}"
+                        if total_chars + len(entry) > 3600:
+                            break
+                        history_lines.append(entry)
+                        total_chars += len(entry)
+                    if history_lines:
+                        prior_block = "[Prior Conversation Context]\n" + "\n".join(history_lines)
+
+                if prior_block:
+                    latest_user = f"{prior_block}\n\n[Current Turn]\n{latest_user}"
 
             clean_system = (system_prompt or "").strip()
             freeform_sys = SOC_PROMPT_TEMPLATES["freeform"]["system_prompt"].strip()
@@ -1699,18 +1839,38 @@ class LocalLLMClient:
                 turn_text = latest_user
 
             transport = self._get_copilot_transport()
-            copilot_res = transport.send_turn(
-                turn_text,
-                conversation_id=conversation_id,
-                stream_callback=stream_callback,
-                model_label=selected_label,
-            )
+            turn_kwargs: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "stream_callback": stream_callback,
+                "model_label": selected_label,
+            }
+            try:
+                turn_sig = inspect.signature(transport.send_turn)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in turn_sig.parameters.values()
+                )
+                if accepts_var_kw or "thinking_callback" in turn_sig.parameters:
+                    turn_kwargs["thinking_callback"] = thinking_callback
+                if accepts_var_kw or "status_callback" in turn_sig.parameters:
+                    turn_kwargs["status_callback"] = status_callback
+            except (TypeError, ValueError):
+                if isinstance(transport, CopilotStudioD2ETransport):
+                    turn_kwargs["thinking_callback"] = thinking_callback
+            copilot_res = transport.send_turn(turn_text, **turn_kwargs)
             if isinstance(copilot_res, dict) and isinstance(copilot_res.get("content"), str):
                 vis_cp, think_cp = _extract_think_tags(copilot_res["content"])
                 if think_cp:
                     copilot_res = dict(copilot_res)
                     copilot_res["content"] = vis_cp
-                    copilot_res["thinking"] = think_cp
+                    existing_think = str(copilot_res.get("thinking") or "").strip()
+                    if existing_think and think_cp not in existing_think:
+                        copilot_res["thinking"] = f"{existing_think}\n{think_cp}"
+                    elif not existing_think:
+                        copilot_res["thinking"] = think_cp
+                    if not vis_cp.strip():
+                        copilot_res["thinking_only"] = True
+                        copilot_res["done"] = False
                     if thinking_callback is not None:
                         thinking_callback(think_cp)
             return copilot_res
@@ -2289,10 +2449,21 @@ def discover_available_ai_models(
     gemini_api_key: str | None = None,
     llm_api_key: str | None = None,
     visible_providers: tuple[str, ...] | None = None,
+    ms_copilot_auth_mode: str | None = None,
     ms_copilot_bearer_token: str | None = None,
     ms_copilot_token_endpoint: str | None = None,
     ms_copilot_directline_secret: str | None = None,
     ms_copilot_agents_json: str | None = None,
+    ms_copilot_d2e_url: str | None = None,
+    ms_copilot_environment_id: str | None = None,
+    ms_copilot_agent_schema: str | None = None,
+    ms_copilot_tenant_id: str | None = None,
+    ms_copilot_client_id: str | None = None,
+    ms_copilot_client_secret: str | None = None,
+    ms_copilot_client_cert_path: str | None = None,
+    ms_copilot_account: str | None = None,
+    ms_copilot_oauth_scope: str | None = None,
+    ms_copilot_authority_host: str | None = None,
     verify_ssl: bool | str | None = None,
     timeout: float = 4.0,
     stop_event: threading.Event | None = None,
@@ -2327,7 +2498,32 @@ def discover_available_ai_models(
     eff_ms_dl_secret = _clean_optional_str(ms_copilot_directline_secret) or _clean_optional_str(
         get_effective_setting("ms_copilot_directline_secret")
     )
-    eff_ms_auth_mode = (_clean_optional_str(get_effective_setting("ms_copilot_auth_mode")) or "token").lower()
+    eff_ms_d2e_url = _clean_optional_str(ms_copilot_d2e_url) or _clean_optional_str(
+        get_effective_setting("ms_copilot_d2e_url")
+    )
+    eff_ms_env_id = _clean_optional_str(ms_copilot_environment_id) or _clean_optional_str(
+        get_effective_setting("ms_copilot_environment_id")
+    )
+    eff_ms_schema = _clean_optional_str(ms_copilot_agent_schema) or _clean_optional_str(
+        get_effective_setting("ms_copilot_agent_schema")
+    )
+    eff_ms_tenant = _clean_optional_str(ms_copilot_tenant_id) or _clean_optional_str(
+        get_effective_setting("ms_copilot_tenant_id")
+    )
+    eff_ms_client = _clean_optional_str(ms_copilot_client_id) or _clean_optional_str(
+        get_effective_setting("ms_copilot_client_id")
+    )
+    eff_ms_secret = _clean_optional_str(ms_copilot_client_secret) or _clean_optional_str(
+        get_effective_setting("ms_copilot_client_secret")
+    )
+    eff_ms_cert = _clean_optional_str(ms_copilot_client_cert_path) or _clean_optional_str(
+        get_effective_setting("ms_copilot_client_cert_path")
+    )
+    eff_ms_auth_mode = (
+        _clean_optional_str(ms_copilot_auth_mode)
+        or _clean_optional_str(get_effective_setting("ms_copilot_auth_mode"))
+        or "token"
+    ).lower()
     if ms_copilot_agents_json is not None:
         try:
             eff_presets: tuple[CopilotAgentPreset, ...] = parse_copilot_agent_presets(ms_copilot_agents_json)
@@ -2364,14 +2560,25 @@ def discover_available_ai_models(
             )
         ):
             targets.append("openai")
+        has_ms_non_token_auth = (
+            eff_ms_auth_mode in ("az_cli", "pac_cli")
+            or (eff_ms_auth_mode in ("entra_interactive", "entra_device_code") and bool(eff_ms_client))
+            or (
+                eff_ms_auth_mode == "entra_client_credentials"
+                and bool(eff_ms_tenant and eff_ms_client and (eff_ms_secret or eff_ms_cert))
+            )
+        )
         for cp in ("copilot_directline", "copilot_studio", "m365_copilot", "security_copilot"):
             if cp not in allowed or cp in targets:
                 continue
             has_preset = any(preset.provider == cp for preset in eff_presets)
             has_creds = (
-                (cp in ("copilot_directline", "copilot_studio") and bool(eff_ms_ep))
-                or (cp == "copilot_directline" and bool(eff_ms_dl_secret))
-                or (cp in ("m365_copilot", "security_copilot") and (bool(eff_ms_token) or eff_ms_auth_mode == "az_cli"))
+                (cp == "copilot_directline" and bool(eff_ms_ep or eff_ms_dl_secret))
+                or (
+                    cp == "copilot_studio"
+                    and bool(eff_ms_d2e_url or eff_ms_ep or (eff_ms_env_id and eff_ms_schema))
+                )
+                or (cp in ("m365_copilot", "security_copilot") and (bool(eff_ms_token) or has_ms_non_token_auth))
             )
             if has_preset or has_creds:
                 targets.append(cp)
@@ -2388,7 +2595,7 @@ def discover_available_ai_models(
         logger.debug("Probing AI provider=%s", prov)
         prov_base_url = (
             eff_base_override
-            if (eff_base_override and (prov == norm_selected or (not norm_selected and prov in ("ollama", "openai"))))
+            if (eff_base_override and (prov == norm_selected or (not norm_selected and prov in ("ollama", "openai", "copilot_studio", "copilot_directline"))))
             else None
         )
         prov_api_key = (
@@ -2403,9 +2610,20 @@ def discover_available_ai_models(
                 api_key=prov_api_key,
                 timeout=timeout,
                 verify_ssl=verify_ssl,
+                ms_auth_mode=ms_copilot_auth_mode,
                 ms_bearer_token=ms_copilot_bearer_token,
                 ms_token_endpoint=ms_copilot_token_endpoint,
                 ms_directline_secret=ms_copilot_directline_secret,
+                ms_d2e_url=ms_copilot_d2e_url,
+                ms_environment_id=ms_copilot_environment_id,
+                ms_agent_schema=ms_copilot_agent_schema,
+                ms_tenant_id=ms_copilot_tenant_id,
+                ms_client_id=ms_copilot_client_id,
+                ms_client_secret=ms_copilot_client_secret,
+                ms_client_cert_path=ms_copilot_client_cert_path,
+                ms_account=ms_copilot_account,
+                ms_oauth_scope=ms_copilot_oauth_scope,
+                ms_authority_host=ms_copilot_authority_host,
                 agent_presets=eff_presets if eff_presets else None,
             )
         except Exception as exc:

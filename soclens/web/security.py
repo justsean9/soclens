@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import re
 import secrets
@@ -18,6 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from soclens.agent_audit import _redact_recursive
 from soclens.settings import (
+    COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
     SECRET_MANAGED_SETTING_KEYS,
     SETTING_SPECS_BY_KEY,
@@ -35,6 +38,7 @@ _EXPLICIT_WEB_SECRET_KEYS: frozenset[str] = frozenset(
     {
         *SECRET_MANAGED_SETTING_KEYS,
         *DB_SECRET_MANAGED_SETTING_KEYS,
+        *COPILOT_SECRET_MANAGED_SETTING_KEYS,
         "vault_secret_map",
     }
 )
@@ -207,6 +211,51 @@ def is_request_tier2(request: Any) -> bool:
     req_state = getattr(request, "state", None)
     session = getattr(req_state, "web_session", None) if req_state is not None else None
     return bool(session is not None and getattr(session, "tier2_unlocked", False))
+
+
+_REQUEST_USER_SCOPE: contextvars.ContextVar[tuple[str, bool] | None] = contextvars.ContextVar(
+    "soclens_request_user_scope", default=None
+)
+_REQUEST_USER_SESSION: contextvars.ContextVar[WebSession | None] = contextvars.ContextVar(
+    "soclens_request_user_session", default=None
+)
+
+
+def get_request_user_scope() -> tuple[str, bool] | None:
+    """Return ``(analyst_id, user_unlocked)`` for the current request context, or ``None``."""
+    sess = _REQUEST_USER_SESSION.get(None)
+    if sess is not None:
+        return (
+            str(getattr(sess, "user_analyst_id", "") or "").strip(),
+            bool(getattr(sess, "user_unlocked", False)),
+        )
+    return _REQUEST_USER_SCOPE.get(None)
+
+
+def set_request_user_scope(
+    analyst_id: str, user_unlocked: bool
+) -> contextvars.Token[tuple[str, bool] | None]:
+    """Bind request-scoped user identity/unlock state cleanly for async & thread pools."""
+    clean_uid = str(analyst_id or "").strip()
+    return _REQUEST_USER_SCOPE.set((clean_uid, bool(user_unlocked)))
+
+
+def set_request_user_session(
+    session: WebSession | None,
+) -> contextvars.Token[WebSession | None]:
+    """Bind live ``WebSession`` reference for the active request & child threads."""
+    return _REQUEST_USER_SESSION.set(session)
+
+
+def reset_request_user_scope(token: Any) -> None:
+    """Restore previous request user scope or session token."""
+    if token is None:
+        return
+    with contextlib.suppress(Exception):
+        if getattr(token, "var", None) is _REQUEST_USER_SESSION:
+            _REQUEST_USER_SESSION.reset(token)
+        else:
+            _REQUEST_USER_SCOPE.reset(token)
 
 
 def get_request_user_context(request: Any) -> tuple[str, bool, bytes | None]:
@@ -843,5 +892,11 @@ class SecurityMiddleware:
             state = scope.setdefault("state", {})
             if isinstance(state, dict):
                 state["web_session"] = session
+            scope_tok = set_request_user_session(session)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_request_user_scope(scope_tok)
+            return
 
         await self.app(scope, receive, send)

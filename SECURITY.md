@@ -32,7 +32,7 @@ Please include:
 
 ## Automated Repository Security Checks
 
-- **CodeQL Multi-Language SAST (`.github/workflows/codeql.yml`):** Continuously analyzes `python`, `javascript-typescript`, `c-cpp`, `swift`, and `actions` on push, PR, and weekly schedule.
+- **CodeQL Multi-Language SAST (`.github/workflows/codeql.yml`):** Continuously analyzes `python`, `javascript-typescript`, `c-cpp`, and `actions` on push, PR, and weekly schedule (`swift` analysis on `macos-latest` is temporarily disabled).
 - **Dependabot Alerts & Version Updates (`.github/dependabot.yml`):** GitHub Dependabot Security Updates and weekly `uv` / `github-actions` dependency monitoring.
 - **Secret Scanning & Leak Guard (`.github/workflows/leak-guard.yml`):** GitHub Secret Scanning with push protection plus automated `scripts/check_leaks.py` verification on tracked files and commit diffs.
 - **OpenSSF Scorecard (`.github/workflows/scorecard.yml`):** Supply-chain security posture checks published to [Scorecard](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens).

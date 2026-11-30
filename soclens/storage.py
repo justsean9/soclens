@@ -50,6 +50,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     bindparam,
+    case,
     create_engine,
     delete,
     event,
@@ -61,8 +62,10 @@ from sqlalchemy import (
     text,
     update,
 )
+from sqlalchemy.dialects import postgresql as pg_dialect
+from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.engine import URL, CursorResult, Engine, RowMapping, make_url
-from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from soclens.agent_audit import VALID_AUDIT_EVENT_TYPES, AuditEntry, redact_sensitive_data
@@ -249,6 +252,7 @@ schema_migrations_table = Table(
 alert_snapshots_table = Table(
     "alert_snapshots",
     METADATA,
+    Column("profile_name", String(128), primary_key=True, default="default"),
     Column("source", String(64), primary_key=True),
     Column("timeframe", String(64), nullable=False, default="last_24h"),
     Column("fetched_at", Float, nullable=False),
@@ -309,6 +313,7 @@ event_ai_panels_table = Table(
     "event_ai_panels",
     METADATA,
     Column("entry_id", String(128), primary_key=True),
+    Column("profile_name", String(128), nullable=False, default="default", index=True),
     Column("event_key", String(512), nullable=False, index=True),
     Column("run_id", String(128), nullable=False, default=""),
     Column("panel_timestamp", String(64), nullable=False, default=""),
@@ -331,8 +336,9 @@ event_ai_panels_table = Table(
 queue_item_chats_table = Table(
     "queue_item_chats",
     METADATA,
+    Column("profile_name", String(128), primary_key=True, default="default"),
     Column("chat_id", String(128), primary_key=True),
-    Column("event_key", String(512), nullable=False, index=True),
+    Column("event_key", String(512), primary_key=True),
     Column("title", String(256), nullable=False, default="Main Triage Chat"),
     Column("created_by", String(128), nullable=False, default=""),
     Column("created_at", String(64), nullable=False, default=""),
@@ -343,6 +349,7 @@ audit_logs_table = Table(
     "audit_logs",
     METADATA,
     Column("entry_id", String(128), primary_key=True),
+    Column("profile_name", String(128), nullable=False, default="default", index=True),
     Column("timestamp", String(64), nullable=False),
     Column("created_at", Float, nullable=False, index=True),
     Column("run_id", String(128), nullable=False, default="", index=True),
@@ -484,6 +491,7 @@ chat_live_states_table = Table(
     "chat_live_states",
     METADATA,
     Column("live_key", String(128), primary_key=True),
+    Column("profile_name", String(128), nullable=False, default="default", index=True),
     Column("scope_type", String(24), nullable=False, default="freeform"),
     Column("scope_id", String(255), nullable=False, default=""),
     Column("sub_id", String(128), nullable=False, default=""),
@@ -493,6 +501,32 @@ chat_live_states_table = Table(
     Column("payload_json", Text, nullable=False, default="{}"),
     Column("updated_at", Float, nullable=False, default=0.0, index=True),
     Column("expires_at", Float, nullable=False, default=0.0, index=True),
+)
+
+ai_runs_table = Table(
+    "ai_runs",
+    METADATA,
+    Column("run_id", String(128), primary_key=True),
+    Column("profile_name", String(128), nullable=False, default="default", index=True),
+    Column("scope_type", String(24), nullable=False, default="freeform", index=True),
+    Column("scope_id", String(255), nullable=False, default="", index=True),
+    Column("sub_id", String(128), nullable=False, default="default"),
+    Column("actor_id", String(128), nullable=False, default="", index=True),
+    Column("client_id", String(64), nullable=False, default=""),
+    Column("provider", String(64), nullable=False, default=""),
+    Column("model", String(160), nullable=False, default=""),
+    Column("mode", String(64), nullable=False, default="ask_only"),
+    Column("question", Text, nullable=False, default=""),
+    Column("status", String(32), nullable=False, default="running", index=True),
+    Column("phase", String(256), nullable=False, default=""),
+    Column("active_tool", String(128), nullable=False, default=""),
+    Column("thinking_json", Text, nullable=False, default="[]"),
+    Column("tool_calls_json", Text, nullable=False, default="[]"),
+    Column("partial_content", Text, nullable=False, default=""),
+    Column("error", Text, nullable=False, default=""),
+    Column("started_at", Float, nullable=False, default=0.0, index=True),
+    Column("updated_at", Float, nullable=False, default=0.0, index=True),
+    Column("completed_at", Float, nullable=False, default=0.0),
 )
 
 sync_leases_table = Table(
@@ -630,15 +664,24 @@ rf_user_mappings_table = Table(
 )
 
 Index("ix_alerts_history_source_occ", alerts_history_table.c.source, alerts_history_table.c.occurred_at)
+Index("ix_alert_snapshots_prof_upd", alert_snapshots_table.c.profile_name, alert_snapshots_table.c.updated_at)
 Index("ix_audit_logs_created_seq", audit_logs_table.c.created_at, audit_logs_table.c.entry_id)
 Index(
+    "ix_audit_logs_prof_created",
+    audit_logs_table.c.profile_name,
+    audit_logs_table.c.created_at,
+    audit_logs_table.c.entry_id,
+)
+Index(
     "ix_event_ai_panels_ev_chat_cr",
+    event_ai_panels_table.c.profile_name,
     event_ai_panels_table.c.event_key,
     event_ai_panels_table.c.chat_id,
     event_ai_panels_table.c.created_at,
 )
 Index(
     "ix_queue_item_chats_ev_upd",
+    queue_item_chats_table.c.profile_name,
     queue_item_chats_table.c.event_key,
     queue_item_chats_table.c.updated_at,
 )
@@ -662,9 +705,22 @@ Index(
 )
 Index(
     "ix_chat_live_states_scope",
+    chat_live_states_table.c.profile_name,
     chat_live_states_table.c.scope_type,
     chat_live_states_table.c.scope_id,
     chat_live_states_table.c.sub_id,
+)
+Index(
+    "ix_ai_runs_scope",
+    ai_runs_table.c.scope_type,
+    ai_runs_table.c.scope_id,
+    ai_runs_table.c.sub_id,
+)
+Index(
+    "ix_ai_runs_prof_status",
+    ai_runs_table.c.profile_name,
+    ai_runs_table.c.status,
+    ai_runs_table.c.updated_at,
 )
 
 
@@ -1124,6 +1180,32 @@ def _build_ssl_context(cfg: DatabaseConfig) -> ssl.SSLContext | None:
     return ctx
 
 
+def _attach_idle_pre_ping(engine: Engine, *, idle_seconds: float = 15.0) -> None:
+    """Ping pooled DB connections only after idle gaps to avoid extra WAN RTTs per query."""
+
+    @event.listens_for(engine, "connect")
+    def _mark_connected(_dbapi_conn: Any, conn_record: Any) -> None:
+        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
+
+    @event.listens_for(engine, "checkin")
+    def _mark_checked_in(_dbapi_conn: Any, conn_record: Any) -> None:
+        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _ping_if_idle(dbapi_conn: Any, conn_record: Any, _conn_proxy: Any) -> None:
+        now_mono = time.monotonic()
+        last_ok = float(conn_record.info.get("_soclens_last_ok_at") or 0.0)
+        if last_ok > 0.0 and (now_mono - last_ok) < idle_seconds:
+            return
+        try:
+            ok = engine.dialect.do_ping(dbapi_conn)
+        except Exception as exc:
+            raise DisconnectionError() from exc
+        if not ok:
+            raise DisconnectionError()
+        conn_record.info["_soclens_last_ok_at"] = now_mono
+
+
 def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
     raw_dsn = cfg.dsn or ""
     if not raw_dsn:
@@ -1194,9 +1276,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
             max_overflow=cfg.max_overflow,
             pool_timeout=cfg.pool_timeout,
             pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=True,
+            pool_pre_ping=False,
             future=True,
         )
+        _attach_idle_pre_ping(engine)
         return engine, "postgres"
 
     if dialect == "mysql":
@@ -1225,9 +1308,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
             max_overflow=cfg.max_overflow,
             pool_timeout=cfg.pool_timeout,
             pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=True,
+            pool_pre_ping=False,
             future=True,
         )
+        _attach_idle_pre_ping(engine)
         return engine, "mysql"
 
     engine = create_engine(
@@ -1236,9 +1320,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
         max_overflow=cfg.max_overflow,
         pool_timeout=cfg.pool_timeout,
         pool_recycle=cfg.pool_recycle,
-        pool_pre_ping=True,
+        pool_pre_ping=False,
         future=True,
     )
+    _attach_idle_pre_ping(engine)
     return engine, dialect
 
 
@@ -1352,6 +1437,20 @@ def _is_retryable_sqlite_exc(exc: BaseException) -> bool:
     return "unique constraint failed" in msg or "constraint failed" in msg
 
 
+def _dialect_insert(dialect: str, table: Table) -> Any | None:
+    """Return dialect-specific INSERT supporting ``on_conflict_do_*`` when available."""
+    if dialect == "postgres":
+        return pg_dialect.insert(table)
+    if dialect == "sqlite":
+        return sqlite_dialect.insert(table)
+    return None
+
+
+def _upsert_chunk_size(col_count: int) -> int:
+    """Choose a multi-row VALUES batch size safely under SQLite/Postgres bind limits."""
+    return max(1, min(150, 900 // max(1, int(col_count))))
+
+
 class StorageManager:
     """Unified multi-dialect persistence manager for SOCLens."""
 
@@ -1360,10 +1459,12 @@ class StorageManager:
     def __init__(self, config: DatabaseConfig | None = None) -> None:
         self._config = config if config is not None else DatabaseConfig()
         self._lock = threading.RLock()
+        self._write_lock = threading.RLock()
         self._engine: Engine | None = None
         self._dialect: str = self._config.effective_dialect()
         self._session_factory: sessionmaker[Session] | None = None
         self._schema_initialized: bool = False
+        self._last_live_state_purge_at: float = 0.0
 
     @property
     def config(self) -> DatabaseConfig:
@@ -1412,6 +1513,16 @@ class StorageManager:
             if dsn_changed and self._engine is not None:
                 self.dispose()
 
+    def _effective_profile(self, profile_name: str | None = None) -> str:
+        """Return sanitized active settings profile name (defaults to ``'default'``)."""
+        raw = (
+            profile_name
+            if (profile_name is not None and str(profile_name).strip())
+            else getattr(self._config, "profile_name", "default")
+        )
+        clean = str(raw or "").strip()[:128]
+        return clean or "default"
+
     def _sqlite_path_lock(self) -> contextlib.AbstractContextManager[Any]:
         if self._dialect != "sqlite":
             return contextlib.nullcontext()
@@ -1449,17 +1560,21 @@ class StorageManager:
                     pass
 
     def _run_write_tx(self, fn: Callable[[Session], _T]) -> _T:
-        """Execute a serialized write transaction (using ``BEGIN IMMEDIATE`` + retry on SQLite)."""
+        """Execute a write transaction (serialized with ``BEGIN IMMEDIATE`` + retry on SQLite)."""
+        self.get_engine()
         is_sqlite = self._dialect == "sqlite"
-        max_attempts = 6 if is_sqlite else 1
+        if not is_sqlite:
+            with self.session(immediate=False) as sess:
+                return fn(sess)
+        max_attempts = 6
         with self._sqlite_path_lock():
-            with self._lock:
+            with self._write_lock:
                 for attempt in range(max_attempts):
                     try:
-                        with self.session(immediate=is_sqlite) as sess:
+                        with self.session(immediate=True) as sess:
                             return fn(sess)
                     except (OperationalError, IntegrityError) as exc:
-                        if is_sqlite and _is_retryable_sqlite_exc(exc) and attempt < max_attempts - 1:
+                        if _is_retryable_sqlite_exc(exc) and attempt < max_attempts - 1:
                             time.sleep(0.01 * (attempt + 1) + random.uniform(0.0, 0.015))
                             continue
                         raise
@@ -1469,14 +1584,33 @@ class StorageManager:
         """Idempotently add backward-compatible columns to pre-existing databases."""
         insp = inspect(conn)
         migrations: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-            ("audit_logs", (("ocsf_json", "TEXT NOT NULL DEFAULT '{}'"),)),
+            (
+                "audit_logs",
+                (
+                    ("profile_name", "VARCHAR(128) NOT NULL DEFAULT 'default'"),
+                    ("ocsf_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ),
+            ),
+            (
+                "alert_snapshots",
+                (("profile_name", "VARCHAR(128) NOT NULL DEFAULT 'default'"),),
+            ),
             (
                 "event_ai_panels",
                 (
+                    ("profile_name", "VARCHAR(128) NOT NULL DEFAULT 'default'"),
                     ("chat_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
                     ("chat_title", "VARCHAR(256) NOT NULL DEFAULT ''"),
                     ("analyst_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
                 ),
+            ),
+            (
+                "queue_item_chats",
+                (("profile_name", "VARCHAR(128) NOT NULL DEFAULT 'default'"),),
+            ),
+            (
+                "chat_live_states",
+                (("profile_name", "VARCHAR(128) NOT NULL DEFAULT 'default'"),),
             ),
             (
                 "freeform_threads",
@@ -1523,6 +1657,112 @@ class StorageManager:
                     text("UPDATE freeform_threads SET owner_id = :aid WHERE owner_id = ''"),
                     {"aid": str(self._config.analyst_id)[:128]},
                 )
+        with contextlib.suppress(SQLAlchemyError):
+            snap_pk_info = insp.get_pk_constraint("alert_snapshots") or {}
+            snap_pk_cols = [str(c) for c in (snap_pk_info.get("constrained_columns") or [])]
+            if snap_pk_cols and "profile_name" not in snap_pk_cols:
+                if self._dialect == "sqlite":
+                    conn.execute(
+                        text(
+                            "CREATE TABLE IF NOT EXISTS alert_snapshots__v2 ("
+                            "profile_name VARCHAR(128) NOT NULL DEFAULT 'default', "
+                            "source VARCHAR(64) NOT NULL, "
+                            "timeframe VARCHAR(64) NOT NULL DEFAULT 'last_24h', "
+                            "fetched_at FLOAT NOT NULL, "
+                            "meta_json TEXT NOT NULL DEFAULT '{}', "
+                            "items_json TEXT NOT NULL DEFAULT '[]', "
+                            "updated_at FLOAT NOT NULL, "
+                            "PRIMARY KEY (profile_name, source))"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT OR IGNORE INTO alert_snapshots__v2 "
+                            "(profile_name, source, timeframe, fetched_at, meta_json, items_json, updated_at) "
+                            "SELECT CASE WHEN COALESCE(profile_name, '') = '' THEN 'default' ELSE profile_name END, "
+                            "source, timeframe, fetched_at, meta_json, items_json, updated_at "
+                            "FROM alert_snapshots"
+                        )
+                    )
+                    conn.execute(text("DROP TABLE alert_snapshots"))
+                    conn.execute(text("ALTER TABLE alert_snapshots__v2 RENAME TO alert_snapshots"))
+                    conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_alert_snapshots_prof_upd "
+                            "ON alert_snapshots (profile_name, updated_at)"
+                        )
+                    )
+                elif self._dialect == "postgresql":
+                    pk_name = str(snap_pk_info.get("name") or "alert_snapshots_pkey").replace('"', '""')
+                    conn.execute(text(f'ALTER TABLE alert_snapshots DROP CONSTRAINT "{pk_name}"'))
+                    conn.execute(
+                        text("ALTER TABLE alert_snapshots ADD PRIMARY KEY (profile_name, source)")
+                    )
+                elif self._dialect == "mysql":
+                    conn.execute(
+                        text(
+                            "ALTER TABLE alert_snapshots DROP PRIMARY KEY, "
+                            "ADD PRIMARY KEY (profile_name, source)"
+                        )
+                    )
+        with contextlib.suppress(SQLAlchemyError):
+            pk_info = insp.get_pk_constraint("queue_item_chats") or {}
+            pk_cols = [str(c) for c in (pk_info.get("constrained_columns") or [])]
+            if pk_cols and ("event_key" not in pk_cols or "profile_name" not in pk_cols):
+                if self._dialect == "sqlite":
+                    conn.execute(
+                        text(
+                            "CREATE TABLE IF NOT EXISTS queue_item_chats__v2 ("
+                            "profile_name VARCHAR(128) NOT NULL DEFAULT 'default', "
+                            "chat_id VARCHAR(128) NOT NULL, "
+                            "event_key VARCHAR(512) NOT NULL, "
+                            "title VARCHAR(256) NOT NULL DEFAULT 'Main Triage Chat', "
+                            "created_by VARCHAR(128) NOT NULL DEFAULT '', "
+                            "created_at VARCHAR(64) NOT NULL DEFAULT '', "
+                            "updated_at VARCHAR(64) NOT NULL DEFAULT '', "
+                            "PRIMARY KEY (profile_name, chat_id, event_key))"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT OR IGNORE INTO queue_item_chats__v2 "
+                            "(profile_name, chat_id, event_key, title, created_by, created_at, updated_at) "
+                            "SELECT CASE WHEN COALESCE(profile_name, '') = '' THEN 'default' ELSE profile_name END, "
+                            "chat_id, event_key, title, created_by, created_at, updated_at "
+                            "FROM queue_item_chats"
+                        )
+                    )
+                    conn.execute(text("DROP TABLE queue_item_chats"))
+                    conn.execute(text("ALTER TABLE queue_item_chats__v2 RENAME TO queue_item_chats"))
+                    conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_queue_item_chats_ev_upd "
+                            "ON queue_item_chats (profile_name, event_key, updated_at)"
+                        )
+                    )
+                elif self._dialect == "postgresql":
+                    pk_name = str(pk_info.get("name") or "queue_item_chats_pkey").replace('"', '""')
+                    conn.execute(text(f'ALTER TABLE queue_item_chats DROP CONSTRAINT "{pk_name}"'))
+                    conn.execute(
+                        text("ALTER TABLE queue_item_chats ADD PRIMARY KEY (profile_name, chat_id, event_key)")
+                    )
+                elif self._dialect == "mysql":
+                    conn.execute(
+                        text(
+                            "ALTER TABLE queue_item_chats DROP PRIMARY KEY, "
+                            "ADD PRIMARY KEY (profile_name, chat_id, event_key)"
+                        )
+                    )
+        if self._dialect in ("sqlite", "postgresql"):
+            for idx_sql in (
+                "CREATE INDEX IF NOT EXISTS ix_audit_logs_prof_created ON audit_logs (profile_name, created_at, entry_id)",
+                "CREATE INDEX IF NOT EXISTS ix_event_ai_panels_profile_name ON event_ai_panels (profile_name)",
+                "CREATE INDEX IF NOT EXISTS ix_chat_live_states_profile_name ON chat_live_states (profile_name)",
+                "CREATE INDEX IF NOT EXISTS ix_audit_logs_profile_name ON audit_logs (profile_name)",
+                "CREATE INDEX IF NOT EXISTS ix_alert_snapshots_prof_upd ON alert_snapshots (profile_name, updated_at)",
+            ):
+                with contextlib.suppress(SQLAlchemyError):
+                    conn.execute(text(idx_sql))
 
     def ensure_schema(self) -> None:
         """Idempotently create core tables, dialect FTS/FULLTEXT indexes, and migration row."""
@@ -1662,18 +1902,8 @@ class StorageManager:
                     return parsed
         return fetched_at
 
-    def get_alerts_snapshot(self, source: str) -> dict[str, Any] | None:
-        """Return latest snapshot dict for ``source`` or ``None`` if absent."""
-        self._ensure_ready()
-        clean_src = str(source or "").strip()
-        if not clean_src:
-            return None
-        with self.session() as sess:
-            row = sess.execute(
-                select(alert_snapshots_table).where(alert_snapshots_table.c.source == clean_src)
-            ).mappings().first()
-        if row is None:
-            return None
+    @staticmethod
+    def _row_to_alert_snapshot(row: Mapping[Any, Any]) -> dict[str, Any]:
         try:
             items = json.loads(row["items_json"] or "[]")
         except ValueError:
@@ -1689,6 +1919,338 @@ class StorageManager:
             "meta": meta if isinstance(meta, dict) else {},
             "items": items if isinstance(items, list) else [],
         }
+
+    def list_alert_snapshot_versions(
+        self,
+        sources: Sequence[str] | None = None,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Return lightweight ``{source: {timeframe, fetched_at, updated_at}}`` without payload JSON."""
+        self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+        stmt = select(
+            alert_snapshots_table.c.source,
+            alert_snapshots_table.c.timeframe,
+            alert_snapshots_table.c.fetched_at,
+            alert_snapshots_table.c.updated_at,
+        ).where(alert_snapshots_table.c.profile_name == clean_prof)
+        if sources is not None:
+            clean_srcs = [str(s or "").strip() for s in sources if str(s or "").strip()]
+            if not clean_srcs:
+                return {}
+            stmt = stmt.where(alert_snapshots_table.c.source.in_(clean_srcs))
+        with self.session() as sess:
+            rows = sess.execute(stmt).mappings().all()
+        return {
+            str(r["source"]): {
+                "source": str(r["source"]),
+                "timeframe": str(r.get("timeframe") or "last_24h"),
+                "fetched_at": float(r.get("fetched_at") or 0.0),
+                "updated_at": str(r.get("updated_at") or ""),
+            }
+            for r in rows
+            if str(r.get("source") or "").strip()
+        }
+
+    def get_alerts_snapshots(
+        self,
+        sources: Sequence[str],
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch full cached snapshot dicts for ``sources`` in a single session."""
+        clean_srcs = [str(s or "").strip() for s in sources if str(s or "").strip()]
+        if not clean_srcs:
+            return {}
+        self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+        with self.session() as sess:
+            rows = (
+                sess.execute(
+                    select(alert_snapshots_table).where(
+                        and_(
+                            alert_snapshots_table.c.profile_name == clean_prof,
+                            alert_snapshots_table.c.source.in_(clean_srcs),
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return {
+            str(r["source"]): self._row_to_alert_snapshot(r)
+            for r in rows
+            if str(r.get("source") or "").strip()
+        }
+
+    def get_alerts_snapshot(
+        self,
+        source: str,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Return latest snapshot dict for ``source`` or ``None`` if absent."""
+        self._ensure_ready()
+        clean_src = str(source or "").strip()
+        if not clean_src:
+            return None
+        clean_prof = self._effective_profile(profile_name)
+        with self.session() as sess:
+            row = sess.execute(
+                select(alert_snapshots_table).where(
+                    and_(
+                        alert_snapshots_table.c.profile_name == clean_prof,
+                        alert_snapshots_table.c.source == clean_src,
+                    )
+                )
+            ).mappings().first()
+        if row is None:
+            return None
+        return self._row_to_alert_snapshot(row)
+
+    def _bulk_upsert_alerts_history(
+        self,
+        sess: Session,
+        clean_src: str,
+        history_rows: Sequence[dict[str, Any]],
+    ) -> None:
+        if not history_rows:
+            return
+        if self._dialect in ("postgres", "sqlite"):
+            chunk_sz = _upsert_chunk_size(9)
+            for start in range(0, len(history_rows), chunk_sz):
+                ins = _dialect_insert(self._dialect, alerts_history_table)
+                if ins is None:
+                    break
+                chunk = list(history_rows[start : start + chunk_sz])
+                stmt = ins.values(chunk)
+                sess.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["source", "alert_id"],
+                        set_={
+                            "title": stmt.excluded.title,
+                            "severity": stmt.excluded.severity,
+                            "status": stmt.excluded.status,
+                            "occurred_at": stmt.excluded.occurred_at,
+                            "fetched_at": stmt.excluded.fetched_at,
+                            "payload_json": stmt.excluded.payload_json,
+                            "search_text": stmt.excluded.search_text,
+                        },
+                    )
+                )
+            if self._dialect == "sqlite":
+                row_by_aid: dict[str, dict[str, Any]] = {
+                    str(r["alert_id"]): r for r in history_rows
+                }
+                aids = list(row_by_aid.keys())
+                id_lookup = text(
+                    "SELECT id, alert_id FROM alerts_history "
+                    "WHERE source = :src AND alert_id IN :aids"
+                ).bindparams(bindparam("aids", expanding=True))
+                fts_rows: list[dict[str, Any]] = []
+                rids: list[int] = []
+                for start in range(0, len(aids), 400):
+                    found = sess.execute(
+                        id_lookup, {"src": clean_src, "aids": aids[start : start + 400]}
+                    ).all()
+                    for rid_raw, aid_raw in found:
+                        rid = int(rid_raw)
+                        aid_s = str(aid_raw)
+                        src_row = row_by_aid.get(aid_s)
+                        if src_row is None:
+                            continue
+                        rids.append(rid)
+                        fts_rows.append(
+                            {
+                                "rid": rid,
+                                "src": clean_src,
+                                "aid": aid_s,
+                                "title": src_row["title"],
+                                "stext": src_row["search_text"],
+                            }
+                        )
+                if rids:
+                    del_stmt = text(
+                        "DELETE FROM alerts_history_fts WHERE alert_row_id IN :rids"
+                    ).bindparams(bindparam("rids", expanding=True))
+                    for start in range(0, len(rids), 400):
+                        sess.execute(del_stmt, {"rids": rids[start : start + 400]})
+                    sess.execute(
+                        text(
+                            "INSERT INTO alerts_history_fts "
+                            "(alert_row_id, source, alert_id, title, search_text) "
+                            "VALUES (:rid, :src, :aid, :title, :stext)"
+                        ),
+                        fts_rows,
+                    )
+            return
+
+        for row_vals in history_rows:
+            existing_row = sess.execute(
+                select(alerts_history_table.c.id).where(
+                    and_(
+                        alerts_history_table.c.source == clean_src,
+                        alerts_history_table.c.alert_id == row_vals["alert_id"],
+                    )
+                )
+            ).first()
+            if existing_row is None:
+                sess.execute(insert(alerts_history_table).values(**row_vals))
+            else:
+                sess.execute(
+                    update(alerts_history_table)
+                    .where(alerts_history_table.c.id == int(existing_row[0]))
+                    .values(
+                        title=row_vals["title"],
+                        severity=row_vals["severity"],
+                        status=row_vals["status"],
+                        occurred_at=row_vals["occurred_at"],
+                        fetched_at=row_vals["fetched_at"],
+                        payload_json=row_vals["payload_json"],
+                        search_text=row_vals["search_text"],
+                    )
+                )
+
+    def _bulk_upsert_ioc_sightings(
+        self,
+        sess: Session,
+        clean_src: str,
+        deduped_iocs: Sequence[tuple[str, str, str, str]],
+        ts: float,
+        is_same_fetched_at: bool,
+    ) -> None:
+        if not deduped_iocs:
+            return
+        if self._dialect in ("postgres", "sqlite"):
+            min_fn, max_fn = (
+                (func.least, func.greatest)
+                if self._dialect == "postgres"
+                else (func.min, func.max)
+            )
+            payloads = [
+                {
+                    "indicator_norm": norm_ind,
+                    "indicator_raw": raw_ind,
+                    "indicator_type": clean_type,
+                    "source": clean_src,
+                    "event_key": ev_key,
+                    "sighting_count": 1,
+                    "first_seen_at": ts,
+                    "last_seen_at": ts,
+                    "context_json": "{}",
+                }
+                for norm_ind, raw_ind, clean_type, ev_key in deduped_iocs
+            ]
+            chunk_sz = _upsert_chunk_size(9)
+            for start in range(0, len(payloads), chunk_sz):
+                ins = _dialect_insert(self._dialect, ioc_sightings_table)
+                if ins is None:
+                    break
+                chunk = payloads[start : start + chunk_sz]
+                stmt = ins.values(chunk)
+                sighting_expr = (
+                    case(
+                        (
+                            and_(
+                                ioc_sightings_table.c.last_seen_at.is_not(None),
+                                func.abs(ioc_sightings_table.c.last_seen_at - ts) < 1e-6,
+                            ),
+                            ioc_sightings_table.c.sighting_count,
+                        ),
+                        else_=ioc_sightings_table.c.sighting_count + 1,
+                    )
+                    if is_same_fetched_at
+                    else (ioc_sightings_table.c.sighting_count + 1)
+                )
+                sess.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["indicator_norm", "source", "event_key"],
+                        set_={
+                            "indicator_raw": stmt.excluded.indicator_raw,
+                            "indicator_type": stmt.excluded.indicator_type,
+                            "sighting_count": sighting_expr,
+                            "first_seen_at": min_fn(
+                                func.coalesce(ioc_sightings_table.c.first_seen_at, ts),
+                                stmt.excluded.first_seen_at,
+                            ),
+                            "last_seen_at": max_fn(
+                                func.coalesce(ioc_sightings_table.c.last_seen_at, ts),
+                                stmt.excluded.last_seen_at,
+                            ),
+                        },
+                    )
+                )
+            return
+
+        norm_inds = sorted({entry[0] for entry in deduped_iocs})
+        existing_by_key: dict[tuple[str, str], RowMapping] = {}
+        ioc_select_stmt = text(
+            "SELECT id, indicator_norm, event_key, sighting_count, first_seen_at, last_seen_at "
+            "FROM ioc_sightings WHERE source = :src AND indicator_norm IN :inds"
+        ).bindparams(bindparam("inds", expanding=True))
+        for chunk_start in range(0, len(norm_inds), 400):
+            ind_chunk = norm_inds[chunk_start : chunk_start + 400]
+            existing_rows = sess.execute(
+                ioc_select_stmt,
+                {"src": clean_src, "inds": ind_chunk},
+            ).mappings().all()
+            for r in existing_rows:
+                existing_by_key[(str(r["indicator_norm"]), str(r["event_key"]))] = r
+
+        to_insert: list[dict[str, Any]] = []
+        for norm_ind, raw_ind, clean_type, ev_key in deduped_iocs:
+            existing_ioc = existing_by_key.get((norm_ind, ev_key))
+            if existing_ioc is None:
+                to_insert.append(
+                    {
+                        "indicator_norm": norm_ind,
+                        "indicator_raw": raw_ind,
+                        "indicator_type": clean_type,
+                        "source": clean_src,
+                        "event_key": ev_key,
+                        "sighting_count": 1,
+                        "first_seen_at": ts,
+                        "last_seen_at": ts,
+                        "context_json": "{}",
+                    }
+                )
+            else:
+                raw_prev_last = existing_ioc.get("last_seen_at")
+                prev_last = (
+                    _parse_timestamp_epoch(raw_prev_last, fallback=ts)
+                    if raw_prev_last is not None
+                    else ts
+                )
+                if (
+                    is_same_fetched_at
+                    and raw_prev_last is not None
+                    and abs(prev_last - ts) < 1e-6
+                ):
+                    continue
+                new_count = int(existing_ioc["sighting_count"] or 0) + 1
+                raw_first = existing_ioc.get("first_seen_at")
+                first_seen = (
+                    min(_parse_timestamp_epoch(raw_first, fallback=ts), ts)
+                    if raw_first is not None
+                    else ts
+                )
+                last_seen = max(prev_last, ts)
+                update_vals: dict[str, Any] = {
+                    "indicator_raw": raw_ind,
+                    "indicator_type": clean_type,
+                    "sighting_count": new_count,
+                    "last_seen_at": last_seen,
+                }
+                if raw_first is not None:
+                    update_vals["first_seen_at"] = first_seen
+                sess.execute(
+                    update(ioc_sightings_table)
+                    .where(ioc_sightings_table.c.id == existing_ioc["id"])
+                    .values(**update_vals)
+                )
+        if to_insert:
+            sess.execute(insert(ioc_sightings_table), to_insert)
 
     def upsert_alerts_snapshot(
         self,
@@ -1721,11 +2283,45 @@ class StorageManager:
         items_json = _json_dumps_safe(redacted_items)
         meta_json = _json_dumps_safe(redacted_meta)
 
+        history_by_id: dict[str, dict[str, Any]] = {}
+        deduped_iocs: list[tuple[str, str, str, str]] = []
+        seen_ioc_keys: set[tuple[str, str]] = set()
+        for idx, item in enumerate(redacted_items):
+            alert_id = self._extract_alert_id(item, idx)
+            history_by_id[alert_id] = {
+                "source": clean_src,
+                "alert_id": alert_id,
+                "title": self._extract_alert_title(item),
+                "severity": self._extract_alert_severity(item),
+                "status": self._extract_alert_status(item),
+                "occurred_at": self._extract_alert_occurred_at(item, fetched_at=ts),
+                "fetched_at": ts,
+                "payload_json": _json_dumps_safe(item),
+                "search_text": " ".join(_flatten_search_strings(item)),
+            }
+            ev_key = f"{clean_src}::{alert_id}"
+            for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(item)):
+                raw_ind = str(ind_raw or "").strip()
+                norm_ind = raw_ind.lower()
+                if not norm_ind:
+                    continue
+                dedup_key = (norm_ind, ev_key)
+                if dedup_key in seen_ioc_keys:
+                    continue
+                seen_ioc_keys.add(dedup_key)
+                clean_type = str(ind_type or "").strip().lower() or "ioc"
+                deduped_iocs.append((norm_ind, raw_ind, clean_type, ev_key))
+        history_rows = list(history_by_id.values())
+
+        clean_prof = self._effective_profile()
+
         def _tx(sess: Session) -> None:
-            extracted_iocs: list[tuple[str, str, str]] = []
             existing_snap = sess.execute(
-                text("SELECT source, fetched_at FROM alert_snapshots WHERE source = :src"),
-                {"src": clean_src},
+                text(
+                    "SELECT source, fetched_at FROM alert_snapshots "
+                    "WHERE profile_name = :prof AND source = :src"
+                ),
+                {"prof": clean_prof, "src": clean_src},
             ).first()
             snap_prev_ts = (
                 _parse_timestamp_epoch(existing_snap[1], fallback=-1.0)
@@ -1733,23 +2329,43 @@ class StorageManager:
                 else -1.0
             )
             is_same_fetched_at = snap_prev_ts > 0 and abs(snap_prev_ts - ts) < 1e-6
-            if existing_snap is None:
+            snap_values = {
+                "profile_name": clean_prof,
+                "source": clean_src,
+                "timeframe": str(timeframe or "last_24h"),
+                "fetched_at": ts,
+                "meta_json": meta_json,
+                "items_json": items_json,
+                "updated_at": now,
+            }
+            snap_ins = _dialect_insert(self._dialect, alert_snapshots_table)
+            if snap_ins is not None:
+                stmt_snap = snap_ins.values(**snap_values)
                 sess.execute(
-                    insert(alert_snapshots_table).values(
-                        source=clean_src,
-                        timeframe=str(timeframe or "last_24h"),
-                        fetched_at=ts,
-                        meta_json=meta_json,
-                        items_json=items_json,
-                        updated_at=now,
+                    stmt_snap.on_conflict_do_update(
+                        index_elements=["profile_name", "source"],
+                        set_={
+                            "timeframe": stmt_snap.excluded.timeframe,
+                            "fetched_at": stmt_snap.excluded.fetched_at,
+                            "meta_json": stmt_snap.excluded.meta_json,
+                            "items_json": stmt_snap.excluded.items_json,
+                            "updated_at": stmt_snap.excluded.updated_at,
+                        },
                     )
                 )
+            elif existing_snap is None:
+                sess.execute(insert(alert_snapshots_table).values(**snap_values))
             else:
                 sess.execute(
                     update(alert_snapshots_table)
-                    .where(alert_snapshots_table.c.source == clean_src)
+                    .where(
+                        and_(
+                            alert_snapshots_table.c.profile_name == clean_prof,
+                            alert_snapshots_table.c.source == clean_src,
+                        )
+                    )
                     .values(
-                        timeframe=str(timeframe or "last_24h"),
+                        timeframe=snap_values["timeframe"],
                         fetched_at=ts,
                         meta_json=meta_json,
                         items_json=items_json,
@@ -1757,179 +2373,37 @@ class StorageManager:
                     )
                 )
 
-            for idx, item in enumerate(redacted_items):
-                alert_id = self._extract_alert_id(item, idx)
-                title = self._extract_alert_title(item)
-                severity = self._extract_alert_severity(item)
-                status = self._extract_alert_status(item)
-                occurred_at = self._extract_alert_occurred_at(item, fetched_at=ts)
-                payload_json = _json_dumps_safe(item)
-                search_text = " ".join(_flatten_search_strings(item))
-
-                existing_row = sess.execute(
-                    select(alerts_history_table.c.id).where(
-                        and_(
-                            alerts_history_table.c.source == clean_src,
-                            alerts_history_table.c.alert_id == alert_id,
-                        )
-                    )
-                ).first()
-                if existing_row is None:
-                    res = cast(
-                        CursorResult[Any],
-                        sess.execute(
-                            insert(alerts_history_table).values(
-                                source=clean_src,
-                                alert_id=alert_id,
-                                title=title,
-                                severity=severity,
-                                status=status,
-                                occurred_at=occurred_at,
-                                fetched_at=ts,
-                                payload_json=payload_json,
-                                search_text=search_text,
-                            )
-                        ),
-                    )
-                    row_id = int(res.inserted_primary_key[0]) if res.inserted_primary_key else 0
-                else:
-                    row_id = int(existing_row[0])
-                    sess.execute(
-                        update(alerts_history_table)
-                        .where(alerts_history_table.c.id == row_id)
-                        .values(
-                            title=title,
-                            severity=severity,
-                            status=status,
-                            occurred_at=occurred_at,
-                            fetched_at=ts,
-                            payload_json=payload_json,
-                            search_text=search_text,
-                        )
-                    )
-
-                if self._dialect == "sqlite" and row_id:
-                    sess.execute(
-                        text("DELETE FROM alerts_history_fts WHERE alert_row_id = :rid"),
-                        {"rid": row_id},
-                    )
-                    sess.execute(
-                        text(
-                            "INSERT INTO alerts_history_fts "
-                            "(alert_row_id, source, alert_id, title, search_text) "
-                            "VALUES (:rid, :src, :aid, :title, :stext)"
-                        ),
-                        {
-                            "rid": row_id,
-                            "src": clean_src,
-                            "aid": alert_id,
-                            "title": title,
-                            "stext": search_text,
-                        },
-                    )
-
-                ev_key = f"{clean_src}::{alert_id}"
-                for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(item)):
-                    extracted_iocs.append((ind_raw, ind_type, ev_key))
-
-            if extracted_iocs:
-                deduped_iocs: list[tuple[str, str, str, str]] = []
-                seen_ioc_keys: set[tuple[str, str]] = set()
-                for ind_raw, ind_type, ev_key in extracted_iocs:
-                    raw_ind = str(ind_raw or "").strip()
-                    norm_ind = raw_ind.lower()
-                    if not norm_ind:
-                        continue
-                    dedup_key = (norm_ind, ev_key)
-                    if dedup_key in seen_ioc_keys:
-                        continue
-                    seen_ioc_keys.add(dedup_key)
-                    clean_type = str(ind_type or "").strip().lower() or "ioc"
-                    deduped_iocs.append((norm_ind, raw_ind, clean_type, ev_key))
-
-                norm_inds = sorted({entry[0] for entry in deduped_iocs})
-                existing_by_key: dict[tuple[str, str], RowMapping] = {}
-                ioc_select_stmt = text(
-                    "SELECT id, indicator_norm, event_key, sighting_count, first_seen_at, last_seen_at "
-                    "FROM ioc_sightings WHERE source = :src AND indicator_norm IN :inds"
-                ).bindparams(bindparam("inds", expanding=True))
-                for chunk_start in range(0, len(norm_inds), 400):
-                    chunk = norm_inds[chunk_start : chunk_start + 400]
-                    existing_rows = sess.execute(
-                        ioc_select_stmt,
-                        {"src": clean_src, "inds": chunk},
-                    ).mappings().all()
-                    for r in existing_rows:
-                        existing_by_key[(str(r["indicator_norm"]), str(r["event_key"]))] = r
-
-                to_insert: list[dict[str, Any]] = []
-                for norm_ind, raw_ind, clean_type, ev_key in deduped_iocs:
-                    existing_ioc = existing_by_key.get((norm_ind, ev_key))
-                    if existing_ioc is None:
-                        to_insert.append(
-                            {
-                                "indicator_norm": norm_ind,
-                                "indicator_raw": raw_ind,
-                                "indicator_type": clean_type,
-                                "source": clean_src,
-                                "event_key": ev_key,
-                                "sighting_count": 1,
-                                "first_seen_at": ts,
-                                "last_seen_at": ts,
-                                "context_json": "{}",
-                            }
-                        )
-                    else:
-                        raw_prev_last = existing_ioc.get("last_seen_at")
-                        prev_last = (
-                            _parse_timestamp_epoch(raw_prev_last, fallback=ts)
-                            if raw_prev_last is not None
-                            else ts
-                        )
-                        if (
-                            is_same_fetched_at
-                            and raw_prev_last is not None
-                            and abs(prev_last - ts) < 1e-6
-                        ):
-                            continue
-                        new_count = int(existing_ioc["sighting_count"] or 0) + 1
-                        raw_first = existing_ioc.get("first_seen_at")
-                        first_seen = (
-                            min(_parse_timestamp_epoch(raw_first, fallback=ts), ts)
-                            if raw_first is not None
-                            else ts
-                        )
-                        last_seen = max(prev_last, ts)
-                        update_vals: dict[str, Any] = {
-                            "indicator_raw": raw_ind,
-                            "indicator_type": clean_type,
-                            "sighting_count": new_count,
-                            "last_seen_at": last_seen,
-                        }
-                        if raw_first is not None:
-                            update_vals["first_seen_at"] = first_seen
-                        sess.execute(
-                            update(ioc_sightings_table)
-                            .where(ioc_sightings_table.c.id == existing_ioc["id"])
-                            .values(**update_vals)
-                        )
-                if to_insert:
-                    sess.execute(insert(ioc_sightings_table), to_insert)
+            self._bulk_upsert_alerts_history(sess, clean_src, history_rows)
+            self._bulk_upsert_ioc_sightings(sess, clean_src, deduped_iocs, ts, is_same_fetched_at)
 
         self._run_write_tx(_tx)
 
         return len(redacted_items)
 
-    def delete_alerts_snapshot(self, source: str | None = None) -> None:
+    def delete_alerts_snapshot(
+        self,
+        source: str | None = None,
+        *,
+        profile_name: str | None = None,
+    ) -> None:
         """Delete cached snapshot rows for ``source`` or all sources (history remains)."""
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+
         def _tx(sess: Session) -> None:
             if source is None:
-                sess.execute(delete(alert_snapshots_table))
+                sess.execute(
+                    delete(alert_snapshots_table).where(
+                        alert_snapshots_table.c.profile_name == clean_prof
+                    )
+                )
             else:
                 sess.execute(
                     delete(alert_snapshots_table).where(
-                        alert_snapshots_table.c.source == str(source).strip()
+                        and_(
+                            alert_snapshots_table.c.profile_name == clean_prof,
+                            alert_snapshots_table.c.source == str(source).strip(),
+                        )
                     )
                 )
 
@@ -2728,6 +3202,55 @@ class StorageManager:
         ctx_json = _json_dumps_safe(redacted_ctx)
 
         def _tx(sess: Session) -> tuple[int, float, float]:
+            ins_factory = _dialect_insert(self._dialect, ioc_sightings_table)
+            if ins_factory is not None:
+                min_fn, max_fn = (
+                    (func.least, func.greatest)
+                    if self._dialect == "postgres"
+                    else (func.min, func.max)
+                )
+                stmt = ins_factory.values(
+                    indicator_norm=norm_ind,
+                    indicator_raw=raw_ind,
+                    indicator_type=clean_type,
+                    source=clean_src,
+                    event_key=clean_ev,
+                    sighting_count=1,
+                    first_seen_at=ts,
+                    last_seen_at=ts,
+                    context_json=ctx_json,
+                )
+                set_vals: dict[str, Any] = {
+                    "indicator_raw": stmt.excluded.indicator_raw,
+                    "indicator_type": stmt.excluded.indicator_type,
+                    "sighting_count": ioc_sightings_table.c.sighting_count + 1,
+                    "first_seen_at": min_fn(
+                        func.coalesce(ioc_sightings_table.c.first_seen_at, ts),
+                        stmt.excluded.first_seen_at,
+                    ),
+                    "last_seen_at": max_fn(
+                        func.coalesce(ioc_sightings_table.c.last_seen_at, ts),
+                        stmt.excluded.last_seen_at,
+                    ),
+                }
+                if redacted_ctx:
+                    set_vals["context_json"] = stmt.excluded.context_json
+                res_row = sess.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["indicator_norm", "source", "event_key"],
+                        set_=set_vals,
+                    ).returning(
+                        ioc_sightings_table.c.sighting_count,
+                        ioc_sightings_table.c.first_seen_at,
+                        ioc_sightings_table.c.last_seen_at,
+                    )
+                ).one()
+                return (
+                    int(res_row[0] or 1),
+                    _parse_timestamp_epoch(res_row[1], fallback=ts),
+                    _parse_timestamp_epoch(res_row[2], fallback=ts),
+                )
+
             existing = sess.execute(
                 select(ioc_sightings_table).where(
                     and_(
@@ -2943,6 +3466,7 @@ class StorageManager:
         panel_dict: Mapping[str, Any],
         *,
         event_dict: Mapping[str, Any] | None = None,
+        profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Insert or update an Event AI panel entry (idempotent by ``entry_id``)."""
         self._ensure_ready()
@@ -2967,9 +3491,11 @@ class StorageManager:
         analyst_id = (
             str(clean.get("analyst_id") or "").strip() or str(self._config.analyst_id or "").strip()
         )[:128]
+        clean_prof = self._effective_profile(profile_name)
         now_iso = _now_iso()
 
         row_values = {
+            "profile_name": clean_prof,
             "event_key": clean_key,
             "run_id": str(clean.get("run_id") or "")[:128],
             "panel_timestamp": panel_ts[:64],
@@ -3005,6 +3531,7 @@ class StorageManager:
                     select(event_ai_panels_table.c.created_at)
                     .where(
                         and_(
+                            event_ai_panels_table.c.profile_name == clean_prof,
                             event_ai_panels_table.c.event_key == clean_key,
                             event_ai_panels_table.c.created_at >= created_at,
                             event_ai_panels_table.c.created_at < created_at + 0.999,
@@ -3024,13 +3551,22 @@ class StorageManager:
             else:
                 sess.execute(
                     update(event_ai_panels_table)
-                    .where(event_ai_panels_table.c.entry_id == entry_id)
+                    .where(
+                        and_(
+                            event_ai_panels_table.c.entry_id == entry_id,
+                            event_ai_panels_table.c.profile_name == clean_prof,
+                        )
+                    )
                     .values(**row_values)
                 )
             if chat_id:
                 existing_chat = sess.execute(
                     select(queue_item_chats_table.c.chat_id).where(
-                        queue_item_chats_table.c.chat_id == chat_id
+                        and_(
+                            queue_item_chats_table.c.profile_name == clean_prof,
+                            queue_item_chats_table.c.event_key == clean_key,
+                            queue_item_chats_table.c.chat_id == chat_id,
+                        )
                     )
                 ).first()
                 eff_title = chat_title or (
@@ -3039,6 +3575,7 @@ class StorageManager:
                 if existing_chat is None:
                     sess.execute(
                         insert(queue_item_chats_table).values(
+                            profile_name=clean_prof,
                             chat_id=chat_id,
                             event_key=clean_key,
                             title=eff_title,
@@ -3053,7 +3590,13 @@ class StorageManager:
                         chat_upd["title"] = chat_title
                     sess.execute(
                         update(queue_item_chats_table)
-                        .where(queue_item_chats_table.c.chat_id == chat_id)
+                        .where(
+                            and_(
+                                queue_item_chats_table.c.profile_name == clean_prof,
+                                queue_item_chats_table.c.event_key == clean_key,
+                                queue_item_chats_table.c.chat_id == chat_id,
+                            )
+                        )
                         .values(**chat_upd)
                     )
 
@@ -3077,19 +3620,99 @@ class StorageManager:
             "analyst_id": analyst_id,
         }
 
+    @staticmethod
+    def _row_to_event_panel(row: Mapping[Any, Any]) -> dict[str, Any]:
+        try:
+            tcs = json.loads(row.get("tool_calls_json") or "[]")
+        except ValueError:
+            tcs = []
+        try:
+            blks = json.loads(row.get("blocked_actions_json") or "[]")
+        except ValueError:
+            blks = []
+        return {
+            "entry_id": row["entry_id"],
+            "run_id": row["run_id"],
+            "timestamp": row["panel_timestamp"],
+            "mode": row["mode"],
+            "provider": row["provider"],
+            "model": row["model"],
+            "question": row["question"],
+            "answer_markdown": row["answer_markdown"],
+            "tool_calls": tcs if isinstance(tcs, list) else [],
+            "blocked_actions": blks if isinstance(blks, list) else [],
+            "status": row["status"],
+            "auto_triggered": bool(row["auto_triggered"]),
+            "error": row["error"],
+            "chat_id": str(row.get("chat_id") or ""),
+            "chat_title": str(row.get("chat_title") or ""),
+            "analyst_id": str(row.get("analyst_id") or ""),
+        }
+
+    def get_event_panels_map(
+        self,
+        event_keys: Sequence[str],
+        *,
+        chat_id: str | None = None,
+        profile_name: str | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Batch-fetch persisted Event AI panels keyed by ``event_key`` in one session."""
+        clean_keys = list(dict.fromkeys(str(k or "").strip() for k in event_keys if str(k or "").strip()))
+        out: dict[str, list[dict[str, Any]]] = {k: [] for k in clean_keys}
+        if not clean_keys:
+            return out
+        self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+        all_rows: list[Mapping[Any, Any]] = []
+        with self.session() as sess:
+            for start in range(0, len(clean_keys), 400):
+                chunk = clean_keys[start : start + 400]
+                stmt = select(event_ai_panels_table).where(
+                    and_(
+                        event_ai_panels_table.c.profile_name == clean_prof,
+                        event_ai_panels_table.c.event_key.in_(chunk),
+                    )
+                )
+                if chat_id is not None:
+                    clean_cid = str(chat_id or "").strip()
+                    if clean_cid in ("", "default"):
+                        stmt = stmt.where(
+                            or_(
+                                event_ai_panels_table.c.chat_id == "",
+                                event_ai_panels_table.c.chat_id == "default",
+                            )
+                        )
+                    else:
+                        stmt = stmt.where(event_ai_panels_table.c.chat_id == clean_cid)
+                stmt = stmt.order_by(
+                    event_ai_panels_table.c.created_at.asc(),
+                    event_ai_panels_table.c.entry_id.asc(),
+                )
+                all_rows.extend(sess.execute(stmt).mappings().all())
+        for row in all_rows:
+            ek = str(row.get("event_key") or "").strip()
+            if ek in out:
+                out[ek].append(self._row_to_event_panel(row))
+        return out
+
     def get_event_panels(
         self,
         event_key: str,
         *,
         chat_id: str | None = None,
+        profile_name: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return persisted Event AI panels for ``event_key`` (optionally scoped to ``chat_id``)."""
         clean_key = str(event_key or "").strip()
         if not clean_key:
             return []
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         stmt = select(event_ai_panels_table).where(
-            event_ai_panels_table.c.event_key == clean_key
+            and_(
+                event_ai_panels_table.c.profile_name == clean_prof,
+                event_ai_panels_table.c.event_key == clean_key,
+            )
         )
         if chat_id is not None:
             clean_cid = str(chat_id or "").strip()
@@ -3108,49 +3731,30 @@ class StorageManager:
         )
         with self.session() as sess:
             rows = sess.execute(stmt).mappings().all()
-        panels: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                tcs = json.loads(row.get("tool_calls_json") or "[]")
-            except ValueError:
-                tcs = []
-            try:
-                blks = json.loads(row.get("blocked_actions_json") or "[]")
-            except ValueError:
-                blks = []
-            panels.append(
-                {
-                    "entry_id": row["entry_id"],
-                    "run_id": row["run_id"],
-                    "timestamp": row["panel_timestamp"],
-                    "mode": row["mode"],
-                    "provider": row["provider"],
-                    "model": row["model"],
-                    "question": row["question"],
-                    "answer_markdown": row["answer_markdown"],
-                    "tool_calls": tcs if isinstance(tcs, list) else [],
-                    "blocked_actions": blks if isinstance(blks, list) else [],
-                    "status": row["status"],
-                    "auto_triggered": bool(row["auto_triggered"]),
-                    "error": row["error"],
-                    "chat_id": str(row.get("chat_id") or ""),
-                    "chat_title": str(row.get("chat_title") or ""),
-                    "analyst_id": str(row.get("analyst_id") or ""),
-                }
-            )
-        return panels
+        return [self._row_to_event_panel(row) for row in rows]
 
-    def list_queue_item_chats(self, event_key: str) -> list[dict[str, Any]]:
+    def list_queue_item_chats(
+        self,
+        event_key: str,
+        *,
+        profile_name: str | None = None,
+    ) -> list[dict[str, Any]]:
         """List unified team chats attached to a queue item ``event_key``."""
         clean_key = str(event_key or "").strip()
         if not clean_key:
             return []
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         with self.session() as sess:
             chat_rows = list(
                 sess.execute(
                     select(queue_item_chats_table)
-                    .where(queue_item_chats_table.c.event_key == clean_key)
+                    .where(
+                        and_(
+                            queue_item_chats_table.c.profile_name == clean_prof,
+                            queue_item_chats_table.c.event_key == clean_key,
+                        )
+                    )
                     .order_by(
                         queue_item_chats_table.c.created_at.asc(),
                         queue_item_chats_table.c.chat_id.asc(),
@@ -3166,7 +3770,12 @@ class StorageManager:
                         event_ai_panels_table.c.chat_title,
                         event_ai_panels_table.c.analyst_id,
                         event_ai_panels_table.c.panel_timestamp,
-                    ).where(event_ai_panels_table.c.event_key == clean_key)
+                    ).where(
+                        and_(
+                            event_ai_panels_table.c.profile_name == clean_prof,
+                            event_ai_panels_table.c.event_key == clean_key,
+                        )
+                    )
                 )
                 .mappings()
                 .all()
@@ -3231,12 +3840,14 @@ class StorageManager:
         chat_id: str | None = None,
         title: str = "",
         created_by: str = "",
+        profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Create a named unified queue chat thread attached to ``event_key``."""
         clean_key = str(event_key or "").strip()
         if not clean_key:
             raise ValueError("event_key must be non-empty.")
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         clean_cid = (
             str(chat_id).strip()[:128]
             if chat_id is not None and str(chat_id).strip()
@@ -3246,7 +3857,7 @@ class StorageManager:
             redact_sensitive_data(str(title or "").strip(), preserve_env_var_refs=True)
         )[:256]
         if not eff_title:
-            existing_chats = self.list_queue_item_chats(clean_key)
+            existing_chats = self.list_queue_item_chats(clean_key, profile_name=clean_prof)
             eff_title = "Main Triage Chat" if len(existing_chats) == 0 else f"Chat #{len(existing_chats) + 1}"
         eff_actor = (
             str(redact_sensitive_data(str(created_by or self._config.analyst_id or "").strip()))[:128]
@@ -3264,59 +3875,104 @@ class StorageManager:
         def _tx(sess: Session) -> None:
             existing = sess.execute(
                 select(queue_item_chats_table.c.chat_id).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
+                    and_(
+                        queue_item_chats_table.c.profile_name == clean_prof,
+                        queue_item_chats_table.c.event_key == clean_key,
+                        queue_item_chats_table.c.chat_id == clean_cid,
+                    )
                 )
             ).first()
             if existing is None:
-                sess.execute(insert(queue_item_chats_table).values(**row))
+                sess.execute(
+                    insert(queue_item_chats_table).values(profile_name=clean_prof, **row)
+                )
             else:
                 sess.execute(
                     update(queue_item_chats_table)
-                    .where(queue_item_chats_table.c.chat_id == clean_cid)
+                    .where(
+                        and_(
+                            queue_item_chats_table.c.profile_name == clean_prof,
+                            queue_item_chats_table.c.event_key == clean_key,
+                            queue_item_chats_table.c.chat_id == clean_cid,
+                        )
+                    )
                     .values(title=eff_title, updated_at=now_iso)
                 )
 
         self._run_write_tx(_tx)
         return {**row, "panel_count": 0}
 
-    def rename_queue_item_chat(self, chat_id: str, *, title: str) -> dict[str, Any] | None:
+    def rename_queue_item_chat(
+        self,
+        chat_id: str,
+        *,
+        title: str,
+        event_key: str | None = None,
+        profile_name: str | None = None,
+    ) -> dict[str, Any] | None:
         """Rename a unified queue item chat and sync child panel metadata."""
         clean_cid = str(chat_id or "").strip()
+        clean_ev = str(event_key or "").strip() if event_key is not None else ""
         clean_title = str(
             redact_sensitive_data(str(title or "").strip(), preserve_env_var_refs=True)
         )[:256]
         if not clean_cid or not clean_title:
             return None
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         now_iso = _now_iso()
 
         def _tx(sess: Session) -> dict[str, Any] | None:
-            existing = sess.execute(
-                select(queue_item_chats_table).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
+            lookup_stmt = select(queue_item_chats_table).where(
+                and_(
+                    queue_item_chats_table.c.profile_name == clean_prof,
+                    queue_item_chats_table.c.chat_id == clean_cid,
                 )
-            ).mappings().first()
+            )
+            if clean_ev:
+                lookup_stmt = lookup_stmt.where(
+                    queue_item_chats_table.c.event_key == clean_ev
+                )
+            existing = sess.execute(lookup_stmt).mappings().first()
             if existing is None:
                 return None
+            target_ev = str(existing["event_key"])
+            chat_match = and_(
+                queue_item_chats_table.c.profile_name == clean_prof,
+                queue_item_chats_table.c.event_key == target_ev,
+                queue_item_chats_table.c.chat_id == clean_cid,
+            )
+            panel_match = (
+                and_(
+                    event_ai_panels_table.c.profile_name == clean_prof,
+                    event_ai_panels_table.c.event_key == target_ev,
+                    or_(
+                        event_ai_panels_table.c.chat_id == "",
+                        event_ai_panels_table.c.chat_id == "default",
+                    ),
+                )
+                if clean_cid == "default"
+                else and_(
+                    event_ai_panels_table.c.profile_name == clean_prof,
+                    event_ai_panels_table.c.event_key == target_ev,
+                    event_ai_panels_table.c.chat_id == clean_cid,
+                )
+            )
             sess.execute(
                 update(queue_item_chats_table)
-                .where(queue_item_chats_table.c.chat_id == clean_cid)
+                .where(chat_match)
                 .values(title=clean_title, updated_at=now_iso)
             )
             sess.execute(
                 update(event_ai_panels_table)
-                .where(event_ai_panels_table.c.chat_id == clean_cid)
+                .where(panel_match)
                 .values(chat_title=clean_title)
             )
             updated = sess.execute(
-                select(queue_item_chats_table).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
-                )
+                select(queue_item_chats_table).where(chat_match)
             ).mappings().one()
             cnt = sess.execute(
-                select(func.count(event_ai_panels_table.c.entry_id)).where(
-                    event_ai_panels_table.c.chat_id == clean_cid
-                )
+                select(func.count(event_ai_panels_table.c.entry_id)).where(panel_match)
             ).scalar()
             return {
                 "chat_id": str(updated["chat_id"]),
@@ -3330,13 +3986,20 @@ class StorageManager:
 
         return self._run_write_tx(_tx)
 
-    def delete_queue_item_chat(self, chat_id: str, *, event_key: str | None = None) -> bool:
+    def delete_queue_item_chat(
+        self,
+        chat_id: str,
+        *,
+        event_key: str | None = None,
+        profile_name: str | None = None,
+    ) -> bool:
         """Delete a unified queue item chat and its attached panels."""
         clean_cid = str(chat_id or "").strip()
         clean_ev = str(event_key or "").strip() if event_key is not None else ""
         if not clean_cid:
             return False
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
 
         def _tx(sess: Session) -> bool:
             if clean_cid == "default" and clean_ev:
@@ -3345,6 +4008,7 @@ class StorageManager:
                     sess.execute(
                         delete(event_ai_panels_table).where(
                             and_(
+                                event_ai_panels_table.c.profile_name == clean_prof,
                                 event_ai_panels_table.c.event_key == clean_ev,
                                 or_(
                                     event_ai_panels_table.c.chat_id == "",
@@ -3359,6 +4023,7 @@ class StorageManager:
                     sess.execute(
                         delete(queue_item_chats_table).where(
                             and_(
+                                queue_item_chats_table.c.profile_name == clean_prof,
                                 queue_item_chats_table.c.event_key == clean_ev,
                                 queue_item_chats_table.c.chat_id == "default",
                             )
@@ -3367,8 +4032,18 @@ class StorageManager:
                 )
                 return bool((res_p.rowcount or 0) > 0 or (res_c.rowcount or 0) > 0)
 
-            p_stmt = delete(event_ai_panels_table).where(event_ai_panels_table.c.chat_id == clean_cid)
-            c_stmt = delete(queue_item_chats_table).where(queue_item_chats_table.c.chat_id == clean_cid)
+            p_stmt = delete(event_ai_panels_table).where(
+                and_(
+                    event_ai_panels_table.c.profile_name == clean_prof,
+                    event_ai_panels_table.c.chat_id == clean_cid,
+                )
+            )
+            c_stmt = delete(queue_item_chats_table).where(
+                and_(
+                    queue_item_chats_table.c.profile_name == clean_prof,
+                    queue_item_chats_table.c.chat_id == clean_cid,
+                )
+            )
             if clean_ev:
                 p_stmt = p_stmt.where(event_ai_panels_table.c.event_key == clean_ev)
                 c_stmt = c_stmt.where(queue_item_chats_table.c.event_key == clean_ev)
@@ -3378,24 +4053,38 @@ class StorageManager:
 
         return self._run_write_tx(_tx)
 
-    def has_investigation(self, event_key: str) -> bool:
+    def has_investigation(
+        self,
+        event_key: str,
+        *,
+        profile_name: str | None = None,
+    ) -> bool:
         clean_key = str(event_key or "").strip()
         if not clean_key:
             return False
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         with self.session() as sess:
             row = sess.execute(
                 select(event_ai_panels_table.c.entry_id)
-                .where(event_ai_panels_table.c.event_key == clean_key)
+                .where(
+                    and_(
+                        event_ai_panels_table.c.profile_name == clean_prof,
+                        event_ai_panels_table.c.event_key == clean_key,
+                    )
+                )
                 .limit(1)
             ).first()
         return row is not None
 
-    def query_investigated_keys(self) -> list[str]:
+    def query_investigated_keys(self, *, profile_name: str | None = None) -> list[str]:
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
         with self.session() as sess:
             rows = sess.execute(
-                select(event_ai_panels_table.c.event_key).distinct()
+                select(event_ai_panels_table.c.event_key)
+                .where(event_ai_panels_table.c.profile_name == clean_prof)
+                .distinct()
             ).all()
         return [str(r[0]) for r in rows if r[0]]
 
@@ -3431,7 +4120,12 @@ class StorageManager:
             "metadata": meta if isinstance(meta, dict) else {},
         }
 
-    def list_unique_events(self, *, investigated_only: bool = False) -> list[dict[str, Any]]:
+    def list_unique_events(
+        self,
+        *,
+        investigated_only: bool = False,
+        profile_name: str | None = None,
+    ) -> list[dict[str, Any]]:
         self._ensure_ready()
         with self.session() as sess:
             if not investigated_only:
@@ -3439,7 +4133,7 @@ class StorageManager:
                     select(unique_events_table).order_by(unique_events_table.c.updated_at.asc())
                 ).mappings().all()
             else:
-                investigated = set(self.query_investigated_keys())
+                investigated = set(self.query_investigated_keys(profile_name=profile_name))
                 if not investigated:
                     return []
                 rows = sess.execute(
@@ -3472,31 +4166,62 @@ class StorageManager:
 
         return self._run_write_tx(_tx)
 
-    def clear_events_and_panels(self, event_key: str | None = None) -> None:
+    def clear_events_and_panels(
+        self,
+        event_key: str | None = None,
+        *,
+        profile_name: str | None = None,
+    ) -> None:
         self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
 
         def _tx(sess: Session) -> None:
             if event_key is None:
-                sess.execute(delete(event_ai_panels_table))
-                sess.execute(delete(queue_item_chats_table))
-                sess.execute(delete(unique_events_table))
-            else:
-                clean_key = str(event_key).strip()
                 sess.execute(
                     delete(event_ai_panels_table).where(
-                        event_ai_panels_table.c.event_key == clean_key
+                        event_ai_panels_table.c.profile_name == clean_prof
                     )
                 )
                 sess.execute(
                     delete(queue_item_chats_table).where(
-                        queue_item_chats_table.c.event_key == clean_key
+                        queue_item_chats_table.c.profile_name == clean_prof
+                    )
+                )
+                remaining_keys = select(event_ai_panels_table.c.event_key).distinct()
+                sess.execute(
+                    delete(unique_events_table).where(
+                        ~unique_events_table.c.event_key.in_(remaining_keys)
+                    )
+                )
+            else:
+                clean_key = str(event_key).strip()
+                sess.execute(
+                    delete(event_ai_panels_table).where(
+                        and_(
+                            event_ai_panels_table.c.profile_name == clean_prof,
+                            event_ai_panels_table.c.event_key == clean_key,
+                        )
                     )
                 )
                 sess.execute(
-                    delete(unique_events_table).where(
-                        unique_events_table.c.event_key == clean_key
+                    delete(queue_item_chats_table).where(
+                        and_(
+                            queue_item_chats_table.c.profile_name == clean_prof,
+                            queue_item_chats_table.c.event_key == clean_key,
+                        )
                     )
                 )
+                other_panel = sess.execute(
+                    select(event_ai_panels_table.c.entry_id)
+                    .where(event_ai_panels_table.c.event_key == clean_key)
+                    .limit(1)
+                ).first()
+                if other_panel is None:
+                    sess.execute(
+                        delete(unique_events_table).where(
+                            unique_events_table.c.event_key == clean_key
+                        )
+                    )
 
         self._run_write_tx(_tx)
 
@@ -3504,9 +4229,7 @@ class StorageManager:
     # Audit Log Persistence (Tagged with analyst_id & workstation_id)
     # ------------------------------------------------------------------
 
-    def append_audit_entry(self, entry: AuditEntry) -> AuditEntry:
-        """Redact sensitive values, tag analyst/workstation, and insert idempotently."""
-        self._ensure_ready()
+    def _prepare_audit_row(self, entry: AuditEntry) -> tuple[AuditEntry, dict[str, Any]]:
         entry_id = entry.entry_id.strip() if isinstance(entry.entry_id, str) else ""
         if not entry_id:
             entry_id = uuid.uuid4().hex[:16]
@@ -3544,38 +4267,95 @@ class StorageManager:
             analyst_id=str(redact_sensitive_data(analyst_id)),
             workstation_id=str(redact_sensitive_data(workstation_id)),
         )
+        row = {
+            "entry_id": sanitized.entry_id,
+            "profile_name": self._effective_profile(),
+            "timestamp": sanitized.timestamp,
+            "created_at": created_at,
+            "run_id": sanitized.run_id[:128],
+            "event_key": sanitized.event_key[:512],
+            "provider": sanitized.provider[:64],
+            "mode": sanitized.mode[:64],
+            "event_type": sanitized.event_type[:64],
+            "tool_name": sanitized.tool_name[:128],
+            "allowed": sanitized.allowed,
+            "reason": sanitized.reason,
+            "payload_json": _json_dumps_safe(sanitized.payload),
+            "ocsf_json": _json_dumps_safe(sanitized.to_ocsf()),
+            "analyst_id": sanitized.analyst_id[:128],
+            "workstation_id": sanitized.workstation_id[:128],
+        }
+        return sanitized, row
 
-        ocsf_json = _json_dumps_safe(sanitized.to_ocsf())
-
-        def _tx(sess: Session) -> None:
+    def _insert_audit_rows(self, sess: Session, rows: Sequence[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        deduped = list({str(r["entry_id"]): r for r in rows}.values())
+        ins_factory = _dialect_insert(self._dialect, audit_logs_table)
+        if ins_factory is not None:
+            chunk_sz = _upsert_chunk_size(16)
+            for start in range(0, len(deduped), chunk_sz):
+                chunk = deduped[start : start + chunk_sz]
+                sess.execute(
+                    ins_factory.values(chunk).on_conflict_do_nothing(
+                        index_elements=["entry_id"]
+                    )
+                )
+            return
+        for row_vals in deduped:
             existing = sess.execute(
                 select(audit_logs_table.c.entry_id).where(
-                    audit_logs_table.c.entry_id == sanitized.entry_id
+                    audit_logs_table.c.entry_id == row_vals["entry_id"]
                 )
             ).first()
             if existing is None:
-                sess.execute(
-                    insert(audit_logs_table).values(
-                        entry_id=sanitized.entry_id,
-                        timestamp=sanitized.timestamp,
-                        created_at=created_at,
-                        run_id=sanitized.run_id[:128],
-                        event_key=sanitized.event_key[:512],
-                        provider=sanitized.provider[:64],
-                        mode=sanitized.mode[:64],
-                        event_type=sanitized.event_type[:64],
-                        tool_name=sanitized.tool_name[:128],
-                        allowed=sanitized.allowed,
-                        reason=sanitized.reason,
-                        payload_json=_json_dumps_safe(sanitized.payload),
-                        ocsf_json=ocsf_json,
-                        analyst_id=sanitized.analyst_id[:128],
-                        workstation_id=sanitized.workstation_id[:128],
-                    )
-                )
+                sess.execute(insert(audit_logs_table).values(**row_vals))
+
+    def append_audit_entry(self, entry: AuditEntry) -> AuditEntry:
+        """Redact sensitive values, tag analyst/workstation, and insert idempotently."""
+        self._ensure_ready()
+        sanitized, row = self._prepare_audit_row(entry)
+
+        def _tx(sess: Session) -> None:
+            self._insert_audit_rows(sess, [row])
 
         self._run_write_tx(_tx)
         return sanitized
+
+    def append_audit_entries(self, entries: Sequence[AuditEntry]) -> list[AuditEntry]:
+        """Redact and insert a batch of audit entries in a single transaction."""
+        if not entries:
+            return []
+        self._ensure_ready()
+        prepared = [self._prepare_audit_row(e) for e in entries]
+        sanitized_list = [s for s, _ in prepared]
+        rows = [r for _, r in prepared]
+
+        def _tx(sess: Session) -> None:
+            self._insert_audit_rows(sess, rows)
+
+        self._run_write_tx(_tx)
+        return sanitized_list
+
+    def count_audit_entries(
+        self,
+        *,
+        limit: int = 500,
+        profile_name: str | None = None,
+    ) -> int:
+        """Return bounded count of audit rows without loading large JSON columns."""
+        if limit <= 0:
+            return 0
+        self._ensure_ready()
+        stmt = select(audit_logs_table.c.entry_id)
+        if profile_name != "*":
+            stmt = stmt.where(
+                audit_logs_table.c.profile_name == self._effective_profile(profile_name)
+            )
+        subq = stmt.limit(int(limit)).subquery()
+        with self.session() as sess:
+            cnt = sess.execute(select(func.count()).select_from(subq)).scalar_one()
+        return int(cnt or 0)
 
     def query_audit_entries(
         self,
@@ -3587,6 +4367,7 @@ class StorageManager:
         exclude_event_types: Sequence[str] | set[str] | frozenset[str] | None = None,
         blocked_only: bool = False,
         limit: int = 500,
+        profile_name: str | None = None,
     ) -> list[AuditEntry]:
         """Query persisted audit log entries with optional filters."""
         if limit <= 0:
@@ -3594,6 +4375,10 @@ class StorageManager:
         self._ensure_ready()
 
         stmt = select(audit_logs_table)
+        if profile_name != "*":
+            stmt = stmt.where(
+                audit_logs_table.c.profile_name == self._effective_profile(profile_name)
+            )
         if event_key is not None:
             stmt = stmt.where(audit_logs_table.c.event_key == event_key)
         if run_id is not None:
@@ -3904,18 +4689,8 @@ class StorageManager:
     # Interface Branding (DB-backed, shared per profile)
     # ------------------------------------------------------------------
 
-    def get_ui_branding(self, *, profile_name: str | None = None) -> dict[str, Any]:
-        """Load interface branding configuration for ``profile_name`` from the DB."""
-        self._ensure_ready()
-        prof = (profile_name or self._config.profile_name).strip() or "default"
-        with self.session() as sess:
-            row = sess.execute(
-                select(
-                    ui_branding_table.c.branding_json,
-                    ui_branding_table.c.updated_by,
-                    ui_branding_table.c.updated_at,
-                ).where(ui_branding_table.c.profile_name == prof)
-            ).first()
+    @staticmethod
+    def _decode_ui_branding_row(prof: str, row: Any) -> dict[str, Any]:
         if row is None or not row[0]:
             out = normalize_ui_branding(None)
             out.update(
@@ -3941,6 +4716,20 @@ class StorageManager:
             }
         )
         return out
+
+    def get_ui_branding(self, *, profile_name: str | None = None) -> dict[str, Any]:
+        """Load interface branding configuration for ``profile_name`` from the DB."""
+        self._ensure_ready()
+        prof = (profile_name or self._config.profile_name).strip() or "default"
+        with self.session() as sess:
+            row = sess.execute(
+                select(
+                    ui_branding_table.c.branding_json,
+                    ui_branding_table.c.updated_by,
+                    ui_branding_table.c.updated_at,
+                ).where(ui_branding_table.c.profile_name == prof)
+            ).first()
+        return self._decode_ui_branding_row(prof, row)
 
     def save_ui_branding(
         self,
@@ -4325,6 +5114,79 @@ class StorageManager:
             for r in rows
         ]
 
+    def get_queue_alias_bundle(
+        self,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Load user profiles, RF mappings, and credential usernames in a single session."""
+        self._ensure_ready()
+        clean_prof = str(profile_name or "").strip()
+        cred_stmt = select(
+            user_credentials_table.c.analyst_id,
+            user_credentials_table.c.profile_name,
+            user_credentials_table.c.service,
+            user_credentials_table.c.instance_id,
+            user_credentials_table.c.username,
+        )
+        if clean_prof:
+            cred_stmt = cred_stmt.where(user_credentials_table.c.profile_name == clean_prof)
+        with self.session() as sess:
+            prof_rows = sess.execute(
+                select(
+                    user_profiles_table.c.analyst_id,
+                    user_profiles_table.c.display_name,
+                    user_profiles_table.c.password_hash,
+                    user_profiles_table.c.splunk_es_user,
+                    user_profiles_table.c.rf_user,
+                    user_profiles_table.c.token_expiry_warn_days,
+                    user_profiles_table.c.updated_at,
+                ).order_by(user_profiles_table.c.analyst_id)
+            ).all()
+            rf_rows = list(
+                sess.execute(
+                    select(rf_user_mappings_table).order_by(
+                        rf_user_mappings_table.c.analyst_id.asc(),
+                        rf_user_mappings_table.c.instance_id.asc(),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            cred_rows = sess.execute(cred_stmt).all()
+
+        profiles = [
+            {
+                "analyst_id": str(r[0]),
+                "display_name": str(r[1] or ""),
+                "password_configured": bool(str(r[2] or "").strip()),
+                "splunk_es_user": str(r[3] or ""),
+                "rf_user": str(r[4] or ""),
+                "token_expiry_warn_days": int(r[5] if r[5] is not None else 14),
+                "updated_at": float(r[6] or 0.0),
+            }
+            for r in prof_rows
+        ]
+        cred_usernames: list[dict[str, str]] = []
+        for r in cred_rows:
+            uname = str(r[4] or "").strip()
+            if not uname or uname.lower() in {"__token__", "token"}:
+                continue
+            cred_usernames.append(
+                {
+                    "analyst_id": str(r[0] or "").strip(),
+                    "profile_name": str(r[1] or "default").strip() or "default",
+                    "service": str(r[2] or "").strip(),
+                    "instance_id": str(r[3] or "primary").strip() or "primary",
+                    "username": uname,
+                }
+            )
+        return {
+            "user_profiles": profiles,
+            "rf_user_mappings": [self._row_to_rf_user_mapping(r) for r in rf_rows],
+            "user_credential_usernames": cred_usernames,
+        }
+
     def create_or_update_user_profile(
         self,
         analyst_id: str,
@@ -4423,6 +5285,13 @@ class StorageManager:
                     user_profiles_table.c.password_hash,
                     user_profiles_table.c.kek_salt,
                     user_profiles_table.c.wrapped_dek,
+                    user_profiles_table.c.analyst_id,
+                    user_profiles_table.c.display_name,
+                    user_profiles_table.c.splunk_es_user,
+                    user_profiles_table.c.rf_user,
+                    user_profiles_table.c.token_expiry_warn_days,
+                    user_profiles_table.c.created_at,
+                    user_profiles_table.c.updated_at,
                 ).where(user_profiles_table.c.analyst_id == clean_id)
             ).first()
         if row is None or not row[1]:
@@ -4431,23 +5300,33 @@ class StorageManager:
             return None
         kek_salt = str(row[2] or "")
         wrapped_dek = str(row[3] or "")
+        updated_at_val = float(row[10] or 0.0)
         if not kek_salt or not wrapped_dek:
             kek_salt = base64.b64encode(os.urandom(16)).decode("ascii")
             dek = os.urandom(32)
             kek = self._derive_user_kek(str(password), kek_salt)
             new_wrapped = self._wrap_user_dek(dek, kek)
+            updated_at_val = time.time()
             self._run_write_tx(
                 lambda s: s.execute(
                     update(user_profiles_table)
                     .where(user_profiles_table.c.id == row[0])
-                    .values(kek_salt=kek_salt, wrapped_dek=new_wrapped, updated_at=time.time())
+                    .values(kek_salt=kek_salt, wrapped_dek=new_wrapped, updated_at=updated_at_val)
                 )
             )
         else:
             kek = self._derive_user_kek(str(password), kek_salt)
             dek = self._unwrap_user_dek(wrapped_dek, kek)
-        prof = self.get_user_profile(clean_id)
-        assert prof is not None
+        prof = {
+            "analyst_id": str(row[4]),
+            "display_name": str(row[5] or ""),
+            "password_configured": True,
+            "splunk_es_user": str(row[6] or ""),
+            "rf_user": str(row[7] or ""),
+            "token_expiry_warn_days": int(row[8] if row[8] is not None else 14),
+            "created_at": float(row[9] or 0.0),
+            "updated_at": updated_at_val,
+        }
         return prof, dek
 
     def rotate_user_password(
@@ -4530,6 +5409,7 @@ class StorageManager:
         dek: bytes | None = None,
         expires_at: float | None = None,
         clear_expires_at: bool = False,
+        clear_fields: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Upsert a personal service credential (encrypted with ``dek``) for ``analyst_id`` and ``profile_name``."""
         self._ensure_ready()
@@ -4539,6 +5419,12 @@ class StorageManager:
         clean_inst = str(instance_id or "").strip() or "primary"
         if not clean_id or clean_svc not in {"sentinelone", "splunk", "recorded_future"}:
             raise ValueError("Invalid analyst_id or service for user credential.")
+        clear_set = {str(f).strip() for f in (clear_fields or ()) if str(f).strip()}
+        if "username" in clear_set and username is None:
+            username = ""
+        if "expires_at" in clear_set:
+            clear_expires_at = True
+        secret_clear = clear_set & {"api_token", "token", "password", "sandbox_token"}
         now = time.time()
 
         def _tx(sess: Session) -> None:
@@ -4561,10 +5447,15 @@ class StorageManager:
 
             new_secret_enc = str(existing[2] or "") if existing else ""
             new_input_at = float(existing[3] or 0.0) if existing else 0.0
-            if secrets_dict is not None:
+            new_username = (
+                str(username).strip()[:256]
+                if username is not None
+                else (str(existing[1] or "") if existing else "")
+            )
+            if secrets_dict is not None or secret_clear:
                 clean_secrets = {
                     str(k): str(v).strip()
-                    for k, v in secrets_dict.items()
+                    for k, v in (secrets_dict or {}).items()
                     if v is not None and str(v).strip()
                 }
                 if clean_secrets:
@@ -4573,20 +5464,29 @@ class StorageManager:
                     merged_secrets = (
                         self._decrypt_user_secret(new_secret_enc, dek) if new_secret_enc else {}
                     )
+                    for cf in secret_clear:
+                        merged_secrets.pop(cf, None)
                     merged_secrets.update(clean_secrets)
                     new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
                     new_input_at = now
+                elif secret_clear and new_secret_enc:
+                    if dek is None:
+                        raise ValueError("User session must be unlocked to update encrypted secrets.")
+                    merged_secrets = self._decrypt_user_secret(new_secret_enc, dek)
+                    for cf in secret_clear:
+                        merged_secrets.pop(cf, None)
+                    if merged_secrets:
+                        new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
+                        new_input_at = now
+                    else:
+                        new_secret_enc = ""
+                        new_input_at = now if new_username else 0.0
                 else:
                     new_secret_enc = ""
-                    new_input_at = now if (username and username.strip()) else 0.0
+                    new_input_at = now if new_username else 0.0
             elif username is not None and username.strip() and new_input_at == 0.0:
                 new_input_at = now
 
-            new_username = (
-                str(username).strip()[:256]
-                if username is not None
-                else (str(existing[1] or "") if existing else "")
-            )
             if clear_expires_at:
                 new_expires: float | None = None
             elif expires_at is not None:
@@ -4595,20 +5495,125 @@ class StorageManager:
                 new_expires = existing[4] if existing else None
 
             if existing is None:
-                sess.execute(
-                    insert(user_credentials_table).values(
-                        analyst_id=clean_id,
-                        profile_name=clean_prof,
-                        service=clean_svc,
-                        instance_id=clean_inst,
-                        username=new_username,
-                        secret_enc=new_secret_enc,
-                        input_at=new_input_at,
-                        expires_at=new_expires,
-                        updated_at=now,
+                if new_username or new_secret_enc or new_expires is not None:
+                    sess.execute(
+                        insert(user_credentials_table).values(
+                            analyst_id=clean_id,
+                            profile_name=clean_prof,
+                            service=clean_svc,
+                            instance_id=clean_inst,
+                            username=new_username,
+                            secret_enc=new_secret_enc,
+                            input_at=new_input_at,
+                            expires_at=new_expires,
+                            updated_at=now,
+                        )
+                    )
+            else:
+                if not new_username and not new_secret_enc and new_expires is None:
+                    sess.execute(
+                        delete(user_credentials_table).where(user_credentials_table.c.id == existing[0])
+                    )
+                else:
+                    sess.execute(
+                        update(user_credentials_table)
+                        .where(user_credentials_table.c.id == existing[0])
+                        .values(
+                            username=new_username,
+                            secret_enc=new_secret_enc,
+                            input_at=new_input_at,
+                            expires_at=new_expires,
+                            updated_at=now,
+                        )
+                    )
+
+        self._run_write_tx(_tx)
+        creds = self.get_user_credentials(clean_id, profile_name=clean_prof, dek=None)
+        for c in creds:
+            if c["service"] == clean_svc and c["instance_id"] == clean_inst:
+                return c
+        return {"profile_name": clean_prof, "service": clean_svc, "instance_id": clean_inst}
+
+    def clear_user_credential_field(
+        self,
+        analyst_id: str,
+        *,
+        profile_name: str | None = None,
+        service: str,
+        instance_id: str = "primary",
+        field: str,
+        dek: bytes | None = None,
+    ) -> bool:
+        """Clear a single field (token, password, username, expires_at) on a personal credential."""
+        self._ensure_ready()
+        clean_id = normalize_analyst_id(analyst_id)
+        clean_prof = str(profile_name or self.config.profile_name or "default").strip() or "default"
+        clean_svc = str(service or "").strip().lower()
+        clean_inst = str(instance_id or "").strip() or "primary"
+        clean_field = str(field or "").strip()
+        allowed_fields = {"api_token", "token", "password", "sandbox_token", "username", "expires_at"}
+        if not clean_id or clean_svc not in {"sentinelone", "splunk", "recorded_future"}:
+            raise ValueError("Invalid analyst_id or service for user credential.")
+        if clean_field not in allowed_fields:
+            raise ValueError(f"Unsupported user credential field: {field!r}")
+        changed = False
+        now = time.time()
+
+        def _tx(sess: Session) -> None:
+            nonlocal changed
+            existing = sess.execute(
+                select(
+                    user_credentials_table.c.id,
+                    user_credentials_table.c.username,
+                    user_credentials_table.c.secret_enc,
+                    user_credentials_table.c.input_at,
+                    user_credentials_table.c.expires_at,
+                ).where(
+                    and_(
+                        user_credentials_table.c.analyst_id == clean_id,
+                        user_credentials_table.c.profile_name == clean_prof,
+                        user_credentials_table.c.service == clean_svc,
+                        user_credentials_table.c.instance_id == clean_inst,
                     )
                 )
+            ).first()
+            if existing is None:
+                return
+
+            new_username = str(existing[1] or "")
+            new_secret_enc = str(existing[2] or "")
+            new_input_at = float(existing[3] or 0.0)
+            new_expires = existing[4]
+
+            if clean_field == "username":
+                if new_username:
+                    changed = True
+                new_username = ""
+            elif clean_field == "expires_at":
+                if new_expires is not None:
+                    changed = True
+                new_expires = None
             else:
+                if new_secret_enc:
+                    if dek is None:
+                        raise ValueError("User session must be unlocked to update encrypted secrets.")
+                    merged = self._decrypt_user_secret(new_secret_enc, dek)
+                    if clean_field in merged:
+                        merged.pop(clean_field, None)
+                        changed = True
+                    if merged:
+                        new_secret_enc = self._encrypt_user_secret(merged, dek)
+                    else:
+                        new_secret_enc = ""
+                        if not new_username:
+                            new_input_at = 0.0
+
+            if not new_username and not new_secret_enc and new_expires is None:
+                sess.execute(
+                    delete(user_credentials_table).where(user_credentials_table.c.id == existing[0])
+                )
+                changed = True
+            elif changed:
                 sess.execute(
                     update(user_credentials_table)
                     .where(user_credentials_table.c.id == existing[0])
@@ -4622,11 +5627,7 @@ class StorageManager:
                 )
 
         self._run_write_tx(_tx)
-        creds = self.get_user_credentials(clean_id, profile_name=clean_prof, dek=None)
-        for c in creds:
-            if c["service"] == clean_svc and c["instance_id"] == clean_inst:
-                return c
-        return {"profile_name": clean_prof, "service": clean_svc, "instance_id": clean_inst}
+        return changed
 
     def delete_user_credential(
         self,
@@ -4705,6 +5706,10 @@ class StorageManager:
                 "instance_id": str(r[1]),
                 "username": str(r[2] or ""),
                 "cred_configured": bool(enc),
+                "api_token_configured": False,
+                "sandbox_token_configured": False,
+                "token_configured": False,
+                "password_configured": False,
                 "input_at": float(r[4] or 0.0),
                 "expires_at": float(r[5]) if r[5] is not None else None,
                 "updated_at": float(r[6] or 0.0),
@@ -4714,6 +5719,7 @@ class StorageManager:
                     dec = self._decrypt_user_secret(enc, dek)
                     item["secrets"] = dec
                     item["api_token_configured"] = bool(dec.get("api_token"))
+                    item["sandbox_token_configured"] = bool(dec.get("sandbox_token"))
                     item["token_configured"] = bool(dec.get("token"))
                     item["password_configured"] = bool(dec.get("password"))
                 except Exception:
@@ -4913,37 +5919,61 @@ class StorageManager:
             return self.get_admin_controlled_settings(profile_name=prof, include_secrets=False)
 
         def _tx(sess: Session) -> None:
-            for key, item_cat, val_str, item_sens, item_locked in cleaned:
+            dedup_map = {
+                key: {
+                    "profile_name": prof,
+                    "setting_key": key,
+                    "category": item_cat,
+                    "value_text": val_str,
+                    "is_sensitive": item_sens,
+                    "locked_for_analysts": item_locked,
+                    "updated_by": actor,
+                    "updated_at": now,
+                }
+                for key, item_cat, val_str, item_sens, item_locked in cleaned
+            }
+            payloads = list(dedup_map.values())
+            ins_factory = _dialect_insert(self._dialect, admin_controlled_settings_table)
+            if ins_factory is not None:
+                chunk_sz = _upsert_chunk_size(8)
+                for start in range(0, len(payloads), chunk_sz):
+                    chunk = payloads[start : start + chunk_sz]
+                    stmt = ins_factory.values(chunk)
+                    sess.execute(
+                        stmt.on_conflict_do_update(
+                            index_elements=["profile_name", "setting_key"],
+                            set_={
+                                "category": stmt.excluded.category,
+                                "value_text": stmt.excluded.value_text,
+                                "is_sensitive": stmt.excluded.is_sensitive,
+                                "locked_for_analysts": stmt.excluded.locked_for_analysts,
+                                "updated_by": stmt.excluded.updated_by,
+                                "updated_at": stmt.excluded.updated_at,
+                            },
+                        )
+                    )
+                return
+
+            for vals in payloads:
                 existing = sess.execute(
                     select(admin_controlled_settings_table.c.id).where(
                         and_(
                             admin_controlled_settings_table.c.profile_name == prof,
-                            admin_controlled_settings_table.c.setting_key == key,
+                            admin_controlled_settings_table.c.setting_key == vals["setting_key"],
                         )
                     )
                 ).first()
                 if existing is None:
-                    sess.execute(
-                        insert(admin_controlled_settings_table).values(
-                            profile_name=prof,
-                            setting_key=key,
-                            category=item_cat,
-                            value_text=val_str,
-                            is_sensitive=item_sens,
-                            locked_for_analysts=item_locked,
-                            updated_by=actor,
-                            updated_at=now,
-                        )
-                    )
+                    sess.execute(insert(admin_controlled_settings_table).values(**vals))
                 else:
                     sess.execute(
                         update(admin_controlled_settings_table)
                         .where(admin_controlled_settings_table.c.id == existing[0])
                         .values(
-                            category=item_cat,
-                            value_text=val_str,
-                            is_sensitive=item_sens,
-                            locked_for_analysts=item_locked,
+                            category=vals["category"],
+                            value_text=vals["value_text"],
+                            is_sensitive=vals["is_sensitive"],
+                            locked_for_analysts=vals["locked_for_analysts"],
                             updated_by=actor,
                             updated_at=now,
                         )
@@ -5937,6 +6967,7 @@ class StorageManager:
                         audit_rows.append(
                             {
                                 "entry_id": sanitized_entry.entry_id,
+                                "profile_name": self._effective_profile(),
                                 "timestamp": sanitized_entry.timestamp,
                                 "created_at": created_at,
                                 "run_id": sanitized_entry.run_id,
@@ -5954,7 +6985,7 @@ class StorageManager:
                             }
                         )
                     if audit_rows:
-                        sess.execute(insert(audit_logs_table), audit_rows)
+                        self._insert_audit_rows(sess, audit_rows)
                     return len(audit_rows)
 
                 counts["audits"] += self._run_write_tx(_audit_tx)
@@ -6032,6 +7063,7 @@ class StorageManager:
                 snap_rows = (
                     sess.execute(
                         select(
+                            alert_snapshots_table.c.profile_name,
                             alert_snapshots_table.c.source,
                             alert_snapshots_table.c.timeframe,
                             alert_snapshots_table.c.meta_json,
@@ -6097,7 +7129,13 @@ class StorageManager:
                             upd_vals["timeframe"] = str(meta_obj["covered_timeframe"])
                         sess.execute(
                             update(alert_snapshots_table)
-                            .where(alert_snapshots_table.c.source == srow["source"])
+                            .where(
+                                and_(
+                                    alert_snapshots_table.c.profile_name
+                                    == str(srow.get("profile_name") or "default"),
+                                    alert_snapshots_table.c.source == srow["source"],
+                                )
+                            )
                             .values(**upd_vals)
                         )
             counts_out["alert_snapshots_items_pruned"] = snap_items_pruned
@@ -6244,7 +7282,11 @@ class StorageManager:
         """List free-form threads visible to ``viewer_id`` (owned + shared)."""
         self._ensure_ready()
         eff_limit = max(1, min(int(limit), 1000))
-        clean_profile = str(profile_name).strip()[:128] if profile_name is not None else ""
+        clean_profile = (
+            ""
+            if profile_name == "*"
+            else self._effective_profile(profile_name)
+        )
         eff_viewer = (
             str(viewer_id).strip()[:128]
             if viewer_id is not None and str(viewer_id).strip()
@@ -6390,6 +7432,8 @@ class StorageManager:
         *,
         viewer_id: str | None = None,
         enforce_access: bool = False,
+        include_messages: bool = True,
+        profile_name: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a free-form thread with ordered messages, enforcing privacy when requested."""
         clean_id = str(thread_id or "").strip()
@@ -6401,14 +7445,17 @@ class StorageManager:
             if viewer_id is not None and str(viewer_id).strip()
             else str(self._config.analyst_id or "").strip()[:128]
         )
+        msg_rows: list[Any] = []
         with self.session() as sess:
-            t_row = (
-                sess.execute(
-                    select(freeform_threads_table).where(freeform_threads_table.c.id == clean_id)
-                )
-                .mappings()
-                .first()
+            t_stmt = select(freeform_threads_table).where(
+                freeform_threads_table.c.id == clean_id
             )
+            if profile_name != "*":
+                t_stmt = t_stmt.where(
+                    freeform_threads_table.c.profile_name
+                    == self._effective_profile(profile_name)
+                )
+            t_row = sess.execute(t_stmt).mappings().first()
             if t_row is None:
                 return None
             row_owner = str(t_row.get("owner_id") or "")
@@ -6416,20 +7463,21 @@ class StorageManager:
                 raise PermissionError(
                     f"Thread {clean_id} is private to owner {row_owner or 'another analyst'}."
                 )
-            msg_rows = (
-                sess.execute(
-                    select(freeform_messages_table)
-                    .where(freeform_messages_table.c.thread_id == clean_id)
-                    .order_by(
-                        freeform_messages_table.c.seq.asc(),
-                        freeform_messages_table.c.created_at.asc(),
-                        freeform_messages_table.c.id.asc(),
+            if include_messages:
+                msg_rows = list(
+                    sess.execute(
+                        select(freeform_messages_table)
+                        .where(freeform_messages_table.c.thread_id == clean_id)
+                        .order_by(
+                            freeform_messages_table.c.seq.asc(),
+                            freeform_messages_table.c.created_at.asc(),
+                            freeform_messages_table.c.id.asc(),
+                        )
                     )
+                    .mappings()
+                    .all()
                 )
-                .mappings()
-                .all()
-            )
-        messages = [self._row_to_freeform_message(m) for m in msg_rows]
+        messages = [self._row_to_freeform_message(m) for m in msg_rows] if include_messages else []
         out = self._row_to_freeform_thread(t_row, message_count=len(messages), viewer_id=eff_viewer)
         out["messages"] = messages
         return out
@@ -6446,12 +7494,14 @@ class StorageManager:
         shared_with: _PyList[str] | None = None,
         actor_id: str | None = None,
         enforce_ownership: bool = False,
+        profile_name: str | None = None,
     ) -> dict[str, Any] | None:
         """Update mutable metadata or sharing state on a free-form thread."""
         clean_id = str(thread_id or "").strip()
         if not clean_id:
             return None
         self._ensure_ready()
+        eff_prof = "" if profile_name == "*" else self._effective_profile(profile_name)
         eff_actor = (
             str(actor_id).strip()[:128]
             if actor_id is not None and str(actor_id).strip()
@@ -6483,13 +7533,12 @@ class StorageManager:
                 updates["shared_with_json"] = "[]"
 
         def _tx(sess: Session) -> dict[str, Any] | None:
-            existing = (
-                sess.execute(
-                    select(freeform_threads_table).where(freeform_threads_table.c.id == clean_id)
-                )
-                .mappings()
-                .first()
+            ex_stmt = select(freeform_threads_table).where(
+                freeform_threads_table.c.id == clean_id
             )
+            if eff_prof:
+                ex_stmt = ex_stmt.where(freeform_threads_table.c.profile_name == eff_prof)
+            existing = sess.execute(ex_stmt).mappings().first()
             if existing is None:
                 return None
             row_owner = str(existing.get("owner_id") or "")
@@ -6502,11 +7551,14 @@ class StorageManager:
                 raise PermissionError(
                     f"Only the original thread owner ({row_owner or 'creator'}) can modify thread settings."
                 )
-            sess.execute(
+            upd_stmt = (
                 update(freeform_threads_table)
                 .where(freeform_threads_table.c.id == clean_id)
                 .values(**updates)
             )
+            if eff_prof:
+                upd_stmt = upd_stmt.where(freeform_threads_table.c.profile_name == eff_prof)
+            sess.execute(upd_stmt)
             updated_row = (
                 sess.execute(
                     select(freeform_threads_table).where(freeform_threads_table.c.id == clean_id)
@@ -6535,12 +7587,14 @@ class StorageManager:
         *,
         actor_id: str | None = None,
         enforce_ownership: bool = False,
+        profile_name: str | None = None,
     ) -> bool:
         """Delete a free-form thread and explicitly remove all child messages."""
         clean_id = str(thread_id or "").strip()
         if not clean_id:
             return False
         self._ensure_ready()
+        eff_prof = "" if profile_name == "*" else self._effective_profile(profile_name)
         eff_actor = (
             str(actor_id).strip()[:128]
             if actor_id is not None and str(actor_id).strip()
@@ -6548,15 +7602,12 @@ class StorageManager:
         )
 
         def _tx(sess: Session) -> bool:
-            existing = (
-                sess.execute(
-                    select(freeform_threads_table.c.owner_id).where(
-                        freeform_threads_table.c.id == clean_id
-                    )
-                )
-                .mappings()
-                .first()
+            ex_stmt = select(freeform_threads_table.c.owner_id).where(
+                freeform_threads_table.c.id == clean_id
             )
+            if eff_prof:
+                ex_stmt = ex_stmt.where(freeform_threads_table.c.profile_name == eff_prof)
+            existing = sess.execute(ex_stmt).mappings().first()
             if existing is None:
                 return False
             row_owner = str(existing.get("owner_id") or "")
@@ -6592,6 +7643,7 @@ class StorageManager:
         matched_findings: Sequence[Any] | None = None,
         short_note: str = "",
         created_at: str | None = None,
+        profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Append a redacted message with deterministic ``seq`` to an existing thread."""
         clean_thread_id = str(thread_id or "").strip()
@@ -6648,12 +7700,15 @@ class StorageManager:
         tool_calls_json = _json_dumps_safe(safe_tool_calls)
         matched_json = _json_dumps_safe(safe_matched)
 
+        eff_prof = "" if profile_name == "*" else self._effective_profile(profile_name)
+
         def _tx(sess: Session) -> int:
-            parent = sess.execute(
-                select(freeform_threads_table.c.id).where(
-                    freeform_threads_table.c.id == clean_thread_id
-                )
-            ).first()
+            p_stmt = select(freeform_threads_table.c.id).where(
+                freeform_threads_table.c.id == clean_thread_id
+            )
+            if eff_prof:
+                p_stmt = p_stmt.where(freeform_threads_table.c.profile_name == eff_prof)
+            parent = sess.execute(p_stmt).first()
             if parent is None:
                 raise KeyError(f"Free-form thread not found: {clean_thread_id}")
 
@@ -6713,11 +7768,15 @@ class StorageManager:
         actor_id: str,
         client_id: str,
         kind: str,
+        *,
+        profile_name: str = "default",
     ) -> str:
+        clean_prof = (str(profile_name or "default").strip()[:128] or "default")
         clean_type = (str(scope_type or "freeform").strip().lower() or "freeform")[:16]
         clean_kind = (str(kind or "typing").strip().lower() or "typing")[:16]
         raw = "|".join(
             [
+                clean_prof,
                 clean_type,
                 str(scope_id or "").strip(),
                 str(sub_id or "").strip(),
@@ -6739,6 +7798,7 @@ class StorageManager:
             payload = {}
         return {
             "live_key": str(row.get("live_key") or ""),
+            "profile_name": str(row.get("profile_name") or "default"),
             "scope_type": str(row.get("scope_type") or ""),
             "scope_id": str(row.get("scope_id") or ""),
             "sub_id": str(row.get("sub_id") or ""),
@@ -6761,8 +7821,10 @@ class StorageManager:
         kind: str = "typing",
         payload: Mapping[str, Any] | None = None,
         ttl_seconds: float = 14.0,
+        profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Upsert an ephemeral collaborative typing or AI-streaming state row."""
+        clean_prof = self._effective_profile(profile_name)
         clean_type = str(scope_type or "freeform").strip().lower()[:24] or "freeform"
         clean_scope = str(scope_id or "").strip()[:255]
         clean_sub = str(sub_id or "").strip()[:128]
@@ -6773,7 +7835,7 @@ class StorageManager:
             return {}
 
         now = time.time()
-        expires = now + max(3.0, min(float(ttl_seconds), 180.0))
+        expires = now + max(3.0, min(float(ttl_seconds), 300.0))
         safe_payload = redact_sensitive_data(dict(payload or {}))
         if not isinstance(safe_payload, dict):
             safe_payload = {}
@@ -6782,9 +7844,16 @@ class StorageManager:
             safe_payload["content"] = safe_payload["content"][-32000:]
         payload_str = json.dumps(safe_payload, ensure_ascii=False, default=str)[:48000]
         live_key = self._live_state_key(
-            clean_type, clean_scope, clean_sub, clean_actor, clean_client, clean_kind
+            clean_type,
+            clean_scope,
+            clean_sub,
+            clean_actor,
+            clean_client,
+            clean_kind,
+            profile_name=clean_prof,
         )
         row_values = {
+            "profile_name": clean_prof,
             "scope_type": clean_type,
             "scope_id": clean_scope,
             "sub_id": clean_sub,
@@ -6797,12 +7866,27 @@ class StorageManager:
         }
         self._ensure_ready()
 
+        should_purge = (now - float(getattr(self, "_last_live_state_purge_at", 0.0))) >= 15.0
+
         def _tx(sess: Session) -> None:
-            sess.execute(
-                delete(chat_live_states_table).where(
-                    chat_live_states_table.c.expires_at < (now - 30.0)
+            if should_purge:
+                sess.execute(
+                    delete(chat_live_states_table).where(
+                        chat_live_states_table.c.expires_at < (now - 30.0)
+                    )
                 )
-            )
+                self._last_live_state_purge_at = now
+            ins_factory = _dialect_insert(self._dialect, chat_live_states_table)
+            if ins_factory is not None:
+                stmt = ins_factory.values(live_key=live_key, **row_values)
+                sess.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["live_key"],
+                        set_={k: getattr(stmt.excluded, k) for k in row_values},
+                    )
+                )
+                return
+
             exists = (
                 sess.execute(
                     select(chat_live_states_table.c.live_key).where(
@@ -6838,12 +7922,19 @@ class StorageManager:
         actor_id: str = "",
         client_id: str = "",
         kind: str | None = None,
+        all_actors: bool = False,
+        profile_name: str | None = None,
     ) -> int:
         """Delete matching ephemeral typing/streaming live state row(s)."""
+        clean_prof = self._effective_profile(profile_name)
         clean_type = str(scope_type or "freeform").strip().lower()[:24]
         clean_scope = str(scope_id or "").strip()[:255]
         clean_sub = str(sub_id or "").strip()[:128]
-        clean_actor = str(actor_id or self._config.analyst_id or "").strip()[:128]
+        clean_actor = (
+            ""
+            if all_actors
+            else str(actor_id or self._config.analyst_id or "").strip()[:128]
+        )
         clean_client = str(client_id or "").strip()[:64]
         if not clean_scope:
             return 0
@@ -6852,6 +7943,7 @@ class StorageManager:
         def _tx(sess: Session) -> int:
             stmt = delete(chat_live_states_table).where(
                 and_(
+                    chat_live_states_table.c.profile_name == clean_prof,
                     chat_live_states_table.c.scope_type == clean_type,
                     chat_live_states_table.c.scope_id == clean_scope,
                     chat_live_states_table.c.sub_id == clean_sub,
@@ -6876,6 +7968,7 @@ class StorageManager:
         scope_type: str | None = None,
         scope_id: str | None = None,
         sub_id: str | None = None,
+        profile_name: str | None = None,
     ) -> _PyList[dict[str, Any]]:
         """List active non-expired typing/streaming states across instances."""
         now = time.time()
@@ -6883,6 +7976,11 @@ class StorageManager:
         stmt = select(chat_live_states_table).where(
             chat_live_states_table.c.expires_at > now
         )
+        if profile_name != "*":
+            stmt = stmt.where(
+                chat_live_states_table.c.profile_name
+                == self._effective_profile(profile_name)
+            )
         if scope_type is not None:
             stmt = stmt.where(
                 chat_live_states_table.c.scope_type == str(scope_type).strip().lower()
@@ -6895,6 +7993,311 @@ class StorageManager:
         with self.session() as sess:
             rows = sess.execute(stmt).mappings().all()
         return [self._row_to_live_state(r) for r in rows]
+
+    @staticmethod
+    def _row_to_ai_run(row: Mapping[Any, Any]) -> dict[str, Any]:
+        try:
+            thinking = json.loads(str(row.get("thinking_json") or "[]"))
+            if not isinstance(thinking, list):
+                thinking = []
+        except ValueError:
+            thinking = []
+        try:
+            tool_calls = json.loads(str(row.get("tool_calls_json") or "[]"))
+            if not isinstance(tool_calls, list):
+                tool_calls = []
+        except ValueError:
+            tool_calls = []
+        status = str(row.get("status") or "running")
+        started_at = float(row.get("started_at") or 0.0)
+        completed_at = float(row.get("completed_at") or 0.0)
+        now = time.time()
+        elapsed = (
+            max(0.0, completed_at - started_at)
+            if completed_at > 0 and started_at > 0
+            else (max(0.0, now - started_at) if started_at > 0 else 0.0)
+        )
+        return {
+            "run_id": str(row.get("run_id") or ""),
+            "profile_name": str(row.get("profile_name") or "default"),
+            "scope_type": str(row.get("scope_type") or "freeform"),
+            "scope_id": str(row.get("scope_id") or ""),
+            "sub_id": str(row.get("sub_id") or "default"),
+            "actor_id": str(row.get("actor_id") or ""),
+            "client_id": str(row.get("client_id") or ""),
+            "provider": str(row.get("provider") or ""),
+            "model": str(row.get("model") or ""),
+            "mode": str(row.get("mode") or "ask_only"),
+            "question": str(row.get("question") or ""),
+            "status": status,
+            "is_active": status in ("queued", "running", "cancelling"),
+            "phase": str(row.get("phase") or ""),
+            "active_tool": str(row.get("active_tool") or ""),
+            "thinking_steps": thinking,
+            "tool_calls": tool_calls,
+            "step_count": len(thinking) + len(tool_calls),
+            "partial_content": str(row.get("partial_content") or ""),
+            "error": str(row.get("error") or ""),
+            "started_at": started_at,
+            "updated_at": float(row.get("updated_at") or 0.0),
+            "completed_at": completed_at,
+            "elapsed_seconds": round(elapsed, 1),
+        }
+
+    def upsert_ai_run(
+        self,
+        *,
+        run_id: str,
+        scope_type: str = "freeform",
+        scope_id: str = "",
+        sub_id: str = "default",
+        actor_id: str = "",
+        client_id: str = "",
+        profile_name: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        mode: str | None = None,
+        question: str | None = None,
+        status: str = "running",
+        phase: str | None = None,
+        active_tool: str | None = None,
+        thinking_steps: Sequence[str] | None = None,
+        tool_calls: Sequence[Mapping[str, Any]] | None = None,
+        partial_content: str | None = None,
+        error: str | None = None,
+        started_at: float | None = None,
+        completed_at: float | None = None,
+    ) -> dict[str, Any]:
+        """Persist or update a tracked AI run across Free-Form Chat and Queue Triage."""
+        clean_run = str(run_id or "").strip()[:128]
+        if not clean_run:
+            raise ValueError("run_id is required")
+        clean_type = (str(scope_type or "freeform").strip().lower() or "freeform")[:24]
+        clean_scope = str(scope_id or "").strip()[:255]
+        clean_sub = (str(sub_id or "default").strip() or "default")[:128]
+        clean_actor = str(actor_id or self._config.analyst_id or "").strip()[:128]
+        clean_client = str(client_id or "").strip()[:64]
+        clean_prof = self._effective_profile(profile_name)
+        clean_status = (str(status or "running").strip().lower() or "running")[:32]
+        now = time.time()
+        self._ensure_ready()
+
+        safe_question = (
+            str(redact_sensitive_data(str(question or ""))).strip()[:4000]
+            if question is not None
+            else None
+        )
+        safe_partial = (
+            str(redact_sensitive_data(str(partial_content or "")))[-64000:]
+            if partial_content is not None
+            else None
+        )
+        safe_error = (
+            str(redact_sensitive_data(str(error or ""))).strip()[:4000]
+            if error is not None
+            else None
+        )
+        safe_phase = (
+            str(redact_sensitive_data(str(phase or ""))).strip()[:256]
+            if phase is not None
+            else None
+        )
+        safe_tool = (
+            str(redact_sensitive_data(str(active_tool or ""))).strip()[:128]
+            if active_tool is not None
+            else None
+        )
+        thinking_json: str | None = None
+        if thinking_steps is not None:
+            safe_th = redact_sensitive_data([str(s) for s in thinking_steps if str(s or "").strip()])
+            thinking_json = json.dumps(safe_th if isinstance(safe_th, list) else [], ensure_ascii=False)[:48000]
+        tool_calls_json: str | None = None
+        if tool_calls is not None:
+            safe_tc = redact_sensitive_data([dict(t) for t in tool_calls if isinstance(t, Mapping)])
+            tool_calls_json = json.dumps(safe_tc if isinstance(safe_tc, list) else [], ensure_ascii=False, default=str)[:48000]
+
+        def _tx(sess: Session) -> dict[str, Any]:
+            existing = sess.execute(
+                select(ai_runs_table).where(ai_runs_table.c.run_id == clean_run)
+            ).mappings().first()
+            eff_started = (
+                float(started_at)
+                if started_at is not None and started_at > 0
+                else (float(existing["started_at"]) if existing and float(existing["started_at"] or 0.0) > 0 else now)
+            )
+            eff_completed = (
+                float(completed_at)
+                if completed_at is not None
+                else (
+                    now
+                    if clean_status in ("completed", "cancelled", "error")
+                    else float(existing["completed_at"]) if existing else 0.0
+                )
+            )
+            vals: dict[str, Any] = {
+                "profile_name": clean_prof,
+                "scope_type": clean_type,
+                "scope_id": clean_scope or (str(existing["scope_id"]) if existing else ""),
+                "sub_id": clean_sub,
+                "actor_id": clean_actor or (str(existing["actor_id"]) if existing else ""),
+                "client_id": clean_client or (str(existing["client_id"]) if existing else ""),
+                "provider": (
+                    str(provider).strip()[:64]
+                    if provider is not None
+                    else (str(existing["provider"]) if existing else "")
+                ),
+                "model": (
+                    str(model).strip()[:160]
+                    if model is not None
+                    else (str(existing["model"]) if existing else "")
+                ),
+                "mode": (
+                    str(mode).strip()[:64]
+                    if mode is not None
+                    else (str(existing["mode"]) if existing else "ask_only")
+                ),
+                "question": (
+                    safe_question
+                    if safe_question is not None
+                    else (str(existing["question"]) if existing else "")
+                ),
+                "status": clean_status,
+                "phase": (
+                    safe_phase
+                    if safe_phase is not None
+                    else (str(existing["phase"]) if existing else "")
+                ),
+                "active_tool": (
+                    safe_tool
+                    if safe_tool is not None
+                    else (str(existing["active_tool"]) if existing else "")
+                ),
+                "thinking_json": (
+                    thinking_json
+                    if thinking_json is not None
+                    else (str(existing["thinking_json"]) if existing else "[]")
+                ),
+                "tool_calls_json": (
+                    tool_calls_json
+                    if tool_calls_json is not None
+                    else (str(existing["tool_calls_json"]) if existing else "[]")
+                ),
+                "partial_content": (
+                    safe_partial
+                    if safe_partial is not None
+                    else (str(existing["partial_content"]) if existing else "")
+                ),
+                "error": (
+                    safe_error
+                    if safe_error is not None
+                    else (str(existing["error"]) if existing else "")
+                ),
+                "started_at": eff_started,
+                "updated_at": now,
+                "completed_at": eff_completed,
+            }
+            if existing is not None:
+                sess.execute(
+                    update(ai_runs_table)
+                    .where(ai_runs_table.c.run_id == clean_run)
+                    .values(**vals)
+                )
+            else:
+                sess.execute(insert(ai_runs_table).values(run_id=clean_run, **vals))
+            return self._row_to_ai_run({"run_id": clean_run, **vals})
+
+        return self._run_write_tx(_tx)
+
+    def get_ai_run(
+        self,
+        run_id: str,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return None
+        self._ensure_ready()
+        stmt = select(ai_runs_table).where(ai_runs_table.c.run_id == clean_run)
+        if profile_name != "*":
+            stmt = stmt.where(
+                ai_runs_table.c.profile_name == self._effective_profile(profile_name)
+            )
+        with self.session() as sess:
+            row = sess.execute(stmt).mappings().first()
+        return self._row_to_ai_run(row) if row is not None else None
+
+    def list_ai_runs(
+        self,
+        *,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        sub_id: str | None = None,
+        status: str | None = None,
+        active_only: bool = False,
+        include_recent_seconds: float | None = 300.0,
+        limit: int = 100,
+    ) -> _PyList[dict[str, Any]]:
+        """List active and optionally recently finished AI runs."""
+        self._ensure_ready()
+        clean_prof = (self._config.profile_name or "").strip() or "default"
+        now = time.time()
+        stmt = select(ai_runs_table).where(ai_runs_table.c.profile_name == clean_prof)
+        if scope_type is not None:
+            stmt = stmt.where(ai_runs_table.c.scope_type == str(scope_type).strip().lower())
+        if scope_id is not None:
+            stmt = stmt.where(ai_runs_table.c.scope_id == str(scope_id).strip())
+        if sub_id is not None:
+            stmt = stmt.where(ai_runs_table.c.sub_id == (str(sub_id).strip() or "default"))
+        if status is not None:
+            stmt = stmt.where(ai_runs_table.c.status == str(status).strip().lower())
+        elif active_only:
+            stmt = stmt.where(ai_runs_table.c.status.in_(("queued", "running", "cancelling")))
+        elif include_recent_seconds is not None and include_recent_seconds > 0:
+            cutoff = now - float(include_recent_seconds)
+            stmt = stmt.where(
+                or_(
+                    ai_runs_table.c.status.in_(("queued", "running", "cancelling")),
+                    ai_runs_table.c.updated_at >= cutoff,
+                )
+            )
+        stmt = stmt.order_by(ai_runs_table.c.started_at.desc(), ai_runs_table.c.updated_at.desc()).limit(
+            max(1, min(int(limit), 500))
+        )
+        with self.session() as sess:
+            rows = sess.execute(stmt).mappings().all()
+        return [self._row_to_ai_run(r) for r in rows]
+
+    def delete_ai_runs_for_scope(
+        self,
+        *,
+        scope_type: str,
+        scope_id: str,
+        sub_id: str | None = None,
+        profile_name: str | None = None,
+    ) -> int:
+        clean_type = str(scope_type or "").strip().lower()
+        clean_scope = str(scope_id or "").strip()
+        if not clean_type or not clean_scope:
+            return 0
+        self._ensure_ready()
+        clean_prof = "" if profile_name == "*" else self._effective_profile(profile_name)
+
+        def _tx(sess: Session) -> int:
+            stmt = delete(ai_runs_table).where(
+                and_(
+                    ai_runs_table.c.scope_type == clean_type,
+                    ai_runs_table.c.scope_id == clean_scope,
+                )
+            )
+            if clean_prof:
+                stmt = stmt.where(ai_runs_table.c.profile_name == clean_prof)
+            if sub_id is not None:
+                stmt = stmt.where(ai_runs_table.c.sub_id == (str(sub_id).strip() or "default"))
+            res = cast(CursorResult[Any], sess.execute(stmt))
+            return int(res.rowcount or 0)
+
+        return self._run_write_tx(_tx)
 
     def list_profile_share_users(self, profile_name: str | None = None) -> _PyList[dict[str, str]]:
         """Return known analysts/users in the given profile for targeted chat sharing."""
@@ -6933,9 +8336,11 @@ class StorageManager:
         self,
         *,
         viewer_id: str | None = None,
+        profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Return compact change signatures for multi-instance PostgreSQL/SQLite live sync."""
         self._ensure_ready()
+        prof = self._effective_profile(profile_name)
         eff_viewer = (
             str(viewer_id).strip()
             if viewer_id is not None
@@ -6952,7 +8357,7 @@ class StorageManager:
                 freeform_threads_table.c.shared_with_json,
                 freeform_threads_table.c.owner_id,
                 freeform_threads_table.c.title,
-            )
+            ).where(freeform_threads_table.c.profile_name == prof)
             if norm_viewer:
                 t_stmt = t_stmt.where(
                     or_(
@@ -6990,6 +8395,7 @@ class StorageManager:
                         queue_item_chats_table.c.title,
                         queue_item_chats_table.c.updated_at,
                     )
+                    .where(queue_item_chats_table.c.profile_name == prof)
                     .order_by(queue_item_chats_table.c.updated_at.desc())
                     .limit(100)
                 )
@@ -7003,6 +8409,7 @@ class StorageManager:
                     func.count(event_ai_panels_table.c.entry_id).label("cnt"),
                     func.max(event_ai_panels_table.c.created_at).label("max_cr"),
                 )
+                .where(event_ai_panels_table.c.profile_name == prof)
                 .group_by(event_ai_panels_table.c.event_key)
                 .order_by(func.max(event_ai_panels_table.c.created_at).desc())
                 .limit(100)
@@ -7011,7 +8418,12 @@ class StorageManager:
             live_rows = (
                 sess.execute(
                     select(chat_live_states_table)
-                    .where(chat_live_states_table.c.expires_at > now)
+                    .where(
+                        and_(
+                            chat_live_states_table.c.profile_name == prof,
+                            chat_live_states_table.c.expires_at > now,
+                        )
+                    )
                     .order_by(chat_live_states_table.c.updated_at.asc())
                 )
                 .mappings()
@@ -7025,7 +8437,7 @@ class StorageManager:
                         alert_snapshots_table.c.timeframe,
                         alert_snapshots_table.c.fetched_at,
                         alert_snapshots_table.c.updated_at,
-                    )
+                    ).where(alert_snapshots_table.c.profile_name == prof)
                 )
                 .mappings()
                 .all()
@@ -7055,13 +8467,39 @@ class StorageManager:
                 .all()
             )
 
-            prof = (self._config.profile_name or "").strip() or "default"
             branding_row = sess.execute(
                 select(
                     ui_branding_table.c.updated_at,
                     ui_branding_table.c.updated_by,
                 ).where(ui_branding_table.c.profile_name == prof)
             ).first()
+            ai_run_rows = (
+                sess.execute(
+                    select(
+                        ai_runs_table.c.run_id,
+                        ai_runs_table.c.scope_type,
+                        ai_runs_table.c.scope_id,
+                        ai_runs_table.c.sub_id,
+                        ai_runs_table.c.status,
+                        ai_runs_table.c.phase,
+                        ai_runs_table.c.active_tool,
+                        ai_runs_table.c.updated_at,
+                    )
+                    .where(
+                        and_(
+                            ai_runs_table.c.profile_name == prof,
+                            or_(
+                                ai_runs_table.c.status.in_(("queued", "running", "cancelling")),
+                                ai_runs_table.c.updated_at >= (now - 180.0),
+                            ),
+                        )
+                    )
+                    .order_by(ai_runs_table.c.updated_at.desc())
+                    .limit(100)
+                )
+                .mappings()
+                .all()
+            )
 
         return {
             "threads": {
@@ -7074,8 +8512,9 @@ class StorageManager:
                 for r in t_rows
             },
             "queue_chats": {
-                str(r["chat_id"]): (
+                f"{str(r['event_key'] or '')}::{str(r['chat_id'])}": (
                     str(r["event_key"] or ""),
+                    str(r["chat_id"] or ""),
                     str(r["title"] or ""),
                     str(r["updated_at"] or ""),
                 )
@@ -7107,6 +8546,265 @@ class StorageManager:
                 if branding_row is not None
                 else None
             ),
+            "ai_runs": {
+                str(r["run_id"]): (
+                    str(r["scope_type"] or ""),
+                    str(r["scope_id"] or ""),
+                    str(r["sub_id"] or ""),
+                    str(r["status"] or ""),
+                    str(r["phase"] or ""),
+                    str(r["active_tool"] or ""),
+                    float(r["updated_at"] or 0.0),
+                )
+                for r in ai_run_rows
+            },
+        }
+
+    def get_runtime_status_metadata(
+        self,
+        analyst_id: str | None = None,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch branding, profile summaries, credential count, and tenant count in one DB session."""
+        self._ensure_ready()
+        prof = (profile_name or self._config.profile_name).strip() or "default"
+        clean_id = normalize_analyst_id(analyst_id or "")
+        with self.session() as sess:
+            branding_row = sess.execute(
+                select(
+                    ui_branding_table.c.branding_json,
+                    ui_branding_table.c.updated_by,
+                    ui_branding_table.c.updated_at,
+                ).where(ui_branding_table.c.profile_name == prof)
+            ).first()
+            profile_rows = sess.execute(
+                select(
+                    user_profiles_table.c.analyst_id,
+                    user_profiles_table.c.display_name,
+                    user_profiles_table.c.password_hash,
+                ).order_by(user_profiles_table.c.analyst_id)
+            ).all()
+            cred_count = 0
+            if clean_id:
+                cred_count = int(
+                    sess.execute(
+                        select(func.count(user_credentials_table.c.id)).where(
+                            and_(
+                                user_credentials_table.c.analyst_id == clean_id,
+                                user_credentials_table.c.profile_name == prof,
+                                user_credentials_table.c.secret_enc != "",
+                            )
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+            tenants_cnt = int(
+                sess.execute(
+                    select(func.count(discovered_tenants_table.c.tenant_id))
+                ).scalar_one()
+                or 0
+            )
+        known_profiles = [
+            {
+                "analyst_id": str(r[0]),
+                "display_name": str(r[1] or ""),
+                "password_configured": bool(str(r[2] or "").strip()),
+            }
+            for r in profile_rows
+            if r[0]
+        ]
+        return {
+            "branding": self._decode_ui_branding_row(prof, branding_row),
+            "any_user_password_configured": any(p["password_configured"] for p in known_profiles),
+            "known_user_profiles": known_profiles,
+            "user_cred_db_count": cred_count,
+            "discovered_tenants_count": min(500, tenants_cnt),
+        }
+
+    def get_user_profile_bundle(
+        self,
+        analyst_id: str,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch user profile, known profiles, RF mapping, and credential metadata in one session."""
+        self._ensure_ready()
+        clean_id = normalize_analyst_id(analyst_id)
+        clean_prof = str(profile_name or self._config.profile_name or "default").strip() or "default"
+        with self.session() as sess:
+            prof_rows = sess.execute(
+                select(
+                    user_profiles_table.c.analyst_id,
+                    user_profiles_table.c.display_name,
+                    user_profiles_table.c.password_hash,
+                    user_profiles_table.c.splunk_es_user,
+                    user_profiles_table.c.rf_user,
+                    user_profiles_table.c.token_expiry_warn_days,
+                    user_profiles_table.c.created_at,
+                    user_profiles_table.c.updated_at,
+                ).order_by(user_profiles_table.c.analyst_id)
+            ).all()
+            rf_row = (
+                sess.execute(
+                    select(rf_user_mappings_table).where(
+                        and_(
+                            rf_user_mappings_table.c.analyst_id == clean_id,
+                            rf_user_mappings_table.c.instance_id == "primary",
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+                if clean_id
+                else None
+            )
+            cred_rows = (
+                sess.execute(
+                    select(
+                        user_credentials_table.c.profile_name,
+                        user_credentials_table.c.service,
+                        user_credentials_table.c.instance_id,
+                        user_credentials_table.c.username,
+                        user_credentials_table.c.secret_enc,
+                        user_credentials_table.c.input_at,
+                        user_credentials_table.c.expires_at,
+                        user_credentials_table.c.updated_at,
+                    )
+                    .where(user_credentials_table.c.analyst_id == clean_id)
+                    .order_by(
+                        user_credentials_table.c.profile_name,
+                        user_credentials_table.c.service,
+                        user_credentials_table.c.instance_id,
+                    )
+                ).all()
+                if clean_id
+                else []
+            )
+
+        known_profiles: list[dict[str, Any]] = []
+        active_profile: dict[str, Any] | None = None
+        for r in prof_rows:
+            aid = str(r[0] or "")
+            if not aid:
+                continue
+            item_p = {
+                "analyst_id": aid,
+                "display_name": str(r[1] or ""),
+                "password_configured": bool(str(r[2] or "").strip()),
+                "splunk_es_user": str(r[3] or ""),
+                "rf_user": str(r[4] or ""),
+                "token_expiry_warn_days": int(r[5] if r[5] is not None else 14),
+                "created_at": float(r[6] or 0.0),
+                "updated_at": float(r[7] or 0.0),
+            }
+            known_profiles.append(item_p)
+            if clean_id and aid == clean_id:
+                active_profile = item_p
+
+        raw_creds: list[dict[str, Any]] = []
+        other_by_prof: dict[str, dict[str, Any]] = {}
+        for r in cred_rows:
+            pname = str(r[0] or "default").strip() or "default"
+            enc = str(r[4] or "")
+            if pname == clean_prof:
+                raw_creds.append(
+                    {
+                        "profile_name": clean_prof,
+                        "service": str(r[1]),
+                        "instance_id": str(r[2]),
+                        "username": str(r[3] or ""),
+                        "cred_configured": bool(enc),
+                        "input_at": float(r[5] or 0.0),
+                        "expires_at": float(r[6]) if r[6] is not None else None,
+                        "updated_at": float(r[7] or 0.0),
+                    }
+                )
+            elif enc.strip():
+                rec = other_by_prof.setdefault(
+                    pname, {"profile_name": pname, "count": 0, "services": []}
+                )
+                rec["count"] = int(rec["count"]) + 1
+                svc = str(r[1] or "").strip()
+                if svc and svc not in rec["services"]:
+                    rec["services"].append(svc)
+
+        return {
+            "any_user_password_configured": any(
+                bool(p.get("password_configured")) for p in known_profiles
+            ),
+            "known_user_profiles": known_profiles,
+            "profile": active_profile,
+            "rf_user_mapping": self._row_to_rf_user_mapping(rf_row) if rf_row is not None else None,
+            "raw_creds": raw_creds,
+            "other_profiles_with_credentials": list(other_by_prof.values()),
+        }
+
+    def get_cluster_status_snapshot(
+        self,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch sync leases, peers, snapshot ages, and live chat states in a single session."""
+        now = time.time()
+        self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+        with self.session() as sess:
+            lease_rows = (
+                sess.execute(
+                    select(sync_leases_table).order_by(sync_leases_table.c.started_at.asc())
+                )
+                .mappings()
+                .all()
+            )
+            snap_rows = (
+                sess.execute(
+                    select(
+                        alert_snapshots_table.c.source,
+                        alert_snapshots_table.c.timeframe,
+                        alert_snapshots_table.c.fetched_at,
+                        alert_snapshots_table.c.updated_at,
+                    ).where(alert_snapshots_table.c.profile_name == clean_prof)
+                )
+                .mappings()
+                .all()
+            )
+            live_rows = (
+                sess.execute(
+                    select(chat_live_states_table)
+                    .where(
+                        and_(
+                            chat_live_states_table.c.profile_name == clean_prof,
+                            chat_live_states_table.c.expires_at > now,
+                        )
+                    )
+                    .order_by(chat_live_states_table.c.updated_at.asc())
+                )
+                .mappings()
+                .all()
+            )
+
+        all_leases = [self._row_to_sync_lease(r) for r in lease_rows]
+        peers = [
+            lease
+            for lease in all_leases
+            if lease["scope"] == "peer_heartbeat"
+            and lease["status"] == "alive"
+            and lease["expires_at"] > now
+        ]
+        peers.sort(key=lambda r: (float(r.get("started_at") or 0.0), str(r.get("instance_id") or "")))
+        return {
+            "peers": peers,
+            "all_leases": all_leases,
+            "alert_snapshots": {
+                str(r["source"]): (
+                    str(r.get("timeframe") or "last_24h"),
+                    float(r.get("fetched_at") or 0.0),
+                    float(r.get("updated_at") or 0.0),
+                )
+                for r in snap_rows
+            },
+            "live_states": [self._row_to_live_state(r) for r in live_rows],
         }
 
     @staticmethod

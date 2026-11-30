@@ -573,8 +573,8 @@ class TestAppIconsAndDeviceAppPackager:
         assert {(item["target"], item["os"]) for item in matrix_entries} == {
             ("linux_x86_64", "ubuntu-latest"),
             ("win_amd64", "windows-latest"),
-            ("macosx_arm64", "macos-latest"),
         }
+        assert all(item["os"] != "macos-latest" for item in matrix_entries)
         upload_step = next(
             step
             for step in jobs["build-device-apps"]["steps"]
@@ -650,7 +650,7 @@ class TestAppIconsAndDeviceAppPackager:
         assert "app-win_amd64.zip" in cosign_run
         assert "app-win_amd64.exe" not in cosign_run
         assert "app-linux_x86_64" in cosign_run
-        assert "app-macosx_arm64.dmg" in cosign_run
+        assert "app-macosx_arm64.dmg" not in cosign_run
 
         attest_step = next(
             step
@@ -661,7 +661,21 @@ class TestAppIconsAndDeviceAppPackager:
         assert "app-win_amd64.zip" in attest_subjects
         assert "app-win_amd64.exe" not in attest_subjects
         assert "app-linux_x86_64" in attest_subjects
-        assert "app-macosx_arm64.dmg" in attest_subjects
+        assert "app-macosx_arm64.dmg" not in attest_subjects
+
+        publish_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Publish GitHub Release" in str(step.get("name") or "")
+        )
+        assert "app-macosx_arm64.dmg" not in str(publish_step.get("run") or "")
+
+        subjects_step = next(
+            step
+            for step in jobs["publish-release"]["steps"]
+            if "Compute base64 subjects" in str(step.get("name") or "")
+        )
+        assert "app-macosx_arm64.dmg" not in str(subjects_step.get("run") or "")
 
         release_step = next(
             step
@@ -790,7 +804,7 @@ class TestAppIconsAndDeviceAppPackager:
         with pytest.raises(FileNotFoundError, match="missing for targets"):
             rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
 
-        # Add synthetic compiled app deliverables for all 3 targets and finalize release directory
+        # Add synthetic compiled app deliverables for CI targets (win_amd64 + linux_x86_64)
         win_app_zip = wh_dir / "soclens-v1.0.0-app-win_amd64.zip"
         with zipfile.ZipFile(win_app_zip, "w") as zf:
             zf.writestr("SOCLens/SOCLens.exe", b"MZ-stub")
@@ -798,25 +812,32 @@ class TestAppIconsAndDeviceAppPackager:
         lin_app = wh_dir / "soclens-v1.0.0-app-linux_x86_64"
         lin_app.write_bytes(b"\x7fELF-stub")
         lin_app.chmod(0o755)
-        (wh_dir / "soclens-v1.0.0-app-macosx_arm64.dmg").write_bytes(b"dmg-stub")
 
         summary = rel_mod.finalize_release_directory(repo_root=ws, output_dir=wh_dir)
         assert len(summary["offline"]) == 4
-        assert len(summary["apps"]) == 3
+        assert len(summary["apps"]) == 2
 
         rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
         sums_text = (wh_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
         assert "soclens-v1.0.0-app-win_amd64.zip" in sums_text
         assert "soclens-v1.0.0-app-linux_x86_64" in sums_text
-        assert "soclens-v1.0.0-app-macosx_arm64.dmg" in sums_text
+        assert "soclens-v1.0.0-app-macosx_arm64.dmg" not in sums_text
 
         readme_text = (wh_dir / "README.md").read_text(encoding="utf-8")
         assert "Compiled Standalone Device Apps" in readme_text
         assert "soclens-v1.0.0-app-win_amd64.zip" in readme_text
         assert ".\\soclens-app\\SOCLens\\SOCLens.exe" in readme_text
         assert "soclens-v1.0.0-app-linux_x86_64" in readme_text
-        assert "SOCLens.app" in readme_text
+        assert "soclens-v1.0.0-offline-macosx_arm64.zip" in readme_text
+        assert "soclens-v1.0.0-app-macosx_arm64.dmg" not in readme_text
         assert "ghcr.io/justsean9/soclens:v1.0.0" in readme_text
+
+        # Optional local macOS DMG is still discovered and checksummed when present
+        (wh_dir / "soclens-v1.0.0-app-macosx_arm64.dmg").write_bytes(b"dmg-stub")
+        summary_with_mac = rel_mod.finalize_release_directory(repo_root=ws, output_dir=wh_dir)
+        assert len(summary_with_mac["apps"]) == 3
+        rel_mod.verify_release_bundles(repo_root=ws, output_dir=wh_dir, require_apps=True)
+        assert "SOCLens.app" in (wh_dir / "README.md").read_text(encoding="utf-8")
 
 
 def test_clean_subprocess_env_restores_frozen_library_paths(
@@ -1082,8 +1103,8 @@ def test_desktop_main_url_stdout_mode(
     assert payload == {"url": "http://127.0.0.1:43210/#token=xyz", "port": 43210}
 
 
-def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
-    """Verify CodeQL workflow disables autobuild for Swift/C and uploads all SARIFs together."""
+def test_codeql_workflow_covers_c_manual_build_and_disables_swift() -> None:
+    """Verify CodeQL workflow disables autobuild for C, omits Swift/macOS runner, and uploads SARIFs together."""
     codeql_yml = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
     )
@@ -1094,8 +1115,8 @@ def test_codeql_workflow_covers_swift_and_c_manual_builds() -> None:
     assert by_lang["javascript-typescript"]["build-mode"] == "none"
     assert by_lang["actions"]["build-mode"] == "none"
     assert by_lang["c-cpp"]["build-mode"] == "manual"
-    assert by_lang["swift"]["build-mode"] == "manual"
-    assert by_lang["swift"]["os"] == "macos-latest"
+    assert "swift" not in by_lang
+    assert all(item["os"] != "macos-latest" for item in entries)
     analyze_step = next(
         step for step in matrix_job["steps"] if str(step.get("uses", "")).startswith("github/codeql-action/analyze@")
     )
