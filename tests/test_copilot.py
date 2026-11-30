@@ -1381,3 +1381,65 @@ def test_copilot_transports_forward_status_and_thinking_callbacks() -> None:
     assert "M365 OK." in m365_res["content"]
     assert any("Microsoft 365 Copilot" in s for s in m365_statuses)
 
+
+def test_copilot_d2e_card_continuation_and_final_reply() -> None:
+    tok = _make_jwt(time.time() + 3600, upn="d2e-sso@example.com")
+    d2e_url = build_copilot_d2e_url(
+        environment_id="12345678-1234-1234-1234-1234567890ab",
+        agent_schema="cr123_ssoBot",
+    )
+    oauth_card_activity = {
+        "type": "message",
+        "from": {"id": "bot"},
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.oauth",
+                "content": {
+                    "connectionName": "EntraSSO",
+                    "tokenExchangeResource": {
+                        "id": "ex-d2e-1",
+                        "uri": "api://d2e-app/.default",
+                    },
+                },
+            }
+        ],
+    }
+    sse_conv = _fake_response(
+        200,
+        lines=["event: activity", 'data: {"type":"message","from":{"id":"bot"},"text":""}', ""],
+    )
+    sse_conv.headers = {"x-ms-conversationid": "d2e-sso-conv"}
+    sse_card = _fake_response(
+        200,
+        lines=["event: activity", f"data: {json.dumps(oauth_card_activity)}", "", "event: end", "data: end", ""],
+    )
+    sse_card.headers = {"x-ms-conversationid": "d2e-sso-conv"}
+    sse_reply = _fake_response(
+        200,
+        lines=[
+            "event: activity",
+            'data: {"type":"message","from":{"id":"bot"},"text":"Post-card triage result."}',
+            "",
+            "event: end",
+            "data: end",
+            "",
+        ],
+    )
+    sse_reply.headers = {"x-ms-conversationid": "d2e-sso-conv"}
+
+    sess = MagicMock()
+    sess.request.side_effect = [sse_conv, sse_card, sse_reply]
+    cfg = get_local_llm_config(
+        provider="copilot_studio",
+        ms_d2e_url=d2e_url,
+        ms_auth_mode="token",
+        ms_bearer_token=tok,
+    )
+    with LocalLLMClient(config=cfg, session=sess) as client:
+        res = client.chat([{"role": "user", "content": "Run triage"}])
+    assert res["content"] == "Post-card triage result."
+    invoke_payload = sess.request.call_args_list[2].kwargs["json"]
+    assert invoke_payload["activity"]["name"] == "signin/tokenExchange"
+    assert invoke_payload["activity"]["value"]["id"] == "ex-d2e-1"
+
+

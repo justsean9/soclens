@@ -3619,7 +3619,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         self.conversation_id = conv_id
         return conv_id
 
-    def _submit_d2e_oauth_card(
+    def _dispatch_d2e_card_reply(
         self,
         card: Mapping[str, Any],
         *,
@@ -3723,7 +3723,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             stream=True,
         )
         try:
-            parsed_conv_id, messages, raw_events, done, oauth_cards = self._parse_sse_or_json(
+            parsed_conv_id, messages, raw_events, done, pending_cards = self._parse_sse_or_json(
                 resp,
                 stream_callback=stream_callback,
                 thinking_callback=thinking_callback,
@@ -3736,21 +3736,21 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             conv_id = parsed_conv_id
             self.conversation_id = conv_id
 
-        if oauth_cards and not messages:
-            for card in oauth_cards[:1]:
-                o_cid, o_msgs, o_raw, o_done = self._submit_d2e_oauth_card(
+        if pending_cards and not messages:
+            for card in pending_cards[:1]:
+                reply_cid, reply_msgs, reply_raw, reply_done = self._dispatch_d2e_card_reply(
                     card,
                     conv_id=conv_id,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
                     status_callback=status_callback,
                 )
-                if o_cid:
-                    conv_id = o_cid
+                if reply_cid:
+                    conv_id = reply_cid
                     self.conversation_id = conv_id
-                messages.extend(o_msgs)
-                raw_events.extend(o_raw)
-                done = o_done
+                messages.extend(reply_msgs)
+                raw_events.extend(reply_raw)
+                done = reply_done
 
         return {
             "content": "\n\n".join(m for m in messages if m).strip(),
