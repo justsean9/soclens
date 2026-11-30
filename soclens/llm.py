@@ -1863,7 +1863,14 @@ class LocalLLMClient:
                 if think_cp:
                     copilot_res = dict(copilot_res)
                     copilot_res["content"] = vis_cp
-                    copilot_res["thinking"] = think_cp
+                    existing_think = str(copilot_res.get("thinking") or "").strip()
+                    if existing_think and think_cp not in existing_think:
+                        copilot_res["thinking"] = f"{existing_think}\n{think_cp}"
+                    elif not existing_think:
+                        copilot_res["thinking"] = think_cp
+                    if not vis_cp.strip():
+                        copilot_res["thinking_only"] = True
+                        copilot_res["done"] = False
                     if thinking_callback is not None:
                         thinking_callback(think_cp)
             return copilot_res

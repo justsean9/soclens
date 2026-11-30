@@ -3175,9 +3175,13 @@
           if (!ev || typeof ev !== "object") return;
           if (ev.phase) streamEntry.phase = String(ev.phase);
           if (ev.active_tool !== undefined) streamEntry.activeTool = String(ev.active_tool || "");
+          if (ev.reset_stream) {
+            assistantMsg.content = "";
+          }
           renderSidebar();
           if (targetThreadId === activeThreadId) {
             renderActiveRunBanner();
+            if (ev.reset_stream) renderStream();
           }
         },
         on_thinking: function (ev) {
@@ -3304,7 +3308,7 @@
               assistantMsg.run_id = String(ev.run_id);
               targetUi.lastRunId = assistantMsg.run_id;
             }
-            if (ev.content && !assistantMsg.content) {
+            if (ev.content) {
               assistantMsg.content = String(ev.content);
             }
             if (Array.isArray(ev.matched_findings)) {

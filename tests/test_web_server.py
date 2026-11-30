@@ -2348,3 +2348,138 @@ def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) ->
         app_b.state.runtime.cleanup()
 
 
+def test_dual_chat_copilot_thinking_newlines_and_stream_reset(
+    tmp_path: Path,
+) -> None:
+    """Both Free-Form Chat and Queue Triage reset intermediate Copilot narration and separate thinking steps with newlines."""
+    import re
+
+    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage import DatabaseConfig
+
+    storage = StorageManager(DatabaseConfig(sqlite_path=tmp_path / "dual_parity.db", analyst_id="alice"))
+    storage.ensure_schema()
+
+    class MultiStepCopilotStub:
+        _llm_client_factory = None
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("stream_callback")
+            on_status = kwargs.get("status_callback")
+            if callable(on_think):
+                on_think("Checking Entra sign-in logs.")
+            if callable(on_tok):
+                on_tok("Now the notables and risk events - Extraction field")
+            if callable(on_status):
+                on_status("Copilot paused mid-step — continuing investigation…")
+            if callable(on_think):
+                on_think("Correlating Splunk risk events.")
+            final_txt = "VERDICT: False Positive\nFinal verified assessment."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return ChatTurnResult(
+                run_id=str(kwargs.get("run_id") or "run-ff-parity"),
+                session_id=str(kwargs.get("session_id") or "default"),
+                provider="copilot_directline",
+                model="copilot-auto",
+                content=final_txt,
+                tool_calls=[],
+                blocked_actions=[],
+                status="completed",
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("token_callback")
+            on_status = kwargs.get("status_callback")
+            if callable(on_think):
+                on_think("Checking Entra sign-in logs.")
+            if callable(on_tok):
+                on_tok("Now the notables and risk events - Extraction field")
+            if callable(on_status):
+                on_status("Copilot paused mid-step — continuing investigation…")
+            if callable(on_think):
+                on_think("Correlating Splunk risk events.")
+            final_txt = "VERDICT: False Positive\nFinal verified triage assessment."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return InvestigationResult(
+                run_id=str(kwargs.get("run_id") or "run-q-parity"),
+                event_key=str(kwargs.get("event_key") or "es::parity"),
+                mode=kwargs.get("mode") or "full_investigation",
+                provider="copilot_directline",
+                model="copilot-auto",
+                question=str(kwargs.get("question") or ""),
+                status="completed",
+                answer_markdown=final_txt,
+                tool_calls=[],
+                blocked_actions=[],
+            )
+
+    ws = tmp_path / "ws_dual_parity"
+    ws.mkdir()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="parity-tok",
+        session_state={"storage": storage, "preload_alerts": False},
+    )
+    app.state.runtime.ai_orchestrator = MultiStepCopilotStub()
+    alice_hdrs = _auth_headers(app, token="parity-tok")
+    try:
+        th = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/threads",
+                headers=alice_hdrs,
+                json_body={"title": "Copilot Parity Hunt", "is_shared": True},
+            )
+        )
+        assert th.status in (200, 201)
+        tid = th.json()["thread"]["id"]
+
+        ff_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/chat/stream",
+                headers=alice_hdrs,
+                json_body={"prompt": "Hunt extraction alert", "thread_id": tid},
+            )
+        )
+        assert ff_res.status == 200
+        assert '"reset_stream": true' in ff_res.text
+        done_match = re.search(r"event: done\ndata: (\{.*\})", ff_res.text)
+        assert done_match is not None
+        done_data = json.loads(done_match.group(1))
+        assert done_data["content"] == "VERDICT: False Positive\nFinal verified assessment."
+        assert done_data["thinking_steps"] == [
+            "Checking Entra sign-in logs.\nCorrelating Splunk risk events."
+        ]
+
+        q_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=alice_hdrs,
+                json_body={
+                    "event_key": "splunk_es::default::parity-1",
+                    "chat_id": "default",
+                    "event_context": "ctx",
+                    "mode": "full_investigation",
+                    "question": "Investigate alert",
+                },
+            )
+        )
+        assert q_res.status == 200
+        q_result = q_res.json()["result"]
+        assert q_result["answer_markdown"] == "VERDICT: False Positive\nFinal verified triage assessment."
+        assert q_result["thinking_steps"] == [
+            "Checking Entra sign-in logs.\nCorrelating Splunk risk events."
+        ]
+        assert "Extraction field" not in str(q_result.get("short_note") or "")
+    finally:
+        app.state.runtime.cleanup()

@@ -17,7 +17,9 @@ from soclens.config import build_copilot_d2e_url, get_local_llm_config, parse_co
 from soclens.copilot import (
     MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
     CopilotDirectLineTransport,
+    CopilotStudioD2ETransport,
     CopilotTokenResolver,
+    M365CopilotTransport,
     MicrosoftAuthManager,
     clear_microsoft_auth_cache,
     default_oauth_scope_for_resource,
@@ -27,6 +29,7 @@ from soclens.copilot import (
     get_microsoft_auth_manager,
     inspect_jwt_expiry,
     is_copilot_d2e_url,
+    is_transitional_copilot_text,
 )
 from soclens.llm import (
     LocalLLMClient,
@@ -1441,5 +1444,437 @@ def test_copilot_d2e_card_continuation_and_final_reply() -> None:
     invoke_payload = sess.request.call_args_list[2].kwargs["json"]
     assert invoke_payload["activity"]["name"] == "signin/tokenExchange"
     assert invoke_payload["activity"]["value"]["id"] == "ex-d2e-1"
+
+
+def test_directline_streaminfo_entities_and_dynamic_plan_steps() -> None:
+    """Direct Line informative/streaming entities & DynamicPlan traces stay in thinking until final."""
+    resp_gen = _fake_response(200, json_data={"token": "tok-gen-1"})
+    resp_start = _fake_response(
+        201,
+        json_data={"conversationId": "conv-stream-1", "token": "tok-1"},
+    )
+    resp_drain = _fake_response(200, json_data={"watermark": "0", "activities": []})
+    resp_post = _fake_response(200, json_data={"id": "act-1"})
+    resp_poll1 = _fake_response(
+        200,
+        json_data={
+            "watermark": "1",
+            "activities": [
+                {
+                    "type": "event",
+                    "name": "DynamicPlanReceived",
+                    "from": {"id": "bot"},
+                    "value": {"steps": ["soclens:splunk_search"]},
+                },
+                {
+                    "type": "trace",
+                    "name": "DynamicPlanStepTriggered",
+                    "from": {"id": "bot"},
+                    "value": {"taskDialogId": "soclens:splunk_search"},
+                },
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "text": "Searching Splunk notables...",
+                    "entities": [{"type": "streaminfo", "streamType": "informative"}],
+                },
+            ],
+        },
+    )
+    resp_poll2 = _fake_response(
+        200,
+        json_data={
+            "watermark": "2",
+            "activities": [
+                {
+                    "type": "typing",
+                    "from": {"id": "bot"},
+                    "text": "Verifying ",
+                    "entities": [
+                        {
+                            "type": "streaminfo",
+                            "streamId": "s-1",
+                            "streamSequence": 1,
+                            "streamType": "streaming",
+                        }
+                    ],
+                },
+                {
+                    "type": "trace",
+                    "name": "DynamicPlanStepFinished",
+                    "from": {"id": "bot"},
+                    "value": {"taskDialogId": "soclens:splunk_search", "state": "completed"},
+                },
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "text": "Verifying IOC complete: Benign.",
+                    "entities": [
+                        {
+                            "type": "streaminfo",
+                            "streamId": "s-1",
+                            "streamSequence": 2,
+                            "streamType": "final",
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+
+    sess = MagicMock()
+    sess.request.side_effect = [
+        resp_gen,
+        resp_start,
+        resp_drain,
+        resp_post,
+        resp_poll1,
+        resp_poll2,
+    ]
+    thinking_chunks: list[str] = []
+    stream_chunks: list[str] = []
+
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_directline_secret="dl-sec",
+        timeout=5.0,
+    )
+    tr = CopilotDirectLineTransport(
+        cfg,
+        sess,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+        poll_interval=0.01,
+    )
+    res = tr.send_turn(
+        "Check notables",
+        stream_callback=stream_chunks.append,
+        thinking_callback=thinking_chunks.append,
+    )
+    assert res["done"] is True
+    assert res["content"] == "Verifying IOC complete: Benign."
+    assert "".join(stream_chunks) == "Verifying IOC complete: Benign."
+    joined_think = "\n".join(thinking_chunks)
+    assert "Searching Splunk notables..." in joined_think
+    assert "soclens:splunk_search" in joined_think
+    assert "Verifying " not in joined_think
+    assert "Searching Splunk notables" not in res["content"]
+
+
+def test_directline_transitional_narration_waits_for_final_and_marks_incomplete_on_expiry() -> None:
+    """Transitional mid-step narration waits briefly for the real reply or marks transitional_only."""
+    assert is_transitional_copilot_text("Now the notables and risk events - Extraction field")
+    assert is_transitional_copilot_text(
+        "Now the notables and risk events - Extraction field\nDraft close note: pending"
+    )
+    assert not is_transitional_copilot_text(
+        "VERDICT: False Positive\nFull investigation across Splunk, Entra, and Defender confirmed benign activity."
+    )
+
+    # Case 1: ignoringInput + transitional message followed by final message
+    resp_gen = _fake_response(200, json_data={"token": "tok-gent1"})
+    resp_start = _fake_response(
+        201, json_data={"conversationId": "conv-trans-1", "token": "tok-t1"}
+    )
+    resp_drain = _fake_response(200, json_data={"watermark": "0", "activities": []})
+    resp_post = _fake_response(200, json_data={"id": "act-t1"})
+    resp_poll1 = _fake_response(
+        200,
+        json_data={
+            "watermark": "1",
+            "activities": [
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "inputHint": "ignoringInput",
+                    "text": "Now the notables and risk events - Extraction field",
+                }
+            ],
+        },
+    )
+    resp_poll2 = _fake_response(
+        200,
+        json_data={
+            "watermark": "2",
+            "activities": [
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "text": "VERDICT: True Positive\nMalicious PowerShell confirmed.",
+                }
+            ],
+        },
+    )
+    sess = MagicMock()
+    sess.request.side_effect = [
+        resp_gen,
+        resp_start,
+        resp_drain,
+        resp_post,
+        resp_poll1,
+        resp_poll2,
+    ]
+    thinking_chunks: list[str] = []
+    stream_chunks: list[str] = []
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_directline_secret="dl-sec",
+        timeout=5.0,
+    )
+    tr = CopilotDirectLineTransport(
+        cfg,
+        sess,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+        poll_interval=0.01,
+    )
+    res = tr.send_turn(
+        "Triage alert",
+        stream_callback=stream_chunks.append,
+        thinking_callback=thinking_chunks.append,
+    )
+    assert res["done"] is True
+    assert res["content"] == "VERDICT: True Positive\nMalicious PowerShell confirmed."
+    assert "".join(stream_chunks) == res["content"]
+    assert any("Extraction field" in t for t in thinking_chunks)
+
+    # Case 2: settle expires with only transitional message -> returned as thinking + transitional_only
+    class FakeResp:
+        def __init__(self, json_data: Any, status_code: int = 200) -> None:
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+            self.headers = {"Content-Type": "application/json"}
+
+        def json(self) -> Any:
+            return self._data
+
+        def close(self) -> None:
+            return None
+
+    call_idx = {"n": 0}
+
+    def fake_request(method: str, url: str, **kwargs: Any) -> FakeResp:
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return FakeResp({"token": "tok-gent2"}, 200)
+        if call_idx["n"] == 2:
+            return FakeResp({"conversationId": "conv-trans-2", "token": "tok-t2"}, 201)
+        if call_idx["n"] == 3:
+            return FakeResp({"watermark": "0", "activities": []}, 200)
+        if call_idx["n"] == 4:
+            return FakeResp({"id": "act-t2"}, 200)
+        if call_idx["n"] == 5:
+            return FakeResp(
+                {
+                    "watermark": "1",
+                    "activities": [
+                        {
+                            "type": "message",
+                            "from": {"id": "bot"},
+                            "text": "Now the notables and risk events - Extraction field",
+                        }
+                    ],
+                },
+                200,
+            )
+        return FakeResp({"watermark": "1", "activities": []}, 200)
+
+    sess2 = MagicMock()
+    sess2.request.side_effect = fake_request
+    stream_chunks2: list[str] = []
+    thinking_chunks2: list[str] = []
+    tr2 = CopilotDirectLineTransport(
+        cfg,
+        sess2,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+        poll_interval=0.01,
+    )
+    res2 = tr2.send_turn(
+        "Triage alert",
+        stream_callback=stream_chunks2.append,
+        thinking_callback=thinking_chunks2.append,
+    )
+    assert res2["content"] == ""
+    assert res2.get("transitional_only") is True
+    assert res2["done"] is False
+    assert stream_chunks2 == []
+    assert "Extraction field" in res2.get("thinking", "")
+
+
+def test_directline_think_only_and_same_batch_trailing_typing() -> None:
+    """A <think>-only message or message followed by typing in the same batch continues polling."""
+    resp_gen = _fake_response(200, json_data={"token": "tok-genth1"})
+    resp_start = _fake_response(
+        201, json_data={"conversationId": "conv-think-1", "token": "tok-th1"}
+    )
+    resp_drain = _fake_response(200, json_data={"watermark": "0", "activities": []})
+    resp_post = _fake_response(200, json_data={"id": "act-th1"})
+    resp_poll1 = _fake_response(
+        200,
+        json_data={
+            "watermark": "1",
+            "activities": [
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "text": "<think>Step A internal check</think>",
+                },
+                {
+                    "type": "typing",
+                    "from": {"id": "bot"},
+                    "text": "Querying SentinelOne...",
+                },
+            ],
+        },
+    )
+    resp_poll2 = _fake_response(
+        200,
+        json_data={
+            "watermark": "2",
+            "activities": [
+                {
+                    "type": "message",
+                    "from": {"id": "bot"},
+                    "text": "Final answer after SentinelOne lookup.",
+                }
+            ],
+        },
+    )
+    sess = MagicMock()
+    sess.request.side_effect = [
+        resp_gen,
+        resp_start,
+        resp_drain,
+        resp_post,
+        resp_poll1,
+        resp_poll2,
+    ]
+    thinking_chunks: list[str] = []
+    stream_chunks: list[str] = []
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_directline_secret="dl-sec",
+        timeout=5.0,
+    )
+    tr = CopilotDirectLineTransport(
+        cfg,
+        sess,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+        poll_interval=0.01,
+    )
+    res = tr.send_turn(
+        "Check endpoint",
+        stream_callback=stream_chunks.append,
+        thinking_callback=thinking_chunks.append,
+    )
+    assert res["content"] == "Final answer after SentinelOne lookup."
+    assert "".join(stream_chunks) == "Final answer after SentinelOne lookup."
+    joined_think = "\n".join(thinking_chunks)
+    assert "Step A internal check" in joined_think
+    assert "Querying SentinelOne..." in joined_think
+
+
+def test_m365_sse_typing_does_not_leak_and_strips_think() -> None:
+    """M365 SSE typing events emit to thinking_callback only and never leak into final content."""
+    cfg = get_local_llm_config(
+        provider="m365_copilot",
+        ms_auth_mode="token",
+        ms_bearer_token="tok-m365",
+    )
+    tr = M365CopilotTransport(
+        cfg,
+        MagicMock(),
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+    )
+    sse_lines = [
+        "event: typing",
+        'data: {"text": "Thinking about user sign-ins..."}',
+        "",
+        "event: trace",
+        'data: {"type": "trace", "name": "DynamicPlanStepTriggered", "value": {"taskDialogId": "entra_audit"}}',
+        "",
+        "event: message",
+        'data: {"text": "<think>Verify MFA claim</think>Final M365 assessment."}',
+        "",
+        "event: done",
+        'data: {"conversationId": "m365-c1"}',
+        "",
+    ]
+    fake_resp = _fake_response(200, lines=sse_lines)
+    stream_chunks: list[str] = []
+    thinking_chunks: list[str] = []
+    res = tr._consume_sse(
+        fake_resp,
+        conv_id="m365-c1",
+        url="https://graph.microsoft.com/beta/copilot/conversations/m365-c1/chatOverStream",
+        stream_callback=stream_chunks.append,
+        thinking_callback=thinking_chunks.append,
+        model_label="M365 Copilot Chat",
+    )
+    assert res["conversation_id"] == "m365-c1"
+    assert res["content"] == "Final M365 assessment."
+    assert "".join(stream_chunks) == "Final M365 assessment."
+    joined_think = "\n".join(thinking_chunks)
+    assert "Thinking about user sign-ins..." in joined_think
+    assert "entra_audit" in joined_think
+    assert "Verify MFA claim" in joined_think
+
+
+def test_d2e_informative_notes_never_promoted_to_final_content() -> None:
+    """Copilot Studio D2E must keep streamType=informative notes in thinking (done=False)."""
+    sse_resp = _fake_response(
+        200,
+        lines=[
+            "event: activity",
+            'data: {"type":"trace","name":"DynamicPlanStepTriggered","from":{"id":"bot"},"value":{"taskDialogId":"lookup_notables"}}',
+            "",
+            "event: activity",
+            'data: {"type":"message","from":{"id":"bot"},"text":"Working on notable lookup...","entities":[{"type":"streaminfo","streamType":"informative"}]}',
+            "",
+            "event: end",
+            "data: end",
+            "",
+        ],
+    )
+    sse_resp.headers = {"x-ms-conversationid": "d2e-conv-info"}
+    sess = MagicMock()
+    sess.request.return_value = sse_resp
+    thinking_chunks: list[str] = []
+    stream_chunks: list[str] = []
+    cfg = get_local_llm_config(
+        provider="copilot_studio",
+        ms_d2e_url="https://agent.powerplatform.example/copilotstudio/dataverse-backed/authenticated/bots/bot1/conversations?api-version=2022-03-01-preview",
+        ms_auth_mode="token",
+        ms_bearer_token="tok-d2e",
+    )
+    tr = CopilotStudioD2ETransport(
+        cfg,
+        sess,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+    )
+    res = tr.send_turn(
+        "Check notables",
+        conversation_id="d2e-conv-info",
+        stream_callback=stream_chunks.append,
+        thinking_callback=thinking_chunks.append,
+    )
+    assert res["content"] == ""
+    assert res["done"] is False
+    assert res.get("thinking_only") is True
+    assert stream_chunks == []
+    assert "Working on notable lookup..." in res.get("thinking", "")
+    assert "lookup_notables" in res.get("thinking", "")
+
 
 

@@ -1793,6 +1793,10 @@ html[data-analyst-theme="retro-pipboy"] .topbar .kbd {
   flex-direction: column;
   gap: 5px;
 }
+.thinking-steps-list li {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .thinking-steps-list code {
   font-family: var(--font-mono);
   font-size: 10.5px;

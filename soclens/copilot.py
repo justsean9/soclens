@@ -76,6 +76,7 @@ __all__ = [
     "get_microsoft_auth_manager",
     "inspect_jwt_expiry",
     "is_copilot_d2e_url",
+    "is_transitional_copilot_text",
 ]
 
 logger = logging.getLogger("soclens.copilot")
@@ -460,6 +461,230 @@ def extract_m365_reply_text(payload: Mapping[str, Any]) -> str:
         deduped = "\n".join(dict.fromkeys(citations))
         body = f"{body}\n\nSources:\n{deduped}".strip()
     return body
+
+
+_CP_THINK_BLOCK_RE = re.compile(r"<think(?:\s+[^>]*)?>.*?</think>", re.IGNORECASE | re.DOTALL)
+_CP_THINK_UNCLOSED_RE = re.compile(r"<think(?:\s+[^>]*)?>.*", re.IGNORECASE | re.DOTALL)
+_CP_TRANSITIONAL_START_RE = re.compile(
+    r"^\s*(?:"
+    r"now\s+(?:the\s+|for\s+|let(?:'s|\s+me)\s+|i(?:'ll|\s+will)\s+|we(?:'ll|\s+will)\s+|"
+    r"checking\b|searching\b|querying\b|looking\b|pulling\b|fetching\b|running\b|reviewing\b|inspecting\b|extracting\b|"
+    r"to\s+(?:check|search|query|inspect|pull|fetch)\b)"
+    r"|next(?:\s*,|\s+let(?:'s|\s+me)|\s+i(?:'ll|\s+will)|\s+checking|\s+searching|\s+querying)"
+    r"|moving\s+on\s+to\b"
+    r"|let(?:'s|\s+me)\s+(?:now\s+)?(?:search|query|check|inspect|look\s+up|pull|fetch|verify|corroborate|extract|review)\b"
+    r"|i(?:'ll|'m\s+going\s+to|\s+will)\s+(?:now\s+)?(?:search|query|check|inspect|look\s+up|pull|fetch|extract)\b"
+    r"|(?:searching|querying|checking|fetching|pulling|extracting)\s+(?:the\s+|for\s+)?"
+    r"(?:splunk|notables?|risk\s+events?|sentinelone|s1|recorded\s+future|rf|logs?|alerts?|events?|extraction|iocs?|hosts?|endpoints?)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CP_RECOMMENDATION_HDR_RE = re.compile(
+    r"\b(?:recommended\s+next\s+steps|next\s+steps\s+for|remediation\s+steps)\b",
+    re.IGNORECASE,
+)
+
+
+def needs_thinking_step_separator(prev: str, nxt: str) -> bool:
+    """Return True when two discrete reasoning chunks need a newline boundary."""
+    if (
+        not prev
+        or not nxt
+        or prev.endswith(("\n", " ", "\t"))
+        or nxt.startswith(("\n", " ", "\t"))
+    ):
+        return False
+    if nxt.lstrip().startswith(("Step ", "Copilot ", "Reasoning:", "[")):
+        return True
+    prev_s = prev.strip()
+    if len(prev_s) >= 8 and prev_s[-1] in ".!?…)]":
+        return True
+    nxt_s = nxt.strip()
+    return bool(len(nxt_s) >= 14 and nxt_s[0].isupper() and prev[-1].islower())
+
+
+def _split_think_tags(text: str) -> tuple[str, str]:
+    """Split ``<think>...</think>`` sections from ``text`` into ``(visible, thinking)``."""
+    if not text or "<think" not in text.lower():
+        return text, ""
+    thoughts: list[str] = []
+
+    def _collect(match: re.Match[str]) -> str:
+        inner = match.group(0)
+        start_gt = inner.find(">")
+        end_lt = inner.lower().rfind("</think>")
+        if start_gt != -1 and end_lt > start_gt:
+            body = inner[start_gt + 1 : end_lt].strip()
+            if body:
+                thoughts.append(body)
+        return ""
+
+    visible = _CP_THINK_BLOCK_RE.sub(_collect, text)
+    if "<think" in visible.lower():
+        m_unclosed = _CP_THINK_UNCLOSED_RE.search(visible)
+        if m_unclosed is not None:
+            raw_tail = m_unclosed.group(0)
+            gt_idx = raw_tail.find(">")
+            if gt_idx != -1:
+                body = raw_tail[gt_idx + 1 :].strip()
+                if body:
+                    thoughts.append(body)
+            visible = visible[: m_unclosed.start()]
+
+    if thoughts:
+        visible = visible.lstrip("\r\n")
+    return visible.strip(), "\n".join(thoughts).strip()
+
+
+class _StreamThinkSplitter:
+    """Streaming filter separating ``<think>...</think>`` chunks cleanly without leaking to content."""
+
+    _OPEN_TAG = "<think>"
+    _CLOSE_TAG = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        if not chunk:
+            return "", ""
+        if not self._in_think and not self._buf and "<" not in chunk:
+            return chunk, ""
+        vis_parts: list[str] = []
+        think_parts: list[str] = []
+        data = self._buf + chunk
+        self._buf = ""
+        i = 0
+        n = len(data)
+        while i < n:
+            target = self._CLOSE_TAG if self._in_think else self._OPEN_TAG
+            lt_idx = data.find("<", i)
+            if lt_idx == -1:
+                seg = data[i:]
+                (think_parts if self._in_think else vis_parts).append(seg)
+                break
+            if lt_idx > i:
+                seg = data[i:lt_idx]
+                (think_parts if self._in_think else vis_parts).append(seg)
+            rem = data[lt_idx:]
+            rem_low = rem.lower()
+            if rem_low.startswith(target):
+                self._in_think = not self._in_think
+                i = lt_idx + len(target)
+                continue
+            if len(rem) < len(target) and target.startswith(rem_low):
+                self._buf = rem
+                break
+            (think_parts if self._in_think else vis_parts).append("<")
+            i = lt_idx + 1
+        return "".join(vis_parts), "".join(think_parts)
+
+    def flush(self) -> tuple[str, str]:
+        if not self._buf:
+            return "", ""
+        rem = self._buf
+        self._buf = ""
+        return ("", rem) if self._in_think else (rem, "")
+
+
+def _extract_activity_stream_meta(activity: Mapping[str, Any]) -> tuple[str, str, int | None]:
+    """Extract normalized ``(stream_type, stream_id, stream_sequence)`` from channelData or streaminfo entity."""
+    raw_cd = activity.get("channelData")
+    cd: Mapping[str, Any] = raw_cd if isinstance(raw_cd, Mapping) else {}
+    stream_type = str(cd.get("streamType") or "").strip().lower()
+    stream_id = str(cd.get("streamId") or "").strip()
+    raw_seq = cd.get("streamSequence")
+
+    entities = activity.get("entities")
+    if isinstance(entities, list):
+        for ent in entities:
+            if not isinstance(ent, Mapping):
+                continue
+            if str(ent.get("type") or "").strip().lower() != "streaminfo":
+                continue
+            if not stream_type:
+                stream_type = str(ent.get("streamType") or "").strip().lower()
+            if not stream_id:
+                stream_id = str(ent.get("streamId") or "").strip()
+            if raw_seq is None:
+                raw_seq = ent.get("streamSequence")
+
+    seq_num: int | None = None
+    if raw_seq is not None:
+        try:
+            seq_num = int(raw_seq)
+        except (TypeError, ValueError):
+            seq_num = None
+    return stream_type, stream_id, seq_num
+
+
+def _extract_trace_thinking_text(activity: Mapping[str, Any]) -> tuple[str, str]:
+    """Extract readable thinking label and DynamicPlan state (``in_progress``/``finished``/``''``)."""
+    act_name = str(activity.get("name") or "").strip()
+    low_name = act_name.lower()
+    plan_state = ""
+    if low_name in (
+        "dynamicplanreceived",
+        "dynamicplansteptriggered",
+        "dynamicplanstepbindupdate",
+    ):
+        plan_state = "in_progress"
+    elif low_name in ("dynamicplanstepfinished", "dynamicplanfinished"):
+        plan_state = "finished"
+
+    val = activity.get("value")
+    detail = ""
+    if isinstance(val, Mapping):
+        thought = str(val.get("thought") or "").strip()
+        task_id = str(val.get("taskDialogId") or val.get("stepId") or "").strip()
+        steps = val.get("steps")
+        if thought:
+            detail = thought
+        elif task_id:
+            detail = f"{act_name or 'Step'}: {task_id}"
+        elif isinstance(steps, list) and steps:
+            step_names = [
+                str(s.get("taskDialogId") or s.get("name") or s)
+                if isinstance(s, Mapping)
+                else str(s)
+                for s in steps[:5]
+            ]
+            clean_steps = [s.strip() for s in step_names if s and s.strip()]
+            if clean_steps:
+                detail = "Copilot Plan: " + " -> ".join(clean_steps)
+
+    label = (
+        detail
+        or str(activity.get("label") or "").strip()
+        or act_name
+        or extract_activity_text(activity)
+    )
+    return label.strip(), plan_state
+
+
+def is_transitional_copilot_text(text: str) -> bool:
+    """Return True when a short Copilot message is clearly mid-step narration rather than a finished answer."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > 450:
+        return False
+    low = stripped.lower()
+    if "<tool_call" in low or '"arguments"' in low:
+        return False
+    if _CP_RECOMMENDATION_HDR_RE.search(stripped):
+        return False
+    first_line = stripped.splitlines()[0].strip()
+    if _CP_TRANSITIONAL_START_RE.search(first_line):
+        return True
+    last_line = stripped.splitlines()[-1].strip()
+    if last_line != first_line and _CP_TRANSITIONAL_START_RE.search(last_line):
+        return True
+    if len(stripped) <= 200 and stripped.endswith(("...", "…", ":")):
+        return True
+    return False
+
+
+_is_transitional_copilot_text = is_transitional_copilot_text
 
 
 class _MsalHttpResponse:
@@ -2232,6 +2457,46 @@ class _BaseCopilotTransport:
         except Exception:
             pass
 
+    def _emit_delta_with_think_filter(
+        self,
+        chunk: str,
+        *,
+        splitter: _StreamThinkSplitter,
+        stream_callback: Callable[[str], None] | None,
+        thinking_callback: Callable[[str], None] | None,
+        seen_thinking: set[str] | None = None,
+        thinking_acc: list[str] | None = None,
+    ) -> str:
+        vis, think = splitter.feed(chunk)
+        if think:
+            if seen_thinking is not None:
+                t_clean = think.strip()
+                if t_clean and t_clean not in seen_thinking:
+                    seen_thinking.add(t_clean)
+            if thinking_acc is not None:
+                thinking_acc.append(think)
+            self._emit_callback(thinking_callback, think)
+        if vis and stream_callback is not None:
+            self._emit_callback(stream_callback, vis)
+        return vis
+
+    def _flush_think_filter(
+        self,
+        *,
+        splitter: _StreamThinkSplitter,
+        stream_callback: Callable[[str], None] | None,
+        thinking_callback: Callable[[str], None] | None,
+        thinking_acc: list[str] | None = None,
+    ) -> str:
+        vis, think = splitter.flush()
+        if think:
+            if thinking_acc is not None:
+                thinking_acc.append(think)
+            self._emit_callback(thinking_callback, think)
+        if vis and stream_callback is not None:
+            self._emit_callback(stream_callback, vis)
+        return vis
+
     def _check_cancelled(self, endpoint: str) -> None:
         if self._stop_event.is_set():
             raise self._make_error(
@@ -2575,15 +2840,27 @@ class M365CopilotTransport(_BaseCopilotTransport):
         finally:
             resp.close()
 
-        content = extract_m365_reply_text(data) if isinstance(data, dict) else ""
-        return {
+        content_raw = extract_m365_reply_text(data) if isinstance(data, dict) else ""
+        content, think_txt = _split_think_tags(content_raw)
+        if think_txt:
+            self._emit_callback(thinking_callback, think_txt)
+        thinking_only = bool(think_txt and not content.strip())
+        transitional_only = bool(content.strip() and is_transitional_copilot_text(content))
+        out: dict[str, Any] = {
             "content": content,
             "model": model_label,
             "provider": self.provider_name,
             "conversation_id": conv_id,
-            "done": True,
+            "done": not (thinking_only or transitional_only),
             "raw": data,
         }
+        if think_txt:
+            out["thinking"] = think_txt
+        if thinking_only:
+            out["thinking_only"] = True
+        if transitional_only:
+            out["transitional_only"] = True
+        return out
 
     def _consume_sse(
         self,
@@ -2597,18 +2874,22 @@ class M365CopilotTransport(_BaseCopilotTransport):
         model_label: str,
     ) -> dict[str, Any]:
         last_full_text = ""
-        chunks: list[str] = []
+        vis_chunks: list[str] = []
+        think_chunks: list[str] = []
+        seen_hints: set[str] = set()
         raw_events: list[dict[str, Any]] = []
         done = True
         start_ts = time.monotonic()
         last_hb = start_ts
+        think_splitter = _StreamThinkSplitter()
+        sse_event_name = ""
 
         for raw_line in response.iter_lines(decode_unicode=True):
             if self._stop_event.is_set():
                 done = False
                 break
             now_mono = time.monotonic()
-            if not chunks and (now_mono - last_hb) >= 4.0:
+            if not vis_chunks and (now_mono - last_hb) >= 4.0:
                 last_hb = now_mono
                 self._emit_callback(
                     status_callback,
@@ -2622,7 +2903,13 @@ class M365CopilotTransport(_BaseCopilotTransport):
                 else raw_line
             )
             stripped = line.strip()
-            if not stripped or stripped.startswith(":") or stripped.startswith("event:"):
+            if not stripped:
+                sse_event_name = ""
+                continue
+            if stripped.startswith(":"):
+                continue
+            if stripped.startswith("event:"):
+                sse_event_name = stripped[6:].strip().lower()
                 continue
             data_str = stripped[5:].strip() if stripped.startswith("data:") else stripped
             if data_str == "[DONE]":
@@ -2634,13 +2921,32 @@ class M365CopilotTransport(_BaseCopilotTransport):
             if not isinstance(event, dict):
                 continue
             raw_events.append(event)
-            ev_type = str(event.get("type") or "").strip().lower()
+            ev_type = str(event.get("type") or sse_event_name or "").strip().lower()
             if ev_type == "typing":
                 self._emit_callback(status_callback, "Microsoft 365 Copilot is formulating response…")
                 hint_txt = str(event.get("text") or "").strip()
-                if hint_txt:
+                if hint_txt and hint_txt not in seen_hints:
+                    seen_hints.add(hint_txt)
+                    think_chunks.append(hint_txt)
                     self._emit_callback(thinking_callback, hint_txt)
+                continue
+            if ev_type in ("trace", "event"):
+                trace_lbl, _ = _extract_trace_thinking_text(event)
+                if trace_lbl and trace_lbl not in seen_hints:
+                    seen_hints.add(trace_lbl)
+                    think_chunks.append(trace_lbl)
+                    self._emit_callback(thinking_callback, trace_lbl)
+                    self._emit_callback(status_callback, f"M365 Copilot: {trace_lbl[:160]}")
+                continue
+            stream_type, _, _ = _extract_activity_stream_meta(event)
             full = extract_m365_reply_text(event)
+            if stream_type == "informative":
+                if full and full not in seen_hints:
+                    seen_hints.add(full)
+                    think_chunks.append(full)
+                    self._emit_callback(thinking_callback, full)
+                    self._emit_callback(status_callback, full[:180])
+                continue
             if full:
                 if full.startswith(last_full_text):
                     delta = full[len(last_full_text) :]
@@ -2649,18 +2955,47 @@ class M365CopilotTransport(_BaseCopilotTransport):
                     delta = full
                     last_full_text = last_full_text + delta
                 if delta:
-                    chunks.append(delta)
-                    stream_callback(delta)
+                    vis_delta = self._emit_delta_with_think_filter(
+                        delta,
+                        splitter=think_splitter,
+                        stream_callback=stream_callback,
+                        thinking_callback=thinking_callback,
+                        thinking_acc=think_chunks,
+                    )
+                    if vis_delta:
+                        vis_chunks.append(vis_delta)
 
-        final_content = last_full_text or "".join(chunks)
-        return {
+        flushed_vis = self._flush_think_filter(
+            splitter=think_splitter,
+            stream_callback=stream_callback,
+            thinking_callback=thinking_callback,
+            thinking_acc=think_chunks,
+        )
+        if flushed_vis:
+            vis_chunks.append(flushed_vis)
+
+        visible_full, extra_think = _split_think_tags(last_full_text)
+        final_content = visible_full or "".join(vis_chunks)
+        if extra_think and extra_think not in "\n".join(think_chunks):
+            think_chunks.append(extra_think)
+        combined_think = "\n".join(t.strip() for t in think_chunks if t and t.strip()).strip()
+        thinking_only = bool(combined_think and not final_content.strip())
+        transitional_only = bool(final_content.strip() and is_transitional_copilot_text(final_content))
+        out: dict[str, Any] = {
             "content": final_content,
             "model": model_label,
             "provider": self.provider_name,
             "conversation_id": conv_id,
-            "done": done,
+            "done": False if (thinking_only or transitional_only) else done,
             "raw": raw_events,
         }
+        if combined_think:
+            out["thinking"] = combined_think
+        if thinking_only:
+            out["thinking_only"] = True
+        if transitional_only:
+            out["transitional_only"] = True
+        return out
 
 
 class CopilotDirectLineTransport(_BaseCopilotTransport):
@@ -3148,8 +3483,48 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
         poll_count = 0
         seen_typing_texts: set[str] = set()
         seen_trace_labels: set[str] = set()
+        informative_notes: list[str] = []
         replies: list[str] = []
+        buffered_replies: list[str] = []
         raw_activities: list[dict[str, Any]] = []
+        stream_text_by_id: dict[str, str] = {}
+        stream_splitters: dict[str, _StreamThinkSplitter] = {}
+        stream_vis_emitted: dict[str, str] = {}
+        active_stream_ids: set[str] = set()
+        plan_in_progress = False
+        saw_end_of_conv = False
+        saw_thinking_only = False
+        transitional_only = False
+        settle_deadline: float | None = None
+
+        def _collect_streamed_replies() -> list[str]:
+            for sid, spl in stream_splitters.items():
+                rem_v = self._flush_think_filter(
+                    splitter=spl,
+                    stream_callback=stream_callback,
+                    thinking_callback=thinking_callback,
+                    thinking_acc=informative_notes,
+                )
+                if rem_v:
+                    stream_vis_emitted[sid] = stream_vis_emitted.get(sid, "") + rem_v
+            return [v.strip() for v in stream_vis_emitted.values() if v and v.strip()]
+
+        def _flush_buffered_replies() -> None:
+            nonlocal transitional_only
+            if not buffered_replies:
+                return
+            if all(_is_transitional_copilot_text(r) for r in buffered_replies):
+                for r_txt in buffered_replies:
+                    if r_txt not in seen_typing_texts:
+                        seen_typing_texts.add(r_txt)
+                        informative_notes.append(r_txt)
+                        self._emit_callback(thinking_callback, r_txt)
+                transitional_only = True
+            else:
+                replies.extend(buffered_replies)
+                if stream_callback is not None:
+                    for r_txt in replies:
+                        self._emit_callback(stream_callback, r_txt)
 
         while time.monotonic() < deadline:
             self._check_cancelled(send_url)
@@ -3179,12 +3554,20 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
             finally:
                 poll_resp.close()
 
+            batch_msg_candidates: list[tuple[str, str]] = []  # (vis_text, stream_id_if_final)
+            batch_saw_ignoring_input = False
+            batch_saw_work = False
+            last_work_idx = -1
+            last_msg_idx = -1
+            acts_len = 0
+
             if isinstance(poll_data, dict):
                 if poll_data.get("watermark"):
                     self._watermark = str(poll_data["watermark"])
                 activities = poll_data.get("activities")
                 if isinstance(activities, list):
-                    for act in activities:
+                    acts_len = len(activities)
+                    for idx, act in enumerate(activities):
                         if not isinstance(act, dict):
                             continue
                         sender = act.get("from")
@@ -3193,14 +3576,47 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                         if sender_id in (self._user_id, "soclens-analyst") or sender_role == "user":
                             continue
                         act_type = str(act.get("type") or "").lower()
+                        if act_type == "endofconversation":
+                            saw_end_of_conv = True
+                            plan_in_progress = False
+                            active_stream_ids.clear()
+                            continue
                         if act_type == "typing":
+                            st_type, st_id, _ = _extract_activity_stream_meta(act)
                             typing_txt = extract_activity_text(act)
                             elapsed_s = int(max(0.0, time.monotonic() - start_ts))
+                            batch_saw_work = True
+                            last_work_idx = idx
+                            if st_type == "streaming" and typing_txt:
+                                sid = st_id or "_default"
+                                prev_s = stream_text_by_id.get(sid, "")
+                                if typing_txt.startswith(prev_s):
+                                    delta = typing_txt[len(prev_s) :]
+                                    stream_text_by_id[sid] = typing_txt
+                                else:
+                                    delta = typing_txt
+                                    stream_text_by_id[sid] = prev_s + delta
+                                active_stream_ids.add(sid)
+                                if delta:
+                                    spl = stream_splitters.setdefault(sid, _StreamThinkSplitter())
+                                    vis_d = self._emit_delta_with_think_filter(
+                                        delta,
+                                        splitter=spl,
+                                        stream_callback=stream_callback,
+                                        thinking_callback=thinking_callback,
+                                        seen_thinking=seen_typing_texts,
+                                        thinking_acc=informative_notes,
+                                    )
+                                    if vis_d:
+                                        stream_vis_emitted[sid] = stream_vis_emitted.get(sid, "") + vis_d
+                                continue
                             if typing_txt:
                                 if typing_txt not in seen_typing_texts:
                                     seen_typing_texts.add(typing_txt)
+                                    informative_notes.append(typing_txt)
                                     self._emit_callback(thinking_callback, typing_txt)
                                 self._emit_callback(status_callback, typing_txt[:180])
+                                saw_thinking_only = True
                             else:
                                 self._emit_callback(
                                     status_callback,
@@ -3208,18 +3624,26 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                                 )
                             continue
                         if act_type in ("trace", "event"):
-                            trace_lbl = str(
-                                act.get("label") or act.get("name") or extract_activity_text(act) or ""
-                            ).strip()
+                            trace_lbl, plan_state = _extract_trace_thinking_text(act)
+                            if plan_state == "in_progress":
+                                plan_in_progress = True
+                                batch_saw_work = True
+                                last_work_idx = idx
+                            elif plan_state == "finished":
+                                plan_in_progress = False
                             if trace_lbl and trace_lbl not in seen_trace_labels:
                                 seen_trace_labels.add(trace_lbl)
+                                informative_notes.append(trace_lbl)
                                 self._emit_callback(thinking_callback, trace_lbl)
                                 self._emit_callback(status_callback, f"Copilot activity: {trace_lbl[:160]}")
+                                saw_thinking_only = True
                             continue
                         if act_type != "message":
                             continue
                         oauth_card = extract_oauth_card(act)
                         if oauth_card is not None:
+                            batch_saw_work = True
+                            last_work_idx = idx
                             self._emit_callback(
                                 status_callback, "Handling Copilot OAuth SSO authentication card…"
                             )
@@ -3230,45 +3654,194 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                                 handled_cards=handled_cards,
                             )
                             continue
-                        raw_cd = act.get("channelData")
-                        cd: dict[str, Any] = raw_cd if isinstance(raw_cd, dict) else {}
-                        stream_type = str(cd.get("streamType") or "").lower()
+                        stream_type, stream_id, _ = _extract_activity_stream_meta(act)
+                        input_hint = str(act.get("inputHint") or "").strip().lower()
                         rendered = extract_activity_text(act)
-                        if rendered:
-                            if stream_type == "informative":
-                                if rendered not in seen_typing_texts:
-                                    seen_typing_texts.add(rendered)
-                                    self._emit_callback(thinking_callback, rendered)
-                                self._emit_callback(status_callback, rendered[:180])
-                                continue
-                            if self._is_integrated_auth_channel_error(rendered):
-                                raise self._integrated_auth_error(rendered, send_url)
-                            replies.append(rendered)
-                            raw_activities.append(act)
-                            if stream_callback is not None:
-                                stream_callback(rendered)
+                        if not rendered:
+                            continue
+                        if stream_type == "informative":
+                            batch_saw_work = True
+                            last_work_idx = idx
+                            if rendered not in seen_typing_texts:
+                                seen_typing_texts.add(rendered)
+                                informative_notes.append(rendered)
+                                self._emit_callback(thinking_callback, rendered)
+                            self._emit_callback(status_callback, rendered[:180])
+                            saw_thinking_only = True
+                            continue
+                        if stream_type == "streaming":
+                            batch_saw_work = True
+                            last_work_idx = idx
+                            sid = stream_id or "_default"
+                            prev_s = stream_text_by_id.get(sid, "")
+                            if rendered.startswith(prev_s):
+                                delta = rendered[len(prev_s) :]
+                                stream_text_by_id[sid] = rendered
+                            else:
+                                delta = rendered
+                                stream_text_by_id[sid] = prev_s + delta
+                            active_stream_ids.add(sid)
+                            if delta:
+                                spl = stream_splitters.setdefault(sid, _StreamThinkSplitter())
+                                vis_d = self._emit_delta_with_think_filter(
+                                    delta,
+                                    splitter=spl,
+                                    stream_callback=stream_callback,
+                                    thinking_callback=thinking_callback,
+                                    seen_thinking=seen_typing_texts,
+                                    thinking_acc=informative_notes,
+                                )
+                                if vis_d:
+                                    stream_vis_emitted[sid] = stream_vis_emitted.get(sid, "") + vis_d
+                            continue
 
-            if replies:
-                break
+                        vis_txt, think_txt = _split_think_tags(rendered)
+                        if think_txt:
+                            if think_txt not in seen_typing_texts:
+                                seen_typing_texts.add(think_txt)
+                                informative_notes.append(think_txt)
+                                self._emit_callback(thinking_callback, think_txt)
+                            saw_thinking_only = True
+                        if not vis_txt:
+                            batch_saw_work = True
+                            last_work_idx = idx
+                            continue
+                        if self._is_integrated_auth_channel_error(vis_txt):
+                            raise self._integrated_auth_error(vis_txt, send_url)
+
+                        last_msg_idx = idx
+                        raw_activities.append(act)
+                        final_sid = ""
+                        if stream_type == "final":
+                            final_sid = stream_id or "_default"
+                            active_stream_ids.discard(final_sid)
+                            plan_in_progress = False
+                        if input_hint == "ignoringinput":
+                            batch_saw_ignoring_input = True
+                            buffered_replies.append(vis_txt)
+                            if vis_txt not in seen_typing_texts:
+                                seen_typing_texts.add(vis_txt)
+                                informative_notes.append(vis_txt)
+                                self._emit_callback(thinking_callback, vis_txt)
+                            self._emit_callback(status_callback, vis_txt[:180])
+                        else:
+                            batch_msg_candidates.append((vis_txt, final_sid))
+
+            # Decide whether to finalize this turn or continue polling for remaining steps
+            now_after = time.monotonic()
+            still_streaming = bool(active_stream_ids)
+            if batch_msg_candidates:
+                has_trailing_work = (
+                    (last_work_idx > last_msg_idx)
+                    or still_streaming
+                    or plan_in_progress
+                    or batch_saw_ignoring_input
+                )
+                only_transitional = (
+                    len(batch_msg_candidates) == 1
+                    and _is_transitional_copilot_text(batch_msg_candidates[0][0])
+                )
+                if saw_end_of_conv or (not has_trailing_work and not only_transitional):
+                    # Earlier buffered intermediate bubbles become thinking notes now that final answer arrived.
+                    for prev_buf in buffered_replies:
+                        if prev_buf not in seen_typing_texts:
+                            seen_typing_texts.add(prev_buf)
+                            informative_notes.append(prev_buf)
+                            self._emit_callback(thinking_callback, prev_buf)
+                    buffered_replies.clear()
+                    for vis_txt, final_sid in batch_msg_candidates:
+                        replies.append(vis_txt)
+                        if stream_callback is not None:
+                            already = stream_vis_emitted.get(final_sid, "") if final_sid else ""
+                            if already:
+                                final_spl = stream_splitters.get(final_sid)
+                                if final_spl is not None:
+                                    rem_vis = self._flush_think_filter(
+                                        splitter=final_spl,
+                                        stream_callback=stream_callback,
+                                        thinking_callback=thinking_callback,
+                                        thinking_acc=informative_notes,
+                                    )
+                                    if rem_vis:
+                                        already += rem_vis
+                                if vis_txt.startswith(already):
+                                    suffix = vis_txt[len(already) :]
+                                    if suffix:
+                                        self._emit_callback(stream_callback, suffix)
+                                elif vis_txt != already:
+                                    self._emit_callback(stream_callback, vis_txt)
+                            else:
+                                self._emit_callback(stream_callback, vis_txt)
+                    break
+
+                # Hold transitional / mid-plan message and allow Copilot to deliver subsequent steps
+                for vis_txt, _ in batch_msg_candidates:
+                    buffered_replies.append(vis_txt)
+                    self._emit_callback(status_callback, vis_txt[:180])
+                if not still_streaming:
+                    settle_deadline = min(
+                        deadline,
+                        now_after + min(2.5, max(0.3, float(self.poll_interval) * 3)),
+                    )
+            else:
+                if saw_end_of_conv:
+                    streamed_vals = _collect_streamed_replies()
+                    if streamed_vals:
+                        replies.extend(streamed_vals)
+                        break
+                    if buffered_replies:
+                        _flush_buffered_replies()
+                        break
+                elif buffered_replies:
+                    if batch_saw_work or still_streaming:
+                        if not still_streaming:
+                            settle_deadline = min(
+                                deadline,
+                                now_after + min(2.5, max(0.3, float(self.poll_interval) * 3)),
+                            )
+                    elif acts_len == 0 and settle_deadline is not None and now_after >= settle_deadline:
+                        _flush_buffered_replies()
+                        break
+
             self._wait_or_cancel(self.poll_interval, send_url)
 
-        if not replies:
+        if not replies and not transitional_only:
+            streamed_vals = _collect_streamed_replies()
+            if streamed_vals:
+                replies.extend(streamed_vals)
+            elif buffered_replies:
+                _flush_buffered_replies()
+
+        if not replies and not transitional_only:
+            if saw_thinking_only:
+                raise self._make_conn_error(
+                    "Copilot Studio Direct Line emitted thinking/progress updates without returning a final reply before timeout.",
+                    provider=self.provider_name,
+                    endpoint=send_url,
+                )
             raise self._make_conn_error(
                 f"Timed out waiting for Copilot Studio Direct Line reply after {self.config.timeout:.0f}s.",
                 provider=self.provider_name,
                 endpoint=send_url,
             )
 
-        return {
+        out: dict[str, Any] = {
             "content": "\n\n".join(replies),
             "model": model_label,
             "provider": self.provider_name,
             "conversation_id": conv_id,
             "conversation_token": self._dl_token,
             "watermark": self._watermark,
-            "done": True,
+            "done": not transitional_only,
             "raw": raw_activities,
         }
+        if informative_notes:
+            out["thinking"] = "\n".join(n.strip() for n in informative_notes if n and n.strip())
+        if transitional_only:
+            out["transitional_only"] = True
+            if not out["content"] and informative_notes:
+                out["thinking_only"] = True
+        return out
 
 
 class CopilotStudioD2ETransport(_BaseCopilotTransport):
@@ -3403,8 +3976,8 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
         status_callback: Callable[[str], None] | None = None,
-    ) -> tuple[str | None, list[str], list[dict[str, Any]], bool, list[dict[str, Any]]]:
-        """Parse D2E SSE or JSON response, returning ``(conv_id, messages, raw_events, done, oauth_cards)``."""
+    ) -> tuple[str | None, list[str], list[dict[str, Any]], bool, list[dict[str, Any]], list[str]]:
+        """Parse D2E SSE or JSON response, returning ``(conv_id, messages, raw_events, done, oauth_cards, thinking_notes)``."""
         conv_id: str | None = None
         for hdr_key, hdr_val in response.headers.items():
             if hdr_key.lower() == "x-ms-conversationid" and str(hdr_val).strip():
@@ -3420,6 +3993,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         start_ts = time.monotonic()
         last_hb = start_ts
         seen_typing_texts: set[str] = set()
+        think_splitter = _StreamThinkSplitter()
 
         ctype = str(response.headers.get("Content-Type") or "").lower()
         if "application/json" in ctype:
@@ -3440,12 +4014,25 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     if card is not None:
                         oauth_cards.append(card)
                     else:
+                        st_type, _, _ = _extract_activity_stream_meta(act)
                         rendered = extract_activity_text(act)
                         if rendered:
-                            final_messages.append(rendered)
-                            if stream_callback is not None:
-                                stream_callback(rendered)
-            return conv_id, final_messages, raw_events, done, oauth_cards
+                            if st_type == "informative":
+                                informative_notes.append(rendered)
+                                self._emit_callback(thinking_callback, rendered)
+                                done = False
+                            else:
+                                vis_txt, th_txt = _split_think_tags(rendered)
+                                if th_txt:
+                                    informative_notes.append(th_txt)
+                                    self._emit_callback(thinking_callback, th_txt)
+                                if vis_txt:
+                                    final_messages.append(vis_txt)
+                                    if stream_callback is not None:
+                                        stream_callback(vis_txt)
+                                elif th_txt:
+                                    done = False
+            return conv_id, final_messages, raw_events, done, oauth_cards, informative_notes
 
         for raw_line in response.iter_lines(decode_unicode=True):
             if self._stop_event.is_set():
@@ -3496,11 +4083,20 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 err_text = str(act.get("text") or act.get("message") or "Copilot Studio activity error")
                 raise self._make_error(err_text, provider=self.provider_name, endpoint=self._start_url)
             if act_type == "typing":
-                raw_cd = act.get("channelData")
-                cd: dict[str, Any] = raw_cd if isinstance(raw_cd, dict) else {}
-                st_type = str(cd.get("streamType") or "").lower()
+                st_type, _, _ = _extract_activity_stream_meta(act)
                 typing_txt = extract_activity_text(act)
-                if typing_txt and (st_type == "informative" or typing_txt not in seen_typing_texts):
+                if st_type == "streaming" and typing_txt:
+                    vis_d = self._emit_delta_with_think_filter(
+                        typing_txt,
+                        splitter=think_splitter,
+                        stream_callback=stream_callback,
+                        thinking_callback=thinking_callback,
+                        seen_thinking=seen_typing_texts,
+                        thinking_acc=informative_notes,
+                    )
+                    if vis_d:
+                        streamed_chunks.append(vis_d)
+                elif typing_txt and (st_type == "informative" or typing_txt not in seen_typing_texts):
                     if typing_txt not in seen_typing_texts:
                         seen_typing_texts.add(typing_txt)
                         informative_notes.append(typing_txt)
@@ -3511,6 +4107,14 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                         status_callback,
                         f"Copilot Studio agent is typing/working ({int(max(0.0, time.monotonic() - start_ts))}s elapsed)…",
                     )
+                continue
+            if act_type in ("trace", "event"):
+                trace_lbl, _ = _extract_trace_thinking_text(act)
+                if trace_lbl and trace_lbl not in seen_typing_texts:
+                    seen_typing_texts.add(trace_lbl)
+                    informative_notes.append(trace_lbl)
+                    self._emit_callback(thinking_callback, trace_lbl)
+                    self._emit_callback(status_callback, f"Copilot Studio: {trace_lbl[:160]}")
                 continue
             if act_type != "message":
                 continue
@@ -3523,33 +4127,56 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 oauth_cards.append(card)
                 continue
 
-            raw_channel_data = act.get("channelData")
-            channel_data: dict[str, Any] = raw_channel_data if isinstance(raw_channel_data, dict) else {}
-            stream_type = str(channel_data.get("streamType") or "").lower()
+            stream_type, _, _ = _extract_activity_stream_meta(act)
+            input_hint = str(act.get("inputHint") or "").strip().lower()
             rendered = extract_activity_text(act)
             if not rendered:
                 continue
-            if stream_type == "informative":
+            if stream_type == "informative" or input_hint == "ignoringinput":
                 if rendered not in seen_typing_texts:
                     seen_typing_texts.add(rendered)
                     informative_notes.append(rendered)
                     self._emit_callback(thinking_callback, rendered)
                 self._emit_callback(status_callback, rendered[:180])
             elif stream_type == "streaming":
-                streamed_chunks.append(rendered)
-                if stream_callback is not None:
-                    stream_callback(rendered)
+                vis_d = self._emit_delta_with_think_filter(
+                    rendered,
+                    splitter=think_splitter,
+                    stream_callback=stream_callback,
+                    thinking_callback=thinking_callback,
+                    seen_thinking=seen_typing_texts,
+                    thinking_acc=informative_notes,
+                )
+                if vis_d:
+                    streamed_chunks.append(vis_d)
             else:
-                final_messages.append(rendered)
-                if stream_callback is not None and not streamed_chunks:
-                    stream_callback(rendered)
+                vis_txt, th_txt = _split_think_tags(rendered)
+                if th_txt and th_txt not in seen_typing_texts:
+                    seen_typing_texts.add(th_txt)
+                    informative_notes.append(th_txt)
+                    self._emit_callback(thinking_callback, th_txt)
+                if vis_txt:
+                    final_messages.append(vis_txt)
+                    if stream_callback is not None and not streamed_chunks:
+                        stream_callback(vis_txt)
+
+        flushed_vis = self._flush_think_filter(
+            splitter=think_splitter,
+            stream_callback=stream_callback if not final_messages else None,
+            thinking_callback=thinking_callback,
+            thinking_acc=informative_notes,
+        )
+        if flushed_vis:
+            streamed_chunks.append(flushed_vis)
 
         messages = (
             final_messages
             if final_messages
-            else (["".join(streamed_chunks)] if streamed_chunks else informative_notes)
+            else (["".join(streamed_chunks)] if streamed_chunks else [])
         )
-        return conv_id, messages, raw_events, done, oauth_cards
+        if not messages and informative_notes:
+            done = False
+        return conv_id, messages, raw_events, done, oauth_cards, informative_notes
 
     @staticmethod
     def _extract_conv_id(obj: Mapping[str, Any]) -> str | None:
@@ -3605,7 +4232,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             stream=True,
         )
         try:
-            conv_id, _msgs, _raw, _done, _cards = self._parse_sse_or_json(resp)
+            conv_id, _msgs, _raw, _done, _cards, _notes = self._parse_sse_or_json(resp)
         finally:
             resp.close()
 
@@ -3627,7 +4254,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         stream_callback: Callable[[str], None] | None,
         thinking_callback: Callable[[str], None] | None,
         status_callback: Callable[[str], None] | None = None,
-    ) -> tuple[str | None, list[str], list[dict[str, Any]], bool]:
+    ) -> tuple[str | None, list[str], list[dict[str, Any]], bool, list[str]]:
         url = self._turn_url(conv_id)
         self._emit_callback(status_callback, "Authenticating Copilot Studio OAuth SSO card…")
         ms_token = self._acquire_token_for_oauth_card(self.token_resolver, card, url)
@@ -3660,7 +4287,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 stream=True,
             )
             try:
-                parsed_cid, msgs, raw_evs, is_done, _next_cards = self._parse_sse_or_json(
+                parsed_cid, msgs, raw_evs, is_done, _next_cards, notes = self._parse_sse_or_json(
                     resp,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
@@ -3668,11 +4295,11 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 )
             finally:
                 resp.close()
-            return parsed_cid, msgs, raw_evs, is_done
+            return parsed_cid, msgs, raw_evs, is_done, notes
 
         if sas_url:
             self._post_oauth_sas_token(sas_url, ms_token)
-            return conv_id, [], [], True
+            return conv_id, [], [], True, []
 
         url_hint = f" Sign-in URL: {signin_url}" if signin_url else ""
         raise self._make_error(
@@ -3723,7 +4350,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             stream=True,
         )
         try:
-            parsed_conv_id, messages, raw_events, done, pending_cards = self._parse_sse_or_json(
+            parsed_conv_id, messages, raw_events, done, pending_cards, notes = self._parse_sse_or_json(
                 resp,
                 stream_callback=stream_callback,
                 thinking_callback=thinking_callback,
@@ -3738,7 +4365,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
 
         if pending_cards and not messages:
             for card in pending_cards[:1]:
-                reply_cid, reply_msgs, reply_raw, reply_done = self._dispatch_d2e_card_reply(
+                reply_cid, reply_msgs, reply_raw, reply_done, card_notes = self._dispatch_d2e_card_reply(
                     card,
                     conv_id=conv_id,
                     stream_callback=stream_callback,
@@ -3750,16 +4377,28 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     self.conversation_id = conv_id
                 messages.extend(reply_msgs)
                 raw_events.extend(reply_raw)
+                notes.extend(card_notes)
                 done = reply_done
 
-        return {
-            "content": "\n\n".join(m for m in messages if m).strip(),
+        joined_content = "\n\n".join(m for m in messages if m).strip()
+        thinking_text = "\n".join(n.strip() for n in notes if n and n.strip()).strip()
+        thinking_only = bool(thinking_text and not joined_content)
+        transitional_only = bool(joined_content and _is_transitional_copilot_text(joined_content))
+        out: dict[str, Any] = {
+            "content": joined_content,
             "model": model_label,
             "provider": self.provider_name,
             "conversation_id": conv_id,
-            "done": done,
+            "done": False if (thinking_only or transitional_only) else done,
             "raw": raw_events,
         }
+        if thinking_text:
+            out["thinking"] = thinking_text
+        if thinking_only:
+            out["thinking_only"] = True
+        if transitional_only:
+            out["transitional_only"] = True
+        return out
 
 
 
@@ -3991,21 +4630,37 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
                 )
             if state in ("completed", "succeeded"):
                 result_obj = last_data.get("result")
-                content = ""
+                raw_content = ""
                 if isinstance(result_obj, Mapping):
-                    content = str(result_obj.get("content") or result_obj.get("text") or "").strip()
+                    raw_content = str(result_obj.get("content") or result_obj.get("text") or "").strip()
                 elif isinstance(last_data.get("content"), str):
-                    content = last_data["content"].strip()
+                    raw_content = last_data["content"].strip()
+                content, extra_think = _split_think_tags(raw_content)
+                if extra_think and extra_think not in seen_progress:
+                    seen_progress.add(extra_think)
+                    self._emit_callback(thinking_callback, extra_think)
                 if content and stream_callback is not None:
                     stream_callback(content)
-                return {
+                combined_think = "\n".join(
+                    p.strip() for p in ([*seen_progress]) if p and p.strip()
+                ).strip()
+                thinking_only = bool(combined_think and not content)
+                transitional_only = bool(content and _is_transitional_copilot_text(content))
+                out: dict[str, Any] = {
                     "content": content,
                     "model": model_label,
                     "provider": self.provider_name,
                     "conversation_id": session_id,
-                    "done": True,
+                    "done": not (thinking_only or transitional_only),
                     "raw": last_data,
                 }
+                if combined_think:
+                    out["thinking"] = combined_think
+                if thinking_only:
+                    out["thinking_only"] = True
+                if transitional_only:
+                    out["transitional_only"] = True
+                return out
             if state in ("failed", "cancelled", "canceled"):
                 err_detail = str(last_data.get("error") or last_data.get("state") or state)
                 raise self._make_error(

@@ -40,6 +40,7 @@ from soclens.copilot import (
     default_oauth_scope_for_resource,
     default_resource_for_provider,
     get_microsoft_auth_manager,
+    needs_thinking_step_separator,
 )
 from soclens.event_tracker import UniqueEvent
 from soclens.llm import (
@@ -345,6 +346,7 @@ class _LiveAIRunTracker:
         self.tools: list[dict[str, Any]] = []
         self.stream_redactor = StreamingSecretRedactor()
         self.thinking_redactor = StreamingSecretRedactor()
+        self._last_raw_thinking = ""
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[tuple[str, Any] | None]]] = []
         self._hb_thread: threading.Thread | None = None
         self._latest_snapshot: dict[str, Any] | None = None
@@ -580,24 +582,27 @@ class _LiveAIRunTracker:
         safe_txt = str(redact_web_payload(str(text or ""))).strip()[:250]
         if not safe_txt:
             return
+        reset_stream = "continuing investigation" in safe_txt.lower()
         with self.lock:
-            changed = safe_txt != self.phase
+            changed = safe_txt != self.phase or reset_stream
             self.base_phase = safe_txt
             self.phase = safe_txt
+            if reset_stream:
+                self.content_parts.clear()
             self.last_activity_mono = time.monotonic()
             cur_tool = self.active_tool
         if changed:
             elapsed_s = int(max(0.0, time.time() - self.started_at))
-            self.push_sse(
-                "phase",
-                {
-                    "run_id": self.run_id,
-                    "phase": safe_txt,
-                    "active_tool": cur_tool,
-                    "elapsed_seconds": elapsed_s,
-                    "session_id": self.safe_session_id,
-                },
-            )
+            phase_payload: dict[str, Any] = {
+                "run_id": self.run_id,
+                "phase": safe_txt,
+                "active_tool": cur_tool,
+                "elapsed_seconds": elapsed_s,
+                "session_id": self.safe_session_id,
+            }
+            if reset_stream:
+                phase_payload["reset_stream"] = True
+            self.push_sse("phase", phase_payload)
             self.flush_state(force_live=True, force_run=True, publish_run_event=True)
 
     def _emit_token_text(self, safe_tok: str) -> None:
@@ -625,20 +630,31 @@ class _LiveAIRunTracker:
             return
         with self.lock:
             first_think = len(self.thinking_parts) == 0
-            self.thinking_parts.append(safe_text)
+            emit_text = safe_text
+            if self.thinking_parts and needs_thinking_step_separator(
+                self.thinking_parts[-1], safe_text
+            ):
+                emit_text = "\n" + safe_text
+            self.thinking_parts.append(emit_text)
             self.last_activity_mono = time.monotonic()
             if first_think and "Synthesiz" not in self.phase and "tool" not in self.phase.lower():
                 self.base_phase = "Reasoning / analyzing evidence…"
                 self.phase = "Reasoning / analyzing evidence…"
         self.push_sse(
             "thinking",
-            {"text": safe_text, "session_id": self.safe_session_id, "run_id": self.run_id},
+            {"text": emit_text, "session_id": self.safe_session_id, "run_id": self.run_id},
         )
         self.flush_state(force_live=first_think, force_run=first_think)
 
     def on_thinking(self, chunk: str) -> None:
-        if chunk:
-            self._emit_thinking_text(self.thinking_redactor.feed(str(chunk)))
+        raw = str(chunk or "")
+        if not raw:
+            return
+        with self.lock:
+            need_nl = needs_thinking_step_separator(self._last_raw_thinking, raw)
+            self._last_raw_thinking = raw
+        fed = ("\n" + raw) if need_nl else raw
+        self._emit_thinking_text(self.thinking_redactor.feed(fed))
 
     def on_tool(self, ev: dict[str, Any]) -> None:
         extra: dict[str, Any] = {"run_id": self.run_id}

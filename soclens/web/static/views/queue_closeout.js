@@ -5087,6 +5087,7 @@
 
     const existing = panelsByEventKey.get(a.event_key) || [];
     const analystId = currentAnalystId();
+    const pendingAnswerText = "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.";
     const pendingEntry = {
       _pending: true,
       chat_id: chatId,
@@ -5096,9 +5097,10 @@
       mode: mode,
       template: o.template || undefined,
       _phase: "Preparing alert context…",
+      _defaultPendingText: pendingAnswerText,
       tool_calls: [],
       timestamp: new Date().toISOString(),
-      answer_markdown: "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.",
+      answer_markdown: pendingAnswerText,
     };
     existing.push(pendingEntry);
     panelsByEventKey.set(a.event_key, existing);
@@ -6127,6 +6129,12 @@
         enable_tools: enableTools,
         mode: mode,
       }, {
+        on_phase: function (ev) {
+          if (ev && ev.reset_stream) {
+            collected = "";
+            targetCallback("", false);
+          }
+        },
         on_token: function (ev) {
           const tok = ev && ev.token ? String(ev.token) : "";
           if (tok) {
@@ -7412,6 +7420,12 @@
               if (itemP && itemP._pending && normChatId(itemP.chat_id) === subId) {
                 if (ownLive.payload.content) {
                   itemP.answer_markdown = ownLive.payload.content;
+                } else if (
+                  ownLive.payload.phase
+                  && String(ownLive.payload.phase).toLowerCase().indexOf("continuing investigation") >= 0
+                  && itemP._defaultPendingText
+                ) {
+                  itemP.answer_markdown = itemP._defaultPendingText;
                 }
                 if (Array.isArray(ownLive.payload.thinking) && ownLive.payload.thinking.length > 0) {
                   itemP.thinking_steps = ownLive.payload.thinking;
