@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import anyio
@@ -1931,7 +1932,7 @@ def _all_secret_managed_keys() -> tuple[str, ...]:
 
 def _push_admin_settings_to_db(
     runtime: WebRuntimeState,
-    to_save: dict[str, str | None],
+    to_save: Mapping[str, str | None],
     *,
     target_profile: str | None = None,
 ) -> None:
@@ -2171,7 +2172,7 @@ def _resolve_user_pam_slot_map(analyst_id: str) -> dict[tuple[str, str, str], st
     return out
 
 
-def _get_secret_store_provider_meta(cfg: Any) -> tuple[str, str, list[dict[str, str]]]:
+def _get_secret_store_provider_meta(cfg: Any) -> tuple[str, str, list[dict[str, Any]]]:
     """Return ``(auth_mode, url, required_fields)`` for a resolved ``SecretStoreConfig``."""
     provider = cfg.provider
     if provider == "secret_server":
@@ -2192,7 +2193,9 @@ def _get_secret_store_provider_meta(cfg: Any) -> tuple[str, str, list[dict[str, 
     else:
         auth_mode = "token"
         url = ""
-    req_fields = [dict(f) for f in _SECRET_STORE_AUTH_FIELDS.get((provider, auth_mode), [])]
+    req_fields: list[dict[str, Any]] = [
+        dict(f) for f in _SECRET_STORE_AUTH_FIELDS.get((provider, auth_mode), [])
+    ]
     return auth_mode, url, req_fields
 
 
@@ -2908,10 +2911,10 @@ def _build_secrets_status_payload(runtime: WebRuntimeState, request: Request) ->
 
     s1_primary = get_sentinelone_config(required=False)
     _add_user_slot("sentinelone", "primary", "Primary SentinelOne", s1_primary.console_url or "", ["api_token"])
-    for inst in get_sentinelone_instances(include_disabled=True, include_unauthenticated=True):
-        if inst.is_primary:
+    for s1_inst in get_sentinelone_instances(include_disabled=True, include_unauthenticated=True):
+        if s1_inst.is_primary:
             continue
-        _add_user_slot("sentinelone", inst.instance_id, inst.label, inst.config.console_url or "", ["api_token"])
+        _add_user_slot("sentinelone", s1_inst.instance_id, s1_inst.label, s1_inst.config.console_url or "", ["api_token"])
 
     sp_primary = get_splunk_config(required=False)
     _add_user_slot(
