@@ -915,6 +915,7 @@
   let backgroundNotesSynced = false;
   let lastNotesSyncScope = "";
   let backgroundNotesSyncing = false;
+  let lastBackgroundNotesSyncAt = 0;
   let tableCustomizerOpen = false;
   let qChatVisibilityOpen = false;
 
@@ -1825,10 +1826,15 @@
     updateRefreshButtonState();
     syncTimePickerUi();
     renderQueueStatusBanner();
-    if (wasActive && !liveRefreshActive && shell && shell.getState().activeView === "queue-chat") {
-      invalidateDetailsCacheForSource("");
+    if (wasActive && !liveRefreshActive) {
       backgroundNotesSynced = true;
-      scheduleSseCacheReload("");
+      lastBackgroundNotesSyncAt = Date.now();
+      invalidateDetailsCacheForSource("");
+      if (shell && shell.getState().activeView === "queue-chat") {
+        scheduleSseCacheReload("");
+      } else {
+        pendingCacheReload = true;
+      }
     }
   }
 
@@ -2058,12 +2064,14 @@
         }, 1500);
       } else if (!hasWarming && !liveRefreshActive) {
         warmingRetryCount = 0;
-        if (!o.hydrateNotes && !backgroundNotesSynced && !backgroundNotesSyncing && queueItems.length > 0) {
+        const notesCooldownElapsed = (Date.now() - lastBackgroundNotesSyncAt) >= 30000;
+        if (!o.hydrateNotes && !backgroundNotesSynced && !backgroundNotesSyncing && notesCooldownElapsed && queueItems.length > 0) {
           backgroundNotesSyncing = true;
           backgroundNotesSynced = true;
+          lastBackgroundNotesSyncAt = Date.now();
           API.apiFetch("/api/queue/notes/sync", {
             method: "POST",
-            body: { sources: requestedApiSources, sync_state: true },
+            body: { sources: requestedApiSources, sync_state: true, background: true },
           }).then(function (syncRes) {
             backgroundNotesSyncing = false;
             if (syncRes && Number(syncRes.updated || 0) > 0) {

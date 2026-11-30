@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1110,3 +1111,167 @@ class TestSplunkESMissionControlAndTenant:
         assert "Unassigned" not in disp_ids
         assert schema["require_comment"] is False
         assert schema["comment_minimum_length"] == 20
+
+
+class TestSplunkESBulkNotesAndHelpers:
+    def test_extract_es_finding_rows_and_compute_es_earliest_for_items(self) -> None:
+        from soclens.splunk_es import compute_es_earliest_for_items, extract_es_finding_rows
+
+        assert extract_es_finding_rows({"items": [{"event_id": "f1"}, "bad"]}) == [{"event_id": "f1"}]
+        assert extract_es_finding_rows([{"event_id": "f2"}]) == [{"event_id": "f2"}]
+        assert extract_es_finding_rows(None) == []
+
+        assert compute_es_earliest_for_items([]) == "-30d"
+        earliest = compute_es_earliest_for_items(
+            [
+                {"event_id": "f1", "_time": "2026-11-29T12:00:00Z"},
+                {"event_id": "f2", "raw": {"_time": 1764300000}},
+            ]
+        )
+        assert earliest != "0"
+        assert earliest.isdigit()
+        assert int(earliest) == 1764300000 - 86400
+
+    def test_list_notes_hybrid_does_not_fallback_on_429_with_404_in_id(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+        rid = "uuid-404-abc@@notable@@deadbeef"
+        mock_splunk._request.side_effect = SplunkESError(
+            f"MC_0017 rate limit exceeded for {rid}",
+            status_code=429,
+        )
+        # Ensure we fail fast with 429 and NEVER fall back to SPL search just because "404" is in record_id!
+        with pytest.raises(SplunkESError) as exc_info:
+            es.list_notes_hybrid(rid)
+        assert exc_info.value.status_code == 429
+        assert mock_splunk._request.call_count == 1
+        mock_splunk.run_search.assert_not_called()
+
+    def test_list_notes_bulk_kvstore_mc_notes_and_incident_review_dedup_and_routing(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+        kv_queries: list[tuple[str, str]] = []
+        hybrid_calls: list[str] = []
+
+        def fake_request(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            params = kwargs.get("params") or {}
+            kv_queries.append((endpoint, str(params.get("query") or "")))
+            if "collections/data/mc_notes" in endpoint:
+                q_obj = json.loads(params["query"])
+                clauses = q_obj.get("$or") or []
+                notable_clause = next((c.get("notable_id") for c in clauses if "notable_id" in c), {})
+                incident_clause = next((c.get("incident_id") for c in clauses if "incident_id" in c), {})
+                ids = set(notable_clause.get("$in") or []) | set(incident_clause.get("$in") or [])
+                rows = []
+                if "f1" in ids:
+                    rows.append(
+                        {
+                            "_key": "mc-k1",
+                            "notable_id": "f1",
+                            "incident_id": "f1",
+                            "title": "Triage",
+                            "content": "Verified MC KV note",
+                            "author": "alice",
+                            "create_time": 1764400000,
+                        }
+                    )
+                if "f2" in ids:
+                    rows.append(
+                        {
+                            "_key": "mc-k2",
+                            "notable_id": "f2",
+                            "incident_id": "f2",
+                            "content": "Legacy comment duplicate",
+                            "author": "bob",
+                            "create_time": 1764400100,
+                        }
+                    )
+                return _make_response(200, rows)
+            if "collections/data/incident_review" in endpoint:
+                return _make_response(
+                    200,
+                    [
+                        {
+                            "_key": "ir-1",
+                            "rule_id": "f1",
+                            "reviewer": "carol",
+                            "comment": "Legacy IR note",
+                            "time": 1764399000,
+                        },
+                        {
+                            "_key": "ir-dup",
+                            "rule_id": "f2",
+                            "reviewer": "bob",
+                            "comment": "Legacy comment duplicate",
+                            "time": 1764400100,
+                        },
+                        {
+                            "_key": "ir-empty",
+                            "rule_id": "f1",
+                            "reviewer": "bob",
+                            "comment": "   ",
+                            "time": 1764400200,
+                        },
+                    ],
+                )
+            if "/public/v2/investigations/inv-9/notes" in endpoint:
+                hybrid_calls.append("inv-9")
+                return _make_response(
+                    200,
+                    {"items": [{"id": "inv-n1", "content": "Investigation note", "author": "dave"}]},
+                )
+            return _make_response(404, {})
+
+        mock_splunk._request.side_effect = fake_request
+        notes_map, diag = es._list_notes_bulk_detailed(
+            [
+                {"event_id": "f1", "finding_id": "f1"},
+                "f2",
+                {"event_id": "f3", "finding_id": "f3"},
+                {"finding_id": "inv-9", "is_investigation": True},
+            ],
+            batch_size=2,
+        )
+
+        assert diag["kv_used"] is True
+        assert diag["rate_limited"] is False
+        assert diag["auth_error"] is False
+        assert hybrid_calls == ["inv-9"]
+        assert diag["fallback_count"] == 1
+
+        # f1 gets both MC note and non-empty incident_review comment
+        assert notes_map["f1"]["total"] == 2
+        assert {n["content"] for n in notes_map["f1"]["items"]} == {
+            "Verified MC KV note",
+            "Legacy IR note",
+        }
+        # f2 keeps MC note + incident_review comment (since mc_notes has no "ir:" dedup key; same-collection deduped)
+        assert notes_map["f2"]["total"] == 2
+        assert notes_map["f2"]["items"][0]["id"] == "mc-k2"
+        # f3 has zero notes, fetched with 0 /public/v2 calls
+        assert notes_map["f3"]["total"] == 0
+        # inv-9 routed cleanly to per-investigation endpoint
+        assert notes_map["inv-9"]["total"] == 1
+        # Two $or/$in batches for mc_notes (size=2 across 3 finding IDs)
+        mc_calls = [ep for ep, _ in kv_queries if "collections/data/mc_notes" in ep]
+        assert len(mc_calls) == 2
+
+    def test_list_notes_bulk_falls_back_when_kvstore_forbidden_and_aborts_on_429(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+
+        def fake_403_then_v2(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            if "collections/data/mc_notes" in endpoint or "collections/data/incident_review" in endpoint:
+                raise SplunkESError("KVStore read forbidden", status_code=403)
+            if "/public/v2/investigations/f1/notes" in endpoint:
+                return _make_response(200, {"items": [{"id": "n1", "content": "v2 fallback note"}]})
+            if "/public/v2/investigations/f2/notes" in endpoint:
+                raise SplunkESError("MC_0017 Too Many Requests", status_code=429)
+            return _make_response(404, {})
+
+        mock_splunk._request.side_effect = fake_403_then_v2
+        notes_map, diag = es._list_notes_bulk_detailed(["f1", "f2", "f3"], fallback_to_per_item=True)
+        assert diag["kv_used"] is False
+        assert diag["fallback_count"] == 2
+        assert diag["rate_limited"] is True
+        assert notes_map["f1"]["items"][0]["content"] == "v2 fallback note"
+        # Aborted immediately on f2 429; never requested f3!
+        assert "f2" not in notes_map
+        assert "f3" not in notes_map

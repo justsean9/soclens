@@ -78,7 +78,13 @@ from soclens.s1_formatters import (
 from soclens.s1_site_mapper import extract_s1_record_identifiers
 from soclens.sentinelone import ANALYST_VERDICTS, INCIDENT_STATUSES
 from soclens.settings import is_settings_locked
-from soclens.splunk_es import NOTABLE_STATUS_LABELS, SplunkESError, extract_finding_tenant
+from soclens.splunk_es import (
+    NOTABLE_STATUS_LABELS,
+    SplunkESError,
+    compute_es_earliest_for_items,
+    extract_es_finding_rows,
+    extract_finding_tenant,
+)
 from soclens.splunk_rf_enrichment import SplunkRFEnricher
 from soclens.web.security import (
     get_request_user_context,
@@ -5409,12 +5415,13 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             if id_param in sig.parameters:
                                 kw_es: dict[str, Any] = {id_param: [eff_native_id], "limit": 5}
                                 if not is_inv and "earliest" in sig.parameters:
-                                    kw_es["earliest"] = "0"
+                                    kw_es["earliest"] = compute_es_earliest_for_items([matched_item])
                                 if not is_inv and "latest" in sig.parameters:
                                     kw_es["latest"] = "now"
                                 live_es = state_fn(**kw_es)
-                                if isinstance(live_es, Sequence) and live_es:
-                                    fresh_es = dict(live_es[0])
+                                live_es_rows = extract_es_finding_rows(live_es)
+                                if live_es_rows:
+                                    fresh_es = dict(live_es_rows[0])
                                     prev_notes = matched_item.get("notes")
                                     matched_item.update(fresh_es)
                                     if _det_inst:
@@ -6546,12 +6553,21 @@ async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
         if "sync_state" in body
         else True
     )
+    background = parse_strict_bool(body.get("background"), default=False) if "background" in body else False
+    force_all_notes = (
+        parse_strict_bool(body.get("force_all_notes"), default=not background)
+        if "force_all_notes" in body
+        else (not background)
+    )
+    min_interval = 30.0 if background else 0.0
 
     def _run() -> dict[str, Any]:
         stats = runtime.hydrate_queue_notes(
             sources=src_list,
             max_per_source=max_per_source,
             sync_state=sync_state,
+            force_all_notes=force_all_notes,
+            min_interval_seconds=min_interval,
         )
         return {"ok": True, **stats}
 

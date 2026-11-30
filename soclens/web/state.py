@@ -122,6 +122,8 @@ from soclens.splunk_es import (
     NOTABLE_STATUS_MAP,
     SPLUNK_ES_APP,
     SplunkESClient,
+    compute_es_earliest_for_items,
+    extract_es_finding_rows,
 )
 from soclens.storage import DatabaseConfig, StorageManager, _sanitize_db_error
 from soclens.web.security import (
@@ -953,6 +955,10 @@ class WebRuntimeState:
         self._fast_poll_threads: dict[str, threading.Thread] = {}
         self._fast_poll_backoff: dict[str, tuple[int, float]] = {}
         self._refresh_backoff: dict[str, tuple[int, float]] = {}
+        self._notes_hydrate_lock = threading.Lock()
+        self._notes_hydrate_inflight: dict[str, threading.Event] = {}
+        self._notes_hydrate_last_at: dict[str, float] = {}
+        self._notes_sync_backoff_until: dict[str, float] = {}
         self._pb_updated_range_unsupported: set[str] = set()
         self._uncached_live_lock = threading.Lock()
         self._uncached_live_results: dict[tuple[str, str], tuple[float, list[dict[str, Any]], dict[str, Any]]] = {}
@@ -3742,8 +3748,12 @@ class WebRuntimeState:
                                 row["_instance_id"] = inst_id
                                 row["_instance_label"] = inst_label
                                 es_inst_items.append(row)
+                    list_notes_bulk_fn = (
+                        getattr(es, "_list_notes_bulk_detailed", None)
+                        or getattr(es, "list_notes_bulk", None)
+                    )
                     list_notes_fn = getattr(es, "list_notes_hybrid", None) or getattr(es, "list_notes", None)
-                    if callable(list_notes_fn):
+                    if callable(list_notes_bulk_fn) or callable(list_notes_fn):
                         notes_targets: list[tuple[dict[str, Any], str]] = []
                         for item in es_inst_items:
                             raw_item_val = item.get("raw")
@@ -3759,13 +3769,34 @@ class WebRuntimeState:
                             if eid:
                                 notes_targets.append((item, eid))
                         if notes_targets:
-                            fetched_map = self._fetch_notes_batch_concurrent(
-                                [eid for _, eid in notes_targets],
-                                lambda eid_val, fn=list_notes_fn: (
-                                    res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
-                                ),
-                                thread_prefix="soclens-es-fetch-notes",
-                            )
+                            fetched_map: dict[str, list[Any]] = {}
+                            if callable(getattr(es, "_list_notes_bulk_detailed", None)):
+                                bulk_res, _bulk_meta = es._list_notes_bulk_detailed(
+                                    [it_ref for it_ref, _ in notes_targets]
+                                )
+                                fetched_map = {
+                                    k: list(v.get("items") or [])
+                                    for k, v in bulk_res.items()
+                                    if isinstance(v, Mapping)
+                                }
+                            elif callable(getattr(es, "list_notes_bulk", None)):
+                                bulk_res = es.list_notes_bulk(
+                                    [it_ref for it_ref, _ in notes_targets]
+                                )
+                                fetched_map = {
+                                    k: list(v.get("items") or [])
+                                    for k, v in bulk_res.items()
+                                    if isinstance(v, Mapping)
+                                }
+                            elif callable(list_notes_fn):
+                                fetched_map = self._fetch_notes_batch_concurrent(
+                                    [eid for _, eid in notes_targets],
+                                    lambda eid_val, fn=list_notes_fn: (
+                                        res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
+                                    ),
+                                    thread_prefix="soclens-es-fetch-notes",
+                                    max_workers=2,
+                                )
                             for it_ref, eid_val in notes_targets:
                                 if eid_val not in fetched_map:
                                     continue
@@ -5190,7 +5221,12 @@ class WebRuntimeState:
 
                 if last_status not in ("unconfigured", "denied", "unavailable", "cancelled") and not rt.shutdown_event.is_set():
                     with contextlib.suppress(Exception):
-                        rt.hydrate_queue_notes(sources=[cache_key], sync_state=True)
+                        rt.hydrate_queue_notes(
+                            sources=[cache_key],
+                            sync_state=True,
+                            force_all_notes=False,
+                            min_interval_seconds=15.0,
+                        )
 
                 with rt._live_refresh_lock:
                     if rt._live_refresh_gen != job_id:
@@ -6025,8 +6061,9 @@ class WebRuntimeState:
         *,
         thread_prefix: str = "soclens-note-sync",
         max_workers: int = 6,
+        status_out: dict[str, Any] | None = None,
     ) -> dict[str, list[Any]]:
-        """Fetch raw notes concurrently for ``item_ids`` with auth-error abort protection."""
+        """Fetch raw notes concurrently for ``item_ids`` with auth and 429 abort protection."""
         unique_ids: list[str] = []
         seen: set[str] = set()
         for raw_id in item_ids:
@@ -6037,39 +6074,70 @@ class WebRuntimeState:
         if not unique_ids or self.shutdown_event.is_set() or self._cleaned_up:
             return {}
 
+        abort_event = threading.Event()
+
         def _worker(cid: str) -> tuple[str, list[Any]] | None:
-            if self.shutdown_event.is_set() or self._cleaned_up:
+            if abort_event.is_set() or self.shutdown_event.is_set() or self._cleaned_up:
                 return None
-            raw = fetch_fn(cid)
+            try:
+                raw = fetch_fn(cid)
+            except Exception as exc:
+                sc, _cat = self._classify_source_exception(exc)
+                if sc in (401, 403, 429):
+                    # Signal peer workers before returning control to the executor queue.
+                    abort_event.set()
+                raise
             return cid, list(raw) if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)) else []
+
+        def _handle_exc(cid: str, exc: Exception) -> bool:
+            sc, _cat = self._classify_source_exception(exc)
+            if sc in (401, 403, 429):
+                abort_event.set()
+                if status_out is not None:
+                    if sc == 429:
+                        status_out["rate_limited"] = True
+                    else:
+                        status_out["auth_error"] = True
+                if sc == 429:
+                    logger.warning(
+                        "Note sync (%s) aborted early after HTTP 429 rate limit on %s (%d/%d resolved).",
+                        thread_prefix,
+                        cid,
+                        len(results),
+                        len(unique_ids),
+                    )
+                return True
+            logger.debug("Note fetch skipped for %s: %s", cid, exc)
+            return False
 
         results: dict[str, list[Any]] = {}
         workers = max(1, min(max_workers, len(unique_ids)))
         if workers == 1:
             for cid in unique_ids:
+                if abort_event.is_set():
+                    break
                 try:
                     res = _worker(cid)
                     if res is not None:
                         results[res[0]] = res[1]
                 except Exception as exc:
-                    if getattr(exc, "status_code", None) in (401, 403):
+                    if _handle_exc(cid, exc):
                         break
-                    logger.debug("Note fetch skipped for %s: %s", cid, exc)
             return results
 
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_prefix) as pool:
-            futs = [pool.submit(_worker, cid) for cid in unique_ids]
+            futs = {pool.submit(_worker, cid): cid for cid in unique_ids}
             for fut in as_completed(futs):
+                cid = futs[fut]
                 try:
                     res = fut.result()
                     if res is not None:
                         results[res[0]] = res[1]
                 except Exception as exc:
-                    if getattr(exc, "status_code", None) in (401, 403):
+                    if _handle_exc(cid, exc):
                         for pending in futs:
                             pending.cancel()
                         break
-                    logger.debug("Concurrent note fetch skipped item: %s", exc)
         return results
 
     def _fetch_details_batch_concurrent(
@@ -6397,19 +6465,23 @@ class WebRuntimeState:
         default_es = next(iter(es_clients.values()), None)
         checked = 0
         state_refreshed_idxs: set[int] = set()
+        sync_rate_limited = False
 
         for inst_id, inst_rows in self._group_sync_items_by_instance(working_items).items():
             es_cli = es_clients.get(inst_id) or default_es
             if es_cli is None:
                 continue
             inst_lbl = es_labels.get(inst_id, inst_id)
+            state_rate_limited = False
             if sync_state:
                 finding_ids: list[str] = []
                 inv_ids: list[str] = []
+                items_by_eid: dict[str, Mapping[str, Any]] = {}
                 for r in inst_rows:
                     eid = cached_item_id(r)
                     if not eid:
                         continue
+                    items_by_eid.setdefault(eid, r)
                     if (
                         str(r.get("record_type") or "").strip().lower() == "investigation"
                         or bool(r.get("is_investigation"))
@@ -6449,31 +6521,79 @@ class WebRuntimeState:
                 ):
                     for chunk in self._chunk_ids(finding_ids, size=50):
                         checked += len(chunk)
-                        with contextlib.suppress(Exception):
-                            rows = list_findings_fn(
+                        chunk_earliest = compute_es_earliest_for_items(
+                            [items_by_eid[eid_k] for eid_k in chunk if eid_k in items_by_eid]
+                        )
+                        try:
+                            raw_res = list_findings_fn(
                                 finding_ids=chunk,
-                                earliest="0",
+                                earliest=chunk_earliest,
                                 latest="now",
                                 limit=max(50, len(chunk)),
                             )
-                            if isinstance(rows, Sequence):
+                            rows = extract_es_finding_rows(raw_res)
+                            if rows:
                                 _apply_es_rows(rows)
+                        except Exception as exc:
+                            sc, _cat = self._classify_source_exception(exc)
+                            if sc == 429:
+                                sync_rate_limited = True
+                                state_rate_limited = True
+                                logger.warning(
+                                    "ES finding state sync paused after HTTP 429 (%s): %s",
+                                    inst_lbl,
+                                    exc,
+                                )
+                                break
+                            if sc in (401, 403):
+                                break
+                            logger.debug("ES finding state chunk skipped (%s): %s", inst_lbl, exc)
 
                 list_inv_fn = getattr(es_cli, "list_investigations", None)
-                if inv_ids and callable(list_inv_fn) and _accepts_kwarg(list_inv_fn, "ids"):
+                if (
+                    inv_ids
+                    and not state_rate_limited
+                    and callable(list_inv_fn)
+                    and _accepts_kwarg(list_inv_fn, "ids")
+                ):
                     for chunk in self._chunk_ids(inv_ids, size=50):
                         checked += len(chunk)
-                        with contextlib.suppress(Exception):
-                            rows = list_inv_fn(ids=chunk, limit=max(50, len(chunk)))
-                            if isinstance(rows, Sequence):
+                        try:
+                            raw_inv_res = list_inv_fn(ids=chunk, limit=max(50, len(chunk)))
+                            rows = extract_es_finding_rows(raw_inv_res)
+                            if rows:
                                 _apply_es_rows(rows)
+                        except Exception as exc:
+                            sc, _cat = self._classify_source_exception(exc)
+                            if sc == 429:
+                                sync_rate_limited = True
+                                state_rate_limited = True
+                                logger.warning(
+                                    "ES investigation state sync paused after HTTP 429 (%s): %s",
+                                    inst_lbl,
+                                    exc,
+                                )
+                                break
+                            if sc in (401, 403):
+                                break
+                            logger.debug("ES investigation state chunk skipped (%s): %s", inst_lbl, exc)
 
+            list_notes_bulk_detailed_fn = (
+                getattr(es_cli, "_list_notes_bulk_detailed", None) if fetch_notes else None
+            )
+            list_notes_bulk_fn = (
+                getattr(es_cli, "list_notes_bulk", None) if fetch_notes else None
+            )
             list_notes_fn = (
                 (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None))
                 if fetch_notes
                 else None
             )
-            if callable(list_notes_fn):
+            has_bulk_notes = callable(list_notes_bulk_detailed_fn) or callable(list_notes_bulk_fn)
+            if (has_bulk_notes or callable(list_notes_fn)) and not (
+                state_rate_limited and not has_bulk_notes
+            ):
+                note_items: list[dict[str, Any]] = []
                 note_ids: list[str] = []
                 for pos, it in enumerate(working_items):
                     if (str(it.get("_instance_id") or "primary").strip() or "primary") != inst_id:
@@ -6503,16 +6623,42 @@ class WebRuntimeState:
                         or after_sig != before_sigs[pos]
                         or (pos in state_refreshed_idxs and expect_notes)
                     ):
+                        note_items.append(it)
                         note_ids.append(eid)
                 if note_ids:
                     checked += len(note_ids)
-                    raw_notes_map = self._fetch_notes_batch_concurrent(
-                        note_ids,
-                        lambda eid_val, fn=list_notes_fn: (
-                            res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
-                        ),
-                        thread_prefix="soclens-es-sync-notes",
-                    )
+                    raw_notes_map: dict[str, list[Any]] = {}
+                    if callable(list_notes_bulk_detailed_fn):
+                        bulk_res, bulk_meta = list_notes_bulk_detailed_fn(note_items)
+                        if isinstance(bulk_res, Mapping):
+                            raw_notes_map = {
+                                str(k): list(v.get("items") or [])
+                                for k, v in bulk_res.items()
+                                if isinstance(v, Mapping)
+                            }
+                        if isinstance(bulk_meta, Mapping) and bulk_meta.get("rate_limited"):
+                            sync_rate_limited = True
+                    elif callable(list_notes_bulk_fn):
+                        bulk_res = list_notes_bulk_fn(note_items)
+                        if isinstance(bulk_res, Mapping):
+                            raw_notes_map = {
+                                str(k): list(v.get("items") or [])
+                                for k, v in bulk_res.items()
+                                if isinstance(v, Mapping)
+                            }
+                    elif callable(list_notes_fn):
+                        batch_status: dict[str, Any] = {}
+                        raw_notes_map = self._fetch_notes_batch_concurrent(
+                            note_ids,
+                            lambda eid_val, fn=list_notes_fn: (
+                                res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
+                            ),
+                            thread_prefix="soclens-es-sync-notes",
+                            max_workers=2,
+                            status_out=batch_status,
+                        )
+                        if batch_status.get("rate_limited"):
+                            sync_rate_limited = True
                     for eid_val, raw_notes in raw_notes_map.items():
                         pos = self._find_working_index(eid_val, inst_id, idx_by_skey, idx_by_id)
                         if pos is None:
@@ -6533,6 +6679,12 @@ class WebRuntimeState:
                         details_updates[eid_val] = {"notes": merged_notes, "items": list(raw_notes)}
                         auth_note_ids.add(eid_val)
                         auth_note_ids.add(item_state_key(eid_val, inst_id))
+        if sync_rate_limited:
+            with self._notes_hydrate_lock:
+                self._notes_sync_backoff_until[CACHE_SOURCE_ES] = max(
+                    self._notes_sync_backoff_until.get(CACHE_SOURCE_ES, 0.0),
+                    time.time() + 60.0,
+                )
         return checked
 
     def _sync_rf_classic_state_and_notes_items(
@@ -7098,6 +7250,8 @@ class WebRuntimeState:
         sources: Sequence[str] | None = None,
         max_per_source: int | None = None,
         sync_state: bool = True,
+        force_all_notes: bool = True,
+        min_interval_seconds: float = 0.0,
     ) -> dict[str, int]:
         """Synchronize current state and platform notes across ALL cached alerts (open and closed)."""
         allowed = {str(s).strip().lower() for s in (sources or ())} if sources else None
@@ -7135,52 +7289,81 @@ class WebRuntimeState:
             self._sync_hydrate_from_storage(target_sources, emit_sse=False)
 
         def _hyd_one(cache_key: str) -> tuple[int, int]:
-            entry = self.alert_cache.get(cache_key)
-            if entry is None or not entry.items:
+            wait_ev: threading.Event | None = None
+            own_ev: threading.Event | None = None
+            now_ts = time.time()
+            with self._notes_hydrate_lock:
+                if now_ts < self._notes_sync_backoff_until.get(cache_key, 0.0):
+                    return 0, 0
+                if min_interval_seconds > 0.0:
+                    last_ts = self._notes_hydrate_last_at.get(cache_key, 0.0)
+                    if last_ts > 0.0 and (now_ts - last_ts) < float(min_interval_seconds):
+                        return 0, 0
+                existing_ev = self._notes_hydrate_inflight.get(cache_key)
+                if existing_ev is not None:
+                    wait_ev = existing_ev
+                else:
+                    own_ev = threading.Event()
+                    self._notes_hydrate_inflight[cache_key] = own_ev
+
+            if wait_ev is not None:
+                wait_ev.wait(timeout=15.0)
                 return 0, 0
-            existing_details = entry.meta.get("details") if isinstance(entry.meta, Mapping) else None
-            prev_states = entry.meta.get("item_states") if isinstance(entry.meta, Mapping) else None
-            res = self._collect_source_state_and_note_updates(
-                cache_key,
-                entry.items,
-                existing_details=existing_details,
-                prev_states=prev_states,
-                target_keys=None,
-                sync_state=sync_state,
-                fetch_notes=True,
-                force_all_notes=True,
-                allow_list_fallback=True,
-                max_per_source=max_per_source,
-                author_resolver=author_resolver,
-            )
-            batch_updates = res["updates"]
-            semantic_upd = int(res["updated"] or 0)
-            if batch_updates:
-                self.alert_cache.update_cached_items_batch(
+
+            try:
+                entry = self.alert_cache.get(cache_key)
+                if entry is None or not entry.items:
+                    return 0, 0
+                existing_details = entry.meta.get("details") if isinstance(entry.meta, Mapping) else None
+                prev_states = entry.meta.get("item_states") if isinstance(entry.meta, Mapping) else None
+                res = self._collect_source_state_and_note_updates(
                     cache_key,
-                    batch_updates,
-                    touch_fetched_at=semantic_upd > 0,
+                    entry.items,
+                    existing_details=existing_details,
+                    prev_states=prev_states,
+                    target_keys=None,
+                    sync_state=sync_state,
+                    fetch_notes=True,
+                    force_all_notes=force_all_notes,
+                    allow_list_fallback=True,
+                    max_per_source=max_per_source,
+                    author_resolver=author_resolver,
                 )
-            if semantic_upd > 0:
-                latest_entry = self.alert_cache.get(cache_key)
-                self._sync_existing_unique_events_from_items(
-                    cache_key,
-                    res["updated_items"],
-                    prev_items=entry.items,
-                )
-                if latest_entry is not None and not self.shutdown_event.is_set():
-                    self.sse_bus.publish(
-                        "cache_updated",
-                        {
-                            "source": cache_key,
-                            "count": len(latest_entry.items),
-                            "timeframe": latest_entry.timeframe,
-                            "covered_timeframe": entry_covered_timeframe(latest_entry),
-                            "covered_seconds": entry_covered_seconds(latest_entry),
-                            "poll": "sync",
-                        },
+                batch_updates = res["updates"]
+                semantic_upd = int(res["updated"] or 0)
+                if batch_updates:
+                    self.alert_cache.update_cached_items_batch(
+                        cache_key,
+                        batch_updates,
+                        touch_fetched_at=semantic_upd > 0,
                     )
-            return int(res["checked"] or 0), semantic_upd
+                if semantic_upd > 0:
+                    latest_entry = self.alert_cache.get(cache_key)
+                    self._sync_existing_unique_events_from_items(
+                        cache_key,
+                        res["updated_items"],
+                        prev_items=entry.items,
+                    )
+                    if latest_entry is not None and not self.shutdown_event.is_set():
+                        self.sse_bus.publish(
+                            "cache_updated",
+                            {
+                                "source": cache_key,
+                                "count": len(latest_entry.items),
+                                "timeframe": latest_entry.timeframe,
+                                "covered_timeframe": entry_covered_timeframe(latest_entry),
+                                "covered_seconds": entry_covered_seconds(latest_entry),
+                                "poll": "sync",
+                            },
+                        )
+                return int(res["checked"] or 0), semantic_upd
+            finally:
+                with self._notes_hydrate_lock:
+                    self._notes_hydrate_last_at[cache_key] = time.time()
+                    if self._notes_hydrate_inflight.get(cache_key) is own_ev:
+                        self._notes_hydrate_inflight.pop(cache_key, None)
+                if own_ev is not None:
+                    own_ev.set()
 
         if len(target_sources) == 1:
             c_cnt, u_cnt = _hyd_one(target_sources[0])
