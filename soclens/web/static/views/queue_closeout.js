@@ -897,6 +897,7 @@
   const addingNoteKeys = new Set();
   let focusNoteComposerKey = "";
   let backgroundNotesSynced = false;
+  let lastNotesSyncScope = "";
   let backgroundNotesSyncing = false;
   let tableCustomizerOpen = false;
   let qChatVisibilityOpen = false;
@@ -1747,6 +1748,23 @@
     banner.appendChild(actionsEl);
   }
 
+  function invalidateDetailsCacheForSource(updSrcUi) {
+    if (!updSrcUi) {
+      detailsCacheByKey.clear();
+      return;
+    }
+    const matchingKeys = new Set(
+      queueItems
+        .filter(function (it) { return it && it.source === updSrcUi; })
+        .map(function (it) { return it.event_key; })
+    );
+    for (const k of Array.from(detailsCacheByKey.keys())) {
+      if (matchingKeys.has(k)) {
+        detailsCacheByKey.delete(k);
+      }
+    }
+  }
+
   function scheduleSseCacheReload(updSrcUi) {
     if (updSrcUi && SOURCE_TO_API[updSrcUi]) {
       pendingSseApiSources.add(SOURCE_TO_API[updSrcUi]);
@@ -1775,6 +1793,7 @@
         cachedOnly: true,
         sourcesList: useFull ? undefined : srcs,
         mergePartial: !useFull,
+        skipLiveTrigger: true,
       });
     }, 140);
   }
@@ -1789,6 +1808,8 @@
     syncTimePickerUi();
     renderQueueStatusBanner();
     if (wasActive && !liveRefreshActive && shell && shell.getState().activeView === "queue-chat") {
+      invalidateDetailsCacheForSource("");
+      backgroundNotesSynced = true;
       scheduleSseCacheReload("");
     }
   }
@@ -1885,9 +1906,14 @@
 
     const wantLiveRefresh = Boolean(o.refresh || o.live);
     const useCachedOnly = Boolean(o.cachedOnly || wantLiveRefresh || !o.syncBlock);
+    const notesSyncScopeKey = (selectedTimeframe || "last_24h") + "|" + requestedApiSources.slice().sort().join(",");
     if (o.refresh) {
       backgroundNotesSynced = false;
+      invalidateDetailsCacheForSource("");
+    } else if (notesSyncScopeKey !== lastNotesSyncScope) {
+      backgroundNotesSynced = false;
     }
+    lastNotesSyncScope = notesSyncScopeKey;
 
     const params = new URLSearchParams();
     params.set("sources", requestedApiSources.join(","));
@@ -2011,15 +2037,24 @@
           backgroundNotesSynced = true;
           API.apiFetch("/api/queue/notes/sync", {
             method: "POST",
-            body: { sources: requestedApiSources },
+            body: { sources: requestedApiSources, sync_state: true },
           }).then(function (syncRes) {
             backgroundNotesSyncing = false;
-            if (syncRes && Number(syncRes.updated || 0) > 0 && !queueLoading) {
-              loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
+            if (syncRes && Number(syncRes.updated || 0) > 0) {
+              invalidateDetailsCacheForSource("");
+              if (!queueLoading) {
+                loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
+              }
             }
           }).catch(function () {
             backgroundNotesSyncing = false;
           });
+        }
+      }
+      if (detailsDrawerOpen && focusedItemId) {
+        const focusedAfter = getExplicitFocusedItem() || getFocusedItem();
+        if (focusedAfter && !detailsCacheByKey.has(focusedAfter.event_key) && !detailLoadingKeys.has(focusedAfter.event_key)) {
+          loadQueueDetail(focusedAfter, { refresh: false });
         }
       }
     } catch (err) {
@@ -3303,8 +3338,19 @@
         }
         if (res.assignee_display != null && String(res.assignee_display).trim()) {
           item.assignee = String(res.assignee_display).trim();
-        } else if (res.assignee != null && String(res.assignee).trim()) {
+        } else if (res.assignee != null) {
           item.assignee = String(res.assignee).trim();
+        }
+        if (res.status_label) {
+          item.platformStatus = String(res.status_label);
+          item.status = res.is_closed ? "CLOSED" : "OPEN";
+        }
+        if (res.priority && item.summaryFields) {
+          item.summaryFields.urgency = item.summaryFields.urgency || String(res.priority);
+        }
+        if (res.platform_verdict != null && item.summaryFields) {
+          if (item.source === "SentinelOne") item.summaryFields.analyst_verdict = String(res.platform_verdict);
+          else if (item.source === "Splunk ES") item.summaryFields.disposition = String(res.platform_verdict);
         }
         if (res.short_note) item.shortNote = String(res.short_note);
         if (res.ai_verdict && res.ai_verdict !== "untriaged") {
@@ -7422,7 +7468,7 @@
         const coveredTf = data && data.covered_timeframe ? String(data.covered_timeframe) : "";
         const coveredSecs = Number((data && data.covered_seconds) || 0);
         const selSecs = timeframeWindowSeconds(selectedTimeframe);
-        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || liveRefreshActive)
+        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || pollKind === "sync" || liveRefreshActive)
           && selectedTimeframe !== "custom"
           && !String(selectedTimeframe || "").startsWith("older_");
         const sameTf = !data || !data.timeframe || data.timeframe === scopeKey
@@ -7433,6 +7479,7 @@
         if (!isSrcEnabled || !sameTf) {
           return;
         }
+        invalidateDetailsCacheForSource(updSrcUi);
         if (shell && shell.getState().activeView === "queue-chat") {
           scheduleSseCacheReload(updSrcUi);
         } else {

@@ -25,6 +25,7 @@ from soclens.alert_cache import (
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
     MAX_ALERT_CACHE_DAYS,
+    build_cached_item_current_state,
     entry_covered_seconds,
     entry_covered_timeframe,
     entry_covers_timeframe,
@@ -2705,18 +2706,43 @@ def _as_map(val: Any) -> dict[str, Any]:
     return dict(val) if isinstance(val, Mapping) else {}
 
 
+def _iso_epoch(raw: Any) -> float:
+    txt = str(raw or "").strip()
+    if not txt or txt in ("-", "—"):
+        return 0.0
+    try:
+        return datetime.fromisoformat(txt.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def _merge_rf_v3_detail_into_item(
-    base_item: Mapping[str, Any], detail_obj: Mapping[str, Any] | None
+    base_item: Mapping[str, Any],
+    detail_obj: Mapping[str, Any] | None,
+    *,
+    prefer_detail: bool = False,
 ) -> dict[str, Any]:
     merged = dict(base_item)
     if not isinstance(detail_obj, Mapping) or not detail_obj:
         return merged
     norm_det = dict(normalize_alert_v3(dict(detail_obj)))
+    base_ts = _iso_epoch(merged.get("status_date") or merged.get("triggered"))
+    det_ts = _iso_epoch(norm_det.get("status_date") or norm_det.get("triggered"))
+    detail_wins_state = bool(prefer_detail or det_ts > base_ts)
+    has_review = isinstance(detail_obj.get("review"), Mapping)
+
+    for field in ("assignee", "status", "review_status", "priority", "note", "status_date"):
+        val = norm_det.get(field)
+        cur_val = merged.get(field)
+        if detail_wins_state:
+            if field in ("assignee", "note") and has_review:
+                merged[field] = val if val not in (None, "-") else ""
+            elif val not in ("", None, "-", [], 0) or not cur_val:
+                merged[field] = val
+        elif cur_val in ("", None, "-", [], 0) and val not in ("", None, "-", [], 0):
+            merged[field] = val
+
     for field in (
-        "assignee",
-        "status",
-        "priority",
-        "note",
         "hits",
         "hits_count",
         "ai_insights",
@@ -2724,7 +2750,6 @@ def _merge_rf_v3_detail_into_item(
         "rule_name",
         "org_name",
         "portal_url",
-        "status_date",
         "title",
         "type",
         "triggered",
@@ -2732,13 +2757,28 @@ def _merge_rf_v3_detail_into_item(
         val = norm_det.get(field)
         if val not in ("", None, "-", [], 0) or not merged.get(field):
             merged[field] = val
+
     base_raw = _as_map(merged.get("raw"))
     det_raw = _as_map(norm_det.get("raw")) or dict(detail_obj)
-    base_raw.update(det_raw)
+    if detail_wins_state:
+        base_raw.update(det_raw)
+    else:
+        saved_rev = base_raw.get("review")
+        saved_log = base_raw.get("log")
+        base_raw.update(det_raw)
+        if isinstance(saved_rev, Mapping) and base_ts > det_ts:
+            base_raw["review"] = dict(saved_rev)
+        if isinstance(saved_log, Mapping) and base_ts > det_ts:
+            base_raw["log"] = dict(saved_log)
     merged["raw"] = base_raw
-    merged_notes = extract_item_notes(merged, source_kind="rf_alert", cached_detail=detail_obj)
+
+    det_notes_arg = detail_obj if detail_wins_state or not isinstance(merged.get("notes"), list) else None
+    notes_probe = dict(merged)
+    if detail_wins_state and has_review:
+        notes_probe.pop("notes", None)
+    merged_notes = extract_item_notes(notes_probe, source_kind="rf_alert", cached_detail=det_notes_arg)
     cnt, latest = summarize_notes(merged_notes)
-    if merged_notes:
+    if merged_notes or (detail_wins_state and has_review):
         merged["notes"] = merged_notes
         merged["notes_count"] = cnt
         merged["latest_note"] = latest
@@ -2747,7 +2787,10 @@ def _merge_rf_v3_detail_into_item(
 
 
 def _merge_rf_playbook_detail_into_item(
-    base_item: Mapping[str, Any], detail_obj: Mapping[str, Any] | None
+    base_item: Mapping[str, Any],
+    detail_obj: Mapping[str, Any] | None,
+    *,
+    prefer_detail: bool = False,
 ) -> dict[str, Any]:
     merged = dict(base_item)
     if not isinstance(detail_obj, Mapping) or not detail_obj:
@@ -2757,17 +2800,48 @@ def _merge_rf_playbook_detail_into_item(
         norm_det["category"] = merged["category"]
     if not detail_obj.get("title") and merged.get("title"):
         norm_det["title"] = merged["title"]
+
+    base_ts = _iso_epoch(merged.get("updated") or merged.get("created"))
+    det_ts = _iso_epoch(norm_det.get("updated") or norm_det.get("created"))
+    detail_wins_state = bool(prefer_detail or det_ts > base_ts)
+    has_panel_status = isinstance(detail_obj.get("panel_status"), Mapping)
+
     for state_k in ("status", "priority", "updated", "assignee"):
-        if merged.get(state_k) not in ("", None, "-"):
-            norm_det[state_k] = merged[state_k]
+        det_v = norm_det.get(state_k)
+        base_v = merged.get(state_k)
+        if detail_wins_state:
+            if det_v in ("", None, "-") and not (state_k == "assignee" and has_panel_status):
+                if base_v not in ("", None, "-"):
+                    norm_det[state_k] = base_v
+        elif base_v not in ("", None, "-"):
+            norm_det[state_k] = base_v
+    if norm_det.get("created") in ("", None, "-") and merged.get("created") not in ("", None, "-"):
+        norm_det["created"] = merged["created"]
+
     base_raw = _as_map(merged.get("raw"))
     det_raw = _as_map(norm_det.get("raw")) or dict(detail_obj)
-    base_raw.update(det_raw)
+    if detail_wins_state:
+        base_raw.update(det_raw)
+    else:
+        saved_pstat = base_raw.get("panel_status")
+        base_raw.update(det_raw)
+        if isinstance(saved_pstat, Mapping) and base_ts > det_ts:
+            base_raw["panel_status"] = dict(saved_pstat)
     merged.update(norm_det)
     merged["raw"] = base_raw
-    merged_notes = extract_item_notes(merged, source_kind="rf_playbook", cached_detail=detail_obj)
+
+    det_notes_arg = (
+        detail_obj
+        if detail_wins_state or "panel_log_v2" in detail_obj or not isinstance(merged.get("notes"), list)
+        else None
+    )
+    has_auth_logs = isinstance(detail_obj.get("panel_log_v2"), list) or isinstance(detail_obj.get("panel_log"), list)
+    notes_probe = dict(merged)
+    if detail_wins_state and has_auth_logs:
+        notes_probe.pop("notes", None)
+    merged_notes = extract_item_notes(notes_probe, source_kind="rf_playbook", cached_detail=det_notes_arg)
     cnt, latest = summarize_notes(merged_notes)
-    if merged_notes:
+    if merged_notes or (detail_wins_state and has_auth_logs):
         merged["notes"] = merged_notes
         merged["notes_count"] = cnt
         merged["latest_note"] = latest
@@ -3719,9 +3793,17 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["priority"] = priority_val
                 if assignee_val is not None:
                     item_updates["assignee"] = assignee_val
+                pb_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
+                pb_dets = (
+                    pb_cache.meta.get("details")
+                    if pb_cache is not None
+                    and isinstance(pb_cache.meta, Mapping)
+                    and isinstance(pb_cache.meta.get("details"), Mapping)
+                    else None
+                )
+                existing_pb_det = pb_dets.get(alert_id) if isinstance(pb_dets, Mapping) else None
                 det_update_pb: dict[str, Any] | None = None
                 if note_val is not None:
-                    pb_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
                     existing_pb = _find_cached_item_for_action(
                         pb_cache, alert_id, instance_id=inst_id
                     )
@@ -3734,14 +3816,6 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         source_kind="rf_playbook",
                         author_resolver=rf_author_resolver,
                     )
-                    pb_dets = (
-                        pb_cache.meta.get("details")
-                        if pb_cache is not None
-                        and isinstance(pb_cache.meta, Mapping)
-                        and isinstance(pb_cache.meta.get("details"), Mapping)
-                        else None
-                    )
-                    existing_pb_det = pb_dets.get(alert_id) if isinstance(pb_dets, Mapping) else None
                     if isinstance(existing_pb_det, Mapping):
                         det_copy = dict(existing_pb_det)
                         cur_logs = list(det_copy.get("panel_log_v2") or det_copy.get("panel_log") or [])
@@ -3758,6 +3832,26 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         det_update_pb = det_copy
                     else:
                         det_update_pb = {"notes": rf_cached_notes}
+                elif isinstance(existing_pb_det, Mapping) and (
+                    status_val is not None or priority_val is not None or assignee_val is not None
+                ):
+                    det_update_pb = dict(existing_pb_det)
+                if isinstance(det_update_pb, Mapping) and (
+                    status_val is not None or priority_val is not None or assignee_val is not None
+                ):
+                    pstat = (
+                        dict(det_update_pb.get("panel_status") or {})
+                        if isinstance(det_update_pb.get("panel_status"), Mapping)
+                        else {}
+                    )
+                    if status_val is not None:
+                        pstat["status"] = status_val
+                    if priority_val is not None:
+                        pstat["priority"] = priority_val
+                    if assignee_val is not None:
+                        pstat["assignee_name"] = assignee_val
+                        pstat["assignee"] = assignee_val
+                    det_update_pb["panel_status"] = pstat
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF_PLAYBOOK,
@@ -3785,10 +3879,18 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["review_status"] = status_val
                 if assignee_val is not None:
                     item_updates["assignee"] = assignee_val
+                rf_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF)
+                rf_dets = (
+                    rf_cache.meta.get("details")
+                    if rf_cache is not None
+                    and isinstance(rf_cache.meta, Mapping)
+                    and isinstance(rf_cache.meta.get("details"), Mapping)
+                    else None
+                )
+                existing_rf_det = rf_dets.get(alert_id) if isinstance(rf_dets, Mapping) else None
                 det_update_rf: dict[str, Any] | None = None
                 if note_val is not None:
                     item_updates["note"] = note_val
-                    rf_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF)
                     existing_rf = _find_cached_item_for_action(
                         rf_cache, alert_id, instance_id=inst_id
                     )
@@ -3801,25 +3903,34 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         source_kind="rf_alert",
                         author_resolver=rf_author_resolver,
                     )
-                    rf_dets = (
-                        rf_cache.meta.get("details")
-                        if rf_cache is not None
-                        and isinstance(rf_cache.meta, Mapping)
-                        and isinstance(rf_cache.meta.get("details"), Mapping)
-                        else None
-                    )
-                    existing_rf_det = rf_dets.get(alert_id) if isinstance(rf_dets, Mapping) else None
                     if isinstance(existing_rf_det, Mapping):
                         det_copy = dict(existing_rf_det)
                         rev = dict(det_copy.get("review") or {}) if isinstance(det_copy.get("review"), Mapping) else {}
                         rev["note"] = note_val
-                        if assignee_val is not None:
-                            rev["assignee"] = assignee_val
                         det_copy["review"] = rev
                         det_copy["notes"] = rf_cached_notes
                         det_update_rf = det_copy
                     else:
                         det_update_rf = {"notes": rf_cached_notes}
+                elif isinstance(existing_rf_det, Mapping) and (
+                    status_val is not None or assignee_val is not None
+                ):
+                    det_update_rf = dict(existing_rf_det)
+                if isinstance(det_update_rf, Mapping) and (
+                    status_val is not None or assignee_val is not None
+                ):
+                    rev = (
+                        dict(det_update_rf.get("review") or {})
+                        if isinstance(det_update_rf.get("review"), Mapping)
+                        else {}
+                    )
+                    if status_val is not None:
+                        rev["statusInPortal"] = status_val
+                        rev["status_in_portal"] = status_val
+                        rev["status"] = status_val
+                    if assignee_val is not None:
+                        rev["assignee"] = assignee_val
+                    det_update_rf["review"] = rev
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF,
@@ -4540,6 +4651,12 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 clean_to=clean_to,
                 pre_errors=pre_errors,
             )
+            if hydrate_notes and not locked and rf is not None:
+                runtime.hydrate_queue_notes(sources=[CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK])
+                rf_entry = runtime.alert_cache.get(CACHE_SOURCE_RF) or rf_entry
+                if rf_entry is not None:
+                    rf_items = [dict(x) for x in rf_entry.items]
+                    rf_meta = dict(rf_entry.meta or {})
             rf_details = rf_meta.get("details", {}) if isinstance(rf_meta, Mapping) else {}
             cache_ages[CACHE_SOURCE_RF] = (
                 rf_entry.age_label() if rf_entry is not None else "not cached"
@@ -4577,7 +4694,6 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 pre_errors=pre_errors,
             )
             if hydrate_notes and not locked and rf is not None:
-                runtime.hydrate_queue_notes(sources=[CACHE_SOURCE_RF_PLAYBOOK])
                 pb_entry = runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK) or pb_entry
                 if pb_entry is not None:
                     pb_items = [dict(x) for x in pb_entry.items]
@@ -4897,23 +5013,44 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     and eff_native_id
                 ):
                     try:
+                        prev_snap = [dict(matched_item)]
                         resp = rf.get_alert_v3(eff_native_id)
                         det_payload = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
                         if isinstance(det_payload, Mapping) and det_payload:
-                            matched_item = _merge_rf_v3_detail_into_item(matched_item, det_payload)
+                            matched_item = _merge_rf_v3_detail_into_item(
+                                matched_item, det_payload, prefer_detail=True
+                            )
+                            det_notes_rf = extract_item_notes(
+                                matched_item,
+                                source_kind="rf_alert",
+                                cached_detail=det_payload,
+                                author_resolver=det_author_resolver,
+                            )
+                            rf_cnt, rf_latest = summarize_notes(det_notes_rf)
+                            matched_item["notes"] = det_notes_rf
+                            matched_item["notes_count"] = rf_cnt
+                            matched_item["latest_note"] = rf_latest
+                            cached_det = dict(det_payload)
                             detail_source = "live"
                             detail_loaded = True
                             norm_v3 = normalize_alert_v3(dict(det_payload))
-                            updates = {
+                            updates: dict[str, Any] = {
                                 k: norm_v3[k]
                                 for k in (
-                                    "assignee", "status", "priority", "note", "notes", "notes_count",
-                                    "latest_note", "hits", "hits_count", "ai_insights",
-                                    "primary_entity", "rule_name", "org_name", "portal_url",
-                                    "status_date",
+                                    "status", "review_status", "priority", "hits", "hits_count",
+                                    "ai_insights", "primary_entity", "rule_name", "org_name",
+                                    "portal_url", "status_date",
                                 )
                                 if norm_v3.get(k) not in ("", None, "-", [], 0)
                             }
+                            if "assignee" in norm_v3:
+                                updates["assignee"] = norm_v3["assignee"]
+                            if "note" in norm_v3:
+                                updates["note"] = norm_v3["note"]
+                            updates["notes"] = det_notes_rf
+                            updates["notes_count"] = rf_cnt
+                            updates["latest_note"] = rf_latest
+                            updates["_detail_loaded"] = True
                             if isinstance(norm_v3.get("raw"), Mapping):
                                 updates["raw"] = dict(norm_v3["raw"])
                             runtime.alert_cache.update_cached_item(
@@ -4921,7 +5058,12 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                                 eff_native_id,
                                 item_updates=updates,
                                 detail=dict(det_payload),
+                                instance_id=_det_inst,
                             )
+                            runtime._sync_existing_unique_events_from_items(
+                                CACHE_SOURCE_RF, [matched_item], prev_items=prev_snap
+                            )
+                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
                             runtime.api_access.record_available("alerts_v3", credential_fp=core_fp)
                     except Exception as exc:
                         fetch_error = str(redact_web_payload(str(exc)))
@@ -4961,6 +5103,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     and eff_native_id
                 ):
                     try:
+                        prev_snap = [dict(matched_item)]
                         cat_hint = str(matched_item.get("category") or "domain_abuse").strip() or "domain_abuse"
                         pb_resp: Any = None
                         if callable(getattr(rf, "get_playbook_alert", None)) and cat_hint != "-":
@@ -4979,7 +5122,20 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             det_dict = dict(det_payload)
                             if not det_dict.get("category") and cat_hint and cat_hint != "-":
                                 det_dict["category"] = cat_hint
-                            matched_item = _merge_rf_playbook_detail_into_item(matched_item, det_dict)
+                            matched_item = _merge_rf_playbook_detail_into_item(
+                                matched_item, det_dict, prefer_detail=True
+                            )
+                            det_notes_pb = extract_item_notes(
+                                matched_item,
+                                source_kind="rf_playbook",
+                                cached_detail=det_dict,
+                                author_resolver=det_author_resolver,
+                            )
+                            pb_cnt, pb_latest = summarize_notes(det_notes_pb)
+                            matched_item["notes"] = det_notes_pb
+                            matched_item["notes_count"] = pb_cnt
+                            matched_item["latest_note"] = pb_latest
+                            cached_det = dict(det_dict)
                             detail_source = "live"
                             detail_loaded = True
                             pb_norm = normalize_playbook_alert(det_dict)
@@ -4988,12 +5144,23 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                                 for k, v in pb_norm.items()
                                 if v not in ("", None, "-", [], 0) or k == "raw"
                             }
+                            if "assignee" in pb_norm and isinstance(det_dict.get("panel_status"), Mapping):
+                                pb_updates["assignee"] = "" if pb_norm.get("assignee") in ("", None, "-") else pb_norm["assignee"]
+                            pb_updates["notes"] = det_notes_pb
+                            pb_updates["notes_count"] = pb_cnt
+                            pb_updates["latest_note"] = pb_latest
+                            pb_updates["_detail_loaded"] = True
                             runtime.alert_cache.update_cached_item(
                                 CACHE_SOURCE_RF_PLAYBOOK,
                                 eff_native_id,
                                 item_updates=pb_updates,
                                 detail=det_dict,
+                                instance_id=_det_inst,
                             )
+                            runtime._sync_existing_unique_events_from_items(
+                                CACHE_SOURCE_RF_PLAYBOOK, [matched_item], prev_items=prev_snap
+                            )
+                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
                             runtime.api_access.record_available("playbook_alerts", credential_fp=core_fp)
 
                             eff_cat = str(
@@ -5053,11 +5220,23 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     matched_item = _merge_rf_playbook_detail_into_item(matched_item, cached_det)
                     detail_source = "cache"
                     detail_loaded = True
-        elif matched_kind == "s1_threat":
-            if isinstance(cached_det, Mapping) and cached_det and not refresh:
+        elif matched_kind in ("s1_threat", "s1_cloud_alert"):
+            det_notes_len = len(cached_det.get("notes") or []) if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list) else None
+            try:
+                item_notes_cnt = int(matched_item.get("notes_count") or 0)
+            except (TypeError, ValueError):
+                item_notes_cnt = 0
+            s1_det_stale = bool(
+                isinstance(cached_det, Mapping)
+                and (
+                    cached_det.get("_stale")
+                    or (det_notes_len is not None and item_notes_cnt != det_notes_len)
+                )
+            )
+            if isinstance(cached_det, Mapping) and cached_det and not refresh and not s1_det_stale:
                 merged_notes = extract_item_notes(
                     matched_item,
-                    source_kind="s1_threat",
+                    source_kind=matched_kind,
                     cached_detail=cached_det,
                     author_resolver=det_author_resolver,
                 )
@@ -5075,45 +5254,116 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     else runtime.get_s1_client()
                 )
                 locked = is_settings_locked()
-                list_s1_notes = getattr(s1, "list_threat_notes", None) if s1 is not None else None
-                if s1 is not None and not locked and callable(list_s1_notes) and eff_native_id:
-                    try:
-                        raw_notes = list_s1_notes(eff_native_id, limit=50, max_pages=2)
-                        merged_notes = merge_normalized_notes(
-                            matched_item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="sentinelone",
-                            author_resolver=det_author_resolver,
-                        )
-                        cnt, latest = summarize_notes(merged_notes)
-                        matched_item["notes"] = merged_notes
-                        matched_item["notes_count"] = cnt
-                        matched_item["latest_note"] = latest
-                        if cnt > 0:
-                            matched_item["noteExists"] = True
+                list_s1_notes = (
+                    getattr(s1, "list_threat_notes", None)
+                    if (s1 is not None and matched_kind == "s1_threat")
+                    else None
+                )
+                if s1 is not None and not locked and eff_native_id:
+                    prev_snap = [dict(matched_item)]
+                    live_touched = False
+                    s1_item_updates: dict[str, Any] = {}
+                    # Refresh current threat / cloud-alert state first
+                    state_fn = (
+                        getattr(s1, "list_cloud_alerts", None)
+                        if matched_kind == "s1_cloud_alert"
+                        else getattr(s1, "list_threats", None)
+                    )
+                    if callable(state_fn):
+                        try:
+                            sig = inspect.signature(state_fn)
+                            if "ids" in sig.parameters:
+                                live_rows = state_fn(ids=[eff_native_id], limit=5)
+                                if isinstance(live_rows, Sequence) and live_rows:
+                                    raw_row = dict(live_rows[0])
+                                    norm_fn = getattr(s1, "normalize_alert", None)
+                                    fresh_s1 = (
+                                        norm_fn(raw_row, source_kind=matched_kind)
+                                        if callable(norm_fn)
+                                        else raw_row
+                                    )
+                                    prev_assigned = str(matched_item.get("assignedTo") or "").strip()
+                                    prev_notes = matched_item.get("notes")
+                                    matched_item.update(fresh_s1)
+                                    fresh_raw = fresh_s1.get("raw") if isinstance(fresh_s1.get("raw"), Mapping) else raw_row
+                                    for sub_k in ("threatInfo", "alertInfo"):
+                                        if isinstance(fresh_raw.get(sub_k), Mapping):
+                                            matched_item[sub_k] = dict(fresh_raw[sub_k])
+                                        elif isinstance(matched_item.get(sub_k), Mapping):
+                                            sub_copy = dict(matched_item[sub_k])
+                                            for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
+                                                if fk in fresh_s1 and fresh_s1.get(fk) not in (None, ""):
+                                                    sub_copy[fk] = fresh_s1[fk]
+                                            matched_item[sub_k] = sub_copy
+                                    if _det_inst:
+                                        matched_item["_instance_id"] = _det_inst
+                                    if not str(fresh_s1.get("assignedTo") or "").strip() and prev_assigned:
+                                        matched_item["assignedTo"] = prev_assigned
+                                    if not fresh_s1.get("notes") and isinstance(prev_notes, list):
+                                        matched_item["notes"] = prev_notes
+                                    s1_item_updates.update(matched_item)
+                                    live_touched = True
+                        except Exception as st_exc:
+                            logger.debug("S1 live state lookup skipped for %s: %s", eff_native_id, st_exc)
+
+                    new_det_s1: dict[str, Any] | None = None
+                    if callable(list_s1_notes):
+                        try:
+                            raw_notes = list_s1_notes(eff_native_id, limit=100, max_pages=3)
+                            merged_notes = merge_normalized_notes(
+                                raw_notes or [],
+                                [],
+                                default_source="sentinelone",
+                                author_resolver=det_author_resolver,
+                            )
+                            cnt, latest = summarize_notes(merged_notes)
+                            matched_item["notes"] = merged_notes
+                            matched_item["notes_count"] = cnt
+                            matched_item["latest_note"] = latest
+                            matched_item["noteExists"] = bool(cnt > 0)
+                            s1_item_updates["notes"] = merged_notes
+                            s1_item_updates["notes_count"] = cnt
+                            s1_item_updates["latest_note"] = latest
+                            s1_item_updates["noteExists"] = bool(cnt > 0)
+                            new_det_s1 = {"notes": merged_notes, "data": list(raw_notes or [])}
+                            cached_det = new_det_s1
+                            live_touched = True
+                        except Exception as exc:
+                            logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if live_touched:
                         detail_source = "live"
                         detail_loaded = True
                         runtime.alert_cache.update_cached_item(
                             CACHE_SOURCE_S1,
                             eff_native_id,
-                            item_updates={
-                                "notes": merged_notes,
-                                "notes_count": cnt,
-                                "latest_note": latest,
-                                **({"noteExists": True} if cnt > 0 else {}),
-                            },
-                            detail={"notes": merged_notes, "data": list(raw_notes or [])},
+                            item_updates=s1_item_updates or None,
+                            detail=new_det_s1,
                             instance_id=_det_inst,
                         )
-                    except Exception as exc:
-                        logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                        runtime._sync_existing_unique_events_from_items(
+                            CACHE_SOURCE_S1, [matched_item], prev_items=prev_snap
+                        )
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_S1)
+                    else:
                         detail_source = "cache"
                         detail_loaded = True
                 else:
                     detail_source = "cache"
                     detail_loaded = True
         elif matched_kind == "splunk_es":
-            if isinstance(cached_det, Mapping) and cached_det and not refresh:
+            det_notes_len = len(cached_det.get("notes") or []) if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list) else None
+            try:
+                item_notes_cnt = int(matched_item.get("notes_count") or 0)
+            except (TypeError, ValueError):
+                item_notes_cnt = 0
+            es_det_stale = bool(
+                isinstance(cached_det, Mapping)
+                and (
+                    cached_det.get("_stale")
+                    or (det_notes_len is not None and item_notes_cnt != det_notes_len)
+                )
+            )
+            if isinstance(cached_det, Mapping) and cached_det and not refresh and not es_det_stale:
                 merged_notes = extract_item_notes(
                     matched_item,
                     source_kind="splunk_es",
@@ -5139,35 +5389,85 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     if es is not None
                     else None
                 )
-                if es is not None and not locked and callable(list_es_notes) and eff_native_id:
-                    try:
-                        res_notes = list_es_notes(eff_native_id)
-                        raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
-                        merged_notes = merge_normalized_notes(
-                            matched_item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="splunk_es",
-                            author_resolver=det_author_resolver,
-                        )
-                        cnt, latest = summarize_notes(merged_notes)
-                        matched_item["notes"] = merged_notes
-                        matched_item["notes_count"] = cnt
-                        matched_item["latest_note"] = latest
+                if es is not None and not locked and eff_native_id:
+                    prev_snap = [dict(matched_item)]
+                    live_touched = False
+                    es_item_updates: dict[str, Any] = {}
+                    is_inv = (
+                        str(matched_item.get("record_type") or "").strip().lower() == "investigation"
+                        or bool(matched_item.get("is_investigation"))
+                    )
+                    state_fn = (
+                        getattr(es, "list_investigations", None)
+                        if is_inv
+                        else getattr(es, "list_findings", None)
+                    )
+                    id_param = "ids" if is_inv else "finding_ids"
+                    if callable(state_fn):
+                        try:
+                            sig = inspect.signature(state_fn)
+                            if id_param in sig.parameters:
+                                kw_es: dict[str, Any] = {id_param: [eff_native_id], "limit": 5}
+                                if not is_inv and "earliest" in sig.parameters:
+                                    kw_es["earliest"] = "0"
+                                if not is_inv and "latest" in sig.parameters:
+                                    kw_es["latest"] = "now"
+                                live_es = state_fn(**kw_es)
+                                if isinstance(live_es, Sequence) and live_es:
+                                    fresh_es = dict(live_es[0])
+                                    prev_notes = matched_item.get("notes")
+                                    matched_item.update(fresh_es)
+                                    if _det_inst:
+                                        matched_item["_instance_id"] = _det_inst
+                                    if not fresh_es.get("notes") and isinstance(prev_notes, list):
+                                        matched_item["notes"] = prev_notes
+                                    es_item_updates.update(matched_item)
+                                    live_touched = True
+                        except Exception as es_st_exc:
+                            logger.debug("ES live state lookup skipped for %s: %s", eff_native_id, es_st_exc)
+
+                    new_det_es: dict[str, Any] | None = None
+                    if callable(list_es_notes):
+                        try:
+                            res_notes = list_es_notes(eff_native_id)
+                            raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
+                            merged_notes = merge_normalized_notes(
+                                raw_notes or [],
+                                [],
+                                default_source="splunk_es",
+                                author_resolver=det_author_resolver,
+                            )
+                            cnt, latest = summarize_notes(merged_notes)
+                            matched_item["notes"] = merged_notes
+                            matched_item["notes_count"] = cnt
+                            matched_item["latest_note"] = latest
+                            matched_item["has_notes"] = bool(cnt > 0)
+                            matched_item["note_count"] = cnt
+                            es_item_updates["notes"] = merged_notes
+                            es_item_updates["notes_count"] = cnt
+                            es_item_updates["latest_note"] = latest
+                            es_item_updates["has_notes"] = bool(cnt > 0)
+                            es_item_updates["note_count"] = cnt
+                            new_det_es = {"notes": merged_notes, "items": list(raw_notes or [])}
+                            cached_det = new_det_es
+                            live_touched = True
+                        except Exception as exc:
+                            logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if live_touched:
                         detail_source = "live"
                         detail_loaded = True
                         runtime.alert_cache.update_cached_item(
                             CACHE_SOURCE_ES,
                             eff_native_id,
-                            item_updates={
-                                "notes": merged_notes,
-                                "notes_count": cnt,
-                                "latest_note": latest,
-                            },
-                            detail={"notes": merged_notes, "items": list(raw_notes or [])},
+                            item_updates=es_item_updates or None,
+                            detail=new_det_es,
                             instance_id=_det_inst,
                         )
-                    except Exception as exc:
-                        logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                        runtime._sync_existing_unique_events_from_items(
+                            CACHE_SOURCE_ES, [matched_item], prev_items=prev_snap
+                        )
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_ES)
+                    else:
                         detail_source = "cache"
                         detail_loaded = True
                 else:
@@ -5247,6 +5547,12 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
             else ""
         )
 
+        det_state = build_cached_item_current_state(
+            matched_item,
+            source=matched_cache_key,
+            detail=cached_det if isinstance(cached_det, Mapping) else None,
+        )
+
         resp_payload = redact_web_payload(
             {
                 "ok": True,
@@ -5257,6 +5563,13 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                 "detail_source": detail_source,
                 "detail_loaded": detail_loaded,
                 "fetch_error": fetch_error,
+                "status": det_state.get("status", ""),
+                "status_label": det_state.get("status_label", ""),
+                "is_closed": bool(det_state.get("is_closed")),
+                "lifecycle_state": det_state.get("lifecycle_state", "open"),
+                "platform_verdict": det_state.get("verdict", ""),
+                "priority": det_state.get("priority", ""),
+                "updated_at": det_state.get("updated_at", ""),
                 "sections": sections,
                 "screenshots": screenshots,
                 "image_keys": image_keys,
@@ -5652,6 +5965,7 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 eff_nid,
                 item_updates=item_updates,
                 detail=det_payload,
+                instance_id=inst_id,
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
@@ -6083,27 +6397,52 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                     item_updates["note"] = clean_note
 
             assign_detail: dict[str, Any] | None = None
+            ent_cur = runtime.alert_cache.get(eff_c_key)
+            cur_det = (
+                ent_cur.meta.get("details", {}).get(eff_nid)
+                if ent_cur is not None
+                and isinstance(ent_cur.meta, Mapping)
+                and isinstance(ent_cur.meta.get("details"), Mapping)
+                else None
+            )
             if new_note_entry is not None:
-                ent_cur = runtime.alert_cache.get(eff_c_key)
-                cur_det = (
-                    ent_cur.meta.get("details", {}).get(eff_nid)
-                    if ent_cur is not None
-                    and isinstance(ent_cur.meta, Mapping)
-                    and isinstance(ent_cur.meta.get("details"), Mapping)
-                    else None
-                )
                 if isinstance(cur_det, Mapping):
                     det_copy = dict(cur_det)
                     det_copy["notes"] = merged_notes
                     assign_detail = det_copy
                 else:
                     assign_detail = {"notes": merged_notes}
+            elif isinstance(cur_det, Mapping):
+                assign_detail = dict(cur_det)
+            if isinstance(assign_detail, Mapping):
+                if eff_kind == "rf_alert":
+                    rev = (
+                        dict(assign_detail.get("review") or {})
+                        if isinstance(assign_detail.get("review"), Mapping)
+                        else {}
+                    )
+                    rev["assignee"] = assigned_to
+                    rev["statusInPortal"] = status_label
+                    rev["status_in_portal"] = status_label
+                    rev["status"] = status_label
+                    assign_detail["review"] = rev
+                elif eff_kind == "rf_playbook":
+                    pstat = (
+                        dict(assign_detail.get("panel_status") or {})
+                        if isinstance(assign_detail.get("panel_status"), Mapping)
+                        else {}
+                    )
+                    pstat["assignee_name"] = assigned_to
+                    pstat["assignee"] = assigned_to
+                    pstat["status"] = status_label
+                    assign_detail["panel_status"] = pstat
 
             runtime.alert_cache.update_cached_item(
                 eff_c_key,
                 eff_nid,
                 item_updates=item_updates,
                 detail=assign_detail,
+                instance_id=inst_cache,
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
@@ -6166,7 +6505,7 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
 
 
 async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
-    """Hydrate platform notes for open items across cached queue sources."""
+    """Synchronize current state and platform notes across ALL cached queue alerts."""
     runtime: WebRuntimeState = request.app.state.runtime
     if is_settings_locked():
         return JSONResponse({"ok": False, "error": "Settings vault is locked."}, status_code=400)
@@ -6175,9 +6514,25 @@ async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
         body = await _parse_json_body(request)
     raw_sources = body.get("sources")
     src_list = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else None
+    raw_max = body.get("max_per_source")
+    max_per_source: int | None = None
+    if raw_max is not None:
+        try:
+            max_per_source = max(1, int(raw_max))
+        except (TypeError, ValueError):
+            max_per_source = None
+    sync_state = (
+        parse_strict_bool(body.get("sync_state"), default=True)
+        if "sync_state" in body
+        else True
+    )
 
     def _run() -> dict[str, Any]:
-        stats = runtime.hydrate_queue_notes(sources=src_list)
+        stats = runtime.hydrate_queue_notes(
+            sources=src_list,
+            max_per_source=max_per_source,
+            sync_state=sync_state,
+        )
         return {"ok": True, **stats}
 
     payload = await anyio.to_thread.run_sync(_run)

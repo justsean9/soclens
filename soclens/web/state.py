@@ -40,6 +40,9 @@ from soclens.alert_cache import (
     MAX_ALERT_CACHE_DAYS,
     MAX_ALERT_CACHE_SECONDS,
     AlertCacheStore,
+    build_cached_item_current_state,
+    build_source_item_states,
+    cached_item_id,
     canonical_timeframe_for_seconds,
     compute_delta_changes,
     entry_covered_seconds,
@@ -49,8 +52,10 @@ from soclens.alert_cache import (
     get_source_fast_poll_seconds,
     get_source_refresh_seconds,
     is_uncacheable_beyond_30d,
+    item_state_key,
     merge_covered_range,
     merge_delta_items,
+    reconcile_details_with_items,
     timeframe_window_seconds,
 )
 from soclens.api_access import (
@@ -86,6 +91,8 @@ from soclens.event_tracker import (
     EventAIStore,
     InvestigationResult,
     UniqueEvent,
+    infer_s1_source_kind,
+    normalize_unique_event,
 )
 from soclens.filters import (
     build_alerts_v3_triggered_param,
@@ -95,7 +102,7 @@ from soclens.filters import (
 from soclens.llm import LocalLLMClient, discover_available_ai_models
 from soclens.logging_bridge import AppLogHandler, AppLogStore, LogEntry
 from soclens.mock_api import MockAPIManager
-from soclens.note_utils import merge_normalized_notes, summarize_notes
+from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.osint import OSINTClient
 from soclens.s1_site_mapper import S1SiteResolver
 from soclens.sentinelone import SentinelOneClient
@@ -2811,49 +2818,145 @@ class WebRuntimeState:
         target_items: list[dict[str, Any]],
         *,
         source: str,
+        authoritative_note_ids: set[str] | None = None,
     ) -> None:
-        """Preserve previously hydrated notes (and S1 local attribution) across snapshot refreshes."""
+        """Preserve previously hydrated notes (and S1 local attribution) across summary polls.
+
+        Items whose notes were authoritatively fetched from the end system
+        (``authoritative_note_ids``) replace stale cached notes cleanly so note
+        edits and deletions synchronize accurately.
+        """
         if not prev_items or not target_items:
             return
-        prev_by_id: dict[str, Mapping[str, Any]] = {}
+        prev_by_key: dict[str, Mapping[str, Any]] = {}
         for pit in prev_items:
             if not isinstance(pit, Mapping):
                 continue
-            pid = str(
-                pit.get("id")
-                or pit.get("playbook_alert_id")
-                or pit.get("event_id")
-                or pit.get("finding_id")
-                or ""
-            ).strip()
-            if pid:
-                prev_by_id[pid] = pit
-        if not prev_by_id:
+            pid = cached_item_id(pit)
+            if not pid:
+                continue
+            skey = item_state_key(pid, str(pit.get("_instance_id") or "").strip())
+            prev_by_key[skey] = pit
+            prev_by_key.setdefault(pid, pit)
+        if not prev_by_key:
             return
+        auth_ids = authoritative_note_ids or set()
         for item in target_items:
-            iid = str(
-                item.get("id")
-                or item.get("playbook_alert_id")
-                or item.get("event_id")
-                or item.get("finding_id")
-                or ""
-            ).strip()
+            iid = cached_item_id(item)
             if not iid:
                 continue
-            prev = prev_by_id.get(iid)
+            skey = item_state_key(iid, str(item.get("_instance_id") or "").strip())
+            prev = prev_by_key.get(skey) or prev_by_key.get(iid)
             if prev is None:
                 continue
-            prev_notes = prev.get("notes")
             cur_notes = item.get("notes")
-            if isinstance(prev_notes, Sequence) and not isinstance(prev_notes, (str, bytes, bytearray)) and prev_notes:
-                merged = merge_normalized_notes(cur_notes or [], prev_notes, default_source=source)
-                item["notes"] = merged
-                cnt, latest = summarize_notes(merged)
+            if iid in auth_ids or skey in auth_ids:
+                cur_norm = merge_normalized_notes(cur_notes or [], [], default_source=source)
+                item["notes"] = cur_norm
+                cnt, latest = summarize_notes(cur_norm)
                 item["notes_count"] = cnt
                 item["latest_note"] = latest
+            else:
+                prev_notes = prev.get("notes")
+                if (
+                    isinstance(prev_notes, Sequence)
+                    and not isinstance(prev_notes, (str, bytes, bytearray))
+                    and prev_notes
+                ):
+                    merged = merge_normalized_notes(cur_notes or [], prev_notes, default_source=source)
+                    item["notes"] = merged
+                    cnt, latest = summarize_notes(merged)
+                    item["notes_count"] = cnt
+                    item["latest_note"] = latest
             if source == CACHE_SOURCE_S1:
                 if not str(item.get("assignedTo") or "").strip() and str(prev.get("assignedTo") or "").strip():
                     item["assignedTo"] = str(prev.get("assignedTo") or "").strip()
+            elif source in (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK):
+                if (
+                    (iid not in auth_ids and skey not in auth_ids)
+                    and not item.get("_detail_loaded")
+                    and prev.get("_detail_loaded")
+                ):
+                    ts_key = "status_date" if source == CACHE_SOURCE_RF else "updated"
+                    same_summary = (
+                        str(item.get("status") or "").strip() == str(prev.get("status") or "").strip()
+                        and (
+                            not str(item.get("assignee") or "").strip()
+                            or str(item.get("assignee") or "").strip() == str(prev.get("assignee") or "").strip()
+                        )
+                        and str(item.get("priority") or "").strip() == str(prev.get("priority") or "").strip()
+                        and str(item.get(ts_key) or "").strip() == str(prev.get(ts_key) or "").strip()
+                    )
+                    if same_summary:
+                        for det_fk in (
+                            "_detail_loaded",
+                            "assignee",
+                            "owner_name",
+                            "raw",
+                            "hits",
+                            "hits_count",
+                            "ai_insights",
+                            "screenshot_ids",
+                            "image_keys",
+                        ):
+                            if prev.get(det_fk) not in (None, "", []):
+                                item[det_fk] = copy.deepcopy(prev[det_fk])
+
+    def _sync_existing_unique_events_from_items(
+        self,
+        source: str,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        prev_items: Sequence[Mapping[str, Any]] | None = None,
+    ) -> int:
+        """Keep existing ``unique_events`` rows synchronized when cached alert state/notes change."""
+        if self.storage_error is not None or not items:
+            return 0
+        prev_sigs: dict[str, str] = {}
+        if prev_items:
+            for pit in prev_items:
+                if not isinstance(pit, Mapping):
+                    continue
+                pid = cached_item_id(pit)
+                if not pid:
+                    continue
+                pskey = item_state_key(pid, str(pit.get("_instance_id") or "").strip())
+                st = build_cached_item_current_state(pit, source=source)
+                prev_sigs[pskey] = str(st.get("signature") or "")
+                prev_sigs.setdefault(pid, str(st.get("signature") or ""))
+        updated = 0
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            iid = cached_item_id(item)
+            if not iid:
+                continue
+            skey = item_state_key(iid, str(item.get("_instance_id") or "").strip())
+            if prev_items is not None:
+                cur_sig = str(build_cached_item_current_state(item, source=source).get("signature") or "")
+                old_sig = prev_sigs.get(skey) or prev_sigs.get(iid)
+                if old_sig and old_sig == cur_sig:
+                    continue
+            if source == CACHE_SOURCE_ES:
+                sk: Any = "splunk_es"
+            elif source == CACHE_SOURCE_RF:
+                sk = "rf_alert"
+            elif source == CACHE_SOURCE_RF_PLAYBOOK:
+                sk = "rf_playbook"
+            elif source == CACHE_SOURCE_S1:
+                sk = infer_s1_source_kind(item)
+            else:
+                continue
+            try:
+                ev = normalize_unique_event(sk, item)
+                existing_row = self.storage.get_unique_event(ev.event_key)
+                if existing_row is None:
+                    continue
+                self.storage.upsert_unique_event(ev.to_dict())
+                updated += 1
+            except Exception as exc:
+                logger.debug("UniqueEvent sync skipped for %s/%s: %s", source, iid, exc)
+        return updated
 
     @staticmethod
     def _merge_meta_dicts(
@@ -2893,6 +2996,14 @@ class WebRuntimeState:
         """Persist alert updates while preserving up to 30d DB cache across narrower refreshes."""
         now = time.time()
         incoming = [dict(x) for x in new_items if isinstance(x, Mapping)]
+        clean_meta = dict(meta) if isinstance(meta, Mapping) else {}
+        raw_auth_ids = clean_meta.pop("_authoritative_note_ids", None)
+        auth_ids_set: set[str] = (
+            {str(x).strip() for x in raw_auth_ids if str(x).strip()}
+            if isinstance(raw_auth_ids, (list, set, tuple))
+            else set()
+        )
+        meta = clean_meta or None
         beyond_30d = is_uncacheable_beyond_30d(
             canon_tf, date_from=date_from, date_to=date_to, now=now
         )
@@ -3002,7 +3113,15 @@ class WebRuntimeState:
 
         if is_partial_merge:
             if skip_if_unchanged and prev_entry is not None:
-                new_cnt, upd_cnt = compute_delta_changes(prev_entry.items, incoming)
+                diff_incoming = [dict(x) for x in incoming]
+                if prev_entry.items and diff_incoming:
+                    self._carry_forward_cached_enrichments(
+                        prev_entry.items,
+                        diff_incoming,
+                        source=source,
+                        authoritative_note_ids=auth_ids_set,
+                    )
+                new_cnt, upd_cnt = compute_delta_changes(prev_entry.items, diff_incoming)
                 if new_cnt == 0 and upd_cnt == 0:
                     existing_tf = entry_covered_timeframe(prev_entry)
                     return [dict(x) for x in prev_entry.items], existing_tf, False
@@ -3097,7 +3216,12 @@ class WebRuntimeState:
                     else:
                         merged_meta["covered_since"] = now - eff_cov_secs
             if prev_entry is not None and prev_entry.items:
-                self._carry_forward_cached_enrichments(prev_entry.items, stored_items, source=source)
+                self._carry_forward_cached_enrichments(
+                    prev_entry.items,
+                    stored_items,
+                    source=source,
+                    authoritative_note_ids=auth_ids_set,
+                )
 
         else:
             eff_cov_secs = float(req_secs or 0.0)
@@ -3143,7 +3267,36 @@ class WebRuntimeState:
                 merged_meta["covered_timeframe"] = stored_tf
                 merged_meta["covered_since"] = now - eff_cov_secs
             if prev_entry is not None and prev_entry.items:
-                self._carry_forward_cached_enrichments(prev_entry.items, stored_items, source=source)
+                self._carry_forward_cached_enrichments(
+                    prev_entry.items,
+                    stored_items,
+                    source=source,
+                    authoritative_note_ids=auth_ids_set,
+                )
+
+        if isinstance(merged_meta.get("details"), Mapping):
+            merged_meta["details"] = reconcile_details_with_items(
+                merged_meta.get("details"),
+                stored_items,
+                source=source,
+                prev_states=prev_meta.get("item_states")
+                if isinstance(prev_meta.get("item_states"), Mapping)
+                else None,
+                authoritative_note_ids=auth_ids_set,
+            )
+        merged_meta["item_states"] = build_source_item_states(
+            source,
+            stored_items,
+            details=merged_meta.get("details")
+            if isinstance(merged_meta.get("details"), Mapping)
+            else None,
+            prev_states=prev_meta.get("item_states")
+            if isinstance(prev_meta.get("item_states"), Mapping)
+            else None,
+            state_synced_at=now,
+            notes_synced_at=now if auth_ids_set else None,
+            notes_synced_ids=auth_ids_set or None,
+        )
 
         if poll_kind == "15m":
             merged_meta["last_15m_poll_at"] = now
@@ -3156,6 +3309,11 @@ class WebRuntimeState:
 
         self.alert_cache.put(
             source, stored_items, timeframe=stored_tf, meta=merged_meta, fetched_at=now
+        )
+        self._sync_existing_unique_events_from_items(
+            source,
+            stored_items,
+            prev_items=prev_entry.items if prev_entry is not None else None,
         )
         return stored_items, stored_tf, True
 
@@ -3501,10 +3659,8 @@ class WebRuntimeState:
                                 es_inst_items.append(row)
                     list_notes_fn = getattr(es, "list_notes_hybrid", None) or getattr(es, "list_notes", None)
                     if callable(list_notes_fn):
-                        hyd_cnt = 0
+                        notes_targets: list[tuple[dict[str, Any], str]] = []
                         for item in es_inst_items:
-                            if hyd_cnt >= 20 or self.shutdown_event.is_set() or self._cleaned_up:
-                                break
                             raw_item_val = item.get("raw")
                             raw_sub: Mapping[Any, Any] = raw_item_val if isinstance(raw_item_val, Mapping) else {}
                             expect_notes = bool(
@@ -3515,20 +3671,29 @@ class WebRuntimeState:
                             if not expect_notes or item.get("notes"):
                                 continue
                             eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
-                            if not eid:
-                                continue
-                            try:
-                                notes_res = list_notes_fn(eid)
-                                raw_notes = notes_res.get("items") if isinstance(notes_res, Mapping) else []
-                                merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="splunk_es")
+                            if eid:
+                                notes_targets.append((item, eid))
+                        if notes_targets:
+                            fetched_map = self._fetch_notes_batch_concurrent(
+                                [eid for _, eid in notes_targets],
+                                lambda eid_val, fn=list_notes_fn: (
+                                    res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
+                                ),
+                                thread_prefix="soclens-es-fetch-notes",
+                            )
+                            for it_ref, eid_val in notes_targets:
+                                if eid_val not in fetched_map:
+                                    continue
+                                merged = merge_normalized_notes(
+                                    it_ref.get("notes") or [],
+                                    fetched_map[eid_val],
+                                    default_source="splunk_es",
+                                )
                                 if merged:
-                                    item["notes"] = merged
+                                    it_ref["notes"] = merged
                                     cnt, latest = summarize_notes(merged)
-                                    item["notes_count"] = cnt
-                                    item["latest_note"] = latest
-                                hyd_cnt += 1
-                            except Exception:
-                                break
+                                    it_ref["notes_count"] = cnt
+                                    it_ref["latest_note"] = latest
                     all_es_items.extend(es_inst_items)
                     any_ok = True
                 except Exception as exc:
@@ -3582,10 +3747,8 @@ class WebRuntimeState:
                         all_s1_items.append(item)
                     list_s1_notes = getattr(s1, "list_threat_notes", None)
                     if callable(list_s1_notes):
-                        s1_note_fetches = 0
+                        s1_note_targets: list[tuple[dict[str, Any], str]] = []
                         for item in inst_items:
-                            if s1_note_fetches >= 25 or self.shutdown_event.is_set() or self._cleaned_up:
-                                break
                             if str(item.get("recordType") or "") == "cloud_alert":
                                 continue
                             raw_ti_val = item.get("threatInfo")
@@ -3593,19 +3756,27 @@ class WebRuntimeState:
                             if not (item.get("noteExists") or tinfo.get("noteExists")):
                                 continue
                             tid = str(item.get("id") or "").strip()
-                            if not tid or item.get("notes"):
-                                continue
-                            try:
-                                raw_notes = list_s1_notes(tid, limit=50, max_pages=2)
-                                merged = merge_normalized_notes(item.get("notes") or [], raw_notes or [], default_source="sentinelone")
+                            if tid and not item.get("notes"):
+                                s1_note_targets.append((item, tid))
+                        if s1_note_targets:
+                            fetched_s1_map = self._fetch_notes_batch_concurrent(
+                                [tid for _, tid in s1_note_targets],
+                                lambda tid_val, fn=list_s1_notes: fn(tid_val, limit=100, max_pages=3),
+                                thread_prefix="soclens-s1-fetch-notes",
+                            )
+                            for it_ref, tid_val in s1_note_targets:
+                                if tid_val not in fetched_s1_map:
+                                    continue
+                                merged = merge_normalized_notes(
+                                    it_ref.get("notes") or [],
+                                    fetched_s1_map[tid_val],
+                                    default_source="sentinelone",
+                                )
                                 if merged:
-                                    item["notes"] = merged
+                                    it_ref["notes"] = merged
                                     cnt, latest = summarize_notes(merged)
-                                    item["notes_count"] = cnt
-                                    item["latest_note"] = latest
-                                s1_note_fetches += 1
-                            except Exception:
-                                break
+                                    it_ref["notes_count"] = cnt
+                                    it_ref["latest_note"] = latest
                     any_ok = True
                 except Exception as exc:
                     last_exc = exc
@@ -3874,8 +4045,14 @@ class WebRuntimeState:
                 except Exception as exc:
                     logger.debug("S1 site resolution during 15m poll skipped: %s", exc)
 
-            # Hydrate latest cluster snapshot before computing diff so no peer updates are missed.
+            # Hydrate latest cluster snapshot and reconcile cached items outside the 15m poll window
+            # so upstream state changes (closures, reassignments, verdicts, notes) sync automatically.
             self._sync_hydrate_from_storage([source], emit_sse=False)
+            self._reconcile_cached_items_for_poll(
+                source,
+                fetched_items=fetched_items,
+                fetch_meta=fetch_meta,
+            )
             stored_items, stored_tf, changed = self._store_merged_snapshot_items(
                 source,
                 fetched_items,
@@ -4875,6 +5052,7 @@ class WebRuntimeState:
 
                 rt._publish_live_refresh_progress()
                 recent_marked = False
+                last_status = ""
                 for idx, (lbl, s_tf, s_from, s_to, s_delta) in enumerate(slices):
                     if _is_stale_job(rt):
                         return
@@ -4921,8 +5099,13 @@ class WebRuntimeState:
                             recent_marked = True
                             rt._live_refresh_state["recent_ready_sources"] += 1
                     rt._publish_live_refresh_progress()
+                    last_status = status
                     if status in ("unconfigured", "denied", "unavailable", "cancelled"):
                         break
+
+                if last_status not in ("unconfigured", "denied", "unavailable", "cancelled") and not rt.shutdown_event.is_set():
+                    with contextlib.suppress(Exception):
+                        rt.hydrate_queue_notes(sources=[cache_key], sync_state=True)
 
                 with rt._live_refresh_lock:
                     if rt._live_refresh_gen != job_id:
@@ -5714,13 +5897,1088 @@ class WebRuntimeState:
         with self._recent_note_claims_lock:
             self._recent_note_claims.pop(key, None)
 
+    def _fetch_notes_batch_concurrent(
+        self,
+        item_ids: Sequence[str],
+        fetch_fn: Callable[[str], Any],
+        *,
+        thread_prefix: str = "soclens-note-sync",
+        max_workers: int = 6,
+    ) -> dict[str, list[Any]]:
+        """Fetch raw notes concurrently for ``item_ids`` with auth-error abort protection."""
+        unique_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in item_ids:
+            cid = str(raw_id or "").strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                unique_ids.append(cid)
+        if not unique_ids or self.shutdown_event.is_set() or self._cleaned_up:
+            return {}
+
+        def _worker(cid: str) -> tuple[str, list[Any]] | None:
+            if self.shutdown_event.is_set() or self._cleaned_up:
+                return None
+            raw = fetch_fn(cid)
+            return cid, list(raw) if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)) else []
+
+        results: dict[str, list[Any]] = {}
+        workers = max(1, min(max_workers, len(unique_ids)))
+        if workers == 1:
+            for cid in unique_ids:
+                try:
+                    res = _worker(cid)
+                    if res is not None:
+                        results[res[0]] = res[1]
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) in (401, 403):
+                        break
+                    logger.debug("Note fetch skipped for %s: %s", cid, exc)
+            return results
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_prefix) as pool:
+            futs = [pool.submit(_worker, cid) for cid in unique_ids]
+            for fut in as_completed(futs):
+                try:
+                    res = fut.result()
+                    if res is not None:
+                        results[res[0]] = res[1]
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) in (401, 403):
+                        for pending in futs:
+                            pending.cancel()
+                        break
+                    logger.debug("Concurrent note fetch skipped item: %s", exc)
+        return results
+
+    def _fetch_details_batch_concurrent(
+        self,
+        targets: Sequence[tuple[str, Any]],
+        fetch_fn: Callable[[Any], Any],
+        *,
+        thread_prefix: str = "soclens-detail-sync",
+        max_workers: int = 6,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch detail payloads concurrently for keyed items with auth-error abort protection."""
+        unique_targets: list[tuple[str, Any]] = []
+        seen: set[str] = set()
+        for key, arg in targets:
+            ck = str(key or "").strip()
+            if ck and ck not in seen:
+                seen.add(ck)
+                unique_targets.append((ck, arg))
+        if not unique_targets or self.shutdown_event.is_set() or self._cleaned_up:
+            return {}
+
+        def _worker(pair: tuple[str, Any]) -> tuple[str, dict[str, Any]] | None:
+            ck, arg = pair
+            if self.shutdown_event.is_set() or self._cleaned_up:
+                return None
+            resp = fetch_fn(arg)
+            payload = (
+                resp.get("data")
+                if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping)
+                else resp
+            )
+            if isinstance(payload, Mapping) and payload:
+                return ck, dict(payload)
+            return None
+
+        results: dict[str, dict[str, Any]] = {}
+        workers = max(1, min(max_workers, len(unique_targets)))
+        if workers == 1:
+            for pair in unique_targets:
+                try:
+                    res = _worker(pair)
+                    if res is not None:
+                        results[res[0]] = res[1]
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) in (401, 403):
+                        break
+                    logger.debug("Detail fetch skipped for %s: %s", pair[0], exc)
+            return results
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_prefix) as pool:
+            futs = [pool.submit(_worker, pair) for pair in unique_targets]
+            for fut in as_completed(futs):
+                try:
+                    res = fut.result()
+                    if res is not None:
+                        results[res[0]] = res[1]
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) in (401, 403):
+                        for pending in futs:
+                            pending.cancel()
+                        break
+                    logger.debug("Concurrent detail fetch skipped item: %s", exc)
+        return results
+
+    @staticmethod
+    def _chunk_ids(ids: Sequence[str], size: int = 50) -> list[list[str]]:
+        out: list[list[str]] = []
+        seen: set[str] = set()
+        deduped: list[str] = []
+        for raw_id in ids:
+            cid = str(raw_id or "").strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                deduped.append(cid)
+        for i in range(0, len(deduped), max(1, size)):
+            out.append(deduped[i : i + max(1, size)])
+        return out
+
+    @staticmethod
+    def _group_sync_items_by_instance(
+        items: Sequence[dict[str, Any]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in items:
+            inst = str(row.get("_instance_id") or "primary").strip() or "primary"
+            grouped.setdefault(inst, []).append(row)
+        return grouped
+
+    @staticmethod
+    def _find_working_index(
+        item_id: str,
+        inst_id: str,
+        idx_by_skey: Mapping[str, int],
+        idx_by_id: Mapping[str, int],
+    ) -> int | None:
+        pos = idx_by_skey.get(item_state_key(item_id, inst_id))
+        if pos is None:
+            pos = idx_by_id.get(item_id)
+        return pos
+
+    @staticmethod
+    def _merge_refreshed_summary_into_item(
+        cur: dict[str, Any],
+        fresh: Mapping[str, Any],
+        *,
+        inst_id: str,
+        inst_label: str,
+        preserve_assigned_to: bool = False,
+    ) -> None:
+        prev_assigned = str(cur.get("assignedTo") or "").strip()
+        prev_notes = cur.get("notes")
+        prev_cnt = cur.get("notes_count")
+        prev_latest = cur.get("latest_note")
+        cur.update(fresh)
+        cur["_instance_id"] = inst_id
+        cur["_instance_label"] = inst_label
+        fresh_raw = fresh.get("raw") if isinstance(fresh.get("raw"), Mapping) else {}
+        for sub_k in ("threatInfo", "alertInfo"):
+            if isinstance(fresh_raw.get(sub_k), Mapping):
+                cur[sub_k] = dict(fresh_raw[sub_k])
+            elif isinstance(cur.get(sub_k), Mapping):
+                sub_copy = dict(cur[sub_k])
+                for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
+                    if fk in fresh and fresh.get(fk) not in (None, ""):
+                        sub_copy[fk] = fresh[fk]
+                cur[sub_k] = sub_copy
+        if preserve_assigned_to and not str(fresh.get("assignedTo") or "").strip() and prev_assigned:
+            cur["assignedTo"] = prev_assigned
+        if not fresh.get("notes") and isinstance(prev_notes, list):
+            cur["notes"] = prev_notes
+            if prev_cnt is not None:
+                cur["notes_count"] = prev_cnt
+            if prev_latest is not None:
+                cur["latest_note"] = prev_latest
+
+    def _sync_s1_state_and_notes_items(
+        self,
+        working_items: list[dict[str, Any]],
+        *,
+        idx_by_skey: Mapping[str, int],
+        idx_by_id: Mapping[str, int],
+        before_sigs: Sequence[str],
+        before_hydrated: Sequence[bool],
+        sync_state: bool,
+        fetch_notes: bool,
+        force_all_notes: bool,
+        allow_list_fallback: bool,
+        author_resolver: Any,
+        auth_note_ids: set[str],
+        details_updates: dict[str, dict[str, Any]],
+    ) -> int:
+        client_rows = self.get_s1_clients(scope="global")
+        if not client_rows:
+            return 0
+        s1_clients = {cid: cli for cid, _lbl, cli in client_rows}
+        s1_labels = {cid: lbl for cid, lbl, _cli in client_rows}
+        default_s1 = next(iter(s1_clients.values()), None)
+        checked = 0
+        state_refreshed_idxs: set[int] = set()
+
+        for inst_id, inst_rows in self._group_sync_items_by_instance(working_items).items():
+            s1_cli = s1_clients.get(inst_id) or default_s1
+            if s1_cli is None:
+                continue
+            inst_lbl = s1_labels.get(inst_id, inst_id)
+            if sync_state:
+                threat_ids = [
+                    cached_item_id(r)
+                    for r in inst_rows
+                    if str(r.get("recordType") or "") != "cloud_alert" and cached_item_id(r)
+                ]
+                cloud_ids = [
+                    cached_item_id(r)
+                    for r in inst_rows
+                    if str(r.get("recordType") or "") == "cloud_alert" and cached_item_id(r)
+                ]
+                list_threats_fn = getattr(s1_cli, "list_threats", None)
+                list_cloud_fn = getattr(s1_cli, "list_cloud_alerts", None)
+                norm_fn = getattr(s1_cli, "normalize_alert", None)
+
+                def _apply_s1_rows(
+                    raw_rows: Sequence[Mapping[str, Any]],
+                    skind: str,
+                    *,
+                    cur_inst_id: str = inst_id,
+                    cur_inst_lbl: str = inst_lbl,
+                    cur_norm_fn: Any = norm_fn,
+                ) -> None:
+                    resolved_batch: list[dict[str, Any]] = []
+                    for r in raw_rows:
+                        norm_r = (
+                            cur_norm_fn(dict(r), source_kind=skind)
+                            if callable(cur_norm_fn)
+                            else dict(r)
+                        )
+                        norm_r["_instance_id"] = cur_inst_id
+                        norm_r["_instance_label"] = cur_inst_lbl
+                        resolved_batch.append(norm_r)
+                    if resolved_batch:
+                        with contextlib.suppress(Exception):
+                            resolved_batch = self.s1_site_resolver.resolve_items(
+                                resolved_batch,
+                                allow_live_api=False,
+                                include_es_assets=False,
+                                persist=False,
+                            )
+                    for nr in resolved_batch:
+                        pos = self._find_working_index(
+                            cached_item_id(nr), cur_inst_id, idx_by_skey, idx_by_id
+                        )
+                        if pos is None:
+                            continue
+                        self._merge_refreshed_summary_into_item(
+                            working_items[pos],
+                            nr,
+                            inst_id=cur_inst_id,
+                            inst_label=cur_inst_lbl,
+                            preserve_assigned_to=True,
+                        )
+                        state_refreshed_idxs.add(pos)
+
+                used_batch_state = False
+                if threat_ids and callable(list_threats_fn) and _accepts_kwarg(list_threats_fn, "ids"):
+                    used_batch_state = True
+                    for chunk in self._chunk_ids(threat_ids, size=50):
+                        checked += len(chunk)
+                        with contextlib.suppress(Exception):
+                            fetched_threats = list_threats_fn(ids=chunk, limit=max(50, len(chunk)))
+                            if isinstance(fetched_threats, Sequence):
+                                _apply_s1_rows(fetched_threats, "s1_threat")
+                if cloud_ids and callable(list_cloud_fn) and _accepts_kwarg(list_cloud_fn, "ids"):
+                    used_batch_state = True
+                    for chunk in self._chunk_ids(cloud_ids, size=50):
+                        checked += len(chunk)
+                        with contextlib.suppress(Exception):
+                            fetched_cloud = list_cloud_fn(ids=chunk, limit=max(50, len(chunk)))
+                            if isinstance(fetched_cloud, Sequence):
+                                _apply_s1_rows(fetched_cloud, "s1_cloud_alert")
+                if not used_batch_state and allow_list_fallback:
+                    uni_fn = getattr(s1_cli, "list_unified_alerts", None)
+                    if callable(uni_fn):
+                        with contextlib.suppress(Exception):
+                            all_rows = uni_fn(limit=max(200, len(inst_rows)))
+                            checked += len(inst_rows)
+                            if isinstance(all_rows, Sequence):
+                                _apply_s1_rows(
+                                    [dict(x) for x in all_rows if isinstance(x, Mapping)],
+                                    "s1_threat",
+                                )
+
+            list_s1_notes = getattr(s1_cli, "list_threat_notes", None) if fetch_notes else None
+            if callable(list_s1_notes):
+                note_ids: list[str] = []
+                for pos, it in enumerate(working_items):
+                    if (str(it.get("_instance_id") or "primary").strip() or "primary") != inst_id:
+                        continue
+                    if str(it.get("recordType") or "") == "cloud_alert":
+                        continue
+                    tid = cached_item_id(it)
+                    if not tid:
+                        continue
+                    raw_ti = it.get("threatInfo")
+                    tinfo = raw_ti if isinstance(raw_ti, Mapping) else {}
+                    note_flagged = bool(it.get("noteExists") or tinfo.get("noteExists"))
+                    after_sig = str(
+                        build_cached_item_current_state(it, source=CACHE_SOURCE_S1).get("signature") or ""
+                    )
+                    if (
+                        force_all_notes
+                        or not before_hydrated[pos]
+                        or after_sig != before_sigs[pos]
+                        or (pos in state_refreshed_idxs and note_flagged)
+                    ):
+                        note_ids.append(tid)
+                if note_ids:
+                    checked += len(note_ids)
+                    raw_notes_map = self._fetch_notes_batch_concurrent(
+                        note_ids,
+                        lambda tid_val, fn=list_s1_notes: fn(tid_val, limit=100, max_pages=3),
+                        thread_prefix="soclens-s1-sync-notes",
+                    )
+                    for tid_val, raw_notes in raw_notes_map.items():
+                        pos = self._find_working_index(tid_val, inst_id, idx_by_skey, idx_by_id)
+                        if pos is None:
+                            continue
+                        it = working_items[pos]
+                        merged_notes = merge_normalized_notes(
+                            raw_notes,
+                            [],
+                            default_source="sentinelone",
+                            author_resolver=author_resolver,
+                        )
+                        cnt, latest = summarize_notes(merged_notes)
+                        it["notes"] = merged_notes
+                        it["notes_count"] = cnt
+                        it["latest_note"] = latest
+                        it["noteExists"] = bool(cnt > 0)
+                        details_updates[tid_val] = {"notes": merged_notes, "data": list(raw_notes)}
+                        auth_note_ids.add(tid_val)
+                        auth_note_ids.add(item_state_key(tid_val, inst_id))
+        return checked
+
+    def _sync_es_state_and_notes_items(
+        self,
+        working_items: list[dict[str, Any]],
+        *,
+        idx_by_skey: Mapping[str, int],
+        idx_by_id: Mapping[str, int],
+        before_sigs: Sequence[str],
+        before_hydrated: Sequence[bool],
+        sync_state: bool,
+        fetch_notes: bool,
+        force_all_notes: bool,
+        allow_list_fallback: bool,
+        author_resolver: Any,
+        auth_note_ids: set[str],
+        details_updates: dict[str, dict[str, Any]],
+    ) -> int:
+        del allow_list_fallback
+        client_rows = self.get_splunk_es_clients(scope="global")
+        if not client_rows:
+            return 0
+        es_clients = {cid: cli for cid, _lbl, cli in client_rows}
+        es_labels = {cid: lbl for cid, lbl, _cli in client_rows}
+        default_es = next(iter(es_clients.values()), None)
+        checked = 0
+        state_refreshed_idxs: set[int] = set()
+
+        for inst_id, inst_rows in self._group_sync_items_by_instance(working_items).items():
+            es_cli = es_clients.get(inst_id) or default_es
+            if es_cli is None:
+                continue
+            inst_lbl = es_labels.get(inst_id, inst_id)
+            if sync_state:
+                finding_ids: list[str] = []
+                inv_ids: list[str] = []
+                for r in inst_rows:
+                    eid = cached_item_id(r)
+                    if not eid:
+                        continue
+                    if (
+                        str(r.get("record_type") or "").strip().lower() == "investigation"
+                        or bool(r.get("is_investigation"))
+                    ):
+                        inv_ids.append(eid)
+                    else:
+                        finding_ids.append(eid)
+
+                def _apply_es_rows(
+                    rows_in: Sequence[Mapping[str, Any]],
+                    *,
+                    cur_inst_id: str = inst_id,
+                    cur_inst_lbl: str = inst_lbl,
+                ) -> None:
+                    for row in rows_in:
+                        if not isinstance(row, Mapping):
+                            continue
+                        eid = cached_item_id(row)
+                        if not eid:
+                            continue
+                        pos = self._find_working_index(eid, cur_inst_id, idx_by_skey, idx_by_id)
+                        if pos is None:
+                            continue
+                        self._merge_refreshed_summary_into_item(
+                            working_items[pos],
+                            row,
+                            inst_id=cur_inst_id,
+                            inst_label=cur_inst_lbl,
+                        )
+                        state_refreshed_idxs.add(pos)
+
+                list_findings_fn = getattr(es_cli, "list_findings", None)
+                if (
+                    finding_ids
+                    and callable(list_findings_fn)
+                    and _accepts_kwarg(list_findings_fn, "finding_ids")
+                ):
+                    for chunk in self._chunk_ids(finding_ids, size=50):
+                        checked += len(chunk)
+                        with contextlib.suppress(Exception):
+                            rows = list_findings_fn(
+                                finding_ids=chunk,
+                                earliest="0",
+                                latest="now",
+                                limit=max(50, len(chunk)),
+                            )
+                            if isinstance(rows, Sequence):
+                                _apply_es_rows(rows)
+
+                list_inv_fn = getattr(es_cli, "list_investigations", None)
+                if inv_ids and callable(list_inv_fn) and _accepts_kwarg(list_inv_fn, "ids"):
+                    for chunk in self._chunk_ids(inv_ids, size=50):
+                        checked += len(chunk)
+                        with contextlib.suppress(Exception):
+                            rows = list_inv_fn(ids=chunk, limit=max(50, len(chunk)))
+                            if isinstance(rows, Sequence):
+                                _apply_es_rows(rows)
+
+            list_notes_fn = (
+                (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None))
+                if fetch_notes
+                else None
+            )
+            if callable(list_notes_fn):
+                note_ids: list[str] = []
+                for pos, it in enumerate(working_items):
+                    if (str(it.get("_instance_id") or "primary").strip() or "primary") != inst_id:
+                        continue
+                    eid = cached_item_id(it)
+                    if not eid:
+                        continue
+                    raw_sub = it.get("raw") if isinstance(it.get("raw"), Mapping) else {}
+                    expect_notes = bool(
+                        it.get("has_notes")
+                        or raw_sub.get("has_notes")
+                        or int(
+                            it.get("note_count")
+                            or raw_sub.get("note_count")
+                            or raw_sub.get("count_notes")
+                            or 0
+                        )
+                        > 0
+                    )
+                    after_sig = str(
+                        build_cached_item_current_state(it, source=CACHE_SOURCE_ES).get("signature")
+                        or ""
+                    )
+                    if (
+                        force_all_notes
+                        or not before_hydrated[pos]
+                        or after_sig != before_sigs[pos]
+                        or (pos in state_refreshed_idxs and expect_notes)
+                    ):
+                        note_ids.append(eid)
+                if note_ids:
+                    checked += len(note_ids)
+                    raw_notes_map = self._fetch_notes_batch_concurrent(
+                        note_ids,
+                        lambda eid_val, fn=list_notes_fn: (
+                            res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
+                        ),
+                        thread_prefix="soclens-es-sync-notes",
+                    )
+                    for eid_val, raw_notes in raw_notes_map.items():
+                        pos = self._find_working_index(eid_val, inst_id, idx_by_skey, idx_by_id)
+                        if pos is None:
+                            continue
+                        it = working_items[pos]
+                        merged_notes = merge_normalized_notes(
+                            raw_notes,
+                            [],
+                            default_source="splunk_es",
+                            author_resolver=author_resolver,
+                        )
+                        cnt, latest = summarize_notes(merged_notes)
+                        it["notes"] = merged_notes
+                        it["notes_count"] = cnt
+                        it["latest_note"] = latest
+                        it["has_notes"] = bool(cnt > 0)
+                        it["note_count"] = cnt
+                        details_updates[eid_val] = {"notes": merged_notes, "items": list(raw_notes)}
+                        auth_note_ids.add(eid_val)
+                        auth_note_ids.add(item_state_key(eid_val, inst_id))
+        return checked
+
+    def _sync_rf_classic_state_and_notes_items(
+        self,
+        working_items: list[dict[str, Any]],
+        *,
+        idx_by_skey: Mapping[str, int],
+        idx_by_id: Mapping[str, int],
+        before_sigs: Sequence[str],
+        before_hydrated: Sequence[bool],
+        sync_state: bool,
+        fetch_notes: bool,
+        force_all_notes: bool,
+        allow_list_fallback: bool,
+        author_resolver: Any,
+        auth_note_ids: set[str],
+        details_updates: dict[str, dict[str, Any]],
+    ) -> int:
+        del before_sigs, before_hydrated, sync_state, fetch_notes, force_all_notes
+        from soclens.rf_formatters import extract_alerts_v3, normalize_alert_v3
+
+        client_rows = self.get_rf_clients(scope="global")
+        if not client_rows:
+            return 0
+        rf_clients = {cid: cli for cid, _lbl, cli in client_rows}
+        rf_labels = {cid: lbl for cid, lbl, _cli in client_rows}
+        default_rf = next(iter(rf_clients.values()), None)
+        checked = 0
+
+        for inst_id, inst_rows in self._group_sync_items_by_instance(working_items).items():
+            rf_cli = rf_clients.get(inst_id) or default_rf
+            if rf_cli is None:
+                continue
+            inst_lbl = rf_labels.get(inst_id, inst_id)
+            get_v3 = getattr(rf_cli, "get_alert_v3", None)
+            if callable(get_v3):
+                detail_targets = [
+                    (cached_item_id(r), cached_item_id(r)) for r in inst_rows if cached_item_id(r)
+                ]
+                if not detail_targets:
+                    continue
+                checked += len(detail_targets)
+                det_results = self._fetch_details_batch_concurrent(
+                    detail_targets,
+                    lambda aid_val, fn=get_v3: fn(aid_val),
+                    thread_prefix="soclens-rf-sync",
+                )
+                for aid_val, det_payload in det_results.items():
+                    pos = self._find_working_index(aid_val, inst_id, idx_by_skey, idx_by_id)
+                    if pos is None:
+                        continue
+                    it = working_items[pos]
+                    norm_v3 = dict(normalize_alert_v3(dict(det_payload)))
+                    it["_instance_id"] = inst_id
+                    it["_instance_label"] = inst_lbl
+                    for fk in (
+                        "status",
+                        "review_status",
+                        "priority",
+                        "hits",
+                        "hits_count",
+                        "ai_insights",
+                        "primary_entity",
+                        "rule_name",
+                        "org_name",
+                        "portal_url",
+                        "status_date",
+                        "title",
+                        "type",
+                        "triggered",
+                    ):
+                        val = norm_v3.get(fk)
+                        if val not in ("", None, "-", [], 0):
+                            it[fk] = val
+                    if "assignee" in norm_v3:
+                        it["assignee"] = norm_v3["assignee"]
+                    if "note" in norm_v3:
+                        it["note"] = norm_v3["note"]
+                    if isinstance(norm_v3.get("raw"), Mapping):
+                        it["raw"] = dict(norm_v3["raw"])
+                    it["_detail_loaded"] = True
+                    it.pop("notes", None)
+                    it.pop("notes_count", None)
+                    it.pop("latest_note", None)
+                    merged_notes = extract_item_notes(
+                        it,
+                        source_kind="rf_alert",
+                        cached_detail=det_payload,
+                        author_resolver=author_resolver,
+                    )
+                    cnt, latest = summarize_notes(merged_notes)
+                    it["notes"] = merged_notes
+                    it["notes_count"] = cnt
+                    it["latest_note"] = latest
+                    details_updates[aid_val] = dict(det_payload)
+                    auth_note_ids.add(aid_val)
+                    auth_note_ids.add(item_state_key(aid_val, inst_id))
+            elif allow_list_fallback:
+                search_v3 = getattr(rf_cli, "search_alerts_v3", None)
+                if callable(search_v3):
+                    with contextlib.suppress(Exception):
+                        raw_resp = search_v3(limit=max(200, len(inst_rows)))
+                        raw_v3, _tot = extract_alerts_v3(raw_resp)
+                        checked += len(inst_rows)
+                        for x in raw_v3:
+                            norm_v3 = dict(normalize_alert_v3(x))
+                            aid_val = cached_item_id(norm_v3)
+                            pos = self._find_working_index(aid_val, inst_id, idx_by_skey, idx_by_id)
+                            if pos is None:
+                                continue
+                            it = working_items[pos]
+                            for fk in (
+                                "status",
+                                "review_status",
+                                "priority",
+                                "assignee",
+                                "note",
+                                "status_date",
+                                "ai_insights",
+                                "raw",
+                            ):
+                                if fk in norm_v3:
+                                    it[fk] = norm_v3[fk]
+                            merged_notes = extract_item_notes(
+                                it, source_kind="rf_alert", author_resolver=author_resolver
+                            )
+                            cnt, latest = summarize_notes(merged_notes)
+                            it["notes"] = merged_notes
+                            it["notes_count"] = cnt
+                            it["latest_note"] = latest
+                            auth_note_ids.add(aid_val)
+                            auth_note_ids.add(item_state_key(aid_val, inst_id))
+        return checked
+
+    def _sync_rf_playbook_state_and_notes_items(
+        self,
+        working_items: list[dict[str, Any]],
+        *,
+        idx_by_skey: Mapping[str, int],
+        idx_by_id: Mapping[str, int],
+        before_sigs: Sequence[str],
+        before_hydrated: Sequence[bool],
+        sync_state: bool,
+        fetch_notes: bool,
+        force_all_notes: bool,
+        allow_list_fallback: bool,
+        author_resolver: Any,
+        auth_note_ids: set[str],
+        details_updates: dict[str, dict[str, Any]],
+        det_map: Mapping[str, Any] | None = None,
+    ) -> int:
+        del before_sigs, sync_state, fetch_notes, allow_list_fallback
+        from soclens.rf_formatters import is_playbook_detail_stale, normalize_playbook_alert
+
+        client_rows = self.get_rf_clients(scope="global")
+        if not client_rows:
+            return 0
+        rf_clients = {cid: cli for cid, _lbl, cli in client_rows}
+        rf_labels = {cid: lbl for cid, lbl, _cli in client_rows}
+        default_rf = next(iter(rf_clients.values()), None)
+        det_lookup = det_map if isinstance(det_map, Mapping) else {}
+        checked = 0
+
+        for inst_id, _inst_rows in self._group_sync_items_by_instance(working_items).items():
+            rf_cli = rf_clients.get(inst_id) or default_rf
+            if rf_cli is None:
+                continue
+            inst_lbl = rf_labels.get(inst_id, inst_id)
+            get_pb = getattr(rf_cli, "get_playbook_alert", None)
+            get_prev = getattr(rf_cli, "get_playbook_alert_preview", None)
+            if not callable(get_pb) and not callable(get_prev):
+                continue
+
+            pb_targets: list[tuple[str, tuple[str, str]]] = []
+            for pos, it in enumerate(working_items):
+                if (str(it.get("_instance_id") or "primary").strip() or "primary") != inst_id:
+                    continue
+                pid = cached_item_id(it)
+                if not pid:
+                    continue
+                cat = str(it.get("category") or "").strip()
+                cached_pb_det = det_lookup.get(pid)
+                stale_det = isinstance(cached_pb_det, Mapping) and is_playbook_detail_stale(
+                    it, cached_pb_det
+                )
+                if force_all_notes or not before_hydrated[pos] or pid not in det_lookup or stale_det:
+                    pb_targets.append((pid, (cat, pid)))
+            if not pb_targets:
+                continue
+
+            def _fetch_one_pb(
+                cat_pid: tuple[str, str],
+                fn_pb: Any = get_pb,
+                fn_prev: Any = get_prev,
+            ) -> Any:
+                cat_hint, pid_val = cat_pid
+                resp: Any = None
+                if callable(fn_pb) and cat_hint and cat_hint != "-":
+                    try:
+                        resp = fn_pb(cat_hint, pid_val)
+                    except ValueError:
+                        resp = None
+                    except RecordedFutureError as exc:
+                        if exc.status_code != 404:
+                            raise
+                        resp = None
+                if resp is None and callable(fn_prev):
+                    resp = fn_prev(pid_val)
+                return resp
+
+            checked += len(pb_targets)
+            det_results = self._fetch_details_batch_concurrent(
+                pb_targets,
+                _fetch_one_pb,
+                thread_prefix="soclens-rf-pb-sync",
+            )
+            for pid_val, det_payload in det_results.items():
+                pos = self._find_working_index(pid_val, inst_id, idx_by_skey, idx_by_id)
+                if pos is None:
+                    continue
+                it = working_items[pos]
+                det_dict = dict(det_payload)
+                cat_hint = str(it.get("category") or "").strip()
+                if not det_dict.get("category") and cat_hint and cat_hint != "-":
+                    det_dict["category"] = cat_hint
+                norm_pb = dict(normalize_playbook_alert(det_dict))
+                it["_instance_id"] = inst_id
+                it["_instance_label"] = inst_lbl
+                if norm_pb.get("category") == "-" and cat_hint and cat_hint != "-":
+                    norm_pb["category"] = cat_hint
+                if (not det_dict.get("title") or norm_pb.get("title") == pid_val) and it.get("title"):
+                    norm_pb["title"] = it["title"]
+                for fk in (
+                    "category",
+                    "title",
+                    "status",
+                    "priority",
+                    "updated",
+                    "created",
+                    "owner_name",
+                    "owner",
+                    "screenshot_ids",
+                    "image_keys",
+                ):
+                    if fk in norm_pb:
+                        val = norm_pb[fk]
+                        if val in ("", None, "-", []):
+                            continue
+                        it[fk] = val
+                if "assignee" in norm_pb and (
+                    isinstance(det_dict.get("panel_status"), Mapping) or norm_pb.get("assignee") not in ("", None, "-")
+                ):
+                    it["assignee"] = "" if norm_pb.get("assignee") in ("", None, "-") else norm_pb["assignee"]
+                it["raw"] = dict(det_dict)
+                it["_detail_loaded"] = True
+                it.pop("notes", None)
+                it.pop("notes_count", None)
+                it.pop("latest_note", None)
+                merged_notes = extract_item_notes(
+                    it,
+                    source_kind="rf_playbook",
+                    cached_detail=det_dict,
+                    author_resolver=author_resolver,
+                )
+                cnt, latest = summarize_notes(merged_notes)
+                it["notes"] = merged_notes
+                it["notes_count"] = cnt
+                it["latest_note"] = latest
+                details_updates[pid_val] = dict(det_dict)
+                auth_note_ids.add(pid_val)
+                auth_note_ids.add(item_state_key(pid_val, inst_id))
+        return checked
+
+    def _collect_source_state_and_note_updates(
+        self,
+        source: str,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        existing_details: Mapping[str, Any] | None = None,
+        prev_states: Mapping[str, Any] | None = None,
+        target_keys: set[str] | None = None,
+        sync_state: bool = True,
+        fetch_notes: bool = True,
+        force_all_notes: bool = True,
+        allow_list_fallback: bool = True,
+        max_per_source: int | None = None,
+        author_resolver: Any = None,
+    ) -> dict[str, Any]:
+        """Query end systems for live current state and notes across cached items."""
+        empty_res = {
+            "updates": [],
+            "updated_items": [],
+            "auth_note_ids": set(),
+            "details_updates": {},
+            "checked": 0,
+            "updated": 0,
+        }
+        if not items or self.shutdown_event.is_set() or self._cleaned_up:
+            return empty_res
+
+        det_map = dict(existing_details) if isinstance(existing_details, Mapping) else {}
+        prev_st_map = dict(prev_states) if isinstance(prev_states, Mapping) else {}
+        working_items: list[dict[str, Any]] = []
+        idx_by_skey: dict[str, int] = {}
+        idx_by_id: dict[str, int] = {}
+        for raw_it in items:
+            copy_it = dict(raw_it)
+            iid = cached_item_id(copy_it)
+            inst = str(copy_it.get("_instance_id") or "").strip() or "primary"
+            skey = item_state_key(iid, inst)
+            if target_keys is not None and iid not in target_keys and skey not in target_keys:
+                continue
+            pos = len(working_items)
+            working_items.append(copy_it)
+            if skey:
+                idx_by_skey[skey] = pos
+            if iid and iid not in idx_by_id:
+                idx_by_id[iid] = pos
+
+        if max_per_source is not None and max_per_source >= 0 and len(working_items) > max_per_source:
+            working_items = working_items[:max_per_source]
+            idx_by_skey = {
+                item_state_key(cached_item_id(it), str(it.get("_instance_id") or "").strip()): idx
+                for idx, it in enumerate(working_items)
+                if cached_item_id(it)
+            }
+            idx_by_id = {cached_item_id(it): idx for idx, it in enumerate(working_items) if cached_item_id(it)}
+
+        if not working_items:
+            return empty_res
+
+        before_sigs: list[str] = []
+        before_hydrated: list[bool] = []
+        for it in working_items:
+            iid = cached_item_id(it)
+            inst = str(it.get("_instance_id") or "").strip() or "primary"
+            skey = item_state_key(iid, inst)
+            old_det = det_map.get(iid) if isinstance(det_map.get(iid), Mapping) else None
+            old_st = prev_st_map.get(skey) or prev_st_map.get(iid)
+            comp_old = build_cached_item_current_state(
+                it,
+                source=source,
+                detail=old_det if (old_det and not it.get("notes")) else None,
+                prev_state=old_st if isinstance(old_st, Mapping) else None,
+            )
+            before_sigs.append(str(comp_old.get("signature") or ""))
+            before_hydrated.append(bool(comp_old.get("notes_hydrated")))
+
+        auth_note_ids: set[str] = set()
+        details_updates: dict[str, dict[str, Any]] = {}
+        eff_resolver = author_resolver if author_resolver is not None else self.make_note_author_resolver()
+
+        sync_kwargs: dict[str, Any] = {
+            "idx_by_skey": idx_by_skey,
+            "idx_by_id": idx_by_id,
+            "before_sigs": before_sigs,
+            "before_hydrated": before_hydrated,
+            "sync_state": sync_state,
+            "fetch_notes": fetch_notes,
+            "force_all_notes": force_all_notes,
+            "allow_list_fallback": allow_list_fallback,
+            "author_resolver": eff_resolver,
+            "auth_note_ids": auth_note_ids,
+            "details_updates": details_updates,
+        }
+        handler_by_source = {
+            CACHE_SOURCE_S1: self._sync_s1_state_and_notes_items,
+            CACHE_SOURCE_ES: self._sync_es_state_and_notes_items,
+            CACHE_SOURCE_RF: self._sync_rf_classic_state_and_notes_items,
+            CACHE_SOURCE_RF_PLAYBOOK: self._sync_rf_playbook_state_and_notes_items,
+        }
+        handler = handler_by_source.get(source)
+        if handler is None:
+            return empty_res
+        if source == CACHE_SOURCE_RF_PLAYBOOK:
+            sync_kwargs["det_map"] = det_map
+        checked = handler(working_items, **sync_kwargs)
+
+        batch_updates: list[dict[str, Any]] = []
+        updated_items: list[dict[str, Any]] = []
+        semantic_updated = 0
+        for pos, it in enumerate(working_items):
+            iid = cached_item_id(it)
+            if not iid:
+                continue
+            inst = str(it.get("_instance_id") or "").strip() or "primary"
+            skey = item_state_key(iid, inst)
+            new_det = details_updates.get(iid) or (
+                det_map.get(iid) if isinstance(det_map.get(iid), Mapping) else None
+            )
+            after_st = build_cached_item_current_state(
+                it,
+                source=source,
+                detail=new_det if (new_det and not it.get("notes") and iid not in auth_note_ids and skey not in auth_note_ids) else None,
+            )
+            sig_changed = str(after_st.get("signature") or "") != before_sigs[pos]
+            notes_just_hydrated = (
+                iid in auth_note_ids or skey in auth_note_ids
+            ) and not before_hydrated[pos]
+            if sig_changed or iid in details_updates or notes_just_hydrated:
+                if sig_changed:
+                    semantic_updated += 1
+                updated_items.append(it)
+                upd_entry: dict[str, Any] = {
+                    "item_id": iid,
+                    "instance_id": inst,
+                    "item_updates": dict(it),
+                    "notes_synced": (iid in auth_note_ids or skey in auth_note_ids),
+                }
+                if iid in details_updates:
+                    upd_entry["detail"] = details_updates[iid]
+                batch_updates.append(upd_entry)
+
+        return {
+            "updates": batch_updates,
+            "updated_items": updated_items,
+            "auth_note_ids": auth_note_ids,
+            "details_updates": details_updates,
+            "checked": checked,
+            "updated": semantic_updated,
+        }
+
+    def _reconcile_cached_items_for_poll(
+        self,
+        source: str,
+        *,
+        fetched_items: list[dict[str, Any]],
+        fetch_meta: dict[str, Any],
+    ) -> None:
+        """Reconcile existing cached items (including those outside the 15m poll window)."""
+        cur_entry = self.alert_cache.get(source)
+        if cur_entry is None or not cur_entry.items:
+            return
+        fetched_keys: set[str] = set()
+        for x in fetched_items:
+            iid = cached_item_id(x)
+            if not iid:
+                continue
+            inst = str(x.get("_instance_id") or "").strip()
+            fetched_keys.add(item_state_key(iid, inst))
+            fetched_keys.add(iid)
+
+        missing_keys: set[str] = set()
+        for it in cur_entry.items:
+            iid = cached_item_id(it)
+            if not iid:
+                continue
+            inst = str(it.get("_instance_id") or "").strip()
+            skey = item_state_key(iid, inst)
+            if iid not in fetched_keys and skey not in fetched_keys:
+                missing_keys.add(skey)
+                missing_keys.add(iid)
+
+        existing_details = (
+            cur_entry.meta.get("details") if isinstance(cur_entry.meta, Mapping) else None
+        )
+        prev_states = (
+            cur_entry.meta.get("item_states") if isinstance(cur_entry.meta, Mapping) else None
+        )
+
+        # For RF Playbook alerts returned by updated_range search, refresh full panel_status + panel_log_v2 notes
+        if source == CACHE_SOURCE_RF_PLAYBOOK and fetched_items:
+            pb_res = self._collect_source_state_and_note_updates(
+                source,
+                fetched_items,
+                existing_details=existing_details,
+                prev_states=prev_states,
+                target_keys=None,
+                sync_state=True,
+                fetch_notes=True,
+                force_all_notes=False,
+                allow_list_fallback=False,
+            )
+            if pb_res["updated_items"]:
+                by_skey = {
+                    item_state_key(cached_item_id(x), str(x.get("_instance_id") or "").strip()): x
+                    for x in pb_res["updated_items"]
+                }
+                for idx, fit in enumerate(fetched_items):
+                    fk = item_state_key(cached_item_id(fit), str(fit.get("_instance_id") or "").strip())
+                    if fk in by_skey:
+                        fetched_items[idx] = dict(by_skey[fk])
+            if pb_res["details_updates"]:
+                det_out = dict(fetch_meta.get("details") or {}) if isinstance(fetch_meta.get("details"), Mapping) else {}
+                det_out.update(pb_res["details_updates"])
+                fetch_meta["details"] = det_out
+            if pb_res["auth_note_ids"]:
+                cur_auth = set(fetch_meta.get("_authoritative_note_ids") or [])
+                cur_auth.update(pb_res["auth_note_ids"])
+                fetch_meta["_authoritative_note_ids"] = sorted(cur_auth)
+
+        # Flag explicit noteExists=False / has_notes=False clearing on freshly polled S1/ES items
+        prev_by_skey: dict[str, Mapping[str, Any]] = {}
+        for pit in cur_entry.items:
+            pid = cached_item_id(pit)
+            if pid:
+                prev_by_skey[item_state_key(pid, str(pit.get("_instance_id") or "").strip())] = pit
+        for fit in fetched_items:
+            fid = cached_item_id(fit)
+            if not fid:
+                continue
+            skey = item_state_key(fid, str(fit.get("_instance_id") or "").strip())
+            prev_it = prev_by_skey.get(skey)
+            if prev_it is None:
+                continue
+            try:
+                had_notes = int(prev_it.get("notes_count") or 0) > 0 or bool(prev_it.get("notes"))
+            except (TypeError, ValueError):
+                had_notes = bool(prev_it.get("notes"))
+            if not had_notes:
+                continue
+            if source == CACHE_SOURCE_S1:
+                tinfo = fit.get("threatInfo") if isinstance(fit.get("threatInfo"), Mapping) else {}
+                if fit.get("noteExists") is False or tinfo.get("noteExists") is False:
+                    fit["notes"] = []
+                    fit["notes_count"] = 0
+                    fit["latest_note"] = ""
+                    cur_auth = set(fetch_meta.get("_authoritative_note_ids") or [])
+                    cur_auth.add(fid)
+                    cur_auth.add(skey)
+                    fetch_meta["_authoritative_note_ids"] = sorted(cur_auth)
+            elif source == CACHE_SOURCE_ES:
+                raw_sub = fit.get("raw") if isinstance(fit.get("raw"), Mapping) else {}
+                explicit_zero = (fit.get("has_notes") is False or raw_sub.get("has_notes") is False) and (
+                    fit.get("note_count") in (0, "0") or raw_sub.get("note_count") in (0, "0")
+                )
+                if explicit_zero:
+                    fit["notes"] = []
+                    fit["notes_count"] = 0
+                    fit["latest_note"] = ""
+                    cur_auth = set(fetch_meta.get("_authoritative_note_ids") or [])
+                    cur_auth.add(fid)
+                    cur_auth.add(skey)
+                    fetch_meta["_authoritative_note_ids"] = sorted(cur_auth)
+
+        if not missing_keys:
+            return
+        res = self._collect_source_state_and_note_updates(
+            source,
+            cur_entry.items,
+            existing_details=existing_details,
+            prev_states=prev_states,
+            target_keys=missing_keys,
+            sync_state=True,
+            fetch_notes=True,
+            force_all_notes=False,
+            allow_list_fallback=False,
+        )
+        if res["updated_items"]:
+            fetched_items.extend([dict(x) for x in res["updated_items"]])
+        if res["details_updates"]:
+            det_out = dict(fetch_meta.get("details") or {}) if isinstance(fetch_meta.get("details"), Mapping) else {}
+            det_out.update(res["details_updates"])
+            fetch_meta["details"] = det_out
+        if res["auth_note_ids"]:
+            cur_auth = set(fetch_meta.get("_authoritative_note_ids") or [])
+            cur_auth.update(res["auth_note_ids"])
+            fetch_meta["_authoritative_note_ids"] = sorted(cur_auth)
+
     def hydrate_queue_notes(
         self,
         *,
         sources: Sequence[str] | None = None,
-        max_per_source: int = 25,
+        max_per_source: int | None = None,
+        sync_state: bool = True,
     ) -> dict[str, int]:
-        """Hydrate platform notes for open cached alerts using global read-only sync clients."""
+        """Synchronize current state and platform notes across ALL cached alerts (open and closed)."""
         allowed = {str(s).strip().lower() for s in (sources or ())} if sources else None
         checked = 0
         updated = 0
@@ -5742,208 +7000,77 @@ class WebRuntimeState:
             }.get(key, {key})
             return bool(allowed & aliases)
 
-        def _hyd_s1() -> tuple[int, int]:
-            c_cnt = 0
-            u_cnt = 0
-            s1_entry = self.alert_cache.get(CACHE_SOURCE_S1)
-            s1_clients = {cid: cli for cid, _lbl, cli in self.get_s1_clients(scope="global")}
-            if s1_entry is None or not s1_clients:
+        target_sources = [
+            key
+            for key in (
+                CACHE_SOURCE_S1,
+                CACHE_SOURCE_ES,
+                CACHE_SOURCE_RF,
+                CACHE_SOURCE_RF_PLAYBOOK,
+            )
+            if _want(key)
+        ]
+        if target_sources:
+            self._sync_hydrate_from_storage(target_sources, emit_sse=False)
+
+        def _hyd_one(cache_key: str) -> tuple[int, int]:
+            entry = self.alert_cache.get(cache_key)
+            if entry is None or not entry.items:
                 return 0, 0
-            details = dict(s1_entry.meta.get("details") or {}) if isinstance(s1_entry.meta, Mapping) else {}
-            new_items = [dict(x) for x in s1_entry.items]
-            changed = False
-            per_cnt = 0
-            for item in new_items:
-                if per_cnt >= max_per_source or str(item.get("recordType") or "") == "cloud_alert":
-                    continue
-                raw_s1_ti = item.get("threatInfo")
-                tinfo: Mapping[Any, Any] = raw_s1_ti if isinstance(raw_s1_ti, Mapping) else {}
-                st = str(item.get("incidentStatus") or tinfo.get("incidentStatus") or "").strip().lower()
-                if st in {"resolved", "closed"}:
-                    continue
-                tid = str(item.get("id") or "").strip()
-                if not tid or tid in details:
-                    continue
-                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                s1_cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
-                fn = getattr(s1_cli, "list_threat_notes", None) if s1_cli is not None else None
-                if not callable(fn):
-                    continue
-                per_cnt += 1
-                c_cnt += 1
-                try:
-                    raw_notes = fn(tid, limit=50, max_pages=2)
-                    merged = merge_normalized_notes(
-                        item.get("notes") or [],
-                        raw_notes or [],
-                        default_source="sentinelone",
-                        author_resolver=author_resolver,
+            existing_details = entry.meta.get("details") if isinstance(entry.meta, Mapping) else None
+            prev_states = entry.meta.get("item_states") if isinstance(entry.meta, Mapping) else None
+            res = self._collect_source_state_and_note_updates(
+                cache_key,
+                entry.items,
+                existing_details=existing_details,
+                prev_states=prev_states,
+                target_keys=None,
+                sync_state=sync_state,
+                fetch_notes=True,
+                force_all_notes=True,
+                allow_list_fallback=True,
+                max_per_source=max_per_source,
+                author_resolver=author_resolver,
+            )
+            batch_updates = res["updates"]
+            semantic_upd = int(res["updated"] or 0)
+            if batch_updates:
+                self.alert_cache.update_cached_items_batch(
+                    cache_key,
+                    batch_updates,
+                    touch_fetched_at=semantic_upd > 0,
+                )
+            if semantic_upd > 0:
+                latest_entry = self.alert_cache.get(cache_key)
+                self._sync_existing_unique_events_from_items(
+                    cache_key,
+                    res["updated_items"],
+                    prev_items=entry.items,
+                )
+                if latest_entry is not None and not self.shutdown_event.is_set():
+                    self.sse_bus.publish(
+                        "cache_updated",
+                        {
+                            "source": cache_key,
+                            "count": len(latest_entry.items),
+                            "timeframe": latest_entry.timeframe,
+                            "covered_timeframe": entry_covered_timeframe(latest_entry),
+                            "covered_seconds": entry_covered_seconds(latest_entry),
+                            "poll": "sync",
+                        },
                     )
-                    item["notes"] = merged
-                    cnt, latest = summarize_notes(merged)
-                    item["notes_count"] = cnt
-                    item["latest_note"] = latest
-                    if cnt > 0:
-                        item["noteExists"] = True
-                    details[tid] = {"notes": merged, "data": list(raw_notes or [])}
-                    changed = True
-                    if merged:
-                        u_cnt += 1
-                except Exception:
-                    break
-            if changed:
-                new_meta = dict(s1_entry.meta or {})
-                new_meta["details"] = details
-                self.alert_cache.put(
-                    CACHE_SOURCE_S1,
-                    new_items,
-                    timeframe=s1_entry.timeframe,
-                    meta=new_meta,
-                    fetched_at=s1_entry.fetched_at,
-                )
-            return c_cnt, u_cnt
+            return int(res["checked"] or 0), semantic_upd
 
-        def _hyd_es() -> tuple[int, int]:
-            c_cnt = 0
-            u_cnt = 0
-            es_entry = self.alert_cache.get(CACHE_SOURCE_ES)
-            es_clients = {cid: cli for cid, _lbl, cli in self.get_splunk_es_clients(scope="global")}
-            if es_entry is None or not es_clients:
-                return 0, 0
-            details = dict(es_entry.meta.get("details") or {}) if isinstance(es_entry.meta, Mapping) else {}
-            new_items = [dict(x) for x in es_entry.items]
-            changed = False
-            per_cnt = 0
-            for item in new_items:
-                if per_cnt >= max_per_source:
-                    continue
-                st_lbl = str(item.get("status_label") or item.get("status") or "").strip().lower()
-                if st_lbl in {"resolved", "closed", "4", "5"}:
-                    continue
-                eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
-                if not eid or eid in details:
-                    continue
-                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                es_cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
-                fn = (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None)) if es_cli is not None else None
-                if not callable(fn):
-                    continue
-                per_cnt += 1
-                c_cnt += 1
-                try:
-                    res = fn(eid)
-                    raw_notes = res.get("items") if isinstance(res, Mapping) else []
-                    merged = merge_normalized_notes(
-                        item.get("notes") or [],
-                        raw_notes or [],
-                        default_source="splunk_es",
-                        author_resolver=author_resolver,
-                    )
-                    item["notes"] = merged
-                    cnt, latest = summarize_notes(merged)
-                    item["notes_count"] = cnt
-                    item["latest_note"] = latest
-                    details[eid] = {"notes": merged, "items": list(raw_notes or [])}
-                    changed = True
-                    if merged:
-                        u_cnt += 1
-                except Exception:
-                    break
-            if changed:
-                new_meta = dict(es_entry.meta or {})
-                new_meta["details"] = details
-                self.alert_cache.put(
-                    CACHE_SOURCE_ES,
-                    new_items,
-                    timeframe=es_entry.timeframe,
-                    meta=new_meta,
-                    fetched_at=es_entry.fetched_at,
-                )
-            return c_cnt, u_cnt
-
-        def _hyd_pb() -> tuple[int, int]:
-            c_cnt = 0
-            u_cnt = 0
-            pb_entry = self.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
-            rf_clients = {cid: cli for cid, _lbl, cli in self.get_rf_clients(scope="global")}
-            if pb_entry is None or not rf_clients:
-                return 0, 0
-            from soclens.rf_formatters import normalize_playbook_alert
-
-            details = dict(pb_entry.meta.get("details") or {}) if isinstance(pb_entry.meta, Mapping) else {}
-            new_items = [dict(x) for x in pb_entry.items]
-            changed = False
-            per_cnt = 0
-            for item in new_items:
-                if per_cnt >= max_per_source:
-                    continue
-                st_low = str(item.get("status") or "").strip().lower()
-                if st_low in {"resolved", "dismissed", "closed", "done"}:
-                    continue
-                pid = str(item.get("id") or item.get("playbook_alert_id") or "").strip()
-                cat = str(item.get("category") or "").strip()
-                if not pid or pid in details or not cat:
-                    continue
-                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                rf_cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
-                fn = getattr(rf_cli, "get_playbook_alert", None) if rf_cli is not None else None
-                if not callable(fn):
-                    continue
-                per_cnt += 1
-                c_cnt += 1
-                try:
-                    resp = fn(cat, pid)
-                    det = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
-                    if isinstance(det, Mapping) and det:
-                        details[pid] = dict(det)
-                        norm_pb = normalize_playbook_alert(dict(det))
-                        merged = merge_normalized_notes(
-                            item.get("notes") or [],
-                            norm_pb.get("notes") or [],
-                            default_source="rf_playbook",
-                            author_resolver=author_resolver,
-                        )
-                        item["notes"] = merged
-                        cnt, latest = summarize_notes(merged)
-                        item["notes_count"] = cnt
-                        item["latest_note"] = latest
-                        if isinstance(det, Mapping):
-                            item["raw"] = dict(det)
-                        changed = True
-                        if merged:
-                            u_cnt += 1
-                except Exception:
-                    break
-            if changed:
-                new_meta = dict(pb_entry.meta or {})
-                new_meta["details"] = details
-                self.alert_cache.put(
-                    CACHE_SOURCE_RF_PLAYBOOK,
-                    new_items,
-                    timeframe=pb_entry.timeframe,
-                    meta=new_meta,
-                    fetched_at=pb_entry.fetched_at,
-                )
-            return c_cnt, u_cnt
-
-        tasks: list[Callable[[], tuple[int, int]]] = []
-        if _want(CACHE_SOURCE_S1):
-            tasks.append(_hyd_s1)
-        if _want(CACHE_SOURCE_ES):
-            tasks.append(_hyd_es)
-        if _want(CACHE_SOURCE_RF_PLAYBOOK):
-            tasks.append(_hyd_pb)
-
-        if len(tasks) == 1:
-            c_cnt, u_cnt = tasks[0]()
+        if len(target_sources) == 1:
+            c_cnt, u_cnt = _hyd_one(target_sources[0])
             checked += c_cnt
             updated += u_cnt
-        elif tasks:
+        elif target_sources:
             with ThreadPoolExecutor(
-                max_workers=len(tasks),
+                max_workers=len(target_sources),
                 thread_name_prefix="soclens-hydrate-notes",
             ) as pool:
-                futs = [pool.submit(fn) for fn in tasks]
+                futs = [pool.submit(_hyd_one, ck) for ck in target_sources]
                 for fut in as_completed(futs):
                     with contextlib.suppress(Exception):
                         c_cnt, u_cnt = fut.result()
