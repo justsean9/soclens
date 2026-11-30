@@ -3078,6 +3078,162 @@ def test_tag_strip_stream_filter_hides_tool_call_across_chunks() -> None:
     assert "".join(emitted) == "Intro  After."
 
 
+def test_openai_ollama_thinking_steps_pretool_prose_and_auto_continuation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI and Ollama share Copilot-parity thinking steps, pre-tool stream resets, and thinking-only auto-continuation."""
+    from types import SimpleNamespace
+
+    _setup_workspace(tmp_path, monkeypatch)
+    reg = _build_test_registry(
+        rf_handler=lambda args: {"count": 2, "results": [{"ip": args.get("value", "1.2.3.4"), "risk": 5}]}
+    )
+    policy_store = AIPolicyStore()
+    audit_store = AuditLogStore()
+    eff_max_steps = policy_store.load().max_tool_steps
+
+    # 1. OpenAI: pre-tool prose moves to thinking + emits reset phase + records tool step outcome
+    oai_calls = {"n": 0}
+
+    def _oai_chat(messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        oai_calls["n"] += 1
+        on_tok = kwargs.get("stream_callback")
+        on_thk = kwargs.get("thinking_callback")
+        if oai_calls["n"] == 1:
+            if callable(on_thk):
+                on_thk("Mapping indicator risk before querying RF.")
+            if callable(on_tok):
+                on_tok("Checking Recorded Future for 198.51.100.42 now.")
+            return {
+                "content": "Checking Recorded Future for 198.51.100.42 now.",
+                "thinking": "Mapping indicator risk before querying RF.",
+                "tool_calls": [
+                    {
+                        "id": "call-rf-1",
+                        "type": "function",
+                        "function": {
+                            "name": "rf_lookup_ioc",
+                            "arguments": '{"entity_type":"ip","value":"198.51.100.42"}',
+                        },
+                    }
+                ],
+                "model": "gpt-4o",
+                "provider": "openai",
+                "done": True,
+            }
+        if callable(on_thk):
+            on_thk("Risk score is low (5).")
+        final = "VERDICT: Benign Positive\nRecorded Future risk score is 5."
+        if callable(on_tok):
+            on_tok(final)
+        return {
+            "content": final,
+            "thinking": "Risk score is low (5).",
+            "model": "gpt-4o",
+            "provider": "openai",
+            "done": True,
+        }
+
+    oai_client = MagicMock()
+    oai_client.config = SimpleNamespace(provider="openai", model="gpt-4o")
+    oai_client._stop_event = threading.Event()
+    oai_client.chat = MagicMock(side_effect=_oai_chat)
+
+    orch_oai = SocAgentOrchestrator(
+        registry=reg,
+        policy_store=policy_store,
+        audit_store=audit_store,
+        llm_client_factory=lambda: oai_client,
+    )
+    oai_statuses: list[str] = []
+    oai_thk: list[str] = []
+    res_oai = orch_oai.investigate(
+        event_key="splunk_es::default::oai-steps",
+        event_context="Alert on 198.51.100.42",
+        mode="full_investigation",
+        provider="openai",
+        thinking_callback=oai_thk.append,
+        status_callback=oai_statuses.append,
+    )
+    assert res_oai.status == "completed"
+    assert res_oai.answer_markdown == "VERDICT: Benign Positive\nRecorded Future risk score is 5."
+    assert any("continuing investigation" in s.lower() for s in oai_statuses)
+    joined_oai_thk = "\n".join(res_oai.thinking_steps)
+    assert "Mapping indicator risk before querying RF." in joined_oai_thk
+    assert "Step 1 plan: Checking Recorded Future for 198.51.100.42 now." in joined_oai_thk
+    assert "Step 1: executing rf_lookup_ioc." in joined_oai_thk
+    assert f"Completed rf_lookup_ioc (step 1/{eff_max_steps}) (2 count)." in joined_oai_thk
+    assert "Risk score is low (5)." in joined_oai_thk
+
+    # 2. Ollama: thinking_only auto-continues in ask_only, full_investigation, and chat() + strips <tool_call> from stream
+    ol_seq = iter(
+        [
+            {"content": "", "thinking": "Inspecting alert metadata...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": "Ask-only verified result.", "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "", "thinking": "Planning tool lookups...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": "Full investigation verified result.", "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "", "thinking": "Reviewing hunt thread...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": 'Lead summary. <tool_call>{"name":"rf_lookup_ioc","arguments":{"entity_type":"ip","value":"1.2.3.4"}}</tool_call> Tail.', "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "Final hunt summary.", "thinking": "", "done": True, "model": "qwen3:8b"},
+        ]
+    )
+
+    def _ol_chat(messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        nxt = next(ol_seq)
+        on_tok = kwargs.get("stream_callback")
+        if callable(on_tok) and nxt.get("content"):
+            on_tok(str(nxt["content"]))
+        return dict(nxt, provider="ollama")
+
+    ol_client = MagicMock()
+    ol_client.config = SimpleNamespace(provider="ollama", model="qwen3:8b")
+    ol_client._stop_event = threading.Event()
+    ol_client.chat = MagicMock(side_effect=_ol_chat)
+
+    orch_ol = SocAgentOrchestrator(
+        registry=reg,
+        policy_store=policy_store,
+        audit_store=audit_store,
+        llm_client_factory=lambda: ol_client,
+    )
+    ol_ask_statuses: list[str] = []
+    res_ol_ask = orch_ol.investigate(
+        event_key="splunk_es::default::ol-ask",
+        event_context="test",
+        mode="ask_only",
+        provider="ollama",
+        status_callback=ol_ask_statuses.append,
+    )
+    assert res_ol_ask.status == "completed"
+    assert res_ol_ask.answer_markdown == "Ask-only verified result."
+    assert any("continuing investigation" in s.lower() for s in ol_ask_statuses)
+    assert any("Inspecting alert metadata..." in s for s in res_ol_ask.thinking_steps)
+
+    res_ol_full = orch_ol.investigate(
+        event_key="splunk_es::default::ol-full",
+        event_context="test",
+        mode="full_investigation",
+        provider="ollama",
+    )
+    assert res_ol_full.status == "completed"
+    assert res_ol_full.answer_markdown == "Full investigation verified result."
+    assert any("Planning tool lookups..." in s for s in res_ol_full.thinking_steps)
+
+    chat_streamed: list[str] = []
+    res_ol_chat = orch_ol.chat(
+        user_prompt="Summarize hunt",
+        session_id="ol-ff-cont",
+        enable_tools=True,
+        provider="ollama",
+        stream_callback=chat_streamed.append,
+    )
+    assert res_ol_chat.status == "completed"
+    assert "<tool_call" not in "".join(chat_streamed)
+    assert any("Reviewing hunt thread..." in s for s in res_ol_chat.thinking_steps)
+
+
+
 
 
 

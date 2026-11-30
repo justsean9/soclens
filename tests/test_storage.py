@@ -1312,3 +1312,77 @@ def test_list_ai_runs_lightweight_and_batch_scope_resolution(isolated_db_ws: Pat
     finally:
         storage.dispose()
 
+
+def test_event_ai_panel_thinking_steps_persistence_and_legacy_migration(
+    tmp_path: Path,
+) -> None:
+    """Verify legacy event_ai_panels tables get thinking_json migrated and EventAIPanelEntry persists thinking_steps safely."""
+    import sqlite3
+
+    from soclens.agent_orchestrator import InvestigationResult
+    from soclens.event_tracker import EventAIStore, UniqueEvent
+
+    db_path = tmp_path / "legacy_panels_thinking.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE event_ai_panels (
+            entry_id VARCHAR(128) PRIMARY KEY,
+            event_key VARCHAR(512) NOT NULL,
+            run_id VARCHAR(128) NOT NULL DEFAULT '',
+            panel_timestamp VARCHAR(64) NOT NULL DEFAULT '',
+            created_at FLOAT NOT NULL DEFAULT 0,
+            mode VARCHAR(64) NOT NULL DEFAULT 'ask_only',
+            provider VARCHAR(64) NOT NULL DEFAULT '',
+            model VARCHAR(128) NOT NULL DEFAULT '',
+            question TEXT NOT NULL DEFAULT '',
+            answer_markdown TEXT NOT NULL DEFAULT '',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            blocked_actions_json TEXT NOT NULL DEFAULT '[]',
+            status VARCHAR(64) NOT NULL DEFAULT 'completed',
+            auto_triggered BOOLEAN NOT NULL DEFAULT 0,
+            error TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))
+    storage.ensure_schema()
+    try:
+        store = EventAIStore(storage=storage)
+        ev = UniqueEvent(
+            event_key="splunk_es::default::ev-think-1",
+            source_kind="splunk_es",
+            native_id="ev-think-1",
+            scope="default",
+            title="Test Thinking Persistence",
+        )
+        inv_res = InvestigationResult(
+            run_id="run-oai-think-1",
+            event_key=ev.event_key,
+            mode="full_investigation",
+            provider="openai",
+            model="gpt-4o",
+            question="Investigate alert",
+            answer_markdown="VERDICT: Benign Positive",
+            tool_calls=[{"tool_name": "rf_lookup_ioc", "ok": True}],
+            blocked_actions=[],
+            status="completed",
+            timestamp="2026-11-30T10:00:00Z",
+            thinking_steps=["Checking host Bearer super-secret-tok-123\nCompleted rf_lookup_ioc."],
+        )
+        saved = store.attach_ai_response(ev, inv_res, chat_id="default", analyst_id="alice")
+        assert len(saved.thinking_steps) == 1
+        assert "super-secret-tok-123" not in saved.thinking_steps[0]
+        assert "Completed rf_lookup_ioc." in saved.thinking_steps[0]
+
+        reloaded_store = EventAIStore(storage=storage)
+        reloaded = reloaded_store.get_panels(ev.event_key, chat_id="default")
+        assert len(reloaded) == 1
+        assert reloaded[0].thinking_steps == saved.thinking_steps
+    finally:
+        storage.dispose()
+
+

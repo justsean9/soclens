@@ -325,6 +325,7 @@ event_ai_panels_table = Table(
     Column("answer_markdown", Text, nullable=False, default=""),
     Column("tool_calls_json", Text, nullable=False, default="[]"),
     Column("blocked_actions_json", Text, nullable=False, default="[]"),
+    Column("thinking_json", Text, nullable=False, default="[]"),
     Column("status", String(64), nullable=False, default="completed"),
     Column("auto_triggered", Boolean, nullable=False, default=False),
     Column("error", Text, nullable=False, default=""),
@@ -1639,6 +1640,7 @@ class StorageManager:
                     ("chat_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
                     ("chat_title", "VARCHAR(256) NOT NULL DEFAULT ''"),
                     ("analyst_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
+                    ("thinking_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ),
             ),
             (
@@ -3522,6 +3524,12 @@ class StorageManager:
         created_at = _parse_timestamp_epoch(panel_ts, fallback=time.time())
         tool_calls = clean.get("tool_calls")
         blocked_actions = clean.get("blocked_actions")
+        raw_thinking = clean.get("thinking_steps")
+        thinking_steps = (
+            [str(item) for item in raw_thinking if isinstance(item, str) and item.strip()]
+            if isinstance(raw_thinking, list)
+            else []
+        )
 
         chat_id = str(clean.get("chat_id") or "").strip()[:128]
         chat_title = str(clean.get("chat_title") or "").strip()[:256]
@@ -3548,6 +3556,7 @@ class StorageManager:
             "blocked_actions_json": _json_dumps_safe(
                 list(blocked_actions) if isinstance(blocked_actions, list) else []
             ),
+            "thinking_json": _json_dumps_safe(thinking_steps),
             "status": str(clean.get("status") or "completed")[:64],
             "auto_triggered": bool(clean.get("auto_triggered", False)),
             "error": str(clean.get("error") or ""),
@@ -3649,6 +3658,7 @@ class StorageManager:
             "answer_markdown": row_values["answer_markdown"],
             "tool_calls": list(tool_calls) if isinstance(tool_calls, list) else [],
             "blocked_actions": list(blocked_actions) if isinstance(blocked_actions, list) else [],
+            "thinking_steps": thinking_steps,
             "status": row_values["status"],
             "auto_triggered": row_values["auto_triggered"],
             "error": row_values["error"],
@@ -3667,6 +3677,7 @@ class StorageManager:
             blks = json.loads(row.get("blocked_actions_json") or "[]")
         except ValueError:
             blks = []
+        th_steps = _parse_json_list_safe(row.get("thinking_json") or "[]")
         return {
             "entry_id": row["entry_id"],
             "run_id": row["run_id"],
@@ -3678,6 +3689,7 @@ class StorageManager:
             "answer_markdown": row["answer_markdown"],
             "tool_calls": tcs if isinstance(tcs, list) else [],
             "blocked_actions": blks if isinstance(blks, list) else [],
+            "thinking_steps": [str(item) for item in th_steps if isinstance(item, str) and item.strip()],
             "status": row["status"],
             "auto_triggered": bool(row["auto_triggered"]),
             "error": row["error"],

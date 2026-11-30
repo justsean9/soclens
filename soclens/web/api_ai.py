@@ -633,13 +633,19 @@ class _LiveAIRunTracker:
         safe_txt = str(redact_web_payload(str(text or ""))).strip()[:250]
         if not safe_txt:
             return
-        reset_stream = "continuing investigation" in safe_txt.lower()
+        low_txt = safe_txt.lower()
+        reset_stream = (
+            "continuing investigation" in low_txt
+            or low_txt.startswith("reset_stream:")
+        )
         with self.lock:
             changed = safe_txt != self.phase or reset_stream
             self.base_phase = safe_txt
             self.phase = safe_txt
             if reset_stream:
                 self.content_parts.clear()
+            if "executing read-only tool" not in low_txt:
+                self.active_tool = ""
             self.last_activity_mono = time.monotonic()
             cur_tool = self.active_tool
         if changed:
@@ -679,6 +685,8 @@ class _LiveAIRunTracker:
     def _emit_thinking_text(self, safe_text: str) -> None:
         if not safe_text:
             return
+        phase_changed = False
+        cur_tool = ""
         with self.lock:
             first_think = len(self.thinking_parts) == 0
             emit_text = safe_text
@@ -688,14 +696,39 @@ class _LiveAIRunTracker:
                 emit_text = "\n" + safe_text
             self.thinking_parts.append(emit_text)
             self.last_activity_mono = time.monotonic()
-            if first_think and "Synthesiz" not in self.phase and "tool" not in self.phase.lower():
+            low_phase = (self.base_phase or self.phase).lower()
+            in_specific_phase = (
+                "reasoning" in low_phase
+                or "synthesiz" in low_phase
+                or "tool" in low_phase
+                or "streaming" in low_phase
+            )
+            if not in_specific_phase:
                 self.base_phase = "Reasoning / analyzing evidence…"
                 self.phase = "Reasoning / analyzing evidence…"
+                phase_changed = True
+                cur_tool = self.active_tool
         self.push_sse(
             "thinking",
             {"text": emit_text, "session_id": self.safe_session_id, "run_id": self.run_id},
         )
-        self.flush_state(force_live=first_think, force_run=first_think)
+        if phase_changed:
+            elapsed_s = int(max(0.0, time.time() - self.started_at))
+            self.push_sse(
+                "phase",
+                {
+                    "run_id": self.run_id,
+                    "phase": "Reasoning / analyzing evidence…",
+                    "active_tool": cur_tool,
+                    "elapsed_seconds": elapsed_s,
+                    "session_id": self.safe_session_id,
+                },
+            )
+        self.flush_state(
+            force_live=first_think or phase_changed,
+            force_run=first_think or phase_changed,
+            publish_run_event=phase_changed,
+        )
 
     def on_thinking(self, chunk: str) -> None:
         raw = str(chunk or "")

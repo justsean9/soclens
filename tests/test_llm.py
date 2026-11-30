@@ -1397,5 +1397,192 @@ def test_discover_available_ai_models_queries_multiple_providers(
         assert "gemini-2.5-pro" in by_mixed["gemini"].models
 
 
+def test_think_tags_and_splitter_support_thinking_thought_and_attributes() -> None:
+    from soclens.llm import _extract_think_tags, _ThinkTagStreamSplitter
+
+    vis, thk = _extract_think_tags(
+        '<thinking type="cot">Step 1 analysis.</thinking>\n'
+        "<thought>Step 2 check.</thought>\nFinal answer."
+    )
+    assert vis.strip() == "Final answer."
+    assert "Step 1 analysis." in thk
+    assert "Step 2 check." in thk
+
+    vis_unclosed, thk_unclosed = _extract_think_tags("<thought>Partial truncated thought")
+    assert vis_unclosed == ""
+    assert thk_unclosed == "Partial truncated thought"
+
+    splitter = _ThinkTagStreamSplitter()
+    out_vis: list[str] = []
+    out_thk: list[str] = []
+    chunks = [
+        "Hi <thin",
+        'king mode="fast">alpha </thin',
+        "king><tho",
+        "ught>beta</tho",
+        "ught> a < b <things>ok</things> Done.",
+    ]
+    for c in chunks:
+        v, t = splitter.feed(c)
+        if v:
+            out_vis.append(v)
+        if t:
+            out_thk.append(t)
+    v_rem, t_rem = splitter.flush()
+    if v_rem:
+        out_vis.append(v_rem)
+    if t_rem:
+        out_thk.append(t_rem)
+
+    assert "".join(out_vis) == "Hi  a < b <things>ok</things> Done."
+    assert "".join(out_thk) == "alpha beta"
+
+
+def test_openai_ollama_reasoning_details_part_content_and_status_callbacks() -> None:
+    session = MagicMock(spec=ConfiguredSession)
+    session.request.side_effect = [
+        _mock_response(503, json_body={"error": "upstream busy"}, text_body="upstream busy"),
+        _mock_response(
+            200,
+            json_body={
+                "model": "gpt-4o-reason",
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "thinking", "thinking": "Inspecting process tree."},
+                                {"type": "text", "text": "Host clean."},
+                            ],
+                            "reasoning_details": [
+                                {"type": "reasoning.encrypted", "data": "opaque-blob"},
+                                {"type": "reasoning.text", "text": "Correlated logon events."},
+                            ],
+                        }
+                    }
+                ],
+            },
+        ),
+    ]
+    statuses: list[str] = []
+    think_chunks: list[str] = []
+    with patch.object(LocalLLMClient, "_sleep_backoff"):
+        with LocalLLMClient(
+            provider="openai",
+            base_url="https://api.example.test/v1",
+            api_key="sk-test-123456",
+            model="gpt-4o-reason",
+            max_retries=1,
+            session=session,
+        ) as oai:
+            oai._stream_supported = False
+            res = oai.chat(
+                [{"role": "user", "content": "Check host"}],
+                thinking_callback=think_chunks.append,
+                status_callback=statuses.append,
+            )
+
+    assert res["content"] == "Host clean."
+    assert "Inspecting process tree." in res["thinking"]
+    assert "Correlated logon events." in res["thinking"]
+    assert "opaque-blob" not in res["thinking"]
+    assert any("retrying openai http 503" in s.lower() for s in statuses)
+
+    # Streaming OpenAI tool call preparation status + thinking_only (done=False)
+    oai_stream_session = MagicMock(spec=ConfiguredSession)
+    oai_stream_session.request.side_effect = [
+        _mock_response(
+            200,
+            lines=[
+                'data: {"model":"deepseek-r1","choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Need more telemetry."}]}}]}',
+                'data: {"model":"deepseek-r1","choices":[{"delta":{},"finish_reason":"stop"}]}',
+                "data: [DONE]",
+            ],
+        ),
+        _mock_response(
+            200,
+            lines=[
+                'data: {"model":"gpt-4o","choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc-1","function":{"name":"splunk_search","arguments":"{\\"q\\":\\"x\\"}"}}]}}]}',
+                'data: {"model":"gpt-4o","choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+                "data: [DONE]",
+            ],
+        ),
+    ]
+    oai_statuses: list[str] = []
+    with LocalLLMClient(
+        provider="openai",
+        base_url="https://api.example.test/v1",
+        api_key="sk-test-123456",
+        model="deepseek-r1",
+        session=oai_stream_session,
+    ) as oai_s:
+        res_thk_only = oai_s.chat(
+            [{"role": "user", "content": "Analyze"}],
+            stream_callback=lambda _c: None,
+            thinking_callback=lambda _t: None,
+            status_callback=oai_statuses.append,
+        )
+        assert res_thk_only.get("thinking_only") is True
+        assert res_thk_only.get("done") is False
+        assert "Need more telemetry." in res_thk_only.get("thinking", "")
+
+        res_tc_prep = oai_s.chat(
+            [{"role": "user", "content": "Search"}],
+            stream_callback=lambda _c: None,
+            status_callback=oai_statuses.append,
+        )
+        assert len(res_tc_prep["tool_calls"]) == 1
+        assert any("preparing tool call: splunk_search" in s.lower() for s in oai_statuses)
+
+    # Ollama streaming thinking-only and <thinking> tag support
+    ol_session = MagicMock(spec=ConfiguredSession)
+    ol_session.request.side_effect = [
+        _mock_response(
+            200,
+            lines=[
+                json.dumps({"model": "qwen3:8b", "message": {"role": "assistant", "thinking": "Evaluating IOCs..."}, "done": False}),
+                json.dumps({"model": "qwen3:8b", "message": {"role": "assistant", "content": ""}, "done": True}),
+            ],
+        ),
+        _mock_response(
+            200,
+            lines=[
+                json.dumps(
+                    {
+                        "model": "qwen3:8b",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{"function": {"name": "rf_lookup_ioc", "arguments": {"value": "1.2.3.4"}}}],
+                        },
+                        "done": True,
+                    }
+                )
+            ],
+        ),
+    ]
+    ol_statuses: list[str] = []
+    ol_thk: list[str] = []
+    with LocalLLMClient(provider="ollama", model="qwen3:8b", session=ol_session) as ol:
+        r_ol_1 = ol.chat(
+            [{"role": "user", "content": "Check"}],
+            stream_callback=lambda _c: None,
+            thinking_callback=ol_thk.append,
+            status_callback=ol_statuses.append,
+        )
+        assert r_ol_1.get("thinking_only") is True
+        assert r_ol_1.get("done") is False
+        assert "".join(ol_thk) == "Evaluating IOCs..."
+
+        r_ol_2 = ol.chat(
+            [{"role": "user", "content": "Lookup"}],
+            stream_callback=lambda _c: None,
+            status_callback=ol_statuses.append,
+        )
+        assert len(r_ol_2["tool_calls"]) == 1
+        assert any("preparing tool call: rf_lookup_ioc" in s.lower() for s in ol_statuses)
+
+
+
 
 

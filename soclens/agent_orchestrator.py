@@ -519,6 +519,26 @@ def _extract_tool_calls(
     return parsed_calls, parse_errors, clean_content
 
 
+def _summarize_tool_step_result(tool_name: str, redacted_result: Any, *, step: int, max_steps: int) -> str:
+    """Build a short redacted summary line describing one completed tool step."""
+    suffix = ""
+    if isinstance(redacted_result, Mapping):
+        for key in ("count", "total", "total_count", "hits", "matched"):
+            val = redacted_result.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                suffix = f" ({val} {key.replace('_', ' ')})"
+                break
+        if not suffix:
+            for key in ("results", "items", "events", "notables", "findings", "alerts", "matches", "rows"):
+                val = redacted_result.get(key)
+                if isinstance(val, list):
+                    suffix = f" ({len(val)} {key})"
+                    break
+    elif isinstance(redacted_result, list):
+        suffix = f" ({len(redacted_result)} items)"
+    return f"Completed {tool_name} (step {step}/{max_steps}){suffix}."
+
+
 @dataclass
 class InvestigationResult:
     """Structured outcome returned by ``SocAgentOrchestrator.investigate``."""
@@ -539,6 +559,7 @@ class InvestigationResult:
     conversation_token: str | None = None
     watermark: str | None = None
     matched_findings: list[dict[str, Any]] = field(default_factory=list)
+    thinking_steps: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -560,6 +581,7 @@ class ChatTurnResult:
     watermark: str | None = None
     done: bool = True
     matched_findings: list[dict[str, Any]] = field(default_factory=list)
+    thinking_steps: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -580,6 +602,7 @@ class _AgentLoopOutcome:
     watermark: str | None = None
     done: bool = True
     matched_findings: list[dict[str, Any]] = field(default_factory=list)
+    thinking_steps: list[str] = field(default_factory=list)
 
 
 _MAX_MATCHED_FINDINGS: int = 50
@@ -1934,8 +1957,10 @@ class SocAgentOrchestrator:
 
         return (
             base
-            + f"{next_num}. Use the provided read-only tools to corroborate IOCs, CVEs, hosts, and alerts "
-            "across local DB and connected sources when helpful, then provide your final markdown report."
+            + f"{next_num}. Use the provided read-only tools directly to corroborate IOCs, CVEs, hosts, and alerts "
+            "across local DB and connected sources when helpful; do not pause mid-investigation with interim "
+            "status narration while additional tool lookups remain.\n"
+            f"{next_num + 1}. Only when required checks have finished, provide your complete verified final markdown report."
             + know_suffix
         )
 
@@ -2018,7 +2043,12 @@ class SocAgentOrchestrator:
                 + know_suffix
             )
 
-        return base + know_suffix
+        return (
+            base
+            + "7. When external searches are needed, invoke the provided read-only tools directly instead of stopping "
+            "with interim narration; once you have verified evidence, provide your complete answer.\n"
+            + know_suffix
+        )
 
     @staticmethod
     def _build_chat_messages(
@@ -2623,6 +2653,7 @@ class SocAgentOrchestrator:
             conversation_token=outcome.conversation_token,
             watermark=outcome.watermark,
             matched_findings=outcome.matched_findings,
+            thinking_steps=outcome.thinking_steps,
         )
 
     def chat(
@@ -2826,6 +2857,7 @@ class SocAgentOrchestrator:
             watermark=outcome.watermark,
             done=outcome.done,
             matched_findings=outcome.matched_findings,
+            thinking_steps=outcome.thinking_steps,
         )
 
     def _execute_agent_loop(
@@ -2877,21 +2909,37 @@ class SocAgentOrchestrator:
             except Exception:
                 pass
 
-        thinking_redactor = (
-            _ThinkingSecretRedactor(thinking_callback)
-            if thinking_callback is not None
-            else None
-        )
+        collected_thinking_parts: list[str] = []
+
+        def _record_thinking_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            if collected_thinking_parts and needs_thinking_step_separator(
+                collected_thinking_parts[-1], chunk
+            ):
+                collected_thinking_parts.append("\n")
+            collected_thinking_parts.append(chunk)
+
+        def _dispatch_thinking(chunk: str) -> None:
+            if not chunk:
+                return
+            _record_thinking_chunk(chunk)
+            if thinking_callback is not None:
+                try:
+                    thinking_callback(chunk)
+                except Exception:
+                    pass
+
+        thinking_redactor = _ThinkingSecretRedactor(_dispatch_thinking)
 
         def _emit_thinking(text: str) -> None:
-            if thinking_callback is None or not text:
+            if not text:
                 return
-            if thinking_redactor is not None:
-                thinking_redactor.flush()
+            thinking_redactor.flush()
             try:
                 redacted_text = str(redact_sensitive_data(text))
                 if redacted_text:
-                    thinking_callback(redacted_text)
+                    _dispatch_thinking(redacted_text)
             except Exception:
                 pass
 
@@ -3063,6 +3111,22 @@ class SocAgentOrchestrator:
                 },
             )
 
+            precheck_stats = prompt_audit_payload.get("local_db_precheck")
+            if isinstance(precheck_stats, Mapping):
+                precheck_parts: list[str] = []
+                for stat_key, singular, plural in (
+                    ("prior_panels", "prior triage panel", "prior triage panels"),
+                    ("ioc_sightings", "IOC sighting", "IOC sightings"),
+                    ("alerts_history", "historical alert", "historical alerts"),
+                    ("knowledge_hits", "SOC knowledge entry", "SOC knowledge entries"),
+                ):
+                    stat_val = int(precheck_stats.get(stat_key) or 0)
+                    if stat_val > 0:
+                        label = singular if stat_val == 1 else plural
+                        precheck_parts.append(f"{stat_val} {label}")
+                if precheck_parts:
+                    _emit_thinking(f"Local DB precheck: {', '.join(precheck_parts)}.")
+
             copilot_turn_messages: list[dict[str, Any]] = messages
 
             executed_tool_calls: list[dict[str, Any]] = []
@@ -3078,6 +3142,8 @@ class SocAgentOrchestrator:
                 error: str = "",
                 timestamp: str | None = None,
             ) -> _AgentLoopOutcome:
+                thinking_redactor.flush()
+                joined_thinking = "".join(collected_thinking_parts).strip()
                 return _AgentLoopOutcome(
                     run_id=run_id,
                     provider=provider_name,
@@ -3093,6 +3159,7 @@ class SocAgentOrchestrator:
                     watermark=latest_watermark,
                     done=latest_done,
                     matched_findings=collected_matched_findings,
+                    thinking_steps=[joined_thinking] if joined_thinking else [],
                 )
 
             executed_steps = 0
@@ -3162,7 +3229,7 @@ class SocAgentOrchestrator:
 
                 stream_filter = (
                     _TagStripStreamFilter(stream_callback)
-                    if (is_copilot and stream_callback is not None)
+                    if stream_callback is not None
                     else None
                 )
                 chat_kwargs: dict[str, Any] = {
@@ -3329,12 +3396,15 @@ class SocAgentOrchestrator:
                     allowed_tool_names=allowed_tool_names if mode == "full_investigation" else None,
                 )
 
-                def _continue_copilot_turn(reason_code: str, prompt_text: str, intermediate_text: str) -> None:
+                def _continue_incomplete_turn(
+                    reason_code: str, prompt_text: str, intermediate_text: str
+                ) -> None:
                     nonlocal copilot_continuations, copilot_turn_messages
                     copilot_continuations += 1
+                    provider_label = "Copilot" if is_copilot else provider_name
                     if intermediate_text:
-                        _emit_thinking(f"Copilot intermediate step: {intermediate_text}")
-                    _emit_status("Copilot paused mid-step — continuing investigation…")
+                        _emit_thinking(f"{provider_label} intermediate step: {intermediate_text}")
+                    _emit_status(f"{provider_label} paused mid-step — continuing investigation…")
                     self._audit(
                         run_id=run_id,
                         event_key=event_key,
@@ -3342,7 +3412,7 @@ class SocAgentOrchestrator:
                         mode=mode,
                         event_type="decision",
                         allowed=True,
-                        reason=f"Auto-continuing Copilot turn ({reason_code}).",
+                        reason=f"Auto-continuing {provider_label} turn ({reason_code}).",
                         payload={
                             "turn": turn_idx,
                             "continuation": copilot_continuations,
@@ -3439,22 +3509,27 @@ class SocAgentOrchestrator:
 
                     sanitized_ask_text = _ANY_TOOL_CALL_TAG_RE.sub("", clean_content).strip()
                     if (
-                        is_copilot
-                        and not sanitized_ask_text
+                        not sanitized_ask_text
                         and (saw_turn_thinking or resp_incomplete)
                         and copilot_continuations < _MAX_COPILOT_CONTINUATIONS
                         and turn_idx < max_turns
                     ):
-                        _continue_copilot_turn(
-                            "ask_only_thinking_only",
+                        ask_continue_prompt = (
                             "[System Continue] Your previous message only emitted reasoning/status updates. "
-                            "Provide the final answer strictly using the supplied context (no <tool_call> tags).",
+                            "Provide the final answer strictly using the supplied context (no <tool_call> tags)."
+                            if is_copilot
+                            else "[System Continue] Your previous message only emitted reasoning/status updates. "
+                            "Provide the final answer strictly using the supplied context."
+                        )
+                        _continue_incomplete_turn(
+                            "ask_only_thinking_only",
+                            ask_continue_prompt,
                             "",
                         )
                         continue
                     fallback_think = (
                         resp["thinking"].strip()
-                        if is_copilot and isinstance(resp.get("thinking"), str)
+                        if isinstance(resp.get("thinking"), str)
                         else ""
                     )
                     final_text = sanitized_ask_text or fallback_think or (
@@ -3606,20 +3681,29 @@ class SocAgentOrchestrator:
                         clean_content or _ANY_TOOL_CALL_TAG_RE.sub("", raw_content).strip()
                     )
                     if (
-                        is_copilot
-                        and copilot_continuations < _MAX_COPILOT_CONTINUATIONS
+                        copilot_continuations < _MAX_COPILOT_CONTINUATIONS
                         and turn_idx < max_turns
                     ):
                         if not final_answer_text.strip() and (saw_turn_thinking or resp_incomplete):
-                            _continue_copilot_turn(
-                                "thinking_only_or_empty",
+                            thinking_cont_prompt = (
                                 (
                                     "[System Continue] Your previous message only emitted thinking/status "
                                     "updates without completing the investigation. If you still need to run "
                                     "searches (such as Splunk notables/risk events, SPL, SentinelOne, or "
                                     "Recorded Future), emit exact <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> "
                                     "blocks now; otherwise provide your complete verified final assessment."
-                                ),
+                                )
+                                if is_copilot
+                                else (
+                                    "[System Continue] Your previous message only emitted thinking/status "
+                                    "updates without calling a tool or finishing the response. If you still need "
+                                    "to run read-only searches, invoke the appropriate tool(s) now; otherwise "
+                                    "provide your complete verified final assessment."
+                                )
+                            )
+                            _continue_incomplete_turn(
+                                "thinking_only_or_empty",
+                                thinking_cont_prompt,
                                 "",
                             )
                             continue
@@ -3632,21 +3716,29 @@ class SocAgentOrchestrator:
                                 or _looks_like_incomplete_copilot_response(final_answer_text)
                             )
                         ):
-                            _continue_copilot_turn(
-                                "incomplete_narration",
+                            narration_cont_prompt = (
                                 (
                                     "[System Continue] You stopped after narrating an investigation step without "
                                     "completing your remaining searches or emitting <tool_call> tags. Do NOT stop "
                                     "with a draft close note yet. Emit exact <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> "
                                     "blocks for the searches you still need (e.g. notables, risk events, SPL, S1, or RF), "
                                     "or confirm all checks are complete and provide the full final markdown assessment."
-                                ),
+                                )
+                                if is_copilot
+                                else (
+                                    "[System Continue] You stopped after narrating an investigation step without "
+                                    "calling the next read-only tool or completing the final report. Invoke any "
+                                    "remaining tools now, or provide your complete verified final markdown assessment."
+                                )
+                            )
+                            _continue_incomplete_turn(
+                                "incomplete_narration",
+                                narration_cont_prompt,
                                 final_answer_text,
                             )
                             continue
                     if (
-                        is_copilot
-                        and not final_answer_text.strip()
+                        not final_answer_text.strip()
                         and isinstance(resp.get("thinking"), str)
                         and resp["thinking"].strip()
                     ):
@@ -3703,6 +3795,10 @@ class SocAgentOrchestrator:
                 turn_tool_messages: list[dict[str, Any]] = []
                 guardrail_halt_reason: str | None = None
                 if parsed_calls:
+                    pre_tool_prose = clean_content.strip()
+                    if pre_tool_prose:
+                        _emit_thinking(f"Step {turn_idx} plan: {pre_tool_prose}")
+                        _emit_status("Executing tools — continuing investigation…")
                     preview_names = ", ".join(str(c["name"]) for c in parsed_calls[:5])
                     extra_cnt = len(parsed_calls) - 5
                     suffix = f" (+{extra_cnt} more)" if extra_cnt > 0 else ""
@@ -3962,6 +4058,9 @@ class SocAgentOrchestrator:
                                 "reason": blocked_reason,
                             }
                         )
+                        _emit_thinking(
+                            f"Blocked {tool_name} ({blocked_rule}): {blocked_reason[:140]}"
+                        )
                         tool_text = json.dumps(
                             {
                                 "ok": False,
@@ -4078,6 +4177,14 @@ class SocAgentOrchestrator:
                                 "step": executed_steps,
                             }
                         )
+                        _emit_thinking(
+                            _summarize_tool_step_result(
+                                tool_name,
+                                redacted_obj,
+                                step=executed_steps,
+                                max_steps=effective_max_steps,
+                            )
+                        )
                         collected_observations.append(f"- {tool_name}: {tool_text[:400]}")
                         turn_tool_messages.append(
                             self._format_tool_feedback_message(
@@ -4113,6 +4220,7 @@ class SocAgentOrchestrator:
                                 "step": executed_steps,
                             }
                         )
+                        _emit_thinking(f"Tool {tool_name} failed: {err_msg[:140]}")
                         collected_observations.append(f"- {tool_name} (error): {err_msg[:300]}")
                         tool_text = json.dumps(
                             {"ok": False, "error": err_msg[:1000]},
@@ -4194,6 +4302,12 @@ class SocAgentOrchestrator:
 
                 if guardrail_halt_reason is not None:
                     synthesis_requested = True
+                    _emit_thinking(
+                        f"Guardrail reached ({guardrail_halt_reason}); synthesizing final assessment."
+                    )
+                    _emit_status(
+                        f"Guardrail reached ({guardrail_halt_reason}) — synthesizing final response…"
+                    )
                     if is_copilot and copilot_turn_messages:
                         copilot_turn_messages.append(
                             {

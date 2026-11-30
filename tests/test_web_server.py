@@ -2943,6 +2943,188 @@ def test_sse_nonblocking_poll_sync_throttle_batch_runs_and_copilot_stop(
         srv.server_close()
 
 
+def test_dual_chat_openai_ollama_thinking_turn2_phase_reset_and_queue_reload_persistence(
+    tmp_path: Path,
+) -> None:
+    """OpenAI and Ollama update Turn 2+ reasoning phases, reset pre-tool stream text, and persist Queue thinking_steps across reloads."""
+    import re
+
+    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage import DatabaseConfig
+
+    db_path = tmp_path / "dual_noncopilot.db"
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))
+    storage.ensure_schema()
+
+    class NonCopilotStub:
+        _llm_client_factory = None
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("stream_callback")
+            on_status = kwargs.get("status_callback")
+            on_tool = kwargs.get("tool_event_callback")
+            if callable(on_status):
+                on_status("Waiting on openai (gpt-4o) turn 1…")
+            if callable(on_think):
+                on_think("Initial T1 reasoning.")
+            if callable(on_tok):
+                on_tok("Let me check Splunk notables for this IP.")
+            if callable(on_status):
+                on_status("Executing tools — continuing investigation…")
+            if callable(on_tool):
+                on_tool({"kind": "tool_start", "tool_name": "splunk_search", "step": 1})
+                on_tool({"kind": "tool_result", "tool_name": "splunk_search", "ok": True, "summary": "ok", "step": 1})
+            if callable(on_status):
+                on_status("Waiting on openai (gpt-4o) turn 2…")
+            if callable(on_think):
+                on_think("Turn 2 deep correlation.")
+            final_txt = "Final verified OpenAI verdict."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return ChatTurnResult(
+                run_id=str(kwargs.get("run_id") or "run-oai-ff"),
+                session_id=str(kwargs.get("session_id") or "default"),
+                provider="openai",
+                model="gpt-4o",
+                content=final_txt,
+                tool_calls=[{"tool_name": "splunk_search", "ok": True}],
+                blocked_actions=[],
+                status="completed",
+                thinking_steps=["Initial T1 reasoning.\nTurn 2 deep correlation."],
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            on_status = kwargs.get("status_callback")
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("token_callback")
+            if callable(on_status):
+                on_status("Waiting on ollama (qwen3:8b) turn 1…")
+            if callable(on_think):
+                on_think("Ollama step 1 reasoning.")
+            if callable(on_tok):
+                on_tok("Let me run local DB check first.")
+            if callable(on_status):
+                on_status("Executing tools — continuing investigation…")
+            if callable(on_status):
+                on_status("Waiting on ollama (qwen3:8b) turn 2…")
+            if callable(on_think):
+                on_think("Ollama step 2 verified synthesis.")
+            final_txt = "VERDICT: False Positive\nVerified benign scheduled task."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return InvestigationResult(
+                run_id=str(kwargs.get("run_id") or "run-ol-q"),
+                event_key=str(kwargs.get("event_key") or "es::ol-q"),
+                mode=kwargs.get("mode") or "full_investigation",
+                provider="ollama",
+                model="qwen3:8b",
+                question=str(kwargs.get("question") or ""),
+                status="completed",
+                answer_markdown=final_txt,
+                tool_calls=[{"tool_name": "rf_lookup_ioc", "ok": True}],
+                blocked_actions=[],
+                thinking_steps=["Ollama step 1 reasoning.\nOllama step 2 verified synthesis."],
+            )
+
+    ws = tmp_path / "ws_noncopilot"
+    ws.mkdir()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="noncp-tok",
+        session_state={"storage": storage, "preload_alerts": False},
+    )
+    app.state.runtime.ai_orchestrator = NonCopilotStub()
+    hdrs = _auth_headers(app, token="noncp-tok")
+    try:
+        # 1. Free-Form OpenAI SSE: reset_stream + Turn 2 "Reasoning / analyzing evidence…" phase + persisted thinking_steps
+        th = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/threads",
+                headers=hdrs,
+                json_body={"title": "OpenAI Multi-Turn", "is_shared": True},
+            )
+        )
+        assert th.status in (200, 201)
+        tid = th.json()["thread"]["id"]
+
+        ff_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/chat/stream",
+                headers=hdrs,
+                json_body={"prompt": "Hunt suspicious IP", "thread_id": tid},
+            )
+        )
+        assert ff_res.status == 200
+        assert '"reset_stream": true' in ff_res.text
+        phase_events = [
+            json.loads(m.group(1))
+            for m in re.finditer(r"event: phase\ndata: (\{.*\})", ff_res.text)
+        ]
+        turn2_idx = next(
+            i for i, p in enumerate(phase_events) if "turn 2" in str(p.get("phase") or "").lower()
+        )
+        assert any(
+            "reasoning / analyzing evidence" in str(p.get("phase") or "").lower()
+            for p in phase_events[turn2_idx + 1 :]
+        )
+        done_match = re.search(r"event: done\ndata: (\{.*\})", ff_res.text)
+        assert done_match is not None
+        done_data = json.loads(done_match.group(1))
+        assert done_data["content"] == "Final verified OpenAI verdict."
+        assert done_data["thinking_steps"] == [
+            "Initial T1 reasoning.\nTurn 2 deep correlation."
+        ]
+
+        # 2. Queue Ollama investigate persists thinking_steps into DB across reload (/api/ai/panels)
+        ev_key = "splunk_es::default::ol-persist-1"
+        q_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=hdrs,
+                json_body={
+                    "event_key": ev_key,
+                    "chat_id": "default",
+                    "event_context": "ctx",
+                    "mode": "full_investigation",
+                    "question": "Investigate alert",
+                },
+            )
+        )
+        assert q_res.status == 200
+        q_result = q_res.json()["result"]
+        assert q_result["answer_markdown"] == "VERDICT: False Positive\nVerified benign scheduled task."
+        assert q_result["thinking_steps"] == [
+            "Ollama step 1 reasoning.\nOllama step 2 verified synthesis."
+        ]
+
+        panels_res = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/ai/panels",
+                query_string=f"event_key={ev_key}&chat_id=default",
+                headers=hdrs,
+            )
+        )
+        assert panels_res.status == 200
+        saved_panels = panels_res.json()["panels"]
+        assert len(saved_panels) == 1
+        assert saved_panels[0]["thinking_steps"] == [
+            "Ollama step 1 reasoning.\nOllama step 2 verified synthesis."
+        ]
+    finally:
+        app.state.runtime.cleanup()
+
+
+
 
 
 

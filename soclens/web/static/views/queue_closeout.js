@@ -5518,7 +5518,7 @@
     titleSpan.style.fontSize = "11.5px";
     titleSpan.style.color = st.error ? "var(--danger-bright)" : "var(--cyan-bright)";
     titleSpan.textContent = st.running
-      ? "⏳ Full Investigation Running (Read-Only Tools On)"
+      ? ("⏳ " + (st.phase || "Full Investigation Running (Read-Only Tools On)"))
       : (st.error ? "Detailed Investigation Failed" : "Detailed Incident Report • Full Investigation");
     headLeft.appendChild(titleSpan);
 
@@ -7565,7 +7565,7 @@
             const itemP = pList[i];
             if (itemP && itemP._pending && normChatId(itemP.chat_id) === cid) {
               if (r.phase) itemP._phase = r.phase;
-              if (r.active_tool) itemP._activeTool = r.active_tool;
+              if (r.active_tool !== undefined) itemP._activeTool = r.active_tool || "";
               break;
             }
           }
@@ -7618,14 +7618,25 @@
             for (let i = list.length - 1; i >= 0; i--) {
               const itemP = list[i];
               if (itemP && itemP._pending && normChatId(itemP.chat_id) === subId) {
+                if (ownLive.payload.phase) itemP._phase = ownLive.payload.phase;
+                if (ownLive.payload.active_tool !== undefined) {
+                  itemP._activeTool = ownLive.payload.active_tool || "";
+                }
                 if (ownLive.payload.content) {
                   itemP.answer_markdown = ownLive.payload.content;
+                  itemP._sawLiveContent = true;
                 } else if (
-                  ownLive.payload.phase
-                  && String(ownLive.payload.phase).toLowerCase().indexOf("continuing investigation") >= 0
-                  && itemP._defaultPendingText
+                  itemP._defaultPendingText
+                  && (
+                    itemP._sawLiveContent
+                    || (
+                      ownLive.payload.phase
+                      && String(ownLive.payload.phase).toLowerCase().indexOf("continuing investigation") >= 0
+                    )
+                  )
                 ) {
                   itemP.answer_markdown = itemP._defaultPendingText;
+                  itemP._sawLiveContent = false;
                 }
                 if (Array.isArray(ownLive.payload.thinking) && ownLive.payload.thinking.length > 0) {
                   itemP.thinking_steps = ownLive.payload.thinking;
@@ -7638,7 +7649,20 @@
             }
             const cmDet = closeModalDetailedByKey.get(data.scope_id);
             if (cmDet && cmDet.running && cmDet.chatId === subId) {
-              if (ownLive.payload.content) cmDet.markdown = ownLive.payload.content;
+              if (ownLive.payload.phase) cmDet.phase = ownLive.payload.phase;
+              if (ownLive.payload.content) {
+                cmDet.markdown = ownLive.payload.content;
+                cmDet._sawLiveContent = true;
+              } else if (
+                cmDet._sawLiveContent
+                || (
+                  ownLive.payload.phase
+                  && String(ownLive.payload.phase).toLowerCase().indexOf("continuing investigation") >= 0
+                )
+              ) {
+                cmDet.markdown = "";
+                cmDet._sawLiveContent = false;
+              }
               if (Array.isArray(ownLive.payload.thinking) && ownLive.payload.thinking.length > 0) {
                 cmDet.thinking = ownLive.payload.thinking;
               }

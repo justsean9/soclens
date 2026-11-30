@@ -243,8 +243,14 @@ SOC_PROMPT_TEMPLATES: dict[str, dict[str, str]] = {
 }
 
 
-_THINK_TAG_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
-_THINK_TAG_UNCLOSED_RE = re.compile(r"<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
+_THINK_TAG_BLOCK_RE = re.compile(
+    r"<(think(?:ing)?|thought)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_THINK_TAG_UNCLOSED_RE = re.compile(
+    r"<(think(?:ing)?|thought)\b[^>]*>.*$",
+    re.IGNORECASE | re.DOTALL,
+)
 _CODE_FENCE_LINE_RE = re.compile(r"^\s*```.*$")
 _MD_HEADER_PREFIX_RE = re.compile(r"^\s{0,3}#{1,6}\s*")
 _MD_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*•+]|(?:\d+[.)]))\s+")
@@ -386,16 +392,137 @@ def infer_ai_verdict(answer_markdown: str) -> str:
     return "untriaged"
 
 
+_REASONING_KEYS_OPENAI: tuple[str, ...] = (
+    "reasoning_content",
+    "reasoning",
+    "thinking",
+    "thought",
+    "thinking_content",
+    "reasoning_details",
+    "reasoning_text",
+)
+_REASONING_KEYS_OLLAMA: tuple[str, ...] = (
+    "thinking",
+    "reasoning_content",
+    "reasoning",
+    "thought",
+    "thinking_content",
+    "reasoning_details",
+    "reasoning_text",
+)
+
+
+def _extract_reasoning_text_value(val: Any, *, is_delta: bool = False) -> str:
+    """Extract text from string, list, or mapping reasoning fields (e.g. ``reasoning_details``)."""
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts: list[str] = []
+        for item in val:
+            extracted = _extract_reasoning_text_value(item, is_delta=is_delta)
+            if extracted:
+                parts.append(extracted)
+        if not parts:
+            return ""
+        return "".join(parts) if is_delta else "\n".join(parts)
+    if isinstance(val, Mapping):
+        item_type = str(val.get("type") or "").strip().lower()
+        if "encrypted" in item_type and not any(
+            val.get(k) for k in ("thinking", "reasoning_content", "reasoning", "thought", "text", "summary")
+        ):
+            return ""
+        for k in ("thinking", "reasoning_content", "reasoning", "thought", "text", "summary", "content"):
+            sub = val.get(k)
+            if sub is None:
+                continue
+            extracted = _extract_reasoning_text_value(sub, is_delta=is_delta)
+            if extracted:
+                return extracted
+        return ""
+    return ""
+
+
+def _extract_first_reasoning(
+    mapping: Mapping[str, Any],
+    keys: tuple[str, ...],
+    *,
+    is_delta: bool = False,
+) -> str:
+    """Return the first non-empty extracted reasoning text across candidate payload keys."""
+    for key in keys:
+        extracted = _extract_reasoning_text_value(mapping.get(key), is_delta=is_delta)
+        if extracted:
+            return extracted
+    return ""
+
+
+def _split_openai_content_parts(
+    raw_content: Any,
+    *,
+    is_delta: bool = False,
+) -> tuple[str, str]:
+    """Split OpenAI string or structured-part ``content`` into ``(visible_text, reasoning_text)``."""
+    if raw_content is None:
+        return "", ""
+    if isinstance(raw_content, str):
+        return raw_content, ""
+    if isinstance(raw_content, list):
+        vis_parts: list[str] = []
+        think_parts: list[str] = []
+        for item in raw_content:
+            if isinstance(item, str):
+                vis_parts.append(item)
+                continue
+            if not isinstance(item, Mapping):
+                continue
+            itype = str(item.get("type") or "").strip().lower()
+            is_think_part = itype in {
+                "thinking",
+                "reasoning",
+                "thought",
+                "reasoning_content",
+                "reasoning_text",
+                "reasoning.text",
+                "reasoning.summary",
+                "redacted_thinking",
+            } or (
+                not itype
+                and any(k in item for k in ("thinking", "reasoning", "reasoning_content", "thought"))
+                and "text" not in item
+            )
+            if is_think_part:
+                t_val = _extract_reasoning_text_value(item, is_delta=is_delta)
+                if t_val:
+                    think_parts.append(t_val)
+                continue
+            txt_raw = item.get("text")
+            if txt_raw is None:
+                txt_raw = item.get("content")
+            if isinstance(txt_raw, Mapping) and "value" in txt_raw:
+                txt_raw = txt_raw.get("value")
+            if isinstance(txt_raw, str) and txt_raw:
+                vis_parts.append(txt_raw)
+        sep = "" if is_delta else "\n"
+        return "".join(vis_parts), sep.join(think_parts)
+    return str(raw_content), ""
+
+
 def _extract_think_tags(text: str) -> tuple[str, str]:
-    """Split ``<think>...</think>`` sections from ``text`` into ``(visible, thinking)``."""
-    if not text or "<think" not in text.lower():
+    """Split ``<think>`` / ``<thinking>`` / ``<thought>`` sections from ``text`` into ``(visible, thinking)``."""
+    if not text:
+        return text, ""
+    low_text = text.lower()
+    if "<think" not in low_text and "<thought" not in low_text:
         return text, ""
     thoughts: list[str] = []
 
     def _collect(match: re.Match[str]) -> str:
         inner = match.group(0)
+        tag = str(match.group(1) or "think").lower()
         start_gt = inner.find(">")
-        end_lt = inner.lower().rfind("</think>")
+        end_lt = inner.lower().rfind(f"</{tag}")
         if start_gt != -1 and end_lt > start_gt:
             body = inner[start_gt + 1 : end_lt].strip()
             if body:
@@ -403,7 +530,8 @@ def _extract_think_tags(text: str) -> tuple[str, str]:
         return ""
 
     visible = _THINK_TAG_BLOCK_RE.sub(_collect, text)
-    if "<think" in visible.lower():
+    vis_low = visible.lower()
+    if "<think" in vis_low or "<thought" in vis_low:
         m_unclosed = _THINK_TAG_UNCLOSED_RE.search(visible)
         if m_unclosed is not None:
             raw_tail = m_unclosed.group(0)
@@ -420,13 +548,22 @@ def _extract_think_tags(text: str) -> tuple[str, str]:
 
 
 class _ThinkTagStreamSplitter:
-    """Streaming state machine separating ``<think>...</think>`` without splitting normal chunks."""
+    """Streaming state machine separating ``<think>``/``<thinking>``/``<thought>`` without splitting normal chunks."""
 
-    _OPEN_TAG = "<think>"
-    _CLOSE_TAG = "</think>"
+    _OPEN_TAG_RE = re.compile(r"^<(think(?:ing)?|thought)(?:\s+[^>]*)?>", re.IGNORECASE)
+    _OPEN_PREFIXES = ("<think", "<thinking", "<thought")
+    _CLOSE_RE_MAP = {
+        tag: re.compile(rf"^</{tag}\s*>", re.IGNORECASE)
+        for tag in ("think", "thinking", "thought")
+    }
+    _CLOSE_EXACT_MAP = {
+        tag: f"</{tag}>"
+        for tag in ("think", "thinking", "thought")
+    }
 
     def __init__(self) -> None:
         self._in_think = False
+        self._active_tag = "think"
         self._buf = ""
 
     def feed(self, chunk: str) -> tuple[str, str]:
@@ -443,7 +580,6 @@ class _ThinkTagStreamSplitter:
         i = 0
         n = len(data)
         while i < n:
-            target = self._CLOSE_TAG if self._in_think else self._OPEN_TAG
             lt_idx = data.find("<", i)
             if lt_idx == -1:
                 seg = data[i:]
@@ -462,19 +598,45 @@ class _ThinkTagStreamSplitter:
 
             rem = data[lt_idx:]
             rem_low = rem.lower()
-            if rem_low.startswith(target):
-                self._in_think = not self._in_think
-                i = lt_idx + len(target)
+            if self._in_think:
+                close_re = self._CLOSE_RE_MAP[self._active_tag]
+                m_close = close_re.match(rem)
+                if m_close is not None:
+                    self._in_think = False
+                    i = lt_idx + m_close.end()
+                    continue
+
+                target_close = self._CLOSE_EXACT_MAP[self._active_tag]
+                target_prefix = f"</{self._active_tag}"
+                if (
+                    ">" not in rem
+                    and len(rem) < len(target_close) + 12
+                    and (target_prefix.startswith(rem_low) or rem_low.startswith(target_prefix))
+                ):
+                    self._buf = rem
+                    break
+
+                think_parts.append("<")
+                i = lt_idx + 1
                 continue
 
-            if len(rem) < len(target) and target.startswith(rem_low):
-                self._buf = rem
-                break
+            m_open = self._OPEN_TAG_RE.match(rem)
+            if m_open is not None:
+                self._in_think = True
+                self._active_tag = str(m_open.group(1) or "think").lower()
+                i = lt_idx + m_open.end()
+                continue
 
-            if self._in_think:
-                think_parts.append("<")
-            else:
-                vis_parts.append("<")
+            if ">" not in rem and len(rem) < 64:
+                could_open = any(p.startswith(rem_low) for p in self._OPEN_PREFIXES) or any(
+                    rem_low.startswith(p) and (len(rem_low) == len(p) or rem_low[len(p)].isspace())
+                    for p in self._OPEN_PREFIXES
+                )
+                if could_open:
+                    self._buf = rem
+                    break
+
+            vis_parts.append("<")
             i = lt_idx + 1
 
         return "".join(vis_parts), "".join(think_parts)
@@ -1138,9 +1300,18 @@ class LocalLLMClient:
         json_payload: dict[str, Any] | None = None,
         stream: bool = False,
         timeout: float | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> requests.Response:
         eff_timeout = self.config.timeout if timeout is None else timeout
         headers = self._build_headers()
+
+        def _notify_status(msg: str) -> None:
+            if status_callback is None or not msg:
+                return
+            try:
+                status_callback(msg)
+            except Exception:
+                pass
 
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
@@ -1160,6 +1331,10 @@ class LocalLLMClient:
                 self._check_cancelled(url)
                 last_exc = exc
                 if attempt < self.max_retries:
+                    _notify_status(
+                        f"Retrying {self.config.provider} connection "
+                        f"(attempt {attempt + 2}/{self.max_retries + 1})…"
+                    )
                     logger.warning(
                         "Transient local LLM connection error (%s) on %s (attempt %d/%d); retrying",
                         exc,
@@ -1197,6 +1372,10 @@ class LocalLLMClient:
             if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
                 detail = _extract_error_detail(response)
                 response.close()
+                _notify_status(
+                    f"Retrying {self.config.provider} HTTP {response.status_code} "
+                    f"(attempt {attempt + 2}/{self.max_retries + 1})…"
+                )
                 logger.warning(
                     "Transient local LLM HTTP %d on %s (%s); retrying (%d/%d)",
                     response.status_code,
@@ -1979,7 +2158,13 @@ class LocalLLMClient:
                             dict(tool_choice) if isinstance(tool_choice, Mapping) else tool_choice
                         )
 
-        response = self._request("POST", url, json_payload=payload, stream=streaming)
+        response = self._request(
+            "POST",
+            url,
+            json_payload=payload,
+            stream=streaming,
+            status_callback=status_callback,
+        )
         try:
             if streaming:
                 res = self._consume_stream(
@@ -1988,6 +2173,7 @@ class LocalLLMClient:
                     url=url,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
+                    status_callback=status_callback,
                 )
                 self._check_cancelled(url)
                 return res
@@ -1996,6 +2182,7 @@ class LocalLLMClient:
                 selected_model=selected_model,
                 url=url,
                 thinking_callback=thinking_callback,
+                status_callback=status_callback,
             )
             self._check_cancelled(url)
             return res
@@ -2009,6 +2196,7 @@ class LocalLLMClient:
         selected_model: str,
         url: str,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         try:
             data = response.json()
@@ -2033,14 +2221,19 @@ class LocalLLMClient:
         thinking_parts: list[str] = []
         if self.config.provider == "ollama":
             msg = data.get("message")
-            content = str(msg.get("content") or "") if isinstance(msg, dict) else ""
-            if isinstance(msg, dict):
+            content = ""
+            if isinstance(msg, Mapping):
+                content, part_think = _split_openai_content_parts(msg.get("content"), is_delta=False)
+                if part_think:
+                    thinking_parts.append(part_think)
                 raw_tool_calls = msg.get("tool_calls")
-                for key in ("thinking", "reasoning_content", "reasoning"):
-                    val = msg.get(key)
-                    if isinstance(val, str) and val:
-                        thinking_parts.append(val)
-                        break
+                extra_think = _extract_first_reasoning(msg, _REASONING_KEYS_OLLAMA, is_delta=False)
+                if extra_think:
+                    thinking_parts.append(extra_think)
+            if not thinking_parts:
+                top_think = _extract_first_reasoning(data, _REASONING_KEYS_OLLAMA, is_delta=False)
+                if top_think:
+                    thinking_parts.append(top_think)
             resp_model = str(data.get("model") or selected_model)
             done = bool(data.get("done", True))
         elif self.config.provider == "gemini":
@@ -2068,22 +2261,24 @@ class LocalLLMClient:
             content = ""
             if isinstance(choices, list) and choices:
                 first = choices[0]
-                if isinstance(first, dict):
+                if isinstance(first, Mapping):
                     msg = first.get("message")
-                    if isinstance(msg, dict):
-                        content = str(msg.get("content") or "")
+                    if isinstance(msg, Mapping):
+                        content, part_think = _split_openai_content_parts(msg.get("content"), is_delta=False)
+                        if part_think:
+                            thinking_parts.append(part_think)
                         raw_tool_calls = msg.get("tool_calls")
-                        for key in ("reasoning_content", "reasoning", "thinking"):
-                            val = msg.get(key)
-                            if isinstance(val, str) and val:
-                                thinking_parts.append(val)
-                                break
+                        extra_think = _extract_first_reasoning(msg, _REASONING_KEYS_OPENAI, is_delta=False)
+                        if extra_think:
+                            thinking_parts.append(extra_think)
                     if not thinking_parts:
-                        for key in ("reasoning_content", "reasoning", "thinking"):
-                            val = first.get(key)
-                            if isinstance(val, str) and val:
-                                thinking_parts.append(val)
-                                break
+                        first_think = _extract_first_reasoning(first, _REASONING_KEYS_OPENAI, is_delta=False)
+                        if first_think:
+                            thinking_parts.append(first_think)
+            if not thinking_parts:
+                top_think = _extract_first_reasoning(data, _REASONING_KEYS_OPENAI, is_delta=False)
+                if top_think:
+                    thinking_parts.append(top_think)
             resp_model = str(data.get("model") or selected_model)
             done = True
 
@@ -2095,6 +2290,15 @@ class LocalLLMClient:
         if combined_thinking and thinking_callback is not None:
             thinking_callback(combined_thinking)
 
+        normalized_tcs = (
+            pre_normalized_tcs
+            if pre_normalized_tcs is not None
+            else self._normalize_tool_calls(raw_tool_calls)
+        )
+        thinking_only = bool(combined_thinking and not visible_content.strip() and not normalized_tcs)
+        if thinking_only:
+            done = False
+
         result: dict[str, Any] = {
             "content": visible_content,
             "model": resp_model,
@@ -2104,13 +2308,24 @@ class LocalLLMClient:
         }
         if combined_thinking:
             result["thinking"] = combined_thinking
-        normalized_tcs = (
-            pre_normalized_tcs
-            if pre_normalized_tcs is not None
-            else self._normalize_tool_calls(raw_tool_calls)
-        )
+        if thinking_only:
+            result["thinking_only"] = True
         if normalized_tcs:
             result["tool_calls"] = normalized_tcs
+        if status_callback is not None:
+            try:
+                if normalized_tcs:
+                    names = ", ".join(
+                        str((tc.get("function") or {}).get("name") or tc.get("name") or "tool")
+                        for tc in normalized_tcs[:3]
+                        if isinstance(tc, Mapping)
+                    )
+                    if names:
+                        status_callback(f"Preparing tool call: {names}…")
+                elif thinking_only:
+                    status_callback(f"{self.config.provider} ({resp_model}) emitted reasoning only…")
+            except Exception:
+                pass
         return result
 
     def _consume_stream(
@@ -2121,6 +2336,7 @@ class LocalLLMClient:
         url: str,
         stream_callback: Callable[[str], None] | None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         chunks: list[str] = []
         thinking_chunks: list[str] = []
@@ -2131,6 +2347,22 @@ class LocalLLMClient:
         resp_model = selected_model
         done = False
         think_splitter = _ThinkTagStreamSplitter()
+        emitted_tool_prep: set[str] = set()
+
+        def _notify_status(msg: str) -> None:
+            if status_callback is None or not msg:
+                return
+            try:
+                status_callback(msg)
+            except Exception:
+                pass
+
+        def _announce_tool_prep(tool_name: str) -> None:
+            clean = str(tool_name or "").strip()
+            if not clean or clean in emitted_tool_prep:
+                return
+            emitted_tool_prep.add(clean)
+            _notify_status(f"Preparing tool call: {clean}…")
 
         def _emit_think(delta: str) -> None:
             if not delta:
@@ -2176,20 +2408,26 @@ class LocalLLMClient:
                 if event.get("model"):
                     resp_model = str(event["model"])
                 msg = event.get("message")
-                if isinstance(msg, dict):
-                    for key in ("thinking", "reasoning_content", "reasoning"):
-                        t_val = msg.get(key)
-                        if isinstance(t_val, str) and t_val:
-                            _emit_think(t_val)
-                            break
-                    delta = str(msg.get("content") or "")
-                    if delta:
-                        _emit_content_with_think_split(delta)
+                if isinstance(msg, Mapping):
+                    t_val = _extract_first_reasoning(msg, _REASONING_KEYS_OLLAMA, is_delta=True)
+                    if t_val:
+                        _emit_think(t_val)
+                    delta_text, part_think = _split_openai_content_parts(msg.get("content"), is_delta=True)
+                    if part_think:
+                        _emit_think(part_think)
+                    if delta_text:
+                        _emit_content_with_think_split(delta_text)
                     chunk_tcs = msg.get("tool_calls")
                     if isinstance(chunk_tcs, list):
-                        ollama_tool_calls.extend(
-                            dict(tc) for tc in chunk_tcs if isinstance(tc, Mapping)
-                        )
+                        for tc in chunk_tcs:
+                            if not isinstance(tc, Mapping):
+                                continue
+                            tc_dict = dict(tc)
+                            ollama_tool_calls.append(tc_dict)
+                            fn = tc_dict.get("function")
+                            tc_name = fn.get("name") if isinstance(fn, Mapping) else tc_dict.get("name")
+                            if tc_name:
+                                _announce_tool_prep(str(tc_name))
                 if event.get("done"):
                     done = True
                     break
@@ -2235,6 +2473,11 @@ class LocalLLMClient:
                         _emit_content_with_think_split(delta_text)
                     if chunk_tcs:
                         gemini_tool_calls.extend(chunk_tcs)
+                        for g_tc in chunk_tcs:
+                            fn = g_tc.get("function") if isinstance(g_tc, Mapping) else None
+                            tc_name = fn.get("name") if isinstance(fn, Mapping) else ""
+                            if tc_name:
+                                _announce_tool_prep(str(tc_name))
                     if cand.get("finishReason") is not None:
                         done = True
             else:
@@ -2263,25 +2506,22 @@ class LocalLLMClient:
                 choices = event.get("choices")
                 if isinstance(choices, list) and choices:
                     first = choices[0]
-                    if isinstance(first, dict):
+                    if isinstance(first, Mapping):
                         delta_obj = first.get("delta")
-                        if isinstance(delta_obj, dict):
-                            emitted_struct_think = False
-                            for key in ("reasoning_content", "reasoning", "thinking"):
-                                t_val = delta_obj.get(key)
-                                if isinstance(t_val, str) and t_val:
-                                    _emit_think(t_val)
-                                    emitted_struct_think = True
-                                    break
-                            if not emitted_struct_think:
-                                for key in ("reasoning_content", "reasoning", "thinking"):
-                                    t_val = first.get(key)
-                                    if isinstance(t_val, str) and t_val:
-                                        _emit_think(t_val)
-                                        break
-                            delta = str(delta_obj.get("content") or "")
-                            if delta:
-                                _emit_content_with_think_split(delta)
+                        if isinstance(delta_obj, Mapping):
+                            t_val = _extract_first_reasoning(delta_obj, _REASONING_KEYS_OPENAI, is_delta=True)
+                            if not t_val:
+                                t_val = _extract_first_reasoning(first, _REASONING_KEYS_OPENAI, is_delta=True)
+                            if t_val:
+                                _emit_think(t_val)
+                            delta_text, part_think = _split_openai_content_parts(
+                                delta_obj.get("content"),
+                                is_delta=True,
+                            )
+                            if part_think:
+                                _emit_think(part_think)
+                            if delta_text:
+                                _emit_content_with_think_split(delta_text)
                             delta_tcs = delta_obj.get("tool_calls")
                             if isinstance(delta_tcs, list):
                                 for frag in delta_tcs:
@@ -2309,7 +2549,9 @@ class LocalLLMClient:
                                     frag_fn = frag.get("function")
                                     if isinstance(frag_fn, Mapping):
                                         if frag_fn.get("name"):
-                                            acc_entry["function"]["name"] = str(frag_fn["name"])
+                                            fn_name = str(frag_fn["name"])
+                                            acc_entry["function"]["name"] = fn_name
+                                            _announce_tool_prep(fn_name)
                                         if frag_fn.get("arguments") is not None:
                                             frag_args = frag_fn["arguments"]
                                             if isinstance(frag_args, Mapping):
@@ -2322,6 +2564,19 @@ class LocalLLMClient:
                                                 acc_entry["function"]["arguments"] = str(
                                                     acc_entry["function"]["arguments"]
                                                 ) + str(frag_args)
+                        elif isinstance(first.get("message"), Mapping):
+                            msg_obj = first["message"]
+                            t_val = _extract_first_reasoning(msg_obj, _REASONING_KEYS_OPENAI, is_delta=True)
+                            if t_val:
+                                _emit_think(t_val)
+                            msg_text, part_think = _split_openai_content_parts(
+                                msg_obj.get("content"),
+                                is_delta=True,
+                            )
+                            if part_think:
+                                _emit_think(part_think)
+                            if msg_text:
+                                _emit_content_with_think_split(msg_text)
                         if first.get("finish_reason") is not None:
                             done = True
 
@@ -2333,15 +2588,8 @@ class LocalLLMClient:
             if stream_callback is not None:
                 stream_callback(vis_rem)
 
-        result: dict[str, Any] = {
-            "content": "".join(chunks),
-            "model": resp_model,
-            "provider": self.config.provider,
-            "done": done,
-            "raw": raw_events,
-        }
-        if thinking_chunks:
-            result["thinking"] = "".join(thinking_chunks)
+        joined_content = "".join(chunks)
+        joined_thinking = "".join(thinking_chunks)
         if self.config.provider == "ollama":
             normalized_tcs = self._normalize_tool_calls(ollama_tool_calls)
         elif self.config.provider == "gemini":
@@ -2349,6 +2597,22 @@ class LocalLLMClient:
         else:
             ordered = [openai_tool_call_acc[k] for k in sorted(openai_tool_call_acc)]
             normalized_tcs = self._normalize_tool_calls(ordered)
+
+        thinking_only = bool(joined_thinking and not joined_content.strip() and not normalized_tcs)
+        if thinking_only:
+            done = False
+
+        result: dict[str, Any] = {
+            "content": joined_content,
+            "model": resp_model,
+            "provider": self.config.provider,
+            "done": done,
+            "raw": raw_events,
+        }
+        if joined_thinking:
+            result["thinking"] = joined_thinking
+        if thinking_only:
+            result["thinking_only"] = True
         if normalized_tcs:
             result["tool_calls"] = normalized_tcs
         return result

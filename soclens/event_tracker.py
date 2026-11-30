@@ -1076,6 +1076,20 @@ def normalize_unique_event(
     return _extract_splunk_es(raw, scope)
 
 
+def _sanitize_thinking_steps(raw: Any) -> list[str]:
+    """Normalize and redact persisted ``thinking_steps`` lists."""
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, Mapping)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if item is None:
+            continue
+        cleaned = _redact_text(str(item)).strip()
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
 @dataclass(frozen=True)
 class EventAIPanelEntry:
     """One persisted AI response / investigation panel attached to a ``UniqueEvent``."""
@@ -1096,11 +1110,13 @@ class EventAIPanelEntry:
     chat_id: str = ""
     chat_title: str = ""
     analyst_id: str = ""
+    thinking_steps: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize entry into a redacted JSON-friendly dictionary."""
         sanitized_tools = _sanitize_list_of_mappings(self.tool_calls)
         sanitized_blocked = _sanitize_list_of_mappings(self.blocked_actions)
+        sanitized_thinking = _sanitize_thinking_steps(self.thinking_steps)
         return {
             "entry_id": self.entry_id,
             "run_id": self.run_id,
@@ -1112,6 +1128,7 @@ class EventAIPanelEntry:
             "answer_markdown": _redact_text(self.answer_markdown),
             "tool_calls": sanitized_tools,
             "blocked_actions": sanitized_blocked,
+            "thinking_steps": sanitized_thinking,
             "status": self.status,
             "auto_triggered": bool(self.auto_triggered),
             "error": _redact_text(self.error),
@@ -1147,6 +1164,7 @@ class EventAIPanelEntry:
         blocked_actions = _sanitize_list_of_mappings(
             blocked_raw if isinstance(blocked_raw, list) else []
         )
+        thinking_steps = _sanitize_thinking_steps(raw.get("thinking_steps"))
 
         return cls(
             entry_id=entry_id,
@@ -1165,6 +1183,7 @@ class EventAIPanelEntry:
             chat_id=_first_str(raw.get("chat_id"), ignore_dash=False),
             chat_title=_redact_text(_first_str(raw.get("chat_title"), ignore_dash=False)),
             analyst_id=_redact_text(_first_str(raw.get("analyst_id"), ignore_dash=False)),
+            thinking_steps=thinking_steps,
         )
 
 
@@ -1479,6 +1498,7 @@ class EventAIStore:
             chat_id=str(chat_id or "").strip()[:128],
             chat_title=_redact_text(str(chat_title or "").strip()[:256]),
             analyst_id=_redact_text(str(analyst_id or "").strip()[:128]),
+            thinking_steps=_sanitize_thinking_steps(getattr(result, "thinking_steps", None) or []),
         )
         stor = self._storage
         if stor is not None:
