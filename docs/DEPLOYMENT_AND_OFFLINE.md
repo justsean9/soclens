@@ -12,16 +12,16 @@ Compiled standalone desktop/CLI packages (no Python installation required) and a
 
 ### Option A: Single Portable Apps & Headless Container (No Python Required)
 
-- **Windows x64 (`soclens-v3.0.2-app-win_amd64.exe`):** Download and double-click directly (zero extraction or `_internal` folder; CLI flags like `.\soclens-v3.0.2-app-win_amd64.exe --help` also work).
-- **Linux x64 (`soclens-v3.0.2-app-linux_x86_64`):** Download, run `chmod +x soclens-v3.0.2-app-linux_x86_64 && ./soclens-v3.0.2-app-linux_x86_64` (CLI: `./soclens-v3.0.2-app-linux_x86_64 --help`).
-- **macOS Apple Silicon (`soclens-v3.0.2-app-macosx_arm64.dmg`):** Open the DMG, drag `SOCLens.app` to `Applications`, and launch (CLI: `/Applications/SOCLens.app/Contents/Resources/bin/soclens --help`).
-- **Headless Background Scanner Container (`ghcr.io/justsean9/soclens:v3.0.2`):** Runs `soclens web --headless-backend --no-browser --port 8080 --workspace /data/workspace` continuously against your shared Postgres DB (`SOCLENS_DB_DSN`).
+- **Windows x64 (`soclens-v3.0.3-app-win_amd64.exe`):** Download and double-click directly (zero extraction or `_internal` folder; CLI flags like `.\soclens-v3.0.3-app-win_amd64.exe --help` also work).
+- **Linux x64 (`soclens-v3.0.3-app-linux_x86_64`):** Download, run `chmod +x soclens-v3.0.3-app-linux_x86_64 && ./soclens-v3.0.3-app-linux_x86_64` (CLI: `./soclens-v3.0.3-app-linux_x86_64 --help`).
+- **macOS Apple Silicon (`soclens-v3.0.3-app-macosx_arm64.dmg`):** Open the DMG, drag `SOCLens.app` to `Applications`, and launch (CLI: `/Applications/SOCLens.app/Contents/Resources/bin/soclens --help`).
+- **Headless Background Scanner Container (`ghcr.io/justsean9/soclens:v3.0.3`):** Runs `soclens web --headless-backend --no-browser --port 8080 --workspace /data/workspace` continuously against your shared Postgres DB (`SOCLENS_DB_DSN`).
 
 ### Option B: Air-Gapped Python Source & Wheelhouse Bundles
 
 #### Windows (PowerShell 5.1, PowerShell 7+, or `pwsh`)
 ```powershell
-Expand-Archive .\soclens-v3.0.2-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.0.3-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -31,7 +31,7 @@ cd .\soclens
 
 #### Linux / macOS (Bash / Zsh)
 ```bash
-unzip soclens-v3.0.2-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.0.3-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 

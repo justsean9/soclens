@@ -125,17 +125,17 @@ Download the single portable app for your device and launch directly:
 
 ```powershell
 # Windows x64: download and double-click (or run CLI subcommands in PowerShell)
-.\soclens-v3.0.2-app-win_amd64.exe
-.\soclens-v3.0.2-app-win_amd64.exe --help
+.\soclens-v3.0.3-app-win_amd64.exe
+.\soclens-v3.0.3-app-win_amd64.exe --help
 ```
 ```bash
 # Linux x64: mark executable and launch directly (zero extraction / no _internal folder)
-chmod +x soclens-v3.0.2-app-linux_x86_64
-./soclens-v3.0.2-app-linux_x86_64
-./soclens-v3.0.2-app-linux_x86_64 --help
+chmod +x soclens-v3.0.3-app-linux_x86_64
+./soclens-v3.0.3-app-linux_x86_64
+./soclens-v3.0.3-app-linux_x86_64 --help
 ```
 ```bash
-# macOS Apple Silicon: open soclens-v3.0.2-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
+# macOS Apple Silicon: open soclens-v3.0.3-app-macosx_arm64.dmg, drag SOCLens.app to Applications, and open
 open /Applications/SOCLens.app
 # Optional CLI usage:
 /Applications/SOCLens.app/Contents/Resources/bin/soclens --help
@@ -145,7 +145,7 @@ open /Applications/SOCLens.app
 docker run -d --name soclens-scanner \
   -e SOCLENS_DB_DSN="postgresql://user:pass@postgres-host:5432/soclens" \
   -v soclens-data:/data \
-  ghcr.io/justsean9/soclens:v3.0.2
+  ghcr.io/justsean9/soclens:v3.0.3
 ```
 
 #### Option B: Air-Gapped Offline Source Bundles (Python 3.12–3.14 Route)
@@ -153,7 +153,7 @@ docker run -d --name soclens-scanner \
 Can also be built locally with `python scripts/build_release_bundles.py`:
 ```powershell
 # Windows PowerShell (5.1, 7+, or pwsh)
-Expand-Archive .\soclens-v3.0.2-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.0.3-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -163,7 +163,7 @@ cd .\soclens
 
 ```bash
 # Linux / macOS
-unzip soclens-v3.0.2-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.0.3-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 ```

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-11-30
+
+### Fixed
+- **1080p UI Scaling, Scaled-DPI Responsiveness & Settings Dropdown Expansion (#30)**:
+  - Fixed collapsible API key and provider sections (`.settings-dropdown`) collapsing inside flex scroll containers (`#settingsContentScroll`), ensuring full vertical expansion across `1920x1080`, `1536x864` (125% DPI), `1440x900`, `1280x720` (150% DPI), and `1024x768`.
+  - Added responsive `@media` rules so topbar navigation tabs, inspector tabs, split panes, filter bars, and Admin Workbench tables fit cleanly without horizontal clipping or vertical crowding on 1080p and scaled screens.
+  - Fixed User Settings <-> Admin Settings state sync (`activeCat` fallback and stale DOM cleanup) and Watchlists error/subtab render guards in `soclens.web.static`.
+- **Global Insecure SSL Propagation Across All Connectors & AI (`soclens.config`, `soclens.llm`, `soclens.web`)**:
+  - Propagated `-k` / `--insecure` (`SOCLENS_INSECURE_SSL`) and `rf_llm_verify_ssl` consistently across Recorded Future, Splunk/ES, SentinelOne, OSINT feeds, secret managers, brand logo sync, and AI/LLM HTTP clients.
+
 ## [3.0.2] - 2026-11-30
 
 ### Performance
