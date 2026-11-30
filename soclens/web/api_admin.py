@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
@@ -335,7 +335,10 @@ async def admin_dashboard_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"ok": True, "verify_ssl": resolved})
         if action == "check_splunk":
             def _check_sp() -> dict[str, Any]:
-                cfg = get_splunk_config(required=False)
+                cfg = get_splunk_config(
+                    verify_ssl=runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True),
+                    required=False,
+                )
                 if not cfg.has_auth:
                     return {"ok": False, "error": "Splunk is not configured."}
                 ok = SplunkValidator(
@@ -1098,14 +1101,21 @@ def _validate_brand_overrides(raw_ovr: dict[str, Any]) -> str | None:
     return None
 
 
-def _load_brand_extractor_config(overrides_path: Path) -> tuple[dict[str, Any], ExtractorConfig | None]:
+def _load_brand_extractor_config(
+    overrides_path: Path,
+    *,
+    verify_ssl: bool | str | None = None,
+) -> tuple[dict[str, Any], ExtractorConfig | None]:
     if not overrides_path.is_file():
         return {}, None
     overrides = load_domain_overrides(overrides_path)
     if not overrides:
         return {}, None
     try:
-        return overrides, ExtractorConfig.from_overrides(overrides)
+        cfg = ExtractorConfig.from_overrides(overrides)
+        if verify_ssl is False or (isinstance(verify_ssl, str) and verify_ssl):
+            cfg = replace(cfg, verify_ssl=verify_ssl)
+        return overrides, cfg
     except (TypeError, ValueError) as exc:
         logger.warning("Ignoring invalid brand logo overrides in %s: %s", overrides_path, exc)
         return {}, None
@@ -1681,7 +1691,10 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
         source_list_id = str(body.get("source_list_id") or "").strip() or None
 
         def _start_watch() -> tuple[dict[str, Any], int]:
-            _, ext_cfg = _load_brand_extractor_config(overrides_path)
+            _, ext_cfg = _load_brand_extractor_config(
+                overrides_path,
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+            )
             try:
                 res = runtime.start_brand_watch(
                     list_id,
@@ -1723,7 +1736,10 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
                     "Recorded Future", service="recorded_future"
                 ), 400
             return {"ok": False, "error": "Recorded Future token is not configured."}, 400
-        _, ext_cfg = _load_brand_extractor_config(overrides_path)
+        _, ext_cfg = _load_brand_extractor_config(
+            overrides_path,
+            verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+        )
         source_list_id = str(body.get("source_list_id") or "").strip()
         effective_domains = list(domains)
         try:
@@ -2223,7 +2239,10 @@ async def admin_splunk_bundle_endpoint(request: Request) -> JSONResponse:
             )
             if dry_run:
                 return {"ok": True, "dry_run": True, "searches": redact_web_payload(searches)}, 200
-            cfg = get_splunk_config(required=False)
+            cfg = get_splunk_config(
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True),
+                required=False,
+            )
             if not cfg.has_auth:
                 return {"ok": False, "error": "Splunk credentials are not configured."}, 400
             validator = SplunkValidator(
@@ -3314,6 +3333,7 @@ _CONTROLLED_AI_SETTING_KEYS: tuple[str, ...] = (
     "rf_llm_timeout_seconds",
     "rf_llm_max_tokens",
     "rf_llm_temperature",
+    "rf_llm_verify_ssl",
     "llm_visible_providers",
     "ms_copilot_tenant_id",
     "ms_copilot_client_id",
