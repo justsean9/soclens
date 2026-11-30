@@ -305,7 +305,8 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
     user_prompt = str(body.get("prompt") or body.get("user_prompt") or "").strip()
     attached_context = str(body.get("attached_context") or "").strip() or None
     attached_title = str(body.get("attached_title") or "").strip() or None
-    session_id = str(body.get("session_id") or "chat-1").strip() or "chat-1"
+    thread_id = str(body.get("thread_id") or "").strip() or None
+    session_id = str(body.get("session_id") or thread_id or "chat-1").strip() or "chat-1"
     provider = _normalize_optional_provider(body.get("provider"))
     raw_model = body.get("model")
     model = _normalize_request_model(
@@ -368,6 +369,23 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
         analyst_id, _ = _active_analyst(runtime)
         actor = analyst_id or "web-analyst"
         llm_factory = _optional_runtime_llm_factory(runtime)
+        if thread_id is not None and getattr(runtime, "storage_error", None) is None:
+            def _check_learn_thread_access() -> str | None:
+                try:
+                    get_kw = _filter_supported_kwargs(
+                        runtime.storage.get_freeform_thread,
+                        viewer_id=analyst_id,
+                        enforce_access=True,
+                        include_messages=False,
+                    )
+                    runtime.storage.get_freeform_thread(thread_id, **get_kw)
+                    return None
+                except PermissionError as exc:
+                    return str(exc)
+
+            access_err = await anyio.to_thread.run_sync(_check_learn_thread_access)
+            if access_err is not None:
+                return JSONResponse({"ok": False, "error": access_err}, status_code=403)
 
         async def _learn_stream() -> AsyncIterator[str]:
             if confirm_learn:
@@ -409,20 +427,22 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                         )
                     )
                     entry_dict = _entry_to_dict(created)
-                    yield format_sse("learn_saved", {"ok": True, "entry": entry_dict})
-                    yield format_sse(
-                        "done",
-                        dict(
-                            redact_web_payload(
-                                {
-                                    "ok": True,
-                                    "status": "completed",
-                                    "session_id": session_id,
-                                    "content": f"Saved learning: {entry_dict.get('title', final_title)}",
-                                }
-                            )
-                        ),
-                    )
+                    saved_ev: dict[str, Any] = {
+                        "ok": True,
+                        "entry": entry_dict,
+                        "session_id": session_id,
+                    }
+                    done_ev: dict[str, Any] = {
+                        "ok": True,
+                        "status": "completed",
+                        "session_id": session_id,
+                        "content": f"Saved learning: {entry_dict.get('title', final_title)}",
+                    }
+                    if thread_id is not None:
+                        saved_ev["thread_id"] = thread_id
+                        done_ev["thread_id"] = thread_id
+                    yield format_sse("learn_saved", saved_ev)
+                    yield format_sse("done", dict(redact_web_payload(done_ev)))
                 except (ValueError, TypeError) as exc:
                     yield format_sse("error", {"ok": False, "error": str(redact_web_payload(str(exc)))})
             else:
@@ -441,7 +461,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                         )
                     )
                     draft_obj = dict(drafted.get("draft") or {})
-                    preview_payload = {
+                    preview_payload: dict[str, Any] = {
                         "title": explicit_title or str(draft_obj.get("title") or first_line),
                         "content": explicit_content or str(draft_obj.get("content") or lesson),
                         "category": explicit_category or str(draft_obj.get("category") or "environment_fact"),
@@ -452,22 +472,22 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                         "guard": drafted.get("guard") or {},
                         "session_id": session_id,
                     }
+                    done_preview_ev: dict[str, Any] = {
+                        "ok": True,
+                        "status": "learn_preview",
+                        "session_id": session_id,
+                        "content": f"Ready to teach: {preview_payload['title']}",
+                    }
+                    if thread_id is not None:
+                        preview_payload["thread_id"] = thread_id
+                        done_preview_ev["thread_id"] = thread_id
                     yield format_sse(
                         "learn_preview",
                         dict(redact_web_payload(preview_payload)),
                     )
                     yield format_sse(
                         "done",
-                        dict(
-                            redact_web_payload(
-                                {
-                                    "ok": True,
-                                    "status": "learn_preview",
-                                    "session_id": session_id,
-                                    "content": f"Ready to teach: {preview_payload['title']}",
-                                }
-                            )
-                        ),
+                        dict(redact_web_payload(done_preview_ev)),
                     )
                 except (ValueError, TypeError) as exc:
                     yield format_sse("error", {"ok": False, "error": str(redact_web_payload(str(exc)))})
@@ -524,7 +544,6 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
             if sys_override:
                 template_system_prompt = sys_override
 
-    thread_id = str(body.get("thread_id") or "").strip() or None
     client_id = str(body.get("client_id") or "").strip()[:64]
     viewer_id, _ = _active_analyst(runtime)
     thread_is_shared = False
@@ -2252,6 +2271,14 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
             clear_cp = getattr(runtime, "clear_copilot_conversations", None)
             if callable(clear_cp):
                 clear_cp(f"freeform::{thread_id}::")
+            try:
+                clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
+                if callable(clear_fn) and getattr(runtime, "storage_error", None) is None:
+                    clear_kw = _filter_supported_kwargs(clear_fn, all_actors=True)
+                    if clear_fn(scope_type="freeform", scope_id=thread_id, **clear_kw):
+                        _publish_live_states(runtime, scope_type="freeform", scope_id=thread_id)
+            except Exception:
+                pass
             runtime.sse_bus.publish(
                 "freeform_thread_updated",
                 {"thread_id": thread_id, "action": "deleted", "actor_id": viewer_id},
@@ -2423,6 +2450,21 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
             clear_cp = getattr(runtime, "clear_copilot_conversations", None)
             if callable(clear_cp) and event_key:
                 clear_cp(f"queue::{event_key}::{chat_id}::")
+            try:
+                clear_fn = getattr(runtime.storage, "clear_live_chat_state", None)
+                if callable(clear_fn) and event_key and getattr(runtime, "storage_error", None) is None:
+                    clear_kw = _filter_supported_kwargs(clear_fn, all_actors=True)
+                    if clear_fn(
+                        scope_type="queue",
+                        scope_id=event_key,
+                        sub_id=chat_id,
+                        **clear_kw,
+                    ):
+                        _publish_live_states(
+                            runtime, scope_type="queue", scope_id=event_key, sub_id=chat_id
+                        )
+            except Exception:
+                pass
             runtime.sse_bus.publish(
                 "queue_chat_updated",
                 {
@@ -2448,14 +2490,19 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "title is required."}, status_code=400)
 
     def _rename() -> tuple[dict[str, Any], int]:
-        updated = runtime.storage.rename_queue_item_chat(chat_id, title=title)
+        ren_kw = _filter_supported_kwargs(
+            runtime.storage.rename_queue_item_chat,
+            event_key=event_key_body or None,
+        )
+        updated = runtime.storage.rename_queue_item_chat(chat_id, title=title, **ren_kw)
         if updated is None and chat_id == "default" and event_key_body:
-            updated = runtime.storage.create_queue_item_chat(
+            runtime.storage.create_queue_item_chat(
                 event_key_body,
                 chat_id="default",
                 title=title,
                 created_by=analyst_id,
             )
+            updated = runtime.storage.rename_queue_item_chat(chat_id, title=title, **ren_kw)
         if updated is None:
             return {"ok": False, "error": f"Queue chat not found: {chat_id}"}, 404
         runtime.sse_bus.publish(

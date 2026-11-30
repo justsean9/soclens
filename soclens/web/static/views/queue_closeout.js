@@ -39,7 +39,12 @@
   const pendingSseApiSources = new Set();
   let pendingSseFullReload = false;
   let activeSyncLeases = [];
-  let pendingQueueLearn = null;
+  const pendingQueueLearnByScope = new Map();
+  const queueLearnLoadingScopes = new Set();
+  const queueChatDraftByScope = new Map();
+  const queueChatModeByScope = new Map();
+  const queueChatScrollByScope = new Map();
+  let currentRenderedQueueChatScope = "";
 
   function updateRefreshButtonState() {
     const refreshBtn = document.getElementById("qRefreshBtn");
@@ -235,7 +240,7 @@
   const queueChatsByEventKey = new Map();
   const activeQueueChatByEventKey = new Map();
   const liveStatesByQueueScope = new Map();
-  let editingQueueChatId = "";
+  let editingQueueChatScope = "";
   let _lastQueueStatusSig = "";
   let qTypingClearTimer = null;
   let qLastTypingPingAt = 0;
@@ -390,7 +395,82 @@
 
   function isChatBusy(eventKey, chatId) {
     if (!eventKey) return false;
-    return triagingKeys.has(triageLockKey(eventKey, chatId || getActiveChatId(eventKey)));
+    const lockKey = triageLockKey(eventKey, chatId || getActiveChatId(eventKey));
+    return triagingKeys.has(lockKey) || queueLearnLoadingScopes.has(lockKey);
+  }
+
+  function syncQueueLearnBarEditsToStore(scopeKey) {
+    const bar = document.getElementById("queueLearnConfirmBar");
+    if (!bar || !bar._learnInputs) return;
+    const inputs = bar._learnInputs;
+    const sk = String(scopeKey || inputs.scopeKey || "").trim();
+    if (!sk || inputs.scopeKey !== sk) return;
+    const entry = pendingQueueLearnByScope.get(sk);
+    if (!entry) return;
+    if (inputs.catSel) entry.category = inputs.catSel.value;
+    if (inputs.titleInp) entry.title = inputs.titleInp.value;
+    if (inputs.tagsInp) {
+      entry.tags = inputs.tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+    }
+    if (inputs.contentArea) entry.content = inputs.contentArea.value;
+    if (inputs.refineInp) entry.refineDraft = inputs.refineInp.value;
+  }
+
+  function persistRenderedQueueChatUiState() {
+    const sk = String(currentRenderedQueueChatScope || "").trim();
+    if (!sk) return;
+    const inp = document.getElementById("queueChatInput");
+    if (inp) {
+      const val = String(inp.value || "");
+      if (val) queueChatDraftByScope.set(sk, val);
+      else queueChatDraftByScope.delete(sk);
+    }
+    const modeSel = document.getElementById("queueChatModeSelect");
+    if (modeSel && modeSel.value) {
+      queueChatModeByScope.set(sk, String(modeSel.value));
+    }
+    const stream = document.getElementById("queueChatStream");
+    if (stream) {
+      queueChatScrollByScope.set(sk, Number(stream.scrollTop || 0));
+    }
+    syncQueueLearnBarEditsToStore(sk);
+  }
+
+  function restoreQueueChatUiState(scopeKey) {
+    const sk = String(scopeKey || "").trim();
+    currentRenderedQueueChatScope = sk;
+    const inp = document.getElementById("queueChatInput");
+    if (inp) {
+      const nextDraft = sk ? (queueChatDraftByScope.get(sk) || "") : "";
+      if (inp.value !== nextDraft) {
+        inp.value = nextDraft;
+      }
+      autoResizeQueueChatInput();
+    }
+    const modeSel = document.getElementById("queueChatModeSelect");
+    if (modeSel) {
+      const nextMode = sk ? (queueChatModeByScope.get(sk) || "full_investigation") : "full_investigation";
+      if (modeSel.value !== nextMode) {
+        modeSel.value = nextMode;
+      }
+    }
+  }
+
+  function deleteQueueChatUiState(scopeKey) {
+    const sk = String(scopeKey || "").trim();
+    if (!sk) return;
+    pendingQueueLearnByScope.delete(sk);
+    queueLearnLoadingScopes.delete(sk);
+    queueChatDraftByScope.delete(sk);
+    queueChatModeByScope.delete(sk);
+    queueChatScrollByScope.delete(sk);
+    liveStatesByQueueScope.delete(sk);
+    if (currentRenderedQueueChatScope === sk) {
+      currentRenderedQueueChatScope = "";
+    }
+    if (editingQueueChatScope === sk) {
+      editingQueueChatScope = "";
+    }
   }
 
   function isAnyChatBusy(eventKey) {
@@ -2476,6 +2556,12 @@
   function openChatPopout(item, opts) {
     const o = opts || {};
     if (item && item.id) {
+      if (item.id !== focusedItemId) {
+        const prevItem = getExplicitFocusedItem() || getFocusedItem();
+        if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+        persistRenderedQueueChatUiState();
+        editingQueueChatScope = "";
+      }
       focusedItemId = item.id;
       syncQueueFocusedRowDom(item.id);
     } else if (!focusedItemId) {
@@ -2488,10 +2574,6 @@
     chatPopoutOpen = true;
     chatPopoutMinimized = false;
     syncChatPopoutUi();
-    const modeSel = document.getElementById("queueChatModeSelect");
-    if (modeSel && !modeSel.dataset.userChanged) {
-      modeSel.value = "full_investigation";
-    }
     renderQueueChat();
     if (focusedItemId && !o.skipPanelReload) {
       loadFocusedPanels(focusedItemId);
@@ -3525,13 +3607,7 @@
         }
       }
       if (res && Array.isArray(res.panels)) {
-        const curList = panelsByEventKey.get(item.event_key) || [];
-        const pendingList = curList.filter(function (p) { return Boolean(p && p._pending); });
-        if (pendingList.length > 0) {
-          panelsByEventKey.set(item.event_key, res.panels.concat(pendingList));
-        } else {
-          panelsByEventKey.set(item.event_key, res.panels);
-        }
+        panelsByEventKey.set(item.event_key, mergePanelsPreservingPending(item.event_key, res.panels));
         item.panelCount = res.panels.length;
         if (res.panels.length > 0) {
           const latest = res.panels[res.panels.length - 1];
@@ -3565,7 +3641,7 @@
         }));
       }
       if (res && Array.isArray(res.panels)) {
-        panelsByEventKey.set(eventKey, res.panels);
+        panelsByEventKey.set(eventKey, mergePanelsPreservingPending(eventKey, res.panels));
         item.panelCount = res.panels.length;
         if (res.panels.length > 0) {
           const latest = res.panels[res.panels.length - 1];
@@ -3578,6 +3654,13 @@
         renderQueue();
       }
     } catch (_err) {}
+  }
+
+  function mergePanelsPreservingPending(eventKey, serverPanels) {
+    const curList = panelsByEventKey.get(eventKey) || [];
+    const pendingList = curList.filter(function (p) { return Boolean(p && p._pending); });
+    if (pendingList.length === 0) return serverPanels;
+    return serverPanels.concat(pendingList);
   }
 
   function syncQueueFocusedRowDom(targetId) {
@@ -3597,6 +3680,12 @@
 
   function focusQueueRow(id, opts) {
     const o = opts || {};
+    if (id !== focusedItemId) {
+      const prevItem = getExplicitFocusedItem() || getFocusedItem();
+      if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+      persistRenderedQueueChatUiState();
+      editingQueueChatScope = "";
+    }
     focusedItemId = id;
     jumpedItemId = "";
     detailsDrawerOpen = o.openDetails !== undefined ? Boolean(o.openDetails) : true;
@@ -3626,9 +3715,14 @@
   }
 
   function selectQueueChat(eventKey, chatId) {
-    emitQueueTyping({ event_key: eventKey }, getActiveChatId(eventKey), false);
-    activeQueueChatByEventKey.set(eventKey, normChatId(chatId));
-    editingQueueChatId = "";
+    const nextCid = normChatId(chatId);
+    const prevCid = getActiveChatId(eventKey);
+    if (prevCid !== nextCid) {
+      emitQueueTyping({ event_key: eventKey }, prevCid, false);
+      persistRenderedQueueChatUiState();
+    }
+    activeQueueChatByEventKey.set(eventKey, nextCid);
+    editingQueueChatScope = "";
     renderQueueChat();
     const cur = getExplicitFocusedItem() || getFocusedItem();
     if (cur && cur.event_key === eventKey) {
@@ -3638,6 +3732,8 @@
 
   async function createQueueChat(a) {
     if (!a) return;
+    emitQueueTyping(a, getActiveChatId(a.event_key), false);
+    persistRenderedQueueChatUiState();
     const chats = getChatsForEvent(a.event_key);
     const title = "Investigation #" + (chats.length + 1);
     try {
@@ -3653,7 +3749,7 @@
       if (res && res.chat && res.chat.chat_id) {
         activeQueueChatByEventKey.set(a.event_key, normChatId(res.chat.chat_id));
       }
-      editingQueueChatId = "";
+      editingQueueChatScope = "";
       renderQueueChat();
       const inp = document.getElementById("queueChatInput");
       if (inp && !inp.disabled) inp.focus();
@@ -3664,7 +3760,7 @@
 
   async function renameQueueChat(a, chatId, newTitle) {
     const clean = String(newTitle || "").trim();
-    editingQueueChatId = "";
+    editingQueueChatScope = "";
     if (!a || !clean) {
       renderQueueChat();
       return;
@@ -3692,10 +3788,12 @@
     if (!a) return;
     const cid = normChatId(chatId);
     if (cid === "default") return;
+    const delScope = triageLockKey(a.event_key, cid);
     try {
       await API.apiFetch("/api/queue/chats/" + encodeURIComponent(cid) + "?event_key=" + encodeURIComponent(a.event_key), {
         method: "DELETE",
       });
+      deleteQueueChatUiState(delScope);
       if (getActiveChatId(a.event_key) === cid) {
         activeQueueChatByEventKey.set(a.event_key, "default");
       }
@@ -3714,13 +3812,14 @@
     const chats = getChatsForEvent(a.event_key);
     for (const c of chats) {
       const cid = normChatId(c.chat_id);
+      const tabScopeKey = triageLockKey(a.event_key, cid);
       const isAct = cid === activeChatId;
       const busy = isChatBusy(a.event_key, cid);
       const tab = document.createElement("div");
       tab.className = "q-chat-tab" + (isAct ? " active" : "");
       tab.title = (c.title || cid) + " (Unified Team Chat • Double-click to rename)";
 
-      if (editingQueueChatId === cid) {
+      if (editingQueueChatScope === tabScopeKey) {
         const inp = document.createElement("input");
         inp.type = "text";
         inp.className = "input q-chat-tab-rename-inp";
@@ -3731,7 +3830,7 @@
             ev.preventDefault();
             renameQueueChat(a, cid, inp.value);
           } else if (ev.key === "Escape") {
-            editingQueueChatId = "";
+            editingQueueChatScope = "";
             renderQueueChat();
           }
         });
@@ -3758,7 +3857,7 @@
         renBtn.textContent = "✎";
         renBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          editingQueueChatId = cid;
+          editingQueueChatScope = tabScopeKey;
           renderQueueChat();
         });
         tab.appendChild(renBtn);
@@ -3781,7 +3880,7 @@
         });
         tab.addEventListener("dblclick", function (ev) {
           ev.stopPropagation();
-          editingQueueChatId = cid;
+          editingQueueChatScope = tabScopeKey;
           renderQueueChat();
         });
       }
@@ -3813,14 +3912,26 @@
     return String(a.native_id || "Finding");
   }
 
-  function renderQueueLearnConfirmBar(focusedItem) {
+  function renderQueueLearnConfirmBar(focusedItem, activeChatId) {
     const bar = document.getElementById("queueLearnConfirmBar");
     if (!bar) return;
-    if (!pendingQueueLearn || (focusedItem && pendingQueueLearn.event_key && pendingQueueLearn.event_key !== focusedItem.event_key)) {
+    if (!focusedItem || !focusedItem.event_key) {
+      bar._learnInputs = null;
       bar.classList.add("sl-hidden");
       bar.innerHTML = "";
       return;
     }
+    const targetEventKey = String(focusedItem.event_key);
+    const targetChatId = normChatId(activeChatId || getActiveChatId(targetEventKey));
+    const scopeKey = triageLockKey(targetEventKey, targetChatId);
+    const pendingQueueLearn = pendingQueueLearnByScope.get(scopeKey) || null;
+    if (!pendingQueueLearn) {
+      bar._learnInputs = null;
+      bar.classList.add("sl-hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const isLearnBusy = queueLearnLoadingScopes.has(scopeKey);
     bar.innerHTML = "";
     bar.classList.remove("sl-hidden");
     bar.style.flexDirection = "column";
@@ -3892,67 +4003,100 @@
     refineInp.className = "input";
     refineInp.style.flex = "1 1 160px";
     refineInp.placeholder = "Ask AI to adjust draft...";
+    refineInp.value = String(pendingQueueLearn.refineDraft || "");
+
+    bar._learnInputs = {
+      scopeKey: scopeKey,
+      catSel: catSel,
+      titleInp: titleInp,
+      tagsInp: tagsInp,
+      contentArea: contentArea,
+      refineInp: refineInp,
+    };
+    const syncDraftNow = function () {
+      syncQueueLearnBarEditsToStore(scopeKey);
+    };
+    catSel.addEventListener("change", syncDraftNow);
+    titleInp.addEventListener("input", syncDraftNow);
+    tagsInp.addEventListener("input", syncDraftNow);
+    contentArea.addEventListener("input", syncDraftNow);
+    refineInp.addEventListener("input", syncDraftNow);
+
+    const targetItem = focusedItem;
 
     const refineBtn = document.createElement("button");
     refineBtn.type = "button";
     refineBtn.className = "btn btn-xs btn-cyan";
-    refineBtn.textContent = "Refine with AI";
+    refineBtn.disabled = isLearnBusy;
+    refineBtn.textContent = isLearnBusy ? "Refining..." : "Refine with AI";
     refineBtn.addEventListener("click", async function () {
-      const targetItem = focusedItem || getFocusedItem();
-      if (!targetItem) return;
-      const chatId = pendingQueueLearn.chat_id || getActiveChatId(targetItem.event_key);
-      const detObj = detailsCacheByKey.get(targetItem.event_key) || null;
+      if (queueLearnLoadingScopes.has(scopeKey)) return;
+      syncQueueLearnBarEditsToStore(scopeKey);
+      const curEntry = pendingQueueLearnByScope.get(scopeKey) || pendingQueueLearn;
+      const detObj = detailsCacheByKey.get(targetEventKey) || null;
+      const chosenRefine = refineInp.value.trim() || "Make clearer and more actionable for SOC triage";
+      const prevDraft = {
+        title: titleInp.value.trim(),
+        category: catSel.value,
+        tags: tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean),
+        content: contentArea.value.trim(),
+      };
+      queueLearnLoadingScopes.add(scopeKey);
+      renderQueueChat();
       try {
         const res = await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: targetItem.event_key,
-            chat_id: chatId,
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(targetItem, detObj),
-            question: pendingQueueLearn.originalQuestion || ("/learn " + (pendingQueueLearn.note || contentArea.value)),
-            category: catSel.value,
-            disposition: pendingQueueLearn.disposition || "",
-            refinement: refineInp.value.trim() || "Make clearer and more actionable for SOC triage",
-            previous_draft: {
-              title: titleInp.value.trim(),
-              category: catSel.value,
-              tags: tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean),
-              content: contentArea.value.trim(),
-            },
+            question: curEntry.originalQuestion || ("/learn " + (curEntry.note || prevDraft.content)),
+            category: prevDraft.category,
+            disposition: curEntry.disposition || "",
+            refinement: chosenRefine,
+            previous_draft: prevDraft,
           },
         });
         if (res && res.learn_preview) {
-          pendingQueueLearn = Object.assign({}, res.learn_preview, {
-            originalQuestion: pendingQueueLearn.originalQuestion,
-          });
-          renderQueueLearnConfirmBar(targetItem);
+          pendingQueueLearnByScope.set(scopeKey, Object.assign({}, res.learn_preview, {
+            event_key: targetEventKey,
+            chat_id: targetChatId,
+            originalQuestion: curEntry.originalQuestion,
+            refineDraft: "",
+          }));
         }
       } catch (err) {
         if (shell) shell.showToast("AI refine failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
     });
 
     const confirmBtn = document.createElement("button");
     confirmBtn.type = "button";
     confirmBtn.className = "btn btn-xs btn-ok";
+    confirmBtn.disabled = isLearnBusy;
     confirmBtn.textContent = "Confirm Save to SOC Knowledge";
     confirmBtn.addEventListener("click", async function () {
-      const targetItem = focusedItem || getFocusedItem();
-      if (!targetItem) return;
-      const snap = Object.assign({}, pendingQueueLearn);
+      if (queueLearnLoadingScopes.has(scopeKey)) return;
+      syncQueueLearnBarEditsToStore(scopeKey);
+      const snap = Object.assign({}, pendingQueueLearnByScope.get(scopeKey) || pendingQueueLearn);
       const chosenCat = catSel.value;
       const chosenTitle = titleInp.value.trim();
       const chosenContent = contentArea.value.trim();
       const chosenTags = tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
-      pendingQueueLearn = null;
-      renderQueueLearnConfirmBar(targetItem);
+      pendingQueueLearnByScope.delete(scopeKey);
+      bar._learnInputs = null;
+      queueLearnLoadingScopes.add(scopeKey);
+      renderQueueChat();
       try {
-        const detObj = detailsCacheByKey.get(targetItem.event_key) || null;
+        const detObj = detailsCacheByKey.get(targetEventKey) || null;
         await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: targetItem.event_key,
-            chat_id: snap.chat_id || getActiveChatId(targetItem.event_key),
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(targetItem, detObj),
             question: snap.originalQuestion || ("/learn " + chosenContent),
             confirm_learn: true,
@@ -3965,7 +4109,11 @@
         API.broadcastSync("view_sync", { kind: "knowledge_updated" });
         if (shell) shell.showToast("Saved lesson to SOC Knowledge: " + (chosenTitle || "New Lesson"));
       } catch (err) {
+        pendingQueueLearnByScope.set(scopeKey, snap);
         if (shell) shell.showToast("Save failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
     });
 
@@ -3974,8 +4122,9 @@
     cancelBtn.className = "btn btn-xs btn-ghost";
     cancelBtn.textContent = "Dismiss";
     cancelBtn.addEventListener("click", function () {
-      pendingQueueLearn = null;
-      renderQueueLearnConfirmBar(focusedItem);
+      pendingQueueLearnByScope.delete(scopeKey);
+      bar._learnInputs = null;
+      renderQueueChat();
     });
 
     actions.appendChild(refineInp);
@@ -4040,10 +4189,16 @@
 
     const a = getFocusedItem();
     const activeChatId = a ? getActiveChatId(a.event_key) : "default";
+    const nextScopeKey = a ? triageLockKey(a.event_key, activeChatId) : "";
+    const switchedScope = currentRenderedQueueChatScope !== nextScopeKey;
+    if (switchedScope) {
+      persistRenderedQueueChatUiState();
+      restoreQueueChatUiState(nextScopeKey);
+    }
     const activeChatTitle = a ? getChatTitleForEvent(a.event_key, activeChatId) : "";
     const isBusy = Boolean(a && isChatBusy(a.event_key, activeChatId));
     renderQueueChatTabsBar(a, activeChatId);
-    renderQueueLearnConfirmBar(a);
+    renderQueueLearnConfirmBar(a, activeChatId);
     if (runTriageBtn) {
       runTriageBtn.disabled = !a || isBusy;
       runTriageBtn.textContent = isBusy ? "Triaging…" : (a && hasRealAiOutput(a) ? "Re-Run AI Triage" : "Run AI Triage");
@@ -4286,7 +4441,10 @@
       stream.appendChild(lCard);
     }
 
-    if (wasNearBottom || isBusy) {
+    const savedScroll = nextScopeKey ? queueChatScrollByScope.get(nextScopeKey) : null;
+    if (switchedScope && typeof savedScroll === "number" && savedScroll > 0 && !isBusy) {
+      stream.scrollTop = savedScroll;
+    } else if (wasNearBottom || isBusy) {
       stream.scrollTop = stream.scrollHeight;
     }
   }
@@ -4468,10 +4626,23 @@
         body: invBody,
       });
       if (res && res.result) {
-        const curArr = panelsByEventKey.get(a.event_key) || existing;
+        const curArr = (panelsByEventKey.get(a.event_key) || existing).slice();
+        const resEntryId = res.result.entry_id ? String(res.result.entry_id) : "";
+        const resRunId = res.result.run_id ? String(res.result.run_id) : "";
+        const dupIdx = curArr.findIndex(function (p) {
+          if (!p || p._pending) return false;
+          if (resEntryId && p.entry_id && String(p.entry_id) === resEntryId) return true;
+          return Boolean(resRunId && p.run_id && String(p.run_id) === resRunId);
+        });
         const idx = curArr.indexOf(pendingEntry);
-        if (idx >= 0) curArr[idx] = res.result;
-        else curArr.push(res.result);
+        if (dupIdx >= 0) {
+          if (idx >= 0) curArr.splice(idx, 1);
+          curArr[dupIdx >= 0 && idx >= 0 && idx < dupIdx ? dupIdx - 1 : dupIdx] = res.result;
+        } else if (idx >= 0) {
+          curArr[idx] = res.result;
+        } else {
+          curArr.push(res.result);
+        }
         panelsByEventKey.set(a.event_key, curArr);
         a.panelCount = curArr.length;
         const noteSrc = res.result.short_note || res.result.answer_markdown || "";
@@ -4537,6 +4708,7 @@
       return;
     }
     const chatId = getActiveChatId(a.event_key);
+    const scopeKey = triageLockKey(a.event_key, chatId);
     if (isChatBusy(a.event_key, chatId)) {
       if (shell) shell.showToast("AI investigation already running in active chat for " + a.native_id + " — wait or open a + New Chat tab.");
       return;
@@ -4545,6 +4717,7 @@
     const modeSel = document.getElementById("queueChatModeSelect");
     const txt = inp ? inp.value.trim() : "";
     if (!txt) return;
+    queueChatDraftByScope.delete(scopeKey);
     if (inp) {
       inp.value = "";
       autoResizeQueueChatInput();
@@ -4556,28 +4729,40 @@
         if (shell) shell.showToast("Usage: /learn <what is good/bad or institutional takeaway>");
         return;
       }
-      const detObj = detailsCacheByKey.get(a.event_key) || await loadQueueDetail(a, { refresh: false });
+      const targetEventKey = a.event_key;
+      const targetChatId = chatId;
+      queueLearnLoadingScopes.add(scopeKey);
+      emitQueueTyping(a, targetChatId, false);
+      renderQueueChat();
       try {
+        const detObj = detailsCacheByKey.get(targetEventKey) || await loadQueueDetail(a, { refresh: false });
         const res = await API.apiFetch("/api/ai/investigate", {
           method: "POST",
           body: {
-            event_key: a.event_key,
-            chat_id: chatId,
+            event_key: targetEventKey,
+            chat_id: targetChatId,
             event_context: buildRichEventContext(a, detObj),
             question: txt,
           },
         });
         if (res && res.learn_preview) {
-          pendingQueueLearn = Object.assign({}, res.learn_preview, { originalQuestion: txt });
-          renderQueueLearnConfirmBar(a);
+          pendingQueueLearnByScope.set(scopeKey, Object.assign({}, res.learn_preview, {
+            event_key: targetEventKey,
+            chat_id: targetChatId,
+            originalQuestion: txt,
+            refineDraft: "",
+          }));
         }
       } catch (err) {
         if (shell) shell.showToast("Learn preview failed: " + err.message);
+      } finally {
+        queueLearnLoadingScopes.delete(scopeKey);
+        renderQueueChat();
       }
       return;
     }
 
-    const mode = (modeSel && modeSel.value) ? modeSel.value : "full_investigation";
+    const mode = (modeSel && modeSel.value) ? modeSel.value : (queueChatModeByScope.get(scopeKey) || "full_investigation");
     await runEventInvestigation(a, mode, txt, chatId);
   }
 
@@ -5422,6 +5607,8 @@
   }
 
   function triggerCloseNoteGeneration(regenReason) {
+    const primary = closingTargetItems[0];
+    const targetEventKey = primary ? primary.event_key : "";
     const ta = document.getElementById("cmTicketNote");
     const regenBtn = document.getElementById("cmRegenNoteBtn");
     if (regenBtn) {
@@ -5430,6 +5617,7 @@
       syncGenerateNoteButtonLabel();
     }
     streamTemplateNote("concise_ticket_note", "draft_closing_note", function (txt, isDone) {
+      if (targetEventKey && !isCloseModalOpenFor(targetEventKey)) return;
       if (ta && txt) ta.value = txt;
       updateNoteLineBadge();
       if (isDone && regenBtn) {
@@ -6266,6 +6454,10 @@
       qModeSel.value = "full_investigation";
       qModeSel.addEventListener("change", function () {
         qModeSel.dataset.userChanged = "1";
+        const cur = getFocusedItem();
+        if (cur && cur.event_key) {
+          queueChatModeByScope.set(triageLockKey(cur.event_key, getActiveChatId(cur.event_key)), String(qModeSel.value || "full_investigation"));
+        }
       });
     }
 
@@ -6291,6 +6483,12 @@
       qChatInp.addEventListener("input", function () {
         autoResizeQueueChatInput();
         const cur = getFocusedItem();
+        if (cur && cur.event_key) {
+          const sk = triageLockKey(cur.event_key, getActiveChatId(cur.event_key));
+          const val = String(qChatInp.value || "");
+          if (val) queueChatDraftByScope.set(sk, val);
+          else queueChatDraftByScope.delete(sk);
+        }
         if (cur && qChatInp.value.trim()) {
           emitQueueTyping(cur, getActiveChatId(cur.event_key), true);
         } else if (cur) {
@@ -6430,6 +6628,12 @@
       if (pivot && pivot.focusKey) {
         const item = shell ? shell.findQueueItem(pivot.focusKey) : null;
         if (item) {
+          if (item.id !== focusedItemId) {
+            const prevItem = getExplicitFocusedItem() || getFocusedItem();
+            if (prevItem) emitQueueTyping(prevItem, getActiveChatId(prevItem.event_key), false);
+            persistRenderedQueueChatUiState();
+            editingQueueChatScope = "";
+          }
           queueSources[item.source] = true;
           focusedItemId = item.id;
           jumpedItemId = item.id;
@@ -6577,12 +6781,18 @@
         }
         const curFocused = getExplicitFocusedItem() || getFocusedItem();
         if (curFocused && curFocused.event_key === data.scope_id) {
-          renderQueueLiveBar(curFocused, getActiveChatId(curFocused.event_key));
-          if (chatPopoutOpen) {
-            renderQueueChat();
+          const activeCid = getActiveChatId(curFocused.event_key);
+          if (subId === activeCid) {
+            renderQueueLiveBar(curFocused, activeCid);
+            if (chatPopoutOpen) {
+              renderQueueChat();
+            }
           }
         }
       } else if ((eventType === "triage_update" || eventType === "queue_chat_updated") && data && data.event_key) {
+        if (eventType === "queue_chat_updated" && data.action === "deleted" && data.chat_id) {
+          deleteQueueChatUiState(triageLockKey(data.event_key, data.chat_id));
+        }
         const curFocused = getExplicitFocusedItem() || getFocusedItem();
         if (curFocused && curFocused.event_key === data.event_key) {
           loadFocusedPanels(curFocused.id);
@@ -6625,7 +6835,18 @@
         }
         detailsCacheByKey.clear();
         panelsByEventKey.clear();
+        pendingQueueLearnByScope.clear();
+        queueLearnLoadingScopes.clear();
+        queueChatDraftByScope.clear();
+        queueChatModeByScope.clear();
+        queueChatScrollByScope.clear();
+        queueChatsByEventKey.clear();
+        activeQueueChatByEventKey.clear();
+        liveStatesByQueueScope.clear();
+        editingQueueChatScope = "";
+        currentRenderedQueueChatScope = "";
         focusedItemId = "";
+        restoreQueueChatUiState("");
         bannerDismissed = false;
         pendingCacheReload = true;
         pendingForceRefresh = true;

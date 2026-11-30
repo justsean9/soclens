@@ -23,10 +23,11 @@
   let threads = [];
   let threadsLoadPromise = null;
   let activeThreadId = "";
+  let renderedThreadId = "";
   let editingThreadId = "";
-  let lastRunId = "";
-  let activeAbortController = null;
-  let pendingLearn = null;
+  const activeStreamsByThread = new Map();
+  const pendingLearnByThread = new Map();
+  const threadUiStateById = new Map();
   let scopeFilter = "all";
   let profileShareUsers = [];
   const liveStatesByThread = new Map();
@@ -34,6 +35,146 @@
   let lastTypingPingAt = 0;
   let lastTypingThreadId = "";
   let ffSyncInFlight = false;
+  let manualModelSaveTimer = null;
+
+  function isThreadStreaming(threadId) {
+    return Boolean(threadId && activeStreamsByThread.has(String(threadId)));
+  }
+
+  function abortAllActiveStreams() {
+    for (const entry of activeStreamsByThread.values()) {
+      if (entry && entry.controller) {
+        try { entry.controller.abort(); } catch (_err) {}
+      }
+    }
+  }
+
+  function getDefaultProviderName() {
+    const providers = Array.isArray(modelInventory.providers) ? modelInventory.providers : [];
+    if (modelInventory.default_provider && (!providers.length || providers.includes(modelInventory.default_provider))) {
+      return String(modelInventory.default_provider);
+    }
+    return providers[0] || getSelectedProvider() || "";
+  }
+
+  function getDefaultModelForProvider(providerName) {
+    const prov = String(providerName || "").trim().toLowerCase();
+    const provDefaults = modelInventory.provider_defaults || {};
+    if (prov && provDefaults[prov]) {
+      return normalizeModelName(provDefaults[prov]);
+    }
+    if (prov && prov === String(modelInventory.default_provider || "").trim().toLowerCase()) {
+      return normalizeModelName(modelInventory.default_model);
+    }
+    return "";
+  }
+
+  function getThreadUiState(threadId, threadObj) {
+    const tid = String(threadId || "").trim();
+    const t = threadObj || (tid ? threads.find(function (x) { return x.id === tid; }) : null) || null;
+    if (!tid) {
+      return {
+        draft: "",
+        scrollTop: 0,
+        lastRunId: "",
+        provider: getDefaultProviderName(),
+        model: "",
+        manualModel: "",
+        template: "freeform",
+        lookback: "7d",
+        enableTools: true,
+        hasCustomProvider: false,
+        hasCustomModel: false,
+      };
+    }
+    let st = threadUiStateById.get(tid);
+    if (!st) {
+      const tProv = t && t.provider ? String(t.provider).trim() : "";
+      const tMod = t ? normalizeModelName(t.model) : "";
+      st = {
+        draft: "",
+        scrollTop: 0,
+        lastRunId: "",
+        provider: tProv || getDefaultProviderName(),
+        model: tMod,
+        manualModel: "",
+        template: "freeform",
+        lookback: "7d",
+        enableTools: true,
+        hasCustomProvider: Boolean(tProv),
+        hasCustomModel: Boolean(tMod),
+      };
+      threadUiStateById.set(tid, st);
+    } else if (t) {
+      if (!st.hasCustomProvider && t.provider) {
+        st.provider = String(t.provider).trim();
+        st.hasCustomProvider = true;
+      }
+      if (!st.hasCustomModel && t.model) {
+        st.model = normalizeModelName(t.model);
+        st.hasCustomModel = Boolean(st.model);
+      }
+    }
+    return st;
+  }
+
+  function syncLearnBarEditsToStore(targetThreadId) {
+    const bar = document.getElementById("ffLearnConfirmBar");
+    if (!bar || !bar._learnInputs) return;
+    const inputs = bar._learnInputs;
+    const tid = String(targetThreadId || inputs.threadId || "").trim();
+    if (!tid || inputs.threadId !== tid) return;
+    const entry = pendingLearnByThread.get(tid);
+    if (!entry) return;
+    if (inputs.catSel) entry.category = inputs.catSel.value;
+    if (inputs.titleInp) entry.title = inputs.titleInp.value;
+    if (inputs.tagsInp) {
+      entry.tags = inputs.tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+    }
+    if (inputs.contentArea) entry.content = inputs.contentArea.value;
+    if (inputs.refineInp) entry.refineDraft = inputs.refineInp.value;
+  }
+
+  function saveRenderedThreadUiState() {
+    const prevTid = String(renderedThreadId || "").trim();
+    if (!prevTid) return;
+    const st = getThreadUiState(prevTid);
+    const inp = document.getElementById("ffInput");
+    if (inp) st.draft = String(inp.value || "");
+    const streamEl = document.getElementById("ffStream");
+    if (streamEl) st.scrollTop = Number(streamEl.scrollTop || 0);
+    const provSel = document.getElementById("ffProviderSelect");
+    if (provSel && provSel.value) {
+      st.provider = String(provSel.value);
+    }
+    const modSel = document.getElementById("ffModelSelect");
+    const manInp = document.getElementById("ffManualModelInput");
+    if (modSel) {
+      if (modSel.value === MANUAL_MODEL_VALUE) {
+        const manVal = manInp ? normalizeModelName(manInp.value) : "";
+        st.model = manVal;
+        st.manualModel = manVal;
+      } else {
+        st.model = normalizeModelName(modSel.value);
+        st.manualModel = "";
+      }
+    }
+    const tmplSel = document.getElementById("ffTemplateSelect");
+    if (tmplSel && tmplSel.value) st.template = String(tmplSel.value);
+    const lbSel = document.getElementById("ffLookback");
+    if (lbSel && lbSel.value) st.lookback = String(lbSel.value);
+    const toolsChk = document.getElementById("chkEnableTools");
+    if (toolsChk) st.enableTools = Boolean(toolsChk.checked);
+    syncLearnBarEditsToStore(prevTid);
+  }
+
+  function persistThreadModelPatch(thread, patchObj) {
+    if (!thread || !thread.id || !threadsBackendSupported || !isOwnerOf(thread)) return;
+    API.apiFetch("/api/ai/threads/" + encodeURIComponent(thread.id), {
+      method: "PATCH",
+      body: patchObj,
+    }).catch(function () {});
+  }
 
   function getTabClientId() {
     return (shell && typeof shell.getTabClientId === "function") ? String(shell.getTabClientId() || "") : "";
@@ -128,6 +269,7 @@
     const nowIso = new Date().toISOString();
     return {
       id: "msg-welcome-" + Date.now(),
+      _isWelcome: true,
       role: "assistant",
       createdAt: nowIso,
       time: formatChatTime(nowIso),
@@ -145,6 +287,7 @@
   }
 
   function getActiveThread() {
+    if (!activeThreadId) return threads[0] || null;
     return threads.find(function (t) { return t.id === activeThreadId; }) || threads[0] || null;
   }
 
@@ -400,36 +543,39 @@
 
       const activeProv = (targetProvForReq || getSelectedProvider() || modelInventory.default_provider || "").toLowerCase();
       const probedEntry = activeProv ? discoveredByProvider.get(activeProv) : null;
-      if (o.probe && probedEntry) {
-        if (probedEntry.ok === false && probedEntry.error) {
-          modelStatusInfo = {
-            state: "err",
-            text: activeProv + ": error",
-            detail: String(probedEntry.error),
-            provider: activeProv,
-          };
-          if (o.userTriggered && shell) {
-            shell.showToast("Model probe (" + activeProv + ") failed: " + probedEntry.error);
+      const curDomProv = getSelectedProvider().toLowerCase();
+      if (!targetProvForReq || !curDomProv || targetProvForReq === curDomProv) {
+        if (o.probe && probedEntry) {
+          if (probedEntry.ok === false && probedEntry.error) {
+            modelStatusInfo = {
+              state: "err",
+              text: activeProv + ": error",
+              detail: String(probedEntry.error),
+              provider: activeProv,
+            };
+            if (o.userTriggered && shell) {
+              shell.showToast("Model probe (" + activeProv + ") failed: " + probedEntry.error);
+            }
+          } else {
+            const cnt = Array.isArray(probedEntry.models) ? probedEntry.models.length : 0;
+            modelStatusInfo = {
+              state: cnt > 0 ? "ok" : "warn",
+              text: activeProv + ": " + cnt + " model" + (cnt === 1 ? "" : "s"),
+              detail: probedEntry.base_url || "",
+              provider: activeProv,
+            };
+            if (o.userTriggered && shell) {
+              shell.showToast("Discovered " + cnt + " model(s) for " + activeProv + ".");
+            }
           }
         } else {
-          const cnt = Array.isArray(probedEntry.models) ? probedEntry.models.length : 0;
           modelStatusInfo = {
-            state: cnt > 0 ? "ok" : "warn",
-            text: activeProv + ": " + cnt + " model(s)",
-            detail: probedEntry.base_url || "",
+            state: "idle",
+            text: "Models: ready",
+            detail: "",
             provider: activeProv,
           };
-          if (o.userTriggered && shell) {
-            shell.showToast("Discovered " + cnt + " model(s) for " + activeProv + ".");
-          }
         }
-      } else {
-        modelStatusInfo = {
-          state: "idle",
-          text: "Models: ready",
-          detail: "",
-          provider: activeProv,
-        };
       }
     } catch (err) {
       if (reqSeq !== modelsRequestSeq) return;
@@ -441,12 +587,14 @@
         : Boolean(o.preserveSelection);
       populateModelSelectors({ preserveProvider: preserveProvider, preserveModel: preserveModel });
       const failedProv = (targetProvForReq || getSelectedProvider() || modelInventory.default_provider || "").toLowerCase();
-      modelStatusInfo = {
-        state: "err",
-        text: "Probe failed",
-        detail: err ? err.message : "Error",
-        provider: failedProv,
-      };
+      if (!targetProvForReq || failedProv === getSelectedProvider().toLowerCase()) {
+        modelStatusInfo = {
+          state: "err",
+          text: "Probe failed",
+          detail: err ? err.message : "Error",
+          provider: failedProv,
+        };
+      }
       if (o.userTriggered && shell) {
         shell.showToast("Failed to probe AI models: " + (err ? err.message : "Unknown error"));
       }
@@ -472,9 +620,22 @@
       ? Boolean(o.preserveModel)
       : Boolean(o.preserveSelection);
 
-    const prevProv = (preserveProvider && provSel) ? String(provSel.value || "") : "";
-    const prevWasManual = Boolean(preserveModel && modSel && modSel.value === MANUAL_MODEL_VALUE);
-    const prevModel = preserveModel ? getSelectedModel() : "";
+    const activeThread = getActiveThread();
+    const activeUi = activeThread ? getThreadUiState(activeThread.id, activeThread) : null;
+
+    const prevProv = o.explicitProvider !== undefined
+      ? String(o.explicitProvider || "")
+      : ((preserveProvider && provSel && provSel.value)
+          ? String(provSel.value || "")
+          : ((activeUi && activeUi.hasCustomProvider && activeUi.provider) ? activeUi.provider : ""));
+    const prevWasManual = o.explicitModel !== undefined
+      ? false
+      : Boolean(preserveModel && modSel && modSel.value === MANUAL_MODEL_VALUE);
+    const prevModel = o.explicitModel !== undefined
+      ? normalizeModelName(o.explicitModel)
+      : (preserveModel
+          ? getSelectedModel()
+          : ((activeUi && activeUi.hasCustomModel && activeUi.model) ? activeUi.model : ""));
 
     if (provSel) {
       const providers = modelInventory.providers.length ? modelInventory.providers : ["gemini", "ollama", "openai"];
@@ -541,7 +702,8 @@
       modSel.appendChild(manOpt);
 
       let targetVal = "";
-      if (preserveModel) {
+      const wantModel = Boolean(o.explicitModel !== undefined || preserveModel || (activeUi && activeUi.hasCustomModel));
+      if (wantModel) {
         if (prevWasManual && prevModel) {
           targetVal = MANUAL_MODEL_VALUE;
         } else if (prevModel && validModels.includes(prevModel)) {
@@ -561,6 +723,9 @@
       }
 
       modSel.value = targetVal;
+      if (targetVal !== MANUAL_MODEL_VALUE && manInp && o.explicitModel !== undefined) {
+        manInp.value = "";
+      }
       syncManualInputVisibility(false);
     }
 
@@ -573,7 +738,7 @@
             { id: "concise_ticket_note", label: "3-4 Line Ticket Note" },
             { id: "detailed_incident_report", label: "Detailed Incident Report" },
           ];
-      const prev = tmplSel.value || "freeform";
+      const prev = (activeUi && activeUi.template) ? activeUi.template : (tmplSel.value || "freeform");
       tmplSel.innerHTML = "";
       for (const t of templates) {
         const opt = document.createElement("option");
@@ -584,6 +749,61 @@
       }
     }
     renderModelStatusBadge();
+  }
+
+  function restoreThreadUiState(thread) {
+    const tid = thread && thread.id ? String(thread.id) : "";
+    renderedThreadId = tid;
+    const st = getThreadUiState(tid, thread);
+    const inp = document.getElementById("ffInput");
+    if (inp) {
+      inp.disabled = !thread;
+      const targetDraft = thread ? String(st.draft || "") : "";
+      if (inp.value !== targetDraft) {
+        inp.value = targetDraft;
+      }
+      manualInputHeight = null;
+      setComposerFullscreen(false);
+      autoResizeInput();
+    }
+    const tmplSel = document.getElementById("ffTemplateSelect");
+    if (tmplSel && st.template) {
+      const hasOpt = Array.from(tmplSel.options || []).some(function (op) { return op.value === st.template; });
+      if (hasOpt) tmplSel.value = st.template;
+    }
+    const lbSel = document.getElementById("ffLookback");
+    if (lbSel && st.lookback) {
+      lbSel.value = st.lookback;
+    }
+    const toolsChk = document.getElementById("chkEnableTools");
+    if (toolsChk) {
+      toolsChk.checked = Boolean(st.enableTools);
+    }
+    if (thread) {
+      const targetProv = st.provider || getDefaultProviderName();
+      const targetMod = st.hasCustomModel ? (st.model || "") : normalizeModelName(thread.model || st.model || "");
+      const provSel = document.getElementById("ffProviderSelect");
+      if (provSel && provSel.options && provSel.options.length > 0) {
+        populateModelSelectors({
+          preserveProvider: true,
+          preserveModel: false,
+          explicitProvider: targetProv,
+          explicitModel: targetMod,
+        });
+      }
+      const lowerProv = String(targetProv || "").trim().toLowerCase();
+      if (lowerProv && modelInventory.providers.length > 0 && !discoveredByProvider.has(lowerProv)) {
+        loadModels({
+          probe: true,
+          provider: lowerProv,
+          preserveProvider: true,
+          preserveModel: true,
+          userTriggered: false,
+        });
+      }
+    }
+    syncStreamingControlsForActiveThread();
+    renderLearnConfirmBar();
   }
 
   async function loadThreads() {
@@ -600,8 +820,10 @@
           await createThread("AI Threat Hunt #1");
           return;
         }
+        saveRenderedThreadUiState();
         threads = [];
         activeThreadId = "";
+        restoreThreadUiState(null);
         renderSidebar();
         renderStream();
         return;
@@ -632,14 +854,21 @@
         threads = [defThread];
         activeThreadId = defThread.id;
       }
+      restoreThreadUiState(getActiveThread());
       renderSidebar();
       renderStream();
     }
   }
 
   async function selectThread(threadId) {
+    if (renderedThreadId && renderedThreadId !== threadId) {
+      emitFreeformTyping({ id: renderedThreadId }, false);
+      saveRenderedThreadUiState();
+    }
     activeThreadId = threadId;
     const t = getActiveThread();
+    restoreThreadUiState(t);
+    renderSidebar();
     if (t && threadsBackendSupported && !t.messagesLoaded) {
       try {
         const data = await API.apiFetch("/api/ai/threads/" + encodeURIComponent(threadId));
@@ -686,8 +915,10 @@
       t.messages.push(createWelcomeMessage());
       t.messagesLoaded = true;
     }
+    if (activeThreadId !== threadId) return;
+    restoreThreadUiState(t);
     renderSidebar();
-    renderStream();
+    renderStream({ restoreScroll: true });
     refreshLivePresenceForThread(threadId);
   }
 
@@ -701,7 +932,7 @@
         liveStatesByThread.set(threadId, res.states);
         if (threadId === activeThreadId) {
           renderLivePresenceBar();
-          if (!activeAbortController) renderStream();
+          if (!isThreadStreaming(threadId)) renderStream();
         }
       }
     } catch (_err) {}
@@ -795,7 +1026,11 @@
       const oldById = new Map(threads.map(function (t) { return [t.id, t]; }));
       for (const ft of freshList) {
         const old = oldById.get(ft.id);
-        if (old && old.messagesLoaded && old.updatedAt === ft.updatedAt && old.title === ft.title && ft.id !== updatedThreadId) {
+        if (
+          old &&
+          old.messagesLoaded &&
+          (isThreadStreaming(ft.id) || (old.updatedAt === ft.updatedAt && old.title === ft.title && ft.id !== updatedThreadId))
+        ) {
           ft.messages = old.messages;
           ft.messagesLoaded = true;
         }
@@ -803,20 +1038,22 @@
       threads = freshList;
       if (activeThreadId && !threads.some(function (t) { return t.id === activeThreadId; })) {
         if (threads.length > 0) {
-          activeThreadId = threads[0].id;
-          await selectThread(activeThreadId);
+          const nextId = threads[0].id;
+          await selectThread(nextId);
         } else {
+          saveRenderedThreadUiState();
           activeThreadId = "";
+          restoreThreadUiState(null);
           renderSidebar();
           renderStream();
         }
         return;
       }
       const active = getActiveThread();
-      if (active && (updatedThreadId === active.id || !active.messagesLoaded)) {
+      if (active && !isThreadStreaming(active.id) && (updatedThreadId === active.id || !active.messagesLoaded)) {
         const det = await API.apiFetch("/api/ai/threads/" + encodeURIComponent(active.id));
         const thObj = det && det.thread ? det.thread : null;
-        if (thObj) {
+        if (thObj && active.id === activeThreadId && !isThreadStreaming(active.id)) {
           const norm = normalizeThread(thObj);
           if (norm.messages.length === 0) norm.messages.push(createWelcomeMessage());
           norm.messagesLoaded = true;
@@ -833,12 +1070,18 @@
   }
 
   async function createThread(customTitle) {
+    if (renderedThreadId) {
+      emitFreeformTyping({ id: renderedThreadId }, false);
+      saveRenderedThreadUiState();
+    }
     if (scopeFilter === "shared") {
       scopeFilter = "all";
       syncScopeUi();
     }
     const n = threads.length + 1;
     const title = customTitle || ("AI Threat Hunt #" + n);
+    const defaultProv = getDefaultProviderName();
+    const defaultMod = getDefaultModelForProvider(defaultProv);
     if (threadsBackendSupported) {
       try {
         const res = await API.apiFetch("/api/ai/threads", {
@@ -846,8 +1089,8 @@
           body: {
             title: title,
             is_shared: false,
-            provider: getSelectedProvider(),
-            model: getSelectedModel(),
+            provider: defaultProv,
+            model: defaultMod,
           },
         });
         if (res && res.thread) {
@@ -858,6 +1101,7 @@
           created.messagesLoaded = true;
           threads.unshift(created);
           activeThreadId = created.id;
+          restoreThreadUiState(created);
           renderSidebar();
           renderStream();
           focusInput();
@@ -876,6 +1120,8 @@
       title: title,
       subtitle: "0 ticket links • Local session",
       updated: nowHHMM(),
+      provider: defaultProv,
+      model: defaultMod,
       owner_id: currentAnalystId(),
       is_shared: false,
       is_owner: true,
@@ -886,6 +1132,7 @@
     localThread.messagesLoaded = true;
     threads.unshift(localThread);
     activeThreadId = localThread.id;
+    restoreThreadUiState(localThread);
     renderSidebar();
     renderStream();
     focusInput();
@@ -1127,9 +1374,23 @@
     document.body.appendChild(backdrop);
   }
 
+  function cloneMessageForDuplicate(m) {
+    return Object.assign({}, m, {
+      thinking: Array.isArray(m.thinking) ? m.thinking.slice() : [],
+      tools: Array.isArray(m.tools) ? m.tools.map(function (t) { return Object.assign({}, t); }) : [],
+      matched_findings: Array.isArray(m.matched_findings) ? m.matched_findings.slice() : [],
+      _thinkingBuffer: undefined,
+    });
+  }
+
   async function duplicateThread(threadId) {
     const src = threads.find(function (x) { return x.id === threadId; });
     if (!src) return;
+    if (renderedThreadId) {
+      emitFreeformTyping({ id: renderedThreadId }, false);
+      saveRenderedThreadUiState();
+    }
+    const srcUi = getThreadUiState(src.id, src);
     const copyTitle = src.title + " (Copy)";
     if (threadsBackendSupported) {
       try {
@@ -1137,16 +1398,17 @@
           method: "POST",
           body: {
             title: copyTitle,
-            provider: src.provider || getSelectedProvider(),
-            model: src.model || getSelectedModel(),
+            provider: src.provider || srcUi.provider || getDefaultProviderName(),
+            model: src.model || srcUi.model || "",
           },
         });
         if (res && res.thread) {
           const dup = normalizeThread(res.thread);
-          dup.messages = src.messages.map(function (m) { return Object.assign({}, m); });
+          dup.messages = src.messages.map(cloneMessageForDuplicate);
           dup.messagesLoaded = true;
           threads.unshift(dup);
           activeThreadId = dup.id;
+          restoreThreadUiState(dup);
           renderSidebar();
           renderStream();
           if (shell) shell.showToast("Duplicated thread: " + src.title);
@@ -1161,11 +1423,14 @@
       title: copyTitle,
       subtitle: src.subtitle,
       updated: nowHHMM(),
-      messages: src.messages.map(function (m) { return Object.assign({}, m); }),
+      provider: src.provider || srcUi.provider || "",
+      model: src.model || srcUi.model || "",
+      messages: src.messages.map(cloneMessageForDuplicate),
     });
     localDup.messagesLoaded = true;
     threads.unshift(localDup);
     activeThreadId = localDup.id;
+    restoreThreadUiState(localDup);
     renderSidebar();
     renderStream();
     if (shell) shell.showToast("Duplicated thread: " + src.title);
@@ -1178,6 +1443,14 @@
       if (shell) shell.showToast("Only original owner (" + (target.owner_id || "owner") + ") can delete this chat.");
       return;
     }
+    const running = activeStreamsByThread.get(threadId);
+    if (running && running.controller) {
+      try { running.controller.abort(); } catch (_err) {}
+    }
+    activeStreamsByThread.delete(threadId);
+    pendingLearnByThread.delete(threadId);
+    threadUiStateById.delete(threadId);
+    liveStatesByThread.delete(threadId);
     if (threadsBackendSupported) {
       try {
         await API.apiFetch("/api/ai/threads/" + encodeURIComponent(threadId), {
@@ -1192,6 +1465,7 @@
       }
     }
     threads = threads.filter(function (x) { return x.id !== threadId; });
+    if (renderedThreadId === threadId) renderedThreadId = "";
     if (activeThreadId === threadId && threads.length > 0) {
       await selectThread(threads[0].id);
     } else {
@@ -1255,7 +1529,8 @@
           label: "Inspect Run in Expanded Logs →",
           shortcut: "Alt+5",
           onClick: function () {
-            const run = findLatestRunId(thread) || lastRunId;
+            const uiSt = getThreadUiState(thread.id, thread);
+            const run = findLatestRunId(thread) || uiSt.lastRunId || "";
             if (shell) shell.switchView("logs", { search: run, stream: "AI_AUDIT" });
           },
         },
@@ -1339,7 +1614,8 @@
         titleSpan.style.overflow = "hidden";
         titleSpan.style.textOverflow = "ellipsis";
         titleSpan.style.whiteSpace = "nowrap";
-        titleSpan.textContent = (t.pinned ? "★ " : "") + t.title;
+        const busyPrefix = isThreadStreaming(t.id) ? "⏳ " : "";
+        titleSpan.textContent = busyPrefix + (t.pinned ? "★ " : "") + t.title;
         titleRow.appendChild(titleSpan);
 
         if (Ctx) {
@@ -1604,7 +1880,8 @@
     renderStream();
   }
 
-  function renderStream() {
+  function renderStream(opts) {
+    const o = opts || {};
     const thread = getActiveThread();
     const titleEl = document.getElementById("ffActiveTitle");
     const ownBadgeEl = document.getElementById("ffOwnershipBadge");
@@ -1614,6 +1891,8 @@
 
     if (!thread) {
       renderLivePresenceBar();
+      renderLearnConfirmBar();
+      syncStreamingControlsForActiveThread();
       if (titleEl) titleEl.textContent = "Unbound SOC Hunt";
       if (ownBadgeEl) {
         ownBadgeEl.className = "ff-vis-badge private";
@@ -1631,6 +1910,9 @@
       streamEl.appendChild(emptyBox);
       return;
     }
+
+    const activeStreamEntry = activeStreamsByThread.get(thread.id) || null;
+    const isStreamingActiveThread = Boolean(activeStreamEntry);
 
     const owned = isOwnerOf(thread);
     const canUnshare = owned && thread.can_unshare !== false;
@@ -1720,7 +2002,11 @@
       }
 
       // Assistant header
-      const isStreamingThis = Boolean(activeAbortController && m.role === "assistant" && idx === thread.messages.length - 1);
+      const isStreamingThis = Boolean(
+        activeStreamEntry &&
+        m.role === "assistant" &&
+        (activeStreamEntry.assistantMsgId ? m.id === activeStreamEntry.assistantMsgId : idx === thread.messages.length - 1)
+      );
       const head = document.createElement("div");
       head.style.display = "flex";
       head.style.justifyContent = "space-between";
@@ -1909,7 +2195,7 @@
         msgDiv.appendChild(errDiv);
         if (API.microsoftAuth && API.microsoftAuth.isAuthRequiredMessage(m.error)) {
           msgDiv.appendChild(API.microsoftAuth.buildAuthActionBanner(m.error, {
-            provider: getSelectedProvider() || "copilot_studio",
+            provider: m.provider || getSelectedProvider() || "copilot_studio",
             shell: shell,
             onAuthenticated: function () {
               syncFreeChatMsAuthBtn(getSelectedProvider());
@@ -1925,7 +2211,7 @@
         ansDiv.className = "ff-answer-body";
         ansDiv.innerHTML = renderSafeMarkdown(m.content);
         msgDiv.appendChild(ansDiv);
-      } else if (activeAbortController && m.role === "assistant" && idx === thread.messages.length - 1 && !m.error) {
+      } else if (isStreamingThis && !m.error) {
         const ansDiv = document.createElement("div");
         ansDiv.className = "ff-answer-body";
         ansDiv.innerHTML = renderSafeMarkdown(
@@ -2129,7 +2415,7 @@
     // Live streaming preview for teammate / cross-tab / reloaded active runs
     const liveStates = liveStatesByThread.get(thread.id) || [];
     const myCid = getTabClientId();
-    const hasLocalStream = Boolean(activeAbortController);
+    const hasLocalStream = isStreamingActiveThread;
     for (const ls of liveStates) {
       if (!ls || ls.kind !== "stream") continue;
       if (hasLocalStream && myCid && ls.client_id === myCid) continue;
@@ -2224,7 +2510,10 @@
       streamEl.appendChild(liveDiv);
     }
 
-    if (wasNearBottom || activeAbortController) {
+    const uiSt = getThreadUiState(thread.id, thread);
+    if (o.restoreScroll && !isStreamingActiveThread && uiSt.scrollTop > 0) {
+      streamEl.scrollTop = uiSt.scrollTop;
+    } else if (wasNearBottom || isStreamingActiveThread) {
       streamEl.scrollTop = streamEl.scrollHeight;
     }
   }
@@ -2232,11 +2521,16 @@
   function renderLearnConfirmBar() {
     const bar = document.getElementById("ffLearnConfirmBar");
     if (!bar) return;
+    const thread = getActiveThread();
+    const targetThreadId = thread && thread.id ? String(thread.id) : "";
+    const pendingLearn = targetThreadId ? pendingLearnByThread.get(targetThreadId) : null;
     if (!pendingLearn) {
+      bar._learnInputs = null;
       bar.classList.add("sl-hidden");
       bar.innerHTML = "";
       return;
     }
+    const isRefining = isThreadStreaming(targetThreadId);
     bar.innerHTML = "";
     bar.classList.remove("sl-hidden");
     bar.style.flexDirection = "column";
@@ -2308,21 +2602,43 @@
     refineInp.className = "input";
     refineInp.style.flex = "1 1 180px";
     refineInp.placeholder = "Optional adjustment for AI (e.g. 'treat as benign scanner only in staging')...";
+    refineInp.value = String(pendingLearn.refineDraft || "");
+
+    bar._learnInputs = {
+      threadId: targetThreadId,
+      catSel: catSel,
+      titleInp: titleInp,
+      tagsInp: tagsInp,
+      contentArea: contentArea,
+      refineInp: refineInp,
+    };
+    const syncDraftNow = function () {
+      syncLearnBarEditsToStore(targetThreadId);
+    };
+    catSel.addEventListener("change", syncDraftNow);
+    titleInp.addEventListener("input", syncDraftNow);
+    tagsInp.addEventListener("input", syncDraftNow);
+    contentArea.addEventListener("input", syncDraftNow);
+    refineInp.addEventListener("input", syncDraftNow);
 
     const refineBtn = document.createElement("button");
     refineBtn.type = "button";
     refineBtn.className = "btn btn-xs btn-cyan";
-    refineBtn.textContent = "Refine with AI";
+    refineBtn.disabled = isRefining;
+    refineBtn.textContent = isRefining ? "Refining..." : "Refine with AI";
     refineBtn.addEventListener("click", function () {
-      const promptToSend = pendingLearn.originalPrompt;
+      syncLearnBarEditsToStore(targetThreadId);
+      const curEntry = pendingLearnByThread.get(targetThreadId) || pendingLearn;
+      const promptToSend = curEntry.originalPrompt;
       const curDraft = {
         title: titleInp.value.trim(),
         category: catSel.value,
         tags: tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean),
         content: contentArea.value.trim(),
       };
-      const disp = pendingLearn.disposition || "";
+      const disp = curEntry.disposition || "";
       sendMessage(promptToSend, "freeform", {
+        targetThreadId: targetThreadId,
         refinement: refineInp.value.trim() || "Make clearer and more specific for SOC analysts",
         previous_draft: curDraft,
         category: catSel.value,
@@ -2333,16 +2649,20 @@
     const confirmBtn = document.createElement("button");
     confirmBtn.type = "button";
     confirmBtn.className = "btn btn-xs btn-ok";
+    confirmBtn.disabled = isRefining;
     confirmBtn.textContent = "Confirm Save to SOC Knowledge";
     confirmBtn.addEventListener("click", function () {
-      const promptToSend = pendingLearn.originalPrompt;
+      const curEntry = pendingLearnByThread.get(targetThreadId) || pendingLearn;
+      const promptToSend = curEntry.originalPrompt;
       const chosenCat = catSel.value;
       const chosenTitle = titleInp.value.trim();
       const chosenContent = contentArea.value.trim();
       const chosenTags = tagsInp.value.split(",").map(function (t) { return t.trim(); }).filter(Boolean);
-      pendingLearn = null;
+      pendingLearnByThread.delete(targetThreadId);
+      bar._learnInputs = null;
       renderLearnConfirmBar();
       sendMessage(promptToSend, "freeform", {
+        targetThreadId: targetThreadId,
         confirm_learn: true,
         category: chosenCat,
         title: chosenTitle,
@@ -2356,7 +2676,8 @@
     cancelBtn.className = "btn btn-xs btn-ghost";
     cancelBtn.textContent = "Dismiss";
     cancelBtn.addEventListener("click", function () {
-      pendingLearn = null;
+      pendingLearnByThread.delete(targetThreadId);
+      bar._learnInputs = null;
       renderLearnConfirmBar();
     });
 
@@ -2370,8 +2691,13 @@
   function setStreamingControls(streaming) {
     const sendBtn = document.getElementById("ffSendBtn");
     const stopBtn = document.getElementById("ffStopBtn");
-    if (sendBtn) sendBtn.disabled = streaming;
+    const hasThread = Boolean(getActiveThread());
+    if (sendBtn) sendBtn.disabled = Boolean(streaming || !hasThread);
     if (stopBtn) stopBtn.classList.toggle("sl-hidden", !streaming);
+  }
+
+  function syncStreamingControlsForActiveThread() {
+    setStreamingControls(isThreadStreaming(activeThreadId));
   }
 
   async function sendMessage(overridePrompt, overrideTemplate, extraOpts) {
@@ -2380,36 +2706,56 @@
       return;
     }
 
+    const opts = extraOpts || {};
+    const targetThread = (
+      opts.targetThreadId
+        ? threads.find(function (t) { return t.id === opts.targetThreadId; })
+        : null
+    ) || getActiveThread();
+    if (!targetThread) return;
+
+    const targetThreadId = targetThread.id;
+    const targetUi = getThreadUiState(targetThreadId, targetThread);
+    const isViewingTarget = targetThreadId === activeThreadId;
+
     const inp = document.getElementById("ffInput");
     const text = String(overridePrompt != null ? overridePrompt : (inp ? inp.value : "")).trim();
     if (!text) return;
 
-    if (overridePrompt == null && inp) {
-      inp.value = "";
-      manualInputHeight = null;
-      setComposerFullscreen(false);
-      autoResizeInput();
+    if (overridePrompt == null) {
+      targetUi.draft = "";
+      if (inp && isViewingTarget) {
+        inp.value = "";
+        manualInputHeight = null;
+        setComposerFullscreen(false);
+        autoResizeInput();
+      }
     }
 
-    const thread = getActiveThread();
-    if (!thread) return;
-    emitFreeformTyping(thread, false);
+    emitFreeformTyping(targetThread, false);
 
-    const opts = extraOpts || {};
-    const isSlashLearn = text.toLowerCase().startsWith("/learn");
-    const lookback = getSelectedLookback();
-    const provider = getSelectedProvider();
-    const model = getSelectedModel();
-    const template = overrideTemplate || getSelectedTemplate();
+    const isSlashLearn = /^\/learn(\s|$)/i.test(text);
+    const lookback = isViewingTarget ? getSelectedLookback() : (targetUi.lookback || "7d");
+    const provider = isViewingTarget ? getSelectedProvider() : (targetUi.provider || targetThread.provider || "");
+    const model = isViewingTarget ? getSelectedModel() : normalizeModelName(targetUi.model || targetThread.model || "");
+    const template = overrideTemplate || (isViewingTarget ? getSelectedTemplate() : (targetUi.template || "freeform"));
+    const useTools = (opts.forceTools !== undefined)
+      ? Boolean(opts.forceTools)
+      : (isViewingTarget ? isToolsEnabled() : Boolean(targetUi.enableTools));
 
-    const history = (thread.messages || []).slice(-10).map(function (m) {
-      return { role: m.role, content: m.content || "" };
-    });
+    const history = (targetThread.messages || [])
+      .filter(function (m) {
+        return m && !m._isWelcome && !String(m.id || "").startsWith("msg-welcome-");
+      })
+      .slice(-10)
+      .map(function (m) {
+        return { role: m.role, content: m.content || "" };
+      });
 
     const sendIso = new Date().toISOString();
     if (!opts.confirm_learn) {
-      thread.messages.push({
-        id: "u-" + Date.now(),
+      targetThread.messages.push({
+        id: "u-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
         role: "user",
         author_id: currentAnalystId(),
         createdAt: sendIso,
@@ -2419,7 +2765,7 @@
     }
 
     const assistantMsg = normalizeMessage({
-      id: "a-" + Date.now(),
+      id: "a-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       role: "assistant",
       author_id: currentAnalystId(),
       created_at: sendIso,
@@ -2432,26 +2778,34 @@
       short_note: "",
       detailed_report: "",
     });
-    thread.messages.push(assistantMsg);
-    thread.updatedAt = sendIso;
-    thread.updated = formatChatTime(sendIso);
-    if (isOwnerOf(thread) && (thread.title.startsWith("AI Threat Hunt") || thread.title.startsWith("Unbound Hunt")) && !isSlashLearn) {
-      thread.title = text.length > 48 ? text.slice(0, 45) + "..." : text;
+    targetThread.messages.push(assistantMsg);
+    targetThread.updatedAt = sendIso;
+    targetThread.updated = formatChatTime(sendIso);
+    if (isOwnerOf(targetThread) && (targetThread.title.startsWith("AI Threat Hunt") || targetThread.title.startsWith("Unbound Hunt")) && !isSlashLearn) {
+      targetThread.title = text.length > 48 ? text.slice(0, 45) + "..." : text;
     }
+
+    const prevStream = activeStreamsByThread.get(targetThreadId);
+    if (prevStream && prevStream.controller) {
+      try { prevStream.controller.abort(); } catch (_err) {}
+    }
+    const streamEntry = {
+      controller: new AbortController(),
+      assistantMsgId: assistantMsg.id,
+    };
+    activeStreamsByThread.set(targetThreadId, streamEntry);
+
     renderSidebar();
-    renderStream();
-
-    if (activeAbortController) {
-      try { activeAbortController.abort(); } catch (_err) {}
+    if (targetThreadId === activeThreadId) {
+      syncStreamingControlsForActiveThread();
+      renderLearnConfirmBar();
+      renderStream();
     }
-    activeAbortController = new AbortController();
-    setStreamingControls(true);
 
-    const useTools = (opts.forceTools !== undefined) ? Boolean(opts.forceTools) : isToolsEnabled();
     const payload = {
       prompt: text,
-      thread_id: thread.id,
-      session_id: thread.id,
+      thread_id: targetThreadId,
+      session_id: targetThreadId,
       client_id: getTabClientId() || undefined,
       provider: provider || undefined,
       model: model || undefined,
@@ -2476,12 +2830,12 @@
 
     try {
       await API.streamSSEPost("/api/ai/chat/stream", payload, {
-        signal: activeAbortController.signal,
+        signal: streamEntry.controller.signal,
         on_thinking: function (ev) {
           if (!ev) return;
           if (typeof ev === "object" && Array.isArray(ev.steps)) {
             assistantMsg.thinking = ev.steps.map(function (s) { return String(s || ""); }).filter(Boolean);
-            renderStream();
+            if (targetThreadId === activeThreadId) renderStream();
             return;
           }
           const hasDiscreteStep = typeof ev === "object" && Boolean(ev.step) && !ev.text;
@@ -2498,7 +2852,7 @@
               assistantMsg.thinking = [trimmed];
             }
           }
-          renderStream();
+          if (targetThreadId === activeThreadId) renderStream();
         },
         on_tool: function (ev) {
           if (!ev || typeof ev !== "object") return;
@@ -2548,18 +2902,20 @@
               if (ev.duration_ms != null) target.latency = ev.duration_ms + "ms";
             }
           }
-          renderStream();
+          if (targetThreadId === activeThreadId) renderStream();
         },
         on_token: function (ev) {
           const tok = ev && typeof ev === "object" ? String(ev.token || "") : String(ev || "");
           if (tok) {
             assistantMsg.content += tok;
-            renderStream();
+            if (targetThreadId === activeThreadId) renderStream();
           }
         },
         on_learn_preview: function (ev) {
           if (!ev || typeof ev !== "object") return;
-          pendingLearn = {
+          const destTid = String(ev.thread_id || targetThreadId || "").trim() || targetThreadId;
+          pendingLearnByThread.set(destTid, {
+            thread_id: destTid,
             title: String(ev.title || "Manual SOC Learning"),
             content: String(ev.content || text),
             category: String(ev.category || "environment_fact"),
@@ -2568,22 +2924,30 @@
             guard: ev.guard || null,
             ai_generated: Boolean(ev.ai_generated),
             originalPrompt: text,
-          };
-          renderLearnConfirmBar();
+            refineDraft: "",
+          });
+          if (destTid === activeThreadId) {
+            renderLearnConfirmBar();
+          }
         },
         on_learn_saved: function (ev) {
           const entry = ev && ev.entry ? ev.entry : null;
           if (entry && entry.id) {
             assistantMsg.learn_saved_id = String(entry.id);
           }
+          const destTid = String((ev && ev.thread_id) || targetThreadId || "").trim() || targetThreadId;
+          pendingLearnByThread.delete(destTid);
           if (shell) shell.showToast("Saved lesson to SOC Knowledge");
-          renderStream();
+          if (destTid === activeThreadId) {
+            renderLearnConfirmBar();
+            renderStream();
+          }
         },
         on_done: function (ev) {
           if (ev && typeof ev === "object") {
             if (ev.run_id) {
               assistantMsg.run_id = String(ev.run_id);
-              lastRunId = assistantMsg.run_id;
+              targetUi.lastRunId = assistantMsg.run_id;
             }
             if (ev.content && !assistantMsg.content) {
               assistantMsg.content = String(ev.content);
@@ -2615,13 +2979,13 @@
             }
           }
           renderSidebar();
-          renderStream();
+          if (targetThreadId === activeThreadId) renderStream();
         },
         on_error: function (ev) {
           const errMsg = ev && typeof ev === "object" ? String(ev.error || "Chat request failed") : String(ev || "Error");
           assistantMsg.error = errMsg;
           if (shell) shell.showToast("AI Error: " + errMsg);
-          renderStream();
+          if (targetThreadId === activeThreadId) renderStream();
         },
       });
     } catch (err) {
@@ -2630,14 +2994,20 @@
       } else {
         assistantMsg.error = err ? err.message : "Stream failed.";
       }
-      renderStream();
+      if (targetThreadId === activeThreadId) renderStream();
     } finally {
-      activeAbortController = null;
-      setStreamingControls(false);
-      if (thread && thread.id) {
-        refreshLivePresenceForThread(thread.id);
+      if (activeStreamsByThread.get(targetThreadId) === streamEntry) {
+        activeStreamsByThread.delete(targetThreadId);
       }
-      renderStream();
+      renderSidebar();
+      if (targetThreadId === activeThreadId) {
+        syncStreamingControlsForActiveThread();
+        renderLearnConfirmBar();
+        renderStream();
+      }
+      if (targetThreadId) {
+        refreshLivePresenceForThread(targetThreadId);
+      }
     }
   }
 
@@ -2714,8 +3084,13 @@
       btn.addEventListener("click", function () {
         const nextScope = btn.getAttribute("data-scope") || "all";
         if (nextScope === scopeFilter) return;
+        if (renderedThreadId) {
+          emitFreeformTyping({ id: renderedThreadId }, false);
+          saveRenderedThreadUiState();
+        }
         scopeFilter = nextScope;
         activeThreadId = "";
+        renderedThreadId = "";
         syncScopeUi();
         loadThreads();
       });
@@ -2740,6 +3115,18 @@
         const newProv = getSelectedProvider().toLowerCase();
         const manInp = document.getElementById("ffManualModelInput");
         if (manInp) manInp.value = "";
+        const curThread = getActiveThread();
+        if (curThread) {
+          const uiSt = getThreadUiState(curThread.id, curThread);
+          uiSt.provider = getSelectedProvider();
+          uiSt.hasCustomProvider = true;
+          uiSt.model = "";
+          uiSt.manualModel = "";
+          uiSt.hasCustomModel = false;
+          curThread.provider = uiSt.provider;
+          curThread.model = "";
+          persistThreadModelPatch(curThread, { provider: uiSt.provider, model: "" });
+        }
         modelStatusInfo = { state: "idle", text: "Models: ready", detail: "", provider: newProv };
         populateModelSelectors({ preserveProvider: true, preserveModel: false });
         if (newProv && !discoveredByProvider.has(newProv)) {
@@ -2760,6 +3147,68 @@
     if (modSel) {
       modSel.addEventListener("change", function () {
         syncManualInputVisibility(modSel.value === MANUAL_MODEL_VALUE);
+        const curThread = getActiveThread();
+        if (curThread) {
+          const chosenMod = getSelectedModel();
+          const uiSt = getThreadUiState(curThread.id, curThread);
+          uiSt.model = chosenMod;
+          uiSt.manualModel = modSel.value === MANUAL_MODEL_VALUE ? chosenMod : "";
+          uiSt.hasCustomModel = Boolean(chosenMod);
+          curThread.model = chosenMod;
+          if (modSel.value !== MANUAL_MODEL_VALUE || chosenMod) {
+            persistThreadModelPatch(curThread, { provider: getSelectedProvider(), model: chosenMod });
+          }
+        }
+      });
+    }
+
+    const manModInp = document.getElementById("ffManualModelInput");
+    if (manModInp) {
+      manModInp.addEventListener("input", function () {
+        const curThread = getActiveThread();
+        if (!curThread) return;
+        const chosenMod = getSelectedModel();
+        const uiSt = getThreadUiState(curThread.id, curThread);
+        uiSt.model = chosenMod;
+        uiSt.manualModel = chosenMod;
+        uiSt.hasCustomModel = Boolean(chosenMod);
+        curThread.model = chosenMod;
+        if (manualModelSaveTimer) clearTimeout(manualModelSaveTimer);
+        const targetT = curThread;
+        const provAtEdit = getSelectedProvider();
+        manualModelSaveTimer = setTimeout(function () {
+          persistThreadModelPatch(targetT, { provider: provAtEdit, model: chosenMod });
+        }, 450);
+      });
+    }
+
+    const tmplSel = document.getElementById("ffTemplateSelect");
+    if (tmplSel) {
+      tmplSel.addEventListener("change", function () {
+        const curThread = getActiveThread();
+        if (curThread) {
+          getThreadUiState(curThread.id, curThread).template = getSelectedTemplate();
+        }
+      });
+    }
+
+    const lookbackSel = document.getElementById("ffLookback");
+    if (lookbackSel) {
+      lookbackSel.addEventListener("change", function () {
+        const curThread = getActiveThread();
+        if (curThread) {
+          getThreadUiState(curThread.id, curThread).lookback = getSelectedLookback();
+        }
+      });
+    }
+
+    const enableToolsChk = document.getElementById("chkEnableTools");
+    if (enableToolsChk) {
+      enableToolsChk.addEventListener("change", function () {
+        const curThread = getActiveThread();
+        if (curThread) {
+          getThreadUiState(curThread.id, curThread).enableTools = isToolsEnabled();
+        }
       });
     }
 
@@ -2808,7 +3257,9 @@
     const logsBtn = document.getElementById("ffInspectRunLogsBtn");
     if (logsBtn) {
       logsBtn.addEventListener("click", function () {
-        const run = findLatestRunId(getActiveThread()) || lastRunId;
+        const activeT = getActiveThread();
+        const uiSt = activeT ? getThreadUiState(activeT.id, activeT) : null;
+        const run = findLatestRunId(activeT) || (uiSt ? uiSt.lastRunId : "") || "";
         if (shell) shell.switchView("logs", { search: run, stream: "AI_AUDIT" });
       });
     }
@@ -2819,8 +3270,9 @@
     const stopBtn = document.getElementById("ffStopBtn");
     if (stopBtn) {
       stopBtn.addEventListener("click", function () {
-        if (activeAbortController) {
-          activeAbortController.abort();
+        const entry = activeThreadId ? activeStreamsByThread.get(activeThreadId) : null;
+        if (entry && entry.controller) {
+          entry.controller.abort();
         }
       });
     }
@@ -2831,6 +3283,9 @@
       ffInput.addEventListener("input", function () {
         autoResizeInput();
         const cur = getActiveThread();
+        if (cur && cur.id) {
+          getThreadUiState(cur.id, cur).draft = String(ffInput.value || "");
+        }
         if (ffInput.value.trim()) {
           emitFreeformTyping(cur, true);
         } else {
@@ -2903,8 +3358,6 @@
         const key = chip.getAttribute("data-preset") || "";
         const prompt = PRESET_PROMPTS[key] || "";
         if (!prompt) return;
-        const inp = document.getElementById("ffInput");
-        if (inp) inp.value = prompt;
         if (key === "detailed-ir") {
           sendMessage(prompt, "detailed_incident_report", { forceTools: true });
         } else {
@@ -3010,6 +3463,9 @@
         const inp = document.getElementById("ffInput");
         if (inp && pivot.prompt) {
           inp.value = pivot.prompt;
+          if (activeThreadId) {
+            getThreadUiState(activeThreadId).draft = String(pivot.prompt);
+          }
           autoResizeInput();
         }
         if (pivot.autoRun === true && pivot.prompt) {
@@ -3040,16 +3496,21 @@
       }
     },
     onIdentityChange: function () {
-      if (initialized && !activeAbortController) {
+      if (initialized && activeStreamsByThread.size === 0) {
         activeThreadId = "";
+        renderedThreadId = "";
         threads = [];
+        pendingLearnByThread.clear();
+        threadUiStateById.clear();
+        liveStatesByThread.clear();
+        restoreThreadUiState(null);
         syncScopeUi();
         loadThreads();
       }
     },
     onStatus: function (status) {
-      if (status && status.ai_kill_switch_active && activeAbortController) {
-        try { activeAbortController.abort(); } catch (_err) {}
+      if (status && status.ai_kill_switch_active) {
+        abortAllActiveStreams();
       }
       const badge = document.getElementById("ffMockIsolationBadge");
       if (badge && status && typeof status.mock_isolation_active === "boolean") {
@@ -3068,8 +3529,15 @@
         if (badge && typeof data.mock_isolation_active === "boolean") {
           badge.classList.toggle("sl-hidden", !data.mock_isolation_active);
         }
+        abortAllActiveStreams();
+        activeStreamsByThread.clear();
+        pendingLearnByThread.clear();
+        threadUiStateById.clear();
+        liveStatesByThread.clear();
         activeThreadId = "";
+        renderedThreadId = "";
         threads = [];
+        restoreThreadUiState(null);
         loadThreads();
       } else if (eventType === "chat_live_state") {
         if (data && data.scope_type === "freeform" && data.scope_id) {
@@ -3081,17 +3549,18 @@
             const hasRemoteStream = nextStates.some(function (s) {
               return s && s.kind === "stream" && (!myCid || s.client_id !== myCid) && s.payload && s.payload.status === "running";
             });
-            if (!activeAbortController || hasRemoteStream) {
+            if (!isThreadStreaming(activeThreadId) || hasRemoteStream) {
               renderStream();
             }
           }
         }
       } else if (eventType === "freeform_thread_updated") {
         const myCid = getTabClientId();
-        if (activeAbortController && data && data.client_id && myCid && data.client_id === myCid) {
+        const evTid = data && data.thread_id ? String(data.thread_id) : "";
+        if (evTid && isThreadStreaming(evTid) && data && data.client_id && myCid && data.client_id === myCid) {
           return;
         }
-        syncActiveThreadLive(data && data.thread_id ? String(data.thread_id) : "");
+        syncActiveThreadLive(evTid);
       } else if (
         eventType === "broadcast" &&
         data &&
@@ -3114,10 +3583,10 @@
         loadPolicy(),
         loadModels({ probe: force, preserveSelection: true }),
       ];
-      if (!activeAbortController) {
+      if (!isThreadStreaming(activeThreadId)) {
         tasks.push((async function () {
           await syncActiveThreadLive(activeThreadId || "");
-          if (activeThreadId) {
+          if (activeThreadId && !isThreadStreaming(activeThreadId)) {
             const active = getActiveThread();
             if (active) {
               active.messagesLoaded = false;

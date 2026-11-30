@@ -335,7 +335,7 @@ queue_item_chats_table = Table(
     "queue_item_chats",
     METADATA,
     Column("chat_id", String(128), primary_key=True),
-    Column("event_key", String(512), nullable=False, index=True),
+    Column("event_key", String(512), primary_key=True),
     Column("title", String(256), nullable=False, default="Main Triage Chat"),
     Column("created_by", String(128), nullable=False, default=""),
     Column("created_at", String(64), nullable=False, default=""),
@@ -1575,6 +1575,52 @@ class StorageManager:
                     text("UPDATE freeform_threads SET owner_id = :aid WHERE owner_id = ''"),
                     {"aid": str(self._config.analyst_id)[:128]},
                 )
+        with contextlib.suppress(SQLAlchemyError):
+            pk_info = insp.get_pk_constraint("queue_item_chats") or {}
+            pk_cols = [str(c) for c in (pk_info.get("constrained_columns") or [])]
+            if pk_cols and "event_key" not in pk_cols:
+                if self._dialect == "sqlite":
+                    conn.execute(
+                        text(
+                            "CREATE TABLE IF NOT EXISTS queue_item_chats__v2 ("
+                            "chat_id VARCHAR(128) NOT NULL, "
+                            "event_key VARCHAR(512) NOT NULL, "
+                            "title VARCHAR(256) NOT NULL DEFAULT 'Main Triage Chat', "
+                            "created_by VARCHAR(128) NOT NULL DEFAULT '', "
+                            "created_at VARCHAR(64) NOT NULL DEFAULT '', "
+                            "updated_at VARCHAR(64) NOT NULL DEFAULT '', "
+                            "PRIMARY KEY (chat_id, event_key))"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT OR IGNORE INTO queue_item_chats__v2 "
+                            "(chat_id, event_key, title, created_by, created_at, updated_at) "
+                            "SELECT chat_id, event_key, title, created_by, created_at, updated_at "
+                            "FROM queue_item_chats"
+                        )
+                    )
+                    conn.execute(text("DROP TABLE queue_item_chats"))
+                    conn.execute(text("ALTER TABLE queue_item_chats__v2 RENAME TO queue_item_chats"))
+                    conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_queue_item_chats_ev_upd "
+                            "ON queue_item_chats (event_key, updated_at)"
+                        )
+                    )
+                elif self._dialect == "postgresql":
+                    pk_name = str(pk_info.get("name") or "queue_item_chats_pkey").replace('"', '""')
+                    conn.execute(text(f'ALTER TABLE queue_item_chats DROP CONSTRAINT "{pk_name}"'))
+                    conn.execute(
+                        text("ALTER TABLE queue_item_chats ADD PRIMARY KEY (chat_id, event_key)")
+                    )
+                elif self._dialect == "mysql":
+                    conn.execute(
+                        text(
+                            "ALTER TABLE queue_item_chats DROP PRIMARY KEY, "
+                            "ADD PRIMARY KEY (chat_id, event_key)"
+                        )
+                    )
 
     def ensure_schema(self) -> None:
         """Idempotently create core tables, dialect FTS/FULLTEXT indexes, and migration row."""
@@ -3317,7 +3363,10 @@ class StorageManager:
             if chat_id:
                 existing_chat = sess.execute(
                     select(queue_item_chats_table.c.chat_id).where(
-                        queue_item_chats_table.c.chat_id == chat_id
+                        and_(
+                            queue_item_chats_table.c.event_key == clean_key,
+                            queue_item_chats_table.c.chat_id == chat_id,
+                        )
                     )
                 ).first()
                 eff_title = chat_title or (
@@ -3340,7 +3389,12 @@ class StorageManager:
                         chat_upd["title"] = chat_title
                     sess.execute(
                         update(queue_item_chats_table)
-                        .where(queue_item_chats_table.c.chat_id == chat_id)
+                        .where(
+                            and_(
+                                queue_item_chats_table.c.event_key == clean_key,
+                                queue_item_chats_table.c.chat_id == chat_id,
+                            )
+                        )
                         .values(**chat_upd)
                     )
 
@@ -3591,7 +3645,10 @@ class StorageManager:
         def _tx(sess: Session) -> None:
             existing = sess.execute(
                 select(queue_item_chats_table.c.chat_id).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
+                    and_(
+                        queue_item_chats_table.c.event_key == clean_key,
+                        queue_item_chats_table.c.chat_id == clean_cid,
+                    )
                 )
             ).first()
             if existing is None:
@@ -3599,16 +3656,28 @@ class StorageManager:
             else:
                 sess.execute(
                     update(queue_item_chats_table)
-                    .where(queue_item_chats_table.c.chat_id == clean_cid)
+                    .where(
+                        and_(
+                            queue_item_chats_table.c.event_key == clean_key,
+                            queue_item_chats_table.c.chat_id == clean_cid,
+                        )
+                    )
                     .values(title=eff_title, updated_at=now_iso)
                 )
 
         self._run_write_tx(_tx)
         return {**row, "panel_count": 0}
 
-    def rename_queue_item_chat(self, chat_id: str, *, title: str) -> dict[str, Any] | None:
+    def rename_queue_item_chat(
+        self,
+        chat_id: str,
+        *,
+        title: str,
+        event_key: str | None = None,
+    ) -> dict[str, Any] | None:
         """Rename a unified queue item chat and sync child panel metadata."""
         clean_cid = str(chat_id or "").strip()
+        clean_ev = str(event_key or "").strip() if event_key is not None else ""
         clean_title = str(
             redact_sensitive_data(str(title or "").strip(), preserve_env_var_refs=True)
         )[:256]
@@ -3618,32 +3687,50 @@ class StorageManager:
         now_iso = _now_iso()
 
         def _tx(sess: Session) -> dict[str, Any] | None:
-            existing = sess.execute(
-                select(queue_item_chats_table).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
+            lookup_stmt = select(queue_item_chats_table).where(
+                queue_item_chats_table.c.chat_id == clean_cid
+            )
+            if clean_ev:
+                lookup_stmt = lookup_stmt.where(
+                    queue_item_chats_table.c.event_key == clean_ev
                 )
-            ).mappings().first()
+            existing = sess.execute(lookup_stmt).mappings().first()
             if existing is None:
                 return None
+            target_ev = str(existing["event_key"])
+            chat_match = and_(
+                queue_item_chats_table.c.event_key == target_ev,
+                queue_item_chats_table.c.chat_id == clean_cid,
+            )
+            panel_match = (
+                and_(
+                    event_ai_panels_table.c.event_key == target_ev,
+                    or_(
+                        event_ai_panels_table.c.chat_id == "",
+                        event_ai_panels_table.c.chat_id == "default",
+                    ),
+                )
+                if clean_cid == "default"
+                else and_(
+                    event_ai_panels_table.c.event_key == target_ev,
+                    event_ai_panels_table.c.chat_id == clean_cid,
+                )
+            )
             sess.execute(
                 update(queue_item_chats_table)
-                .where(queue_item_chats_table.c.chat_id == clean_cid)
+                .where(chat_match)
                 .values(title=clean_title, updated_at=now_iso)
             )
             sess.execute(
                 update(event_ai_panels_table)
-                .where(event_ai_panels_table.c.chat_id == clean_cid)
+                .where(panel_match)
                 .values(chat_title=clean_title)
             )
             updated = sess.execute(
-                select(queue_item_chats_table).where(
-                    queue_item_chats_table.c.chat_id == clean_cid
-                )
+                select(queue_item_chats_table).where(chat_match)
             ).mappings().one()
             cnt = sess.execute(
-                select(func.count(event_ai_panels_table.c.entry_id)).where(
-                    event_ai_panels_table.c.chat_id == clean_cid
-                )
+                select(func.count(event_ai_panels_table.c.entry_id)).where(panel_match)
             ).scalar()
             return {
                 "chat_id": str(updated["chat_id"]),
@@ -7345,12 +7432,17 @@ class StorageManager:
         actor_id: str = "",
         client_id: str = "",
         kind: str | None = None,
+        all_actors: bool = False,
     ) -> int:
         """Delete matching ephemeral typing/streaming live state row(s)."""
         clean_type = str(scope_type or "freeform").strip().lower()[:24]
         clean_scope = str(scope_id or "").strip()[:255]
         clean_sub = str(sub_id or "").strip()[:128]
-        clean_actor = str(actor_id or self._config.analyst_id or "").strip()[:128]
+        clean_actor = (
+            ""
+            if all_actors
+            else str(actor_id or self._config.analyst_id or "").strip()[:128]
+        )
         clean_client = str(client_id or "").strip()[:64]
         if not clean_scope:
             return 0
@@ -7581,8 +7673,9 @@ class StorageManager:
                 for r in t_rows
             },
             "queue_chats": {
-                str(r["chat_id"]): (
+                f"{str(r['event_key'] or '')}::{str(r['chat_id'])}": (
                     str(r["event_key"] or ""),
+                    str(r["chat_id"] or ""),
                     str(r["title"] or ""),
                     str(r["updated_at"] or ""),
                 )

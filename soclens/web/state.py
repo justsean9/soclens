@@ -585,12 +585,16 @@ def _poll_live_sync_step(
         prev_qc = prev_snap.get("queue_chats", {})
         cur_qc = snap.get("queue_chats", {})
         changed_ev_chats: set[tuple[str, str]] = set()
-        for cid, sig in cur_qc.items():
-            if prev_qc.get(cid) != sig:
-                changed_ev_chats.add((sig[0], cid))
-        for cid, sig in prev_qc.items():
-            if cid not in cur_qc:
-                changed_ev_chats.add((sig[0], cid))
+        for qkey, sig in cur_qc.items():
+            if prev_qc.get(qkey) != sig:
+                ev_k = str(sig[0]) if len(sig) >= 2 else ""
+                cid = str(sig[1]) if len(sig) >= 4 else str(qkey)
+                changed_ev_chats.add((ev_k, cid))
+        for qkey, sig in prev_qc.items():
+            if qkey not in cur_qc:
+                ev_k = str(sig[0]) if len(sig) >= 2 else ""
+                cid = str(sig[1]) if len(sig) >= 4 else str(qkey)
+                changed_ev_chats.add((ev_k, cid))
         for ev_k, cid in changed_ev_chats:
             rt.sse_bus.publish(
                 "queue_chat_updated",
