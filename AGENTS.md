@@ -25,12 +25,24 @@ Whenever you add a new security platform integration (SIEM, EDR, SOAR, IAM, Emai
 
 Read `.agents/skills/knowledge-integration-parity/SKILL.md` before adding or extending any platform connector or learning feature.
 
+## Dependencies & Libraries
+
+- **New Dependencies Allowed:** You are explicitly allowed to add and use any new Python, JavaScript/frontend, or build/packaging dependencies needed (such as official SDKs, authentication libraries, protocol clients, parsers, or test/build tools) whenever an established library is cleaner, safer, or more complete than hand-rolled stdlib-only code. Do **not** enforce "zero new dependencies" or "stdlib-only" rules.
+- **Manifest, Lockfile & Offline Bundle Sync:** When adding or updating Python dependencies:
+  1. Declare runtime packages in `pyproject.toml` (`[project.dependencies]`) and dev/packaging tools in `[project.optional-dependencies]` (`dev` / `packaging`).
+  2. Refresh `uv.lock` and the local environment (`uv lock` and `uv sync --dev`, or `uv sync --all-extras`).
+  3. Refresh hash-pinned CI/packaging requirement files whenever dependencies change:
+     - `uv export --frozen --no-emit-project --extra dev --no-annotate -o .github/requirements/ci-dev.txt`
+     - `uv export --frozen --no-emit-project --extra packaging --no-annotate -o .github/requirements/packaging.txt`
+  4. Keep offline bundle metadata in sync (`wheelhouse/*.whl` is gitignored and built dynamically from `uv.lock` in `.github/workflows/release.yml`, while `wheelhouse/WHEELHOUSE_MANIFEST.json`, `wheelhouse/requirements.txt`, `wheelhouse/requirements-hashes.txt`, and root `requirements.txt` are tracked): run `python3 scripts/build_wheelhouse.py && cp wheelhouse/requirements.txt requirements.txt && python3 scripts/build_wheelhouse.py --verify` whenever runtime dependencies change.
+- **Web UI Assets:** `tests/test_web_launcher_and_static.py` forbids external runtime CDN/internet URLs (`http://`, `https://`, `ws://`, `wss://`) in `soclens/web/static/`, so any new frontend JS/CSS libraries should be vendored/bundled locally under `soclens/web/static/`.
+
 ## Verification Standards
 
 - **Mandatory Secrets & Leak Checker Before Commit / Push to `main`**:
-  - Ensure `.githooks` is active (`git config core.hooksPath .githooks`) and explicitly run the repository secrets & anti-leak scanner BEFORE committing (`python3 scripts/check_leaks.py --staged`) and BEFORE pushing (`python3 scripts/check_leaks.py` and `uv run --offline pytest tests/test_leak_guardrails.py`).
+  - Ensure `.githooks` is active (`git config core.hooksPath .githooks`) and explicitly run the repository secrets & anti-leak scanner BEFORE committing (`python3 scripts/check_leaks.py --staged`) and BEFORE pushing (`python3 scripts/check_leaks.py` and `uv run pytest tests/test_leak_guardrails.py`).
   - Never hardcode credentials, tokens, private keys, internal/customer domains, or org-specific identifiers (such as employer Splunk tenant field names) as built-in defaults in code, UI defaults, or documentation.
   - CI/CD enforces `scripts/check_leaks.py` automatically in `.github/workflows/leak-guard.yml` (push/PR + commit diff range), `.github/workflows/ci.yml`, and `.github/workflows/release.yml`.
 - After JS edits: run `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`
-- After Python edits: run `uv run --offline ruff check soclens tests` and `uv run --offline pytest` covering affected suites (including `tests/test_identity.py` and `tests/test_web_server.py`).
+- After Python edits: run `uv run ruff check soclens tests` and `uv run pytest` covering affected suites (including `tests/test_identity.py` and `tests/test_web_server.py`); add `--offline` only when intentionally verifying air-gapped behavior after dependencies are synced.
 - Preserve unrelated working-tree edits from parallel tasks; inspect `git status --short` and stage only explicit files belonging to your change.
