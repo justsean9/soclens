@@ -2483,3 +2483,251 @@ def test_dual_chat_copilot_thinking_newlines_and_stream_reset(
         assert "Extraction field" not in str(q_result.get("short_note") or "")
     finally:
         app.state.runtime.cleanup()
+
+
+def test_multiprofile_web_ai_isolation_session_identity_and_queue_detail_full_panels(
+    tmp_path: Path,
+) -> None:
+    """Verify web APIs isolate Settings Profiles & User Profiles across Free-Form and Queue Triage, and /api/queue/detail returns full panel+chat metadata."""
+    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+
+    class _ProfileAwareStubOrchestrator:
+        _llm_client_factory = None
+
+        def __init__(self, rt: Any) -> None:
+            self._rt = rt
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            prof = str(self._rt.storage.config.profile_name or "default")
+            return ChatTurnResult(
+                run_id=str(kwargs.get("run_id") or f"run-ff-{prof}"),
+                session_id=str(kwargs.get("session_id") or "default"),
+                provider="ollama",
+                model="llama3.2",
+                content=f"Reply under profile {prof}",
+                tool_calls=[],
+                blocked_actions=[],
+                status="completed",
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            prof = str(self._rt.storage.config.profile_name or "default")
+            return InvestigationResult(
+                run_id=str(kwargs.get("run_id") or f"run-q-{prof}"),
+                event_key=str(kwargs.get("event_key") or ""),
+                mode=kwargs.get("mode") or "full_investigation",
+                provider="ollama",
+                model="llama3.2",
+                question=str(kwargs.get("question") or ""),
+                status="completed",
+                answer_markdown=f"VERDICT: False Positive\nTriage done in {prof}.",
+                tool_calls=[],
+                blocked_actions=[],
+            )
+
+    ws = tmp_path / "ws_multiprof"
+    ws.mkdir()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="mp-tok",
+        session_state={"preload_alerts": False},
+    )
+    rt = app.state.runtime
+    rt.ai_orchestrator = _ProfileAwareStubOrchestrator(rt)
+    hdrs = _auth_headers(app, token="mp-tok")
+    try:
+        # 1. Work under "default" profile
+        shared_ek = "splunk_es::default::shared-1"
+        rt.alert_cache.put(
+            "es_notables_24h",
+            [{"finding_id": "shared-1", "rule_title": "Shared Triage Alert", "urgency": "high", "_time": "2026-11-30T10:00:00Z"}],
+        )
+        t_def_res = asyncio.run(
+            _call_asgi(app, "POST", "/api/ai/threads", headers=hdrs, json_body={"title": "Default Profile Hunt"})
+        )
+        assert t_def_res.status in (200, 201)
+        def_tid = t_def_res.json()["thread"]["id"]
+
+        inv_def = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=hdrs,
+                json_body={
+                    "event_key": shared_ek,
+                    "chat_id": "qchat-custom",
+                    "chat_title": "Second Opinion",
+                    "event_context": "alert ctx",
+                    "mode": "full_investigation",
+                    "question": "Check default",
+                },
+            )
+        )
+        assert inv_def.status == 200
+        inv_entry_id = inv_def.json()["result"].get("entry_id")
+        assert inv_entry_id
+
+        # /api/queue/detail MUST return full panel fields (entry_id, chat_id, chat_title) + chats
+        det_def = asyncio.run(
+            _call_asgi(app, "GET", "/api/queue/detail", query_string=f"event_key={shared_ek}", headers=hdrs)
+        )
+        assert det_def.status == 200
+        det_j = det_def.json()
+        assert len(det_j["panels"]) == 1
+        assert det_j["panels"][0]["entry_id"] == inv_entry_id
+        assert det_j["panels"][0]["chat_id"] == "qchat-custom"
+        assert det_j["panels"][0]["chat_title"] == "Second Opinion"
+        assert any(c["chat_id"] == "qchat-custom" for c in det_j.get("chats") or [])
+
+        # 2. Switch Settings Profile to "prod" (same shared workspace DB) -> emits SSE & isolates stores
+        sse_events: list[tuple[str, Any]] = []
+        orig_pub = rt.sse_bus.publish
+
+        def _cap_pub(ev_type: str, data: Any) -> Any:
+            sse_events.append((ev_type, data))
+            return orig_pub(ev_type, data)
+
+        rt.sse_bus.publish = _cap_pub  # type: ignore[method-assign]
+        try:
+            act_prod = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/settings/profiles/activate",
+                    headers=hdrs,
+                    json_body={"profile": "prod", "create": True},
+                )
+            )
+        finally:
+            rt.sse_bus.publish = orig_pub  # type: ignore[method-assign]
+        assert act_prod.status == 200
+        assert any(
+            et == "settings_updated" and isinstance(ed, dict) and ed.get("kind") == "profile_switched" and ed.get("profile_name") == "prod"
+            for et, ed in sse_events
+        )
+        assert "profiles" in str(rt.event_ai_store.path)
+        assert "profiles" in str(rt.ai_policy_store.path)
+        assert "profiles" in str(rt.ai_audit_store.path)
+
+        # In "prod", default's threads, panels, and runs MUST NOT appear (even without profile_name param)
+        assert asyncio.run(_call_asgi(app, "GET", "/api/ai/threads", headers=hdrs)).json()["threads"] == []
+        assert asyncio.run(_call_asgi(app, "GET", f"/api/ai/threads/{def_tid}", headers=hdrs)).status == 404
+        panels_prod = asyncio.run(
+            _call_asgi(app, "GET", "/api/ai/panels", query_string=f"event_key={shared_ek}", headers=hdrs)
+        ).json()
+        assert panels_prod["panels"] == []
+
+        # Create "prod" thread & panel, switch back to "default", verify complete bidirectional isolation
+        t_prod_res = asyncio.run(
+            _call_asgi(app, "POST", "/api/ai/threads", headers=hdrs, json_body={"title": "Prod Only Hunt"})
+        )
+        assert t_prod_res.status in (200, 201)
+        prod_tid = t_prod_res.json()["thread"]["id"]
+        assert asyncio.run(
+            _call_asgi(app, "POST", "/api/settings/profiles/activate", headers=hdrs, json_body={"profile": "default"})
+        ).status == 200
+
+        back_threads = asyncio.run(_call_asgi(app, "GET", "/api/ai/threads", headers=hdrs)).json()["threads"]
+        assert [t["id"] for t in back_threads] == [def_tid]
+        assert asyncio.run(_call_asgi(app, "GET", f"/api/ai/threads/{prod_tid}", headers=hdrs)).status == 404
+
+        # 3. Concurrent multi-user browser session isolation (alice vs bob)
+        alice_hdrs = _auth_headers(app, token="mp-tok")
+        bob_hdrs = _auth_headers(app, token="mp-tok")
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/user/auth/setup",
+                    headers=alice_hdrs,
+                    json_body={"analyst_id": "alice", "display_name": "Alice", "password": "AlicePassword!2026"},
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/user/credentials",
+                    headers=alice_hdrs,
+                    json_body={"service": "splunk", "instance_id": "primary", "token": "alice-secret-es-tok"},
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/user/auth/setup",
+                    headers=bob_hdrs,
+                    json_body={"analyst_id": "bob", "display_name": "Bob", "password": "BobPassword!2026"},
+                )
+            ).status
+            == 200
+        )
+        assert (
+            asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/user/credentials",
+                    headers=bob_hdrs,
+                    json_body={"service": "splunk", "instance_id": "primary", "token": "bob-secret-es-tok"},
+                )
+            ).status
+            == 200
+        )
+
+        # Even AFTER bob registered/unlocked last, alice's requests resolve to "alice" everywhere!
+        st_alice = asyncio.run(_call_asgi(app, "GET", "/api/status", headers=alice_hdrs)).json()
+        assert st_alice["analyst_id"] == "alice"
+        assert st_alice["user_analyst_id"] == "alice"
+        assert rt.get_personal_splunk_es_client  # sanity
+        # Alice creates a private thread & runs queue triage -> attributed to "alice", hidden from "bob"
+        t_alice = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/threads",
+                headers=alice_hdrs,
+                json_body={"title": "Alice Private Hunt", "is_shared": False},
+            )
+        )
+        assert t_alice.status in (200, 201)
+        alice_tid = t_alice.json()["thread"]["id"]
+        assert t_alice.json()["thread"]["owner_id"] == "alice"
+
+        q_alice = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=alice_hdrs,
+                json_body={"event_key": shared_ek, "chat_id": "default", "event_context": "ctx", "mode": "ask_only", "question": "Alice asks"},
+            )
+        )
+        assert q_alice.status == 200
+        assert q_alice.json()["result"]["analyst_id"] == "alice"
+
+        bob_threads = asyncio.run(_call_asgi(app, "GET", "/api/ai/threads", headers=bob_hdrs)).json()["threads"]
+        assert all(t["id"] != alice_tid for t in bob_threads)
+        assert asyncio.run(_call_asgi(app, "GET", f"/api/ai/threads/{alice_tid}", headers=bob_hdrs)).status == 403
+
+        # Locking alice does not wipe bob's personal credentials
+        assert asyncio.run(_call_asgi(app, "POST", "/api/user/auth/lock", headers=alice_hdrs, json_body={})).status == 200
+        st_bob_after = asyncio.run(_call_asgi(app, "GET", "/api/status", headers=bob_hdrs)).json()
+        assert st_bob_after["user_unlocked"] is True
+        assert st_bob_after["personal_credentials_active"]["splunk_es"] is True
+    finally:
+        rt.cleanup()
+
+
+
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import inspect
 import json
@@ -52,6 +53,7 @@ from soclens.llm import (
 from soclens.settings import LLM_PROVIDER_CHOICES, MS_COPILOT_AUTH_MODES
 from soclens.web.security import (
     StreamingSecretRedactor,
+    get_request_user_context,
     is_request_admin,
     is_request_tier2,
     parse_strict_bool,
@@ -177,17 +179,34 @@ def _publish_live_states(
     scope_type: str,
     scope_id: str,
     sub_id: str = "",
+    profile_name: str | None = None,
 ) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
+    eff_prof = (
+        str(profile_name or "").strip()
+        or str(
+            getattr(
+                getattr(getattr(runtime, "storage", None), "config", None),
+                "profile_name",
+                "default",
+            )
+            or "default"
+        ).strip()
+        or "default"
+    )
     try:
         list_fn = getattr(getattr(runtime, "storage", None), "list_live_chat_states", None)
         if callable(list_fn) and getattr(runtime, "storage_error", None) is None:
-            states = list(list_fn(scope_type=scope_type, scope_id=scope_id, sub_id=sub_id))
+            list_kw = _filter_supported_kwargs(list_fn, profile_name=eff_prof)
+            states = list(
+                list_fn(scope_type=scope_type, scope_id=scope_id, sub_id=sub_id, **list_kw)
+            )
     except Exception:
         states = []
     safe_states = list(redact_web_payload(states)) if isinstance(states, list) else []
     safe_event = redact_web_payload(
         {
+            "profile_name": eff_prof,
             "scope_type": scope_type,
             "scope_id": scope_id,
             "sub_id": sub_id,
@@ -198,27 +217,35 @@ def _publish_live_states(
         "chat_live_state",
         dict(safe_event)
         if isinstance(safe_event, dict)
-        else {"scope_type": scope_type, "states": safe_states},
+        else {"profile_name": eff_prof, "scope_type": scope_type, "states": safe_states},
     )
     return safe_states
 
 
-def _active_analyst(runtime: Any) -> tuple[str, str]:
+def _active_analyst(runtime: Any, request: Request | None = None) -> tuple[str, str]:
+    sess_uid = ""
+    if request is not None:
+        try:
+            uid_val, _u_ok, _u_dek = get_request_user_context(request)
+            sess_uid = str(uid_val or "").strip()
+        except Exception:
+            sess_uid = ""
+    storage_cfg = getattr(getattr(runtime, "storage", None), "config", None)
+    ws_id = str(getattr(storage_cfg, "workstation_id", "") or "").strip()
     getter = getattr(runtime, "get_analyst_identity", None)
     if callable(getter):
         try:
             info = getter()
             if isinstance(info, dict):
                 return (
-                    str(info.get("analyst_id") or "").strip(),
-                    str(info.get("workstation_id") or "").strip(),
+                    sess_uid or str(info.get("analyst_id") or "").strip(),
+                    str(info.get("workstation_id") or ws_id).strip(),
                 )
         except Exception:
             pass
-    storage_cfg = getattr(getattr(runtime, "storage", None), "config", None)
     return (
-        str(getattr(storage_cfg, "analyst_id", "") or "").strip(),
-        str(getattr(storage_cfg, "workstation_id", "") or "").strip(),
+        sess_uid or str(getattr(storage_cfg, "analyst_id", "") or "").strip(),
+        ws_id,
     )
 
 
@@ -330,6 +357,17 @@ class _LiveAIRunTracker:
         self.mode = mode
         self.question = question
         self.safe_session_id = safe_session_id
+        self.profile_name = (
+            str(
+                getattr(
+                    getattr(getattr(runtime, "storage", None), "config", None),
+                    "profile_name",
+                    "default",
+                )
+                or "default"
+            ).strip()
+            or "default"
+        )
         self.stop_event = threading.Event()
         self.done_event = threading.Event()
         self.hb_stop = threading.Event()
@@ -397,6 +435,7 @@ class _LiveAIRunTracker:
                 redact_web_payload(
                     {
                         "run_id": self.run_id,
+                        "profile_name": self.profile_name,
                         "scope_type": self.scope_type,
                         "scope_id": self.scope_id,
                         "sub_id": self.sub_id,
@@ -451,6 +490,7 @@ class _LiveAIRunTracker:
             try:
                 upsert_run = getattr(self.runtime.storage, "upsert_ai_run", None)
                 if callable(upsert_run):
+                    prof_kw = _filter_supported_kwargs(upsert_run, profile_name=self.profile_name)
                     row = upsert_run(
                         run_id=self.run_id,
                         scope_type=self.scope_type,
@@ -469,6 +509,7 @@ class _LiveAIRunTracker:
                         tool_calls=snap_tools,
                         partial_content=snap_content,
                         started_at=self.started_at,
+                        **prof_kw,
                     )
                     with self.lock:
                         self._latest_snapshot = row
@@ -479,6 +520,7 @@ class _LiveAIRunTracker:
                 upsert_live = getattr(self.runtime.storage, "upsert_live_chat_state", None)
                 if callable(upsert_live):
                     sub_arg = self.sub_id if self.scope_type == "queue" else ""
+                    live_kw = _filter_supported_kwargs(upsert_live, profile_name=self.profile_name)
                     upsert_live(
                         scope_type=self.scope_type,
                         scope_id=self.live_scope_id,
@@ -488,6 +530,7 @@ class _LiveAIRunTracker:
                         kind="stream",
                         payload={
                             "run_id": self.run_id,
+                            "profile_name": self.profile_name,
                             "question": self.question,
                             "mode": self.mode,
                             "phase": snap_phase,
@@ -503,12 +546,14 @@ class _LiveAIRunTracker:
                             "status": status,
                         },
                         ttl_seconds=180.0,
+                        **live_kw,
                     )
                     _publish_live_states(
                         self.runtime,
                         scope_type=self.scope_type,
                         scope_id=self.live_scope_id,
                         sub_id=sub_arg,
+                        profile_name=self.profile_name,
                     )
             except Exception:
                 pass
@@ -725,18 +770,21 @@ class _LiveAIRunTracker:
             clear_fn = getattr(getattr(self.runtime, "storage", None), "clear_live_chat_state", None)
             if callable(clear_fn) and getattr(self.runtime, "storage_error", None) is None:
                 sub_arg = self.sub_id if self.scope_type == "queue" else ""
+                clear_kw = _filter_supported_kwargs(clear_fn, profile_name=self.profile_name)
                 clear_fn(
                     scope_type=self.scope_type,
                     scope_id=self.live_scope_id,
                     sub_id=sub_arg,
                     actor_id=self.actor_id,
                     client_id=self.client_id,
+                    **clear_kw,
                 )
                 _publish_live_states(
                     self.runtime,
                     scope_type=self.scope_type,
                     scope_id=self.live_scope_id,
                     sub_id=sub_arg,
+                    profile_name=self.profile_name,
                 )
         except Exception:
             pass
@@ -840,7 +888,8 @@ class _LiveAIRunTracker:
 
 
 def _start_worker_thread(target: Any, *, name: str) -> None:
-    t = threading.Thread(target=target, name=name, daemon=True)
+    ctx = contextvars.copy_context()
+    t = threading.Thread(target=ctx.run, args=(target,), name=name, daemon=True)
     t.start()
 
 
@@ -922,7 +971,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
         disposition = str(body.get("disposition") or "").strip()
         refinement = str(body.get("refinement") or "").strip()
         previous_draft = body.get("previous_draft") if isinstance(body.get("previous_draft"), dict) else None
-        analyst_id, _ = _active_analyst(runtime)
+        analyst_id, _ = _active_analyst(runtime, request)
         actor = analyst_id or "web-analyst"
         llm_factory = _optional_runtime_llm_factory(runtime)
         if thread_id is not None and getattr(runtime, "storage_error", None) is None:
@@ -1101,7 +1150,18 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                 template_system_prompt = sys_override
 
     client_id = str(body.get("client_id") or "").strip()[:64]
-    viewer_id, _ = _active_analyst(runtime)
+    viewer_id, _ = _active_analyst(runtime, request)
+    start_profile = (
+        str(
+            getattr(
+                getattr(getattr(runtime, "storage", None), "config", None),
+                "profile_name",
+                "default",
+            )
+            or "default"
+        ).strip()
+        or "default"
+    )
     thread_is_shared = False
     if thread_id is not None:
         def _prepare_thread() -> tuple[dict[str, Any] | None, str | None, int]:
@@ -1336,6 +1396,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                     append_kw = _filter_supported_kwargs(
                         runtime.storage.append_freeform_message,
                         author_id=viewer_id,
+                        profile_name=start_profile,
                     )
                     runtime.storage.append_freeform_message(
                         thread_id,
@@ -1351,6 +1412,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                         "freeform_thread_updated",
                         {
                             "thread_id": thread_id,
+                            "profile_name": start_profile,
                             "action": "message",
                             "actor_id": viewer_id,
                             "client_id": client_id,
@@ -1503,7 +1565,18 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
     effective_chat_id = raw_chat_id or "default"
     raw_chat_title = str(body.get("chat_title") or "").strip()[:160]
     client_id = str(body.get("client_id") or "").strip()[:64]
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
+    start_profile = (
+        str(
+            getattr(
+                getattr(getattr(runtime, "storage", None), "config", None),
+                "profile_name",
+                "default",
+            )
+            or "default"
+        ).strip()
+        or "default"
+    )
 
     lower_question = question.lower()
     if lower_question == "/learn":
@@ -1871,6 +1944,7 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             should_attach = final_status != "error" or bool(
                 partial_streamed or final_thinking or final_tools
             )
+            attached_entry = None
             if should_attach:
                 try:
                     attach_kw = _filter_supported_kwargs(
@@ -1878,8 +1952,11 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                         chat_id=effective_chat_id,
                         chat_title=resolved_chat_title,
                         analyst_id=analyst_id,
+                        profile_name=start_profile,
                     )
-                    runtime.event_ai_store.attach_ai_response(ev_obj, res, **attach_kw)
+                    attached_entry = runtime.event_ai_store.attach_ai_response(
+                        ev_obj, res, **attach_kw
+                    )
                 except Exception as exc:
                     logger.warning(
                         "Failed to attach AI response for %s: %s",
@@ -1889,6 +1966,9 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
 
             res_dict = _entry_to_dict(res)
             res_dict.pop("conversation_token", None)
+            if attached_entry is not None and getattr(attached_entry, "entry_id", None):
+                res_dict["entry_id"] = str(attached_entry.entry_id)
+            res_dict["profile_name"] = start_profile
             res_dict["server_run_id"] = run_id
             res_dict["run_id"] = res_dict.get("run_id") or run_id
             res_dict["chat_id"] = effective_chat_id
@@ -1913,9 +1993,11 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
             triage_payload = redact_web_payload(
                 {
                     "event_key": event_key,
+                    "profile_name": start_profile,
                     "chat_id": effective_chat_id,
                     "chat_title": resolved_chat_title,
                     "analyst_id": analyst_id,
+                    "entry_id": res_dict.get("entry_id") or "",
                     "run_id": res_dict["run_id"],
                     "server_run_id": run_id,
                     "status": final_status,
@@ -2401,7 +2483,7 @@ async def knowledge_learn_endpoint(request: Request) -> JSONResponse:
     model = _normalize_request_model(
         body.get("model"), endpoint="/api/knowledge/learn", provider=provider
     )
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
     actor = str(body.get("actor") or analyst_id or "web-analyst").strip() or "web-analyst"
     llm_factory = _optional_runtime_llm_factory(runtime)
 
@@ -2648,10 +2730,21 @@ async def knowledge_reload_base_endpoint(request: Request) -> JSONResponse:
 
 async def ai_threads_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
-    viewer_id, owner_ws = _active_analyst(runtime)
+    viewer_id, owner_ws = _active_analyst(runtime, request)
+    active_profile = (
+        str(
+            getattr(
+                getattr(getattr(runtime, "storage", None), "config", None),
+                "profile_name",
+                "default",
+            )
+            or "default"
+        ).strip()
+        or "default"
+    )
     if request.method.upper() == "GET":
         qp = request.query_params
-        profile_name = str(qp.get("profile_name") or "").strip() or None
+        profile_name = str(qp.get("profile_name") or "").strip() or active_profile
         raw_scope = str(qp.get("scope") or "all").strip().lower()
         scope = raw_scope if raw_scope in ("all", "mine", "shared") else "all"
         try:
@@ -2674,13 +2767,12 @@ async def ai_threads_endpoint(request: Request) -> JSONResponse:
             try:
                 share_fn = getattr(runtime.storage, "list_profile_share_users", None)
                 if callable(share_fn):
-                    share_users = share_fn(
-                        profile_name or runtime.storage.config.profile_name
-                    )
+                    share_users = share_fn(profile_name)
             except Exception:
                 share_users = []
             return {
                 "ok": True,
+                "profile_name": profile_name,
                 "analyst_id": viewer_id,
                 "scope": scope,
                 "share_users": share_users,
@@ -2696,7 +2788,7 @@ async def ai_threads_endpoint(request: Request) -> JSONResponse:
 
     title = str(body.get("title") or "New Hunt").strip() or "New Hunt"
     thread_id = str(body.get("thread_id") or "").strip() or None
-    profile_name = str(body.get("profile_name") or "").strip() or None
+    profile_name = str(body.get("profile_name") or "").strip() or active_profile
     try:
         pinned = parse_strict_bool(body.get("pinned"), field_name="pinned", default=False)
         is_shared = parse_strict_bool(body.get("is_shared"), field_name="is_shared", default=False)
@@ -2722,7 +2814,11 @@ async def ai_threads_endpoint(request: Request) -> JSONResponse:
 
     def _create() -> tuple[dict[str, Any], int]:
         if thread_id is not None:
-            existing = runtime.storage.get_freeform_thread(thread_id[:128])
+            chk_kw = _filter_supported_kwargs(
+                runtime.storage.get_freeform_thread,
+                profile_name="*",
+            )
+            existing = runtime.storage.get_freeform_thread(thread_id[:128], **chk_kw)
             if existing is not None:
                 return {"ok": False, "error": f"Thread already exists: {thread_id}"}, 409
         try:
@@ -2761,7 +2857,7 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
     if not thread_id:
         return JSONResponse({"ok": False, "error": "thread_id is required."}, status_code=400)
 
-    viewer_id, _ = _active_analyst(runtime)
+    viewer_id, _ = _active_analyst(runtime, request)
     method = request.method.upper()
     if method == "GET":
         def _get() -> tuple[dict[str, Any], int]:
@@ -2932,7 +3028,7 @@ async def queue_chats_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "event_key is required."}, status_code=400)
     title = str(body.get("title") or "").strip()[:160]
     chat_id = str(body.get("chat_id") or "").strip()[:128] or None
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
 
     def _create() -> tuple[dict[str, Any], int]:
         try:
@@ -2971,7 +3067,7 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
     if not chat_id:
         return JSONResponse({"ok": False, "error": "chat_id is required."}, status_code=400)
 
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
     method = request.method.upper()
     if method == "DELETE":
         event_key = str(request.query_params.get("event_key") or "").strip() or None
@@ -3265,7 +3361,7 @@ async def knowledge_discover_env_endpoint(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
     actor = str(body.get("actor") or analyst_id or "web_env_discovery").strip() or "web_env_discovery"
 
     def _post() -> tuple[dict[str, Any], int]:
@@ -3326,7 +3422,7 @@ async def knowledge_cleanup_legacy_endpoint(request: Request) -> JSONResponse:
             status_code=403,
         )
     runtime: WebRuntimeState = request.app.state.runtime
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
 
     def _run() -> dict[str, Any]:
         summary = runtime.learning_manager.cleanup_legacy_unhelpful_entries(
@@ -3370,7 +3466,7 @@ async def knowledge_tenants_reconcile_endpoint(request: Request) -> JSONResponse
         strip_speculation = parse_strict_bool(body.get("strip_speculation"), field_name="strip_speculation", default=True)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
     actor = str(body.get("actor") or analyst_id or "tenant_mapper").strip() or "tenant_mapper"
 
     def _run() -> dict[str, Any]:
@@ -3400,7 +3496,7 @@ async def knowledge_reset_endpoint(request: Request) -> JSONResponse:
             status_code=403,
         )
     runtime: WebRuntimeState = request.app.state.runtime
-    analyst_id, _ = _active_analyst(runtime)
+    analyst_id, _ = _active_analyst(runtime, request)
 
     def _run() -> dict[str, Any]:
         res = runtime.learning_manager.clear_all_knowledge(actor=analyst_id or "web-admin")
@@ -3441,7 +3537,7 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
         scope_type = str(qp.get("scope_type") or "").strip().lower() or None
         scope_id = str(qp.get("scope_id") or "").strip() or None
         sub_id = str(qp.get("sub_id") or "").strip() if "sub_id" in qp else None
-        viewer_id, _ = _active_analyst(runtime)
+        viewer_id, _ = _active_analyst(runtime, request)
 
         def _get() -> tuple[dict[str, Any], int]:
             if scope_type == "freeform" and scope_id:
@@ -3491,7 +3587,7 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    actor_id, _ = _active_analyst(runtime)
+    actor_id, _ = _active_analyst(runtime, request)
 
     def _update() -> tuple[dict[str, Any], int]:
         if scope_type == "freeform":
@@ -4120,7 +4216,7 @@ async def ai_runs_list_endpoint(request: Request) -> JSONResponse:
         limit = max(1, min(int(request.query_params.get("limit") or 100), 500))
     except ValueError:
         limit = 100
-    viewer_id, _ = _active_analyst(runtime)
+    viewer_id, _ = _active_analyst(runtime, request)
 
     def _run() -> dict[str, Any]:
         rows = runtime.storage.list_ai_runs(
@@ -4162,7 +4258,7 @@ async def ai_run_detail_endpoint(request: Request) -> JSONResponse:
     run_id = str(request.path_params.get("run_id") or "").strip()
     if not run_id:
         return JSONResponse({"ok": False, "error": "run_id is required."}, status_code=400)
-    viewer_id, _ = _active_analyst(runtime)
+    viewer_id, _ = _active_analyst(runtime, request)
 
     def _run() -> tuple[dict[str, Any], int]:
         row = runtime.storage.get_ai_run(run_id)
@@ -4184,7 +4280,7 @@ async def ai_run_stop_endpoint(request: Request) -> JSONResponse:
     run_id = str(request.path_params.get("run_id") or "").strip()
     if not run_id:
         return JSONResponse({"ok": False, "error": "run_id is required."}, status_code=400)
-    viewer_id, _ = _active_analyst(runtime)
+    viewer_id, _ = _active_analyst(runtime, request)
 
     def _run() -> tuple[dict[str, Any], int]:
         row = (

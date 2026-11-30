@@ -3758,9 +3758,29 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
         if active_profile:
             known_profs = set(list_profiles()) | set(runtime.storage.list_controlled_profiles()) | {"default"}
             if active_profile in known_profs:
+                prev_prof = str(
+                    getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                    or "default"
+                ).strip()
                 try:
                     set_active_profile(active_profile, create=True)
                     runtime.rebind_storage_from_settings()
+                    cur_prof = str(
+                        getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                        or "default"
+                    ).strip()
+                    if cur_prof != prev_prof:
+                        runtime.sse_bus.publish(
+                            "settings_updated",
+                            {
+                                "kind": "profile_switched",
+                                "previous_profile": prev_prof,
+                                "profile_name": cur_prof,
+                                "active_profile": cur_prof,
+                                "mock_isolation_active": runtime.is_mock_isolation_active(),
+                                "is_db_isolated": runtime.is_mock_db_isolated(),
+                            },
+                        )
                 except Exception:
                     pass
 

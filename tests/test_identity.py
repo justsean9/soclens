@@ -27,6 +27,8 @@ from soclens.settings import get_profile_settings, set_session_overrides
 from soclens.storage import (
     DatabaseConfig,
     StorageManager,
+    alert_snapshots_table,
+    audit_logs_table,
     chat_live_states_table,
     event_ai_panels_table,
     freeform_messages_table,
@@ -534,6 +536,8 @@ def test_multiuser_ddl_postgresql_mysql_sqlite_and_legacy_column_migration(
     tmp_path: Path,
 ) -> None:
     for tbl in (
+        alert_snapshots_table,
+        audit_logs_table,
         queue_item_chats_table,
         chat_live_states_table,
         event_ai_panels_table,
@@ -549,11 +553,19 @@ def test_multiuser_ddl_postgresql_mysql_sqlite_and_legacy_column_migration(
                     "rf_user" in compiled and "DEFAULT ''" in compiled
                 )
 
-    # Build a legacy SQLite schema lacking multi-user & queue-chat columns/tables
+    # Build a legacy SQLite schema lacking multi-user, profile_name & queue-chat columns/tables
     legacy_db = tmp_path / "legacy_pre_multiuser.db"
     conn = sqlite3.connect(legacy_db)
     conn.executescript(
         """
+        CREATE TABLE alert_snapshots (
+            source VARCHAR(64) PRIMARY KEY,
+            timeframe VARCHAR(64) NOT NULL DEFAULT 'last_24h',
+            fetched_at FLOAT NOT NULL,
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            items_json TEXT NOT NULL DEFAULT '[]',
+            updated_at FLOAT NOT NULL
+        );
         CREATE TABLE event_ai_panels (
             entry_id TEXT PRIMARY KEY,
             event_key TEXT NOT NULL,
@@ -613,6 +625,20 @@ def test_multiuser_ddl_postgresql_mysql_sqlite_and_legacy_column_migration(
     c = migrated.create_queue_item_chat("ev-old", title="Second Opinion", created_by="local.analyst")
     assert c["title"] == "Second Opinion"
     assert len(migrated.list_queue_item_chats("ev-old")) == 1
+
+    verify_conn = sqlite3.connect(legacy_db)
+    snap_pk = {
+        row[1]
+        for row in verify_conn.execute("PRAGMA table_info(alert_snapshots)").fetchall()
+        if int(row[5] or 0) > 0
+    }
+    ep_cols = {
+        row[1] for row in verify_conn.execute("PRAGMA table_info(event_ai_panels)").fetchall()
+    }
+    verify_conn.close()
+    assert snap_pk == {"profile_name", "source"}
+    assert "profile_name" in ep_cols
+    migrated.dispose()
 
 
 def test_live_collaborative_presence_streaming_and_cross_instance_db_sync(
@@ -1546,7 +1572,7 @@ def test_legacy_queue_chat_pk_migration_and_per_chat_backend_isolation(
         if int(row[5] or 0) > 0
     ]
     conn.close()
-    assert {name for name, _ in pk_cols} == {"chat_id", "event_key"}
+    assert {name for name, _ in pk_cols} == {"profile_name", "chat_id", "event_key"}
 
     # Creating chat_id='default' for ev-2 must succeed alongside ev-1 without PK collision
     ev2_default = st_a.create_queue_item_chat(
@@ -3587,4 +3613,472 @@ const shellApi = {
     )
     assert proc.returncode == 0, f"Issue #35 Node VM check failed:\n{proc.stdout}\n{proc.stderr}"
     assert "ISSUE_35_DUAL_CHAT_VM_OK" in proc.stdout
+
+
+def test_multiprofile_storage_isolation_and_live_watermark(tmp_path: Path) -> None:
+    """Verify full profile isolation on shared DB across threads, triage panels/chats, runs, presence, audit logs, and snapshots."""
+    from soclens.agent_audit import AuditEntry
+
+    db_path = tmp_path / "shared_profiles.db"
+    st_def = StorageManager(
+        DatabaseConfig(sqlite_path=db_path, profile_name="default", analyst_id="alice", workstation_id="ws-1")
+    )
+    st_prod = StorageManager(
+        DatabaseConfig(sqlite_path=db_path, profile_name="prod", analyst_id="alice", workstation_id="ws-1")
+    )
+    try:
+        st_def.ensure_schema()
+
+        # 1. Free-form threads: default (omitted) filters strictly to active profile; "*" spans all
+        t_def = st_def.create_freeform_thread(title="Default Hunt", owner_id="alice")
+        t_prod = st_prod.create_freeform_thread(title="Prod Hunt", owner_id="alice")
+        assert [t["id"] for t in st_def.list_freeform_threads()] == [t_def["id"]]
+        assert [t["id"] for t in st_prod.list_freeform_threads()] == [t_prod["id"]]
+        assert {t["id"] for t in st_def.list_freeform_threads(profile_name="*")} == {
+            t_def["id"],
+            t_prod["id"],
+        }
+        assert st_prod.get_freeform_thread(t_def["id"]) is None
+        assert st_prod.update_freeform_thread(t_def["id"], title="Tamper", actor_id="alice") is None
+        assert st_prod.delete_freeform_thread(t_def["id"], actor_id="alice") is False
+        with pytest.raises(KeyError):
+            st_prod.append_freeform_message(t_def["id"], role="user", content="Wrong profile msg")
+
+        # 2. Queue chats & panels: identical (chat_id="default", event_key) coexists across profiles cleanly
+        shared_ek = "splunk_es::default::ev-shared"
+        st_def.create_queue_item_chat(shared_ek, chat_id="default", title="Default Triage", created_by="alice")
+        st_prod.create_queue_item_chat(shared_ek, chat_id="default", title="Prod Triage", created_by="alice")
+        st_def.create_queue_item_chat(shared_ek, chat_id="qchat-sec", title="Default Second", created_by="alice")
+        st_def.add_event_panel(
+            shared_ek,
+            {
+                "entry_id": "ep-def-1",
+                "run_id": "r-def-1",
+                "mode": "full_investigation",
+                "question": "Check default",
+                "answer_markdown": "VERDICT: False Positive\nDefault clean.",
+                "chat_id": "default",
+                "chat_title": "Default Triage",
+            },
+            event_dict={"event_key": shared_ek, "source_kind": "splunk_es", "native_id": "ev-shared", "title": "Shared Alert"},
+        )
+        prod_ek_only = "splunk_es::default::ev-prod-only"
+        st_prod.add_event_panel(
+            prod_ek_only,
+            {
+                "entry_id": "ep-prod-1",
+                "run_id": "r-prod-1",
+                "mode": "full_investigation",
+                "question": "Check prod",
+                "answer_markdown": "VERDICT: True Positive\nProd bad.",
+                "chat_id": "default",
+                "chat_title": "Prod Triage",
+            },
+            event_dict={"event_key": prod_ek_only, "source_kind": "splunk_es", "native_id": "ev-prod-only", "title": "Prod Alert"},
+        )
+
+        assert [c["title"] for c in st_def.list_queue_item_chats(shared_ek)] == [
+            "Default Triage",
+            "Default Second",
+        ]
+        assert [c["title"] for c in st_prod.list_queue_item_chats(shared_ek)] == ["Prod Triage"]
+        assert [p["entry_id"] for p in st_def.get_event_panels(shared_ek)] == ["ep-def-1"]
+        assert st_prod.get_event_panels(shared_ek) == []
+        assert st_def.has_investigation(shared_ek) is True
+        assert st_prod.has_investigation(shared_ek) is False
+        assert st_def.query_investigated_keys() == [shared_ek]
+        assert st_prod.query_investigated_keys() == [prod_ek_only]
+
+        # Rename / delete in prod does not affect default
+        st_prod.rename_queue_item_chat("default", title="Prod Renamed", event_key=shared_ek)
+        assert [c["title"] for c in st_def.list_queue_item_chats(shared_ek) if c["chat_id"] == "default"] == ["Default Triage"]
+        assert st_prod.delete_queue_item_chat("default", event_key=shared_ek) is True
+        assert len(st_def.get_event_panels(shared_ek)) == 1
+
+        # 3. Live presence states, AI runs, audit logs, alert snapshots, and watermarks
+        st_def.upsert_live_chat_state(scope_type="queue", scope_id=shared_ek, sub_id="default", actor_id="alice", client_id="tab1", kind="stream", payload={"status": "running"})
+        st_prod.upsert_live_chat_state(scope_type="queue", scope_id=shared_ek, sub_id="default", actor_id="alice", client_id="tab1", kind="stream", payload={"status": "running"})
+        assert len(st_def.list_live_chat_states(scope_type="queue", scope_id=shared_ek)) == 1
+        st_prod.clear_live_chat_state(scope_type="queue", scope_id=shared_ek, sub_id="default", actor_id="alice", client_id="tab1")
+        assert len(st_def.list_live_chat_states(scope_type="queue", scope_id=shared_ek)) == 1
+        assert st_prod.list_live_chat_states(scope_type="queue", scope_id=shared_ek) == []
+
+        st_def.upsert_ai_run(run_id="run-iso-def", scope_type="freeform", scope_id=t_def["id"], actor_id="alice", status="running")
+        assert st_def.get_ai_run("run-iso-def") is not None
+        assert st_prod.get_ai_run("run-iso-def") is None
+        assert st_prod.delete_ai_runs_for_scope(scope_type="freeform", scope_id=t_def["id"]) == 0
+        assert st_def.get_ai_run("run-iso-def") is not None
+
+        st_def.append_audit_entry(
+            AuditEntry(entry_id="aud-def-1", timestamp="2026-11-30T10:00:00Z", run_id="r1", event_key=shared_ek, provider="ollama", mode="ask_only", event_type="decision", reason="Default aud")
+        )
+        st_prod.append_audit_entry(
+            AuditEntry(entry_id="aud-prod-1", timestamp="2026-11-30T10:00:01Z", run_id="r2", event_key=prod_ek_only, provider="ollama", mode="ask_only", event_type="decision", reason="Prod aud")
+        )
+        assert [e.entry_id for e in st_def.query_audit_entries()] == ["aud-def-1"]
+        assert [e.entry_id for e in st_prod.query_audit_entries()] == ["aud-prod-1"]
+
+        st_def.upsert_alerts_snapshot("es_notables_24h", [{"finding_id": "def-1", "title": "Default Notable"}], fetched_at=time.time())
+        st_prod.upsert_alerts_snapshot("es_notables_24h", [{"finding_id": "prod-1", "title": "Prod Notable"}], fetched_at=time.time())
+        assert st_def.get_alerts_snapshot("es_notables_24h")["items"][0]["finding_id"] == "def-1"
+        assert st_prod.get_alerts_snapshot("es_notables_24h")["items"][0]["finding_id"] == "prod-1"
+
+        wm_def = st_def.get_live_sync_watermark(viewer_id="alice")
+        wm_prod = st_prod.get_live_sync_watermark(viewer_id="alice")
+        assert set(wm_def["threads"].keys()) == {t_def["id"]}
+        assert set(wm_prod["threads"].keys()) == {t_prod["id"]}
+        assert set(wm_def["panels"].keys()) == {shared_ek}
+        assert set(wm_prod["panels"].keys()) == {prod_ek_only}
+    finally:
+        st_def.dispose()
+        st_prod.dispose()
+
+
+def test_multiprofile_ui_reset_and_queue_detail_race_node_vm() -> None:
+    """Verify slow /api/queue/detail + notes/sync never wipes completed Queue Triage panels and both chats reset cleanly on profile switch."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available")
+
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeNode(tag, id) {
+  const listeners = new Map();
+  const children = [];
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || "div").toUpperCase(),
+    id: id || "",
+    children,
+    value: "",
+    textContent: "",
+    _innerHTML: "",
+    set innerHTML(val) {
+      node._innerHTML = String(val || "");
+      if (!val) children.length = 0;
+    },
+    get innerHTML() { return node._innerHTML; },
+    checked: true,
+    disabled: false,
+    scrollTop: 0,
+    scrollHeight: 100,
+    style: {},
+    dataset: {},
+    parentNode: null,
+    classList: {
+      add: (...cls) => cls.forEach((c) => classSet.add(c)),
+      remove: (...cls) => cls.forEach((c) => classSet.delete(c)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classSet.has(c)) classSet.delete(c);
+          else classSet.add(c);
+          return classSet.has(c);
+        }
+        if (force) classSet.add(c);
+        else classSet.delete(c);
+        return Boolean(force);
+      },
+      contains: (c) => classSet.has(c),
+    },
+    set className(val) {
+      classSet.clear();
+      String(val || "").split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+    },
+    get className() { return Array.from(classSet).join(" "); },
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    click: () => {
+      for (const fn of listeners.get("click") || []) fn({ preventDefault: () => {}, stopPropagation: () => {}, target: node });
+    },
+    appendChild: (ch) => {
+      if (!ch) return ch;
+      ch.parentNode = node;
+      children.push(ch);
+      return ch;
+    },
+    removeChild: (ch) => {
+      const idx = children.indexOf(ch);
+      if (idx >= 0) children.splice(idx, 1);
+      return ch;
+    },
+    setAttribute: () => {},
+    getAttribute: () => "",
+    closest: () => null,
+    focus: () => {},
+    select: () => {},
+    getBoundingClientRect: () => ({ left: 20, top: 20, width: 600, height: 500, right: 620, bottom: 520 }),
+    querySelectorAll: (sel) => {
+      const want = String(sel || "");
+      const out = [];
+      const walk = (n) => {
+        if (!n) return;
+        for (const ch of n.children || []) {
+          if (want.startsWith(".")) {
+            const cls = want.slice(1);
+            if (ch.classList && ch.classList.contains(cls)) out.push(ch);
+          } else if (want.startsWith("#")) {
+            if (ch.id === want.slice(1)) out.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(node);
+      return out;
+    },
+    querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+  };
+  return node;
+}
+
+function collectText(node) {
+  if (!node) return "";
+  let txt = node.textContent ? String(node.textContent) : "";
+  for (const ch of node.children || []) txt += " " + collectText(ch);
+  return txt;
+}
+
+const elementIds = [
+  "ffThreadList", "ffStream", "ffInput", "ffSendBtn", "ffStopBtn",
+  "ffActiveRunBanner", "ffBgRunsBar", "ffLivePresenceBar", "ffMockIsolationBadge",
+  "queueTableBody", "queueChatStream", "queueChatPopoutBackdrop", "queueChatWindow",
+  "queueChatTabsBar", "queueChatInput", "queueChatLiveBar", "boundTicketBadge",
+  "queueChatSendBtn", "queueChatStopBtn", "queueActiveRunBanner", "queueChatPopout",
+  "queueChatPopoutTitle", "queueStatusBanner", "queueInspector", "qMockIsolationBadge",
+  "queueLivePresenceBar", "queueLearnConfirmBar",
+];
+const elements = {};
+for (const id of elementIds) elements[id] = makeNode("div", id);
+
+let curProfile = "default";
+let resolveSlowDetail = null;
+const apiCalls = [];
+const threadsByProfile = {
+  "default": [{ id: "t-def", profile_name: "default", title: "Default Hunt", owner_id: "alice", is_shared: false, messages: [{ id: "m1", role: "user", content: "Default thread prompt" }] }],
+  "client-b": [{ id: "t-b", profile_name: "client-b", title: "Client B Hunt", owner_id: "alice", is_shared: false, messages: [{ id: "m2", role: "user", content: "Client B prompt" }] }],
+};
+const itemsByProfile = {
+  "default": [{ id: "q-def-1", event_key: "splunk_es::default::ev-1", source_kind: "splunk_es", source: "SPLUNK", native_id: "ev-1", tenant: "TENANT_A", rule: "Default Script Alert", severity: "High", status: "New", timestamp: "2026-11-30T10:00:00Z" }],
+  "client-b": [{ id: "q-b-1", event_key: "splunk_es::default::ev-b1", source_kind: "splunk_es", source: "SPLUNK", native_id: "ev-b1", tenant: "TENANT_B", rule: "Client B Alert", severity: "Medium", status: "New", timestamp: "2026-11-30T11:00:00Z" }],
+};
+const triagePanel = {
+  entry_id: "ep-new-99",
+  run_id: "run-new-99",
+  chat_id: "qchat-2",
+  chat_title: "Second Opinion",
+  analyst_id: "alice",
+  question: "Investigate custom tab",
+  mode: "full_investigation",
+  status: "completed",
+  timestamp: "2026-11-30T10:05:00Z",
+  answer_markdown: "VERDICT: False Positive\nVerified triage completed in qchat-2.",
+  tool_calls: [],
+  blocked_actions: [],
+};
+let detailCallCount = 0;
+
+const apiStub = {
+  generateId: (p) => String(p || "id") + "-vm",
+  broadcastSync: () => {},
+  onStreamEvent: () => () => {},
+  onBroadcastSync: () => {},
+  streamSSEPost: () => Promise.resolve(),
+  apiFetch: async (path, opts) => {
+    apiCalls.push(path);
+    const method = (opts && opts.method) || "GET";
+    if (path.startsWith("/api/ai/threads/") && method === "GET") {
+      const tid = path.split("/api/ai/threads/")[1].split("?")[0];
+      const all = threadsByProfile["default"].concat(threadsByProfile["client-b"]);
+      return { ok: true, thread: all.find((x) => x.id === tid) };
+    }
+    if (path.startsWith("/api/ai/threads") && method === "GET") {
+      const qs = new URLSearchParams(path.split("?")[1] || "");
+      const prof = qs.get("profile_name") || curProfile;
+      return { ok: true, profile_name: prof, threads: threadsByProfile[prof] || [] };
+    }
+    if (path.startsWith("/api/queue/detail")) {
+      detailCallCount += 1;
+      if (detailCallCount === 1) {
+        return await new Promise((r) => { resolveSlowDetail = r; });
+      }
+      return {
+        ok: true,
+        event_key: "splunk_es::default::ev-1",
+        chats: [
+          { chat_id: "default", title: "Main Triage Chat", panel_count: 0 },
+          { chat_id: "qchat-2", title: "Second Opinion", panel_count: 1 },
+        ],
+        panels: [triagePanel],
+      };
+    }
+    if (path.startsWith("/api/queue/notes/sync")) {
+      return { ok: true, updated: 0 };
+    }
+    if (path.startsWith("/api/queue") && method === "GET") {
+      return { ok: true, items: itemsByProfile[curProfile] || [], total: 1, warning_messages: [] };
+    }
+    if (path.startsWith("/api/ai/investigate") && method === "POST") {
+      return { ok: true, run_id: "run-new-99", result: triagePanel };
+    }
+    if (path.startsWith("/api/ai/panels")) {
+      if (curProfile === "client-b") return { ok: true, chats: [], panels: [] };
+      return {
+        ok: true,
+        chats: [
+          { chat_id: "default", title: "Main Triage Chat", panel_count: 0 },
+          { chat_id: "qchat-2", title: "Second Opinion", panel_count: 1 },
+        ],
+        panels: [triagePanel],
+      };
+    }
+    if (path.startsWith("/api/ai/runs")) return { ok: true, runs: [] };
+    if (path.startsWith("/api/chat/presence")) return { ok: true, states: [] };
+    if (path.startsWith("/api/ai/models")) return { ok: true, default_provider: "ollama", default_model: "llama3.2", providers: ["ollama"], templates: [] };
+    return { ok: true };
+  },
+};
+
+const localStore = new Map();
+const views = new Map();
+const ctx = {
+  window: {
+    SOCLensAPI: apiStub,
+    SOCLensCtxMenu: { escapeHtml: (s) => String(s || ""), attachContextTrigger: () => {}, createParityButton: () => makeNode("button", "") },
+    SOCLensViews: { register: (id, def) => views.set(id, def) },
+    localStorage: { getItem: (k) => (localStore.has(k) ? localStore.get(k) : null), setItem: (k, v) => localStore.set(k, String(v)) },
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+    innerWidth: 1440,
+    innerHeight: 900,
+  },
+  document: {
+    documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+    body: { style: {}, appendChild: () => {}, removeChild: () => {} },
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    createElement: (tag) => makeNode(tag, ""),
+    createTextNode: (txt) => { const n = makeNode("#text", ""); n.textContent = String(txt || ""); return n; },
+  },
+  CustomEvent: function (name, opts) { return { type: name, detail: (opts || {}).detail }; },
+  AbortController, AbortSignal, URLSearchParams, Intl, Map, Set, Date, Math, Number, String, Boolean, Object, Array, JSON, Promise, Error, console, setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent,
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+
+let activeView = "queue-chat";
+let shellQueueItems = [];
+const shellApi = {
+  getState: () => ({ activeView, profileName: curProfile, actorId: "alice", timezone: "UTC", chatVisibility: { showThinking: true, showTools: true } }),
+  getActorId: () => "alice",
+  getTabClientId: () => "vm-tab-1",
+  consumePendingPivot: () => null,
+  registerCloseModalHandler: () => {},
+  getChatVisibilityPrefs: () => ({ showThinking: true, showTools: true, showMatchedFindings: true }),
+  saveChatVisibilityPrefs: () => {},
+  setChatVisibilityPrefs: () => {},
+  setQueueItems: (arr) => { shellQueueItems = Array.isArray(arr) ? arr : []; },
+  countLines: (s) => String(s || "").split("\n").length,
+  escapeHtml: (s) => String(s || ""),
+  getAnalystIdentity: () => ({ actor_id: "alice", unlocked: true }),
+  isDryRun: () => false,
+  isKillSwitchActive: () => false,
+  promptUserUnlock: async () => false,
+  renderSafeMarkdown: (s) => String(s || ""),
+  formatTimeOnly: () => "10:00",
+  formatChatTimestamp: () => "10:00",
+  formatTimestamp: () => "10:00",
+  formatElapsedClock: () => "00:05",
+  refreshAiRuns: () => {},
+  showToast: () => {},
+  switchView: () => {},
+  findQueueItem: (k) => shellQueueItems.find((x) => x.event_key === k || x.id === k) || null,
+  copyText: () => {},
+};
+
+(async () => {
+  const ff = views.get("free-chat");
+  const qc = views.get("queue-chat");
+  ff.init(shellApi);
+  qc.init(shellApi);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 1. Focus ev-1 on custom tab qchat-2 -> starts slow detail call #1 returning [] panels
+  await qc.onShow({ focusKey: "splunk_es::default::ev-1", chatId: "qchat-2", openPopout: true });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // 2. Run triage while slow detail call #1 is STILL in-flight
+  elements.queueChatInput.value = "Investigate custom tab";
+  elements.queueChatSendBtn.click();
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Slow pre-triage detail resolves now with empty panels!
+  if (resolveSlowDetail) {
+    resolveSlowDetail({ ok: true, event_key: "splunk_es::default::ev-1", chats: [{ chat_id: "default", title: "Main Triage Chat", panel_count: 0 }], panels: [] });
+  }
+  await new Promise((r) => setTimeout(r, 25));
+
+  const msgAfterSlow = collectText(elements.queueChatStream);
+  if (!msgAfterSlow.includes("Verified triage completed in qchat-2.")) {
+    throw new Error("Completed triage disappeared after slow pre-triage /api/queue/detail! Got: " + msgAfterSlow);
+  }
+
+  // Detail call #2 (after refresh) preserves qchat-2 + triage panel
+  await qc.onRefresh({ force: true });
+  await new Promise((r) => setTimeout(r, 25));
+  const msgAfterRefresh = collectText(elements.queueChatStream);
+  if (!msgAfterRefresh.includes("Verified triage completed in qchat-2.")) {
+    throw new Error("Completed triage disappeared after refresh! Got: " + msgAfterRefresh);
+  }
+
+  // 3. Switch Settings Profile from "default" -> "client-b": BOTH Free-Form and Queue must reset & reload
+  curProfile = "client-b";
+  const nextStatus = { profile_name: "client-b", mock_isolation_active: false };
+  ff.onProfileChange("client-b", nextStatus);
+  qc.onProfileChange("client-b", nextStatus);
+  await new Promise((r) => setTimeout(r, 35));
+
+  if (!collectText(elements.ffThreadList).includes("Client B Hunt")) {
+    throw new Error("Free-Form did not reload Client B Hunt on profile switch: " + collectText(elements.ffThreadList));
+  }
+  if (collectText(elements.ffStream).includes("Default thread prompt")) {
+    throw new Error("Default Free-Form messages leaked after profile switch: " + collectText(elements.ffStream));
+  }
+  if (!apiCalls.some((p) => p.includes("/api/ai/threads") && p.includes("profile_name=client-b"))) {
+    throw new Error("Free-Form did not pass profile_name=client-b: " + JSON.stringify(apiCalls));
+  }
+  if (!collectText(elements.queueTableBody).includes("Client B Alert") || collectText(elements.queueTableBody).includes("Default Script Alert")) {
+    throw new Error("Queue table did not switch cleanly to Client B: " + collectText(elements.queueTableBody));
+  }
+  if (collectText(elements.queueChatStream).includes("Verified triage completed")) {
+    throw new Error("Default Queue triage leaked into Client B after switch: " + collectText(elements.queueChatStream));
+  }
+
+  console.log("MULTIPROFILE_DUAL_CHAT_RACE_VM_OK");
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            node_script,
+            str(STATIC_DIR / "views" / "free_chat.js"),
+            str(STATIC_DIR / "views" / "queue_closeout.js"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Multi-profile VM check failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "MULTIPROFILE_DUAL_CHAT_RACE_VM_OK" in proc.stdout
+
 

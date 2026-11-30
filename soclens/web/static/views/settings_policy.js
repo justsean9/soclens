@@ -1973,6 +1973,10 @@
       syncMultiInstancesDraftFromSnapshot();
       showCreateProfile = false;
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        profile_name: (res && res.active_profile) || profileName,
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
@@ -2002,6 +2006,11 @@
       dirtyEdits.clear();
       syncMultiInstancesDraftFromSnapshot();
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        action: "cleared",
+        profile_name: (res && res.active_profile) || prof,
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}
@@ -2035,6 +2044,10 @@
       dirtyEdits.clear();
       syncMultiInstancesDraftFromSnapshot();
       await refreshStatusAndHealth();
+      API.broadcastSync("view_sync", {
+        kind: "profile_switched",
+        profile_name: (res && res.active_profile) || "default",
+      });
       try {
         userProfileData = await API.apiFetch("/api/user/profile");
       } catch (_err) {}

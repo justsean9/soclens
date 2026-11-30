@@ -5504,20 +5504,39 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         )
 
         panels = runtime.event_ai_store.get_panels(eff_event_key)
-        panel_dicts = [
-            {
-                "run_id": p.run_id,
-                "mode": p.mode,
-                "provider": p.provider,
-                "model": p.model,
-                "question": p.question,
-                "answer_markdown": p.answer_markdown,
-                "tool_calls": list(p.tool_calls or []),
-                "timestamp": p.timestamp,
-                "status": p.status,
-            }
-            for p in panels
-        ]
+        panel_dicts = [p.to_dict() for p in panels]
+        chats: list[dict[str, Any]] = []
+        try:
+            if getattr(runtime, "storage_error", None) is None and callable(
+                getattr(runtime.storage, "list_queue_item_chats", None)
+            ):
+                chats = runtime.storage.list_queue_item_chats(eff_event_key)
+        except Exception:
+            chats = []
+        if not chats and panel_dicts:
+            seen_cids: dict[str, dict[str, Any]] = {}
+            for p_d in panel_dicts:
+                raw_cid = str(p_d.get("chat_id") or "").strip()
+                norm_cid = raw_cid or "default"
+                entry_chat = seen_cids.get(norm_cid)
+                if entry_chat is None:
+                    title_str = str(p_d.get("chat_title") or "").strip() or (
+                        "Main Triage Chat" if norm_cid == "default" else f"Chat {norm_cid[:8]}"
+                    )
+                    entry_chat = {
+                        "chat_id": norm_cid,
+                        "event_key": eff_event_key,
+                        "title": title_str,
+                        "created_by": str(p_d.get("analyst_id") or ""),
+                        "created_at": "",
+                        "updated_at": str(p_d.get("timestamp") or ""),
+                        "panel_count": 0,
+                    }
+                    seen_cids[norm_cid] = entry_chat
+                entry_chat["panel_count"] = int(entry_chat["panel_count"]) + 1
+                if str(p_d.get("timestamp") or "") > str(entry_chat["updated_at"] or ""):
+                    entry_chat["updated_at"] = str(p_d.get("timestamp") or "")
+            chats = list(seen_cids.values())
         short_note = ""
         ai_verdict = "untriaged"
         if panels and panels[-1].answer_markdown:
@@ -5574,6 +5593,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                 "screenshots": screenshots,
                 "image_keys": image_keys,
                 "panels": panel_dicts,
+                "chats": chats,
                 "short_note": short_note,
                 "ai_verdict": ai_verdict,
                 "assignee": det_assignee,

@@ -988,9 +988,13 @@
     if (typeof status.learning_mode === "string" && status.learning_mode) {
       shellState.learningMode = status.learning_mode;
     }
+    const prevProfileName = String(shellState.profileName || "");
     if (typeof status.profile_name === "string" && status.profile_name) {
       shellState.profileName = status.profile_name;
     }
+    const profileChanged = Boolean(
+      prevProfileName && shellState.profileName && prevProfileName !== shellState.profileName
+    );
     if (typeof status.dialect === "string" && status.dialect) {
       shellState.dialect = status.dialect;
     }
@@ -1056,6 +1060,17 @@
     if (idChanged) {
       window.dispatchEvent(new CustomEvent("soclens:identity_updated", { detail: getAnalystIdentity() }));
     }
+    if (profileChanged) {
+      window.dispatchEvent(
+        new CustomEvent("soclens:profile_changed", {
+          detail: {
+            previousProfile: prevProfileName,
+            profileName: shellState.profileName,
+            status: shellState.status,
+          },
+        })
+      );
+    }
 
     const verEl = document.getElementById("sl-version-badge");
     if (verEl) verEl.textContent = "v" + shellState.version;
@@ -1112,6 +1127,11 @@
     }
 
     for (const handler of registry.values()) {
+      if (profileChanged && handler && typeof handler.onProfileChange === "function") {
+        try {
+          handler.onProfileChange(shellState.profileName, shellState.status);
+        } catch (_err) {}
+      }
       if (tzChanged && handler && typeof handler.onTimezoneChange === "function") {
         try {
           handler.onTimezoneChange(getTimezoneLabel(), shellState.status);
@@ -2133,6 +2153,14 @@
       applyStatusPayload(ev);
       notifyViews("ai_policy_updated", ev);
     });
+    API.onStreamEvent("settings_updated", function (ev) {
+      if (ev && typeof ev === "object") {
+        if (ev.kind === "profile_switched" || ev.kind === "mock_profile_switched") {
+          API.apiFetch("/api/status").then(applyStatusPayload).catch(function () {});
+        }
+      }
+      notifyViews("settings_updated", ev);
+    });
     API.onStreamEvent("triage_update", function (ev) {
       notifyViews("triage_update", ev);
     });
@@ -2191,7 +2219,15 @@
       if (msg.type === "kill_switch" && msg.payload) {
         applyStatusPayload(msg.payload);
       } else if (msg.type === "view_sync") {
-        if (msg.payload && (msg.payload.kind === "timezone_updated" || msg.payload.kind === "identity_updated")) {
+        if (
+          msg.payload &&
+          (
+            msg.payload.kind === "timezone_updated" ||
+            msg.payload.kind === "identity_updated" ||
+            msg.payload.kind === "profile_switched" ||
+            msg.payload.kind === "mock_profile_switched"
+          )
+        ) {
           API.apiFetch("/api/status").then(applyStatusPayload).catch(function () {});
         } else if (msg.payload && msg.payload.kind === "chat_visibility_updated") {
           setChatVisibilityPrefs(msg.payload, { skipPersist: true, skipBroadcast: true });

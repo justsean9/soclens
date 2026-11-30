@@ -252,6 +252,22 @@
   const completedUnreadQueueScopes = new Set();
   const localRunStartedByScope = new Map();
   let qRunTimerId = null;
+  const panelMutationEpochByKey = new Map();
+  let lastProfileResetSig = "";
+  let lastProfileResetAt = 0;
+
+  function currentProfileName() {
+    const raw = shell && typeof shell.getState === "function" ? shell.getState().profileName : "";
+    return String(raw || "default").trim() || "default";
+  }
+
+  function bumpPanelMutationEpoch(eventKey) {
+    const k = String(eventKey || "").trim();
+    if (!k) return 0;
+    const next = (panelMutationEpochByKey.get(k) || 0) + 1;
+    panelMutationEpochByKey.set(k, next);
+    return next;
+  }
 
   function formatQueueRunElapsed(startedAtSec) {
     if (shell && typeof shell.formatElapsedClock === "function") {
@@ -1580,7 +1596,9 @@
     for (const ev of events) {
       if (!ev || !ev.event_key) continue;
       const pList = Array.isArray(ev.panels) ? ev.panels : [];
-      panelsByEventKey.set(ev.event_key, pList);
+      const merged = mergePanelsPreservingPending(ev.event_key, pList, { preserveUnseenLocal: true });
+      panelsByEventKey.set(ev.event_key, merged);
+      bumpPanelMutationEpoch(ev.event_key);
       if (pList.length > 0) {
         const latest = pList[pList.length - 1];
         const match = items.find(function (it) { return it.event_key === ev.event_key; });
@@ -1971,6 +1989,14 @@
         queueCacheStatus = nextCacheStatus;
         for (const uiSrc of ["SPLUNK", "S1", "RF"]) {
           if (!reqUiSet.has(uiSrc)) loadedScopeBySource[uiSrc] = "";
+        }
+      }
+      for (const it of queueItems) {
+        if (it && it.event_key && panelsByEventKey.has(it.event_key)) {
+          const cachedPanels = panelsByEventKey.get(it.event_key) || [];
+          if (cachedPanels.length > Number(it.panelCount || 0)) {
+            it.panelCount = cachedPanels.length;
+          }
         }
       }
 
@@ -3312,6 +3338,8 @@
       return detailsCacheByKey.get(item.event_key);
     }
     const seq = ++detailRequestSeq;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
     detailLoadingKeys.add(item.event_key);
     if (detailsDrawerOpen && focusedItemId === item.id) {
       renderInspector();
@@ -3321,16 +3349,26 @@
       qs.set("event_key", item.event_key);
       if (o.refresh) qs.set("refresh", "1");
       const res = await API.apiFetch("/api/queue/detail?" + qs.toString());
+      if (reqProfile !== currentProfileName()) {
+        return null;
+      }
       if (res && res.ok) {
         detailsCacheByKey.set(item.event_key, res);
         if (Array.isArray(res.image_keys) && res.image_keys.length > 0) {
           item.imageKeys = res.image_keys.slice();
         }
         if (res.detail_loaded) item.detailLoaded = true;
-        if (Array.isArray(res.panels)) {
-          panelsByEventKey.set(item.event_key, res.panels);
-          item.panelCount = res.panels.length;
-        }
+        applyServerEventPanels(
+          item,
+          Array.isArray(res.panels) ? res.panels : null,
+          Array.isArray(res.chats) ? res.chats : null,
+          {
+            startEpoch: startEpoch,
+            expectedProfile: reqProfile,
+            fallbackShortNote: res.short_note,
+            fallbackVerdict: res.ai_verdict,
+          }
+        );
         if (Array.isArray(res.notes)) {
           item.notes = res.notes.slice();
           item.notesCount = Number(res.notes_count != null ? res.notes_count : res.notes.length) || res.notes.length;
@@ -3352,11 +3390,10 @@
           if (item.source === "SentinelOne") item.summaryFields.analyst_verdict = String(res.platform_verdict);
           else if (item.source === "Splunk ES") item.summaryFields.disposition = String(res.platform_verdict);
         }
-        if (res.short_note) item.shortNote = String(res.short_note);
-        if (res.ai_verdict && res.ai_verdict !== "untriaged") {
-          item.verdict = normalizeVerdict(res.ai_verdict);
-        }
         renderQueue();
+        if (focusedItemId === item.id && chatPopoutOpen) {
+          renderQueueChat();
+        }
       }
       return res;
     } catch (_err) {
@@ -4019,10 +4056,16 @@
   async function loadFocusedPanels(itemId) {
     const item = queueItems.find(function (x) { return x.id === itemId; });
     if (!item) return;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
     try {
       const res = await API.apiFetch("/api/ai/panels?event_key=" + encodeURIComponent(item.event_key));
+      if (reqProfile !== currentProfileName()) {
+        return;
+      }
       API.apiFetch("/api/chat/presence?scope_type=queue&scope_id=" + encodeURIComponent(item.event_key))
         .then(function (pRes) {
+          if (reqProfile !== currentProfileName()) return;
           if (pRes && Array.isArray(pRes.states)) {
             const bySub = new Map();
             for (const st of pRes.states) {
@@ -4041,36 +4084,14 @@
           }
         })
         .catch(function () {});
-      if (res && Array.isArray(res.chats)) {
-        const chats = res.chats.map(function (c) {
-          return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
-        });
-        if (!chats.some(function (c) { return c.chat_id === "default"; })) {
-          chats.unshift({
-            chat_id: "default",
-            event_key: item.event_key,
-            title: "Main Triage Chat",
-            panel_count: 0,
-          });
-        }
-        queueChatsByEventKey.set(item.event_key, chats);
-        const curCid = getActiveChatId(item.event_key);
-        if (!chats.some(function (c) { return c.chat_id === curCid; })) {
-          activeQueueChatByEventKey.set(item.event_key, chats[0].chat_id);
-        }
-      }
-      if (res && Array.isArray(res.panels)) {
-        panelsByEventKey.set(item.event_key, mergePanelsPreservingPending(item.event_key, res.panels));
-        item.panelCount = res.panels.length;
-        if (res.panels.length > 0) {
-          const latest = res.panels[res.panels.length - 1];
-          if (latest && latest.answer_markdown) {
-            item.shortNote = extractConciseLines(latest.answer_markdown);
-            const v = normalizeVerdict(latest.answer_markdown);
-            if (v !== "Untriaged") item.verdict = v;
-          }
-        }
-        if (focusedItemId === item.id) {
+      if (res && (Array.isArray(res.panels) || Array.isArray(res.chats))) {
+        const applied = applyServerEventPanels(
+          item,
+          Array.isArray(res.panels) ? res.panels : null,
+          Array.isArray(res.chats) ? res.chats : null,
+          { startEpoch: startEpoch, expectedProfile: reqProfile }
+        );
+        if (applied && focusedItemId === item.id) {
           const tbody = document.getElementById("queueTableBody");
           const tableWrap = tbody ? tbody.closest(".queue-table-wrap") : null;
           const savedScrollTop = tableWrap ? tableWrap.scrollTop : 0;
@@ -4086,34 +4107,121 @@
     if (!eventKey) return;
     const item = queueItems.find(function (x) { return x.event_key === eventKey; });
     if (!item) return;
+    const reqProfile = currentProfileName();
+    const startEpoch = panelMutationEpochByKey.get(eventKey) || 0;
     try {
       const res = await API.apiFetch("/api/ai/panels?event_key=" + encodeURIComponent(eventKey));
-      if (res && Array.isArray(res.chats)) {
-        queueChatsByEventKey.set(eventKey, res.chats.map(function (c) {
-          return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
-        }));
-      }
-      if (res && Array.isArray(res.panels)) {
-        panelsByEventKey.set(eventKey, mergePanelsPreservingPending(eventKey, res.panels));
-        item.panelCount = res.panels.length;
-        if (res.panels.length > 0) {
-          const latest = res.panels[res.panels.length - 1];
-          if (latest && latest.answer_markdown) {
-            item.shortNote = extractConciseLines(latest.answer_markdown);
-            const v = normalizeVerdict(latest.answer_markdown);
-            if (v !== "Untriaged") item.verdict = v;
-          }
+      if (reqProfile !== currentProfileName()) return;
+      if (res && (Array.isArray(res.panels) || Array.isArray(res.chats))) {
+        if (
+          applyServerEventPanels(
+            item,
+            Array.isArray(res.panels) ? res.panels : null,
+            Array.isArray(res.chats) ? res.chats : null,
+            { startEpoch: startEpoch, expectedProfile: reqProfile }
+          )
+        ) {
+          renderQueue();
         }
-        renderQueue();
       }
     } catch (_err) {}
   }
 
-  function mergePanelsPreservingPending(eventKey, serverPanels) {
+  function applyServerEventPanels(item, serverPanels, serverChats, opts) {
+    if (!item || !item.event_key) return false;
+    const o = opts || {};
+    if (o.expectedProfile && o.expectedProfile !== currentProfileName()) {
+      return false;
+    }
+    if (Array.isArray(serverChats)) {
+      const chats = serverChats.map(function (c) {
+        return Object.assign({}, c, { chat_id: normChatId(c.chat_id) });
+      });
+      if (!chats.some(function (c) { return c.chat_id === "default"; })) {
+        chats.unshift({
+          chat_id: "default",
+          event_key: item.event_key,
+          title: "Main Triage Chat",
+          panel_count: 0,
+        });
+      }
+      queueChatsByEventKey.set(item.event_key, chats);
+      const curCid = getActiveChatId(item.event_key);
+      const curPanelsCheck = panelsByEventKey.get(item.event_key) || [];
+      const curHasLocalOrBusy = curPanelsCheck.some(function (p) {
+        return p && normChatId(p.chat_id) === curCid;
+      }) || triagingKeys.has(triageLockKey(item.event_key, curCid));
+      if (!curHasLocalOrBusy && !chats.some(function (c) { return c.chat_id === curCid; })) {
+        activeQueueChatByEventKey.set(item.event_key, chats[0].chat_id);
+      }
+    }
+    const curEpoch = panelMutationEpochByKey.get(item.event_key) || 0;
+    const mutatedDuringFetch = typeof o.startEpoch === "number" && curEpoch !== o.startEpoch;
+    if (Array.isArray(serverPanels)) {
+      const merged = mergePanelsPreservingPending(item.event_key, serverPanels, {
+        preserveUnseenLocal: mutatedDuringFetch,
+      });
+      panelsByEventKey.set(item.event_key, merged);
+      item.panelCount = merged.length;
+      let latestCompleted = null;
+      for (let i = merged.length - 1; i >= 0; i--) {
+        if (merged[i] && !merged[i]._pending && merged[i].answer_markdown) {
+          latestCompleted = merged[i];
+          break;
+        }
+      }
+      if (latestCompleted) {
+        const noteSrc = latestCompleted.short_note || latestCompleted.answer_markdown || "";
+        if (noteSrc) {
+          item.shortNote = latestCompleted.short_note
+            ? String(latestCompleted.short_note)
+            : extractConciseLines(noteSrc);
+        }
+        const v = normalizeVerdict(
+          latestCompleted.ai_verdict || latestCompleted.answer_markdown || ""
+        );
+        if (v !== "Untriaged") item.verdict = v;
+      } else if (!mutatedDuringFetch) {
+        if (o.fallbackShortNote) item.shortNote = String(o.fallbackShortNote);
+        if (o.fallbackVerdict && o.fallbackVerdict !== "untriaged") {
+          item.verdict = normalizeVerdict(o.fallbackVerdict);
+        }
+      }
+    } else if (!mutatedDuringFetch) {
+      if (o.fallbackShortNote) item.shortNote = String(o.fallbackShortNote);
+      if (o.fallbackVerdict && o.fallbackVerdict !== "untriaged") {
+        item.verdict = normalizeVerdict(o.fallbackVerdict);
+      }
+    }
+    return true;
+  }
+
+  function mergePanelsPreservingPending(eventKey, serverPanels, opts) {
+    const srvList = Array.isArray(serverPanels) ? serverPanels : [];
     const curList = panelsByEventKey.get(eventKey) || [];
+    if (curList.length === 0) return srvList;
+    const o = opts || {};
+    let extraCompleted = [];
+    if (o.preserveUnseenLocal) {
+      const srvEntryIds = new Set();
+      const srvRunIds = new Set();
+      for (const sp of srvList) {
+        if (!sp || typeof sp !== "object") continue;
+        if (sp.entry_id) srvEntryIds.add(String(sp.entry_id));
+        if (sp.run_id) srvRunIds.add(String(sp.run_id));
+      }
+      extraCompleted = curList.filter(function (lp) {
+        if (!lp || lp._pending) return false;
+        const eid = lp.entry_id ? String(lp.entry_id) : "";
+        const rid = lp.run_id ? String(lp.run_id) : "";
+        if (eid && srvEntryIds.has(eid)) return false;
+        if (rid && srvRunIds.has(rid)) return false;
+        return Boolean(eid || rid || lp.answer_markdown || lp.timestamp);
+      });
+    }
     const pendingList = curList.filter(function (p) { return Boolean(p && p._pending); });
-    if (pendingList.length === 0) return serverPanels;
-    return serverPanels.concat(pendingList);
+    if (extraCompleted.length === 0 && pendingList.length === 0) return srvList;
+    return srvList.concat(extraCompleted, pendingList);
   }
 
   function syncQueueFocusedRowDom(targetId) {
@@ -5086,6 +5194,7 @@
     }
 
     const existing = panelsByEventKey.get(a.event_key) || [];
+    const reqProfile = currentProfileName();
     const analystId = currentAnalystId();
     const pendingAnswerText = "Investigating **" + a.native_id + "** (`" + mode + "` in **" + chatTitle + "**) with read-only SOC tools… Please wait until this run completes.";
     const pendingEntry = {
@@ -5104,6 +5213,7 @@
     };
     existing.push(pendingEntry);
     panelsByEventKey.set(a.event_key, existing);
+    bumpPanelMutationEpoch(a.event_key);
 
     if (o.openPopout !== false) {
       openChatPopout(a, { skipPanelReload: true });
@@ -5153,6 +5263,9 @@
         method: "POST",
         body: invBody,
       });
+      if (reqProfile !== currentProfileName()) {
+        return res;
+      }
       if (res && res.result) {
         const curArr = (panelsByEventKey.get(a.event_key) || existing).slice();
         const resEntryId = res.result.entry_id ? String(res.result.entry_id) : "";
@@ -5172,6 +5285,7 @@
           curArr.push(res.result);
         }
         panelsByEventKey.set(a.event_key, curArr);
+        bumpPanelMutationEpoch(a.event_key);
         a.panelCount = curArr.length;
         const noteSrc = res.result.short_note || res.result.answer_markdown || "";
         if (noteSrc) {
@@ -5189,7 +5303,10 @@
       }
       return res;
     } catch (err) {
-      const curArr = panelsByEventKey.get(a.event_key) || existing;
+      if (reqProfile !== currentProfileName()) {
+        return null;
+      }
+      const curArr = (panelsByEventKey.get(a.event_key) || existing).slice();
       const errEntry = {
         _pending: false,
         chat_id: chatId,
@@ -5204,6 +5321,7 @@
       if (idx >= 0) curArr[idx] = errEntry;
       else curArr.push(errEntry);
       panelsByEventKey.set(a.event_key, curArr);
+      bumpPanelMutationEpoch(a.event_key);
       return null;
     } finally {
       triagingKeys.delete(lockKey);
@@ -7174,6 +7292,66 @@
     });
   }
 
+  function resetAndReloadForProfileSwitch(data, opts) {
+    const o = opts || {};
+    const d = data || {};
+    const nextProf = String(d.profile_name || d.active_profile || currentProfileName() || "default").trim() || "default";
+    const mockFlag = typeof d.mock_isolation_active === "boolean"
+      ? d.mock_isolation_active
+      : Boolean(shell && shell.getState && shell.getState().mockIsolationActive);
+    const sig = nextProf + "|" + (mockFlag ? "1" : "0");
+    const now = Date.now();
+    if (!o.force && sig === lastProfileResetSig && (now - lastProfileResetAt) < 500) {
+      return;
+    }
+    lastProfileResetSig = sig;
+    lastProfileResetAt = now;
+
+    const mockBadge = document.getElementById("qMockIsolationBadge");
+    if (mockBadge) {
+      mockBadge.classList.toggle("sl-hidden", !mockFlag);
+    }
+    detailsCacheByKey.clear();
+    panelsByEventKey.clear();
+    panelMutationEpochByKey.clear();
+    queueAiRunsByScope.clear();
+    queueAiRunsByEventKey.clear();
+    completedUnreadQueueScopes.clear();
+    localRunStartedByScope.clear();
+    triagingKeys.clear();
+    checkedItemIds.clear();
+    pendingQueueLearnByScope.clear();
+    queueLearnLoadingScopes.clear();
+    queueChatDraftByScope.clear();
+    queueChatModeByScope.clear();
+    queueChatScrollByScope.clear();
+    queueChatsByEventKey.clear();
+    activeQueueChatByEventKey.clear();
+    liveStatesByQueueScope.clear();
+    queueItems = [];
+    for (const srcKey of Object.keys(loadedScopeBySource)) {
+      loadedScopeBySource[srcKey] = "";
+    }
+    editingQueueChatScope = "";
+    currentRenderedQueueChatScope = "";
+    focusedItemId = "";
+    restoreQueueChatUiState("");
+    syncQueueRunTimer();
+    bannerDismissed = false;
+    pendingCacheReload = true;
+    pendingForceRefresh = true;
+    loadQueueAiRuns();
+    if (shell && shell.getState().activeView === "queue-chat") {
+      pendingCacheReload = false;
+      pendingForceRefresh = false;
+      loadQueue({ refresh: true });
+    } else {
+      renderQueue();
+      if (detailsDrawerOpen) renderInspector();
+      if (chatPopoutOpen) renderQueueChat();
+    }
+  }
+
   Views.register("queue-chat", {
     title: "Queue & Closeout",
     init: function (shellApi) {
@@ -7238,6 +7416,14 @@
       } else {
         renderQueueStatusBanner();
         renderQueue();
+      }
+    },
+    onProfileChange: function (profileName, status) {
+      if (initialized) {
+        resetAndReloadForProfileSwitch({
+          profile_name: profileName,
+          mock_isolation_active: status && status.mock_isolation_active,
+        });
       }
     },
     onTimezoneChange: function () {
@@ -7316,6 +7502,10 @@
         }
       } else if (eventType === "ai_run_updated" && data) {
         const rawRun = (data.run && typeof data.run === "object") ? data.run : data;
+        const rProf = rawRun && rawRun.profile_name
+          ? String(rawRun.profile_name).trim()
+          : (data && data.profile_name ? String(data.profile_name).trim() : "");
+        if (rProf && rProf !== currentProfileName()) return;
         if (!rawRun || rawRun.scope_type !== "queue") return;
         const ek = String(rawRun.scope_id || "").trim();
         const cid = normChatId(rawRun.sub_id || "default");
@@ -7404,6 +7594,8 @@
           if (chatPopoutOpen) renderQueueChat();
         }
       } else if (eventType === "chat_live_state" && data && data.scope_type === "queue" && data.scope_id) {
+        const evProf = data.profile_name ? String(data.profile_name).trim() : "";
+        if (evProf && evProf !== currentProfileName()) return;
         const subId = normChatId(data.sub_id || "default");
         const sk = queueLiveScopeKey(data.scope_id, subId);
         const states = Array.isArray(data.states) ? data.states : [];
@@ -7460,6 +7652,8 @@
           }
         }
       } else if ((eventType === "triage_update" || eventType === "queue_chat_updated") && data && data.event_key) {
+        const evProf = data.profile_name ? String(data.profile_name).trim() : "";
+        if (evProf && evProf !== currentProfileName()) return;
         if (eventType === "queue_chat_updated" && data.action === "deleted" && data.chat_id) {
           deleteQueueChatUiState(triageLockKey(data.event_key, data.chat_id));
         }
@@ -7499,33 +7693,18 @@
         } else {
           pendingCacheReload = true;
         }
-      } else if (eventType === "settings_updated" && data && data.kind === "mock_profile_switched") {
-        const mockBadge = document.getElementById("qMockIsolationBadge");
-        if (mockBadge && typeof data.mock_isolation_active === "boolean") {
-          mockBadge.classList.toggle("sl-hidden", !data.mock_isolation_active);
-        }
-        detailsCacheByKey.clear();
-        panelsByEventKey.clear();
-        pendingQueueLearnByScope.clear();
-        queueLearnLoadingScopes.clear();
-        queueChatDraftByScope.clear();
-        queueChatModeByScope.clear();
-        queueChatScrollByScope.clear();
-        queueChatsByEventKey.clear();
-        activeQueueChatByEventKey.clear();
-        liveStatesByQueueScope.clear();
-        editingQueueChatScope = "";
-        currentRenderedQueueChatScope = "";
-        focusedItemId = "";
-        restoreQueueChatUiState("");
-        bannerDismissed = false;
-        pendingCacheReload = true;
-        pendingForceRefresh = true;
-        if (shell && shell.getState().activeView === "queue-chat") {
-          pendingCacheReload = false;
-          pendingForceRefresh = false;
-          loadQueue({ refresh: true });
-        }
+      } else if (
+        eventType === "settings_updated" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
+      } else if (
+        eventType === "broadcast" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
       } else if (eventType === "broadcast" && data && data.kind === "settings_updated") {
         const keys = Array.isArray(data.keys) ? data.keys : [];
         const affectsAlerts = keys.length === 0 || keys.some(function (k) {

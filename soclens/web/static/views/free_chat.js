@@ -31,6 +31,13 @@
   const aiRunsByThread = new Map();
   const completedUnreadThreads = new Set();
   let ffRunTimerId = null;
+  let lastProfileResetSig = "";
+  let lastProfileResetAt = 0;
+
+  function currentProfileName() {
+    const raw = shell && typeof shell.getState === "function" ? shell.getState().profileName : "";
+    return String(raw || "default").trim() || "default";
+  }
   let scopeFilter = "all";
   let profileShareUsers = [];
   const liveStatesByThread = new Map();
@@ -1081,8 +1088,17 @@
 
   async function loadThreads() {
     syncScopeUi();
+    const reqProfile = currentProfileName();
     try {
-      const data = await API.apiFetch("/api/ai/threads?scope=" + encodeURIComponent(scopeFilter || "all"));
+      const data = await API.apiFetch(
+        "/api/ai/threads?scope=" +
+          encodeURIComponent(scopeFilter || "all") +
+          "&profile_name=" +
+          encodeURIComponent(reqProfile)
+      );
+      if (reqProfile !== currentProfileName()) {
+        return;
+      }
       threadsBackendSupported = true;
       if (Array.isArray(data.share_users)) {
         profileShareUsers = data.share_users;
@@ -1359,11 +1375,13 @@
     const defaultProv = getDefaultProviderName();
     const defaultMod = getDefaultModelForProvider(defaultProv);
     if (threadsBackendSupported) {
+      const targetProfile = currentProfileName();
       try {
         const res = await API.apiFetch("/api/ai/threads", {
           method: "POST",
           body: {
             title: title,
+            profile_name: targetProfile,
             is_shared: false,
             provider: defaultProv,
             model: defaultMod,
@@ -3796,6 +3814,45 @@
     } catch (_err) {}
   }
 
+  function resetAndReloadForProfileSwitch(data, opts) {
+    const o = opts || {};
+    const d = data || {};
+    const nextProf = String(d.profile_name || d.active_profile || currentProfileName() || "default").trim() || "default";
+    const mockFlag = typeof d.mock_isolation_active === "boolean"
+      ? d.mock_isolation_active
+      : Boolean(shell && shell.getState && shell.getState().mockIsolationActive);
+    const sig = nextProf + "|" + (mockFlag ? "1" : "0");
+    const now = Date.now();
+    if (!o.force && sig === lastProfileResetSig && (now - lastProfileResetAt) < 500) {
+      return;
+    }
+    lastProfileResetSig = sig;
+    lastProfileResetAt = now;
+
+    const badge = document.getElementById("ffMockIsolationBadge");
+    if (badge) {
+      badge.classList.toggle("sl-hidden", !mockFlag);
+    }
+    abortAllActiveStreams();
+    activeStreamsByThread.clear();
+    aiRunsByThread.clear();
+    completedUnreadThreads.clear();
+    pendingLearnByThread.clear();
+    threadUiStateById.clear();
+    liveStatesByThread.clear();
+    discoveredByProvider.clear();
+    activeThreadId = "";
+    renderedThreadId = "";
+    threads = [];
+    restoreThreadUiState(null);
+    syncScopeUi();
+    loadPolicy();
+    loadModels({ probe: false, preserveSelection: false });
+    loadFreeformAiRuns();
+    threadsLoadPromise = loadThreads();
+    loadKnowledgeOverview();
+  }
+
   Views.register("free-chat", {
     title: "AI Threat Hunt",
     init: function (shellApi) {
@@ -3873,17 +3930,28 @@
         renderStream();
       }
     },
+    onProfileChange: function (profileName, status) {
+      if (initialized) {
+        resetAndReloadForProfileSwitch({
+          profile_name: profileName,
+          mock_isolation_active: status && status.mock_isolation_active,
+        });
+      }
+    },
     onIdentityChange: function () {
       if (initialized && activeStreamsByThread.size === 0) {
         activeThreadId = "";
         renderedThreadId = "";
         threads = [];
+        aiRunsByThread.clear();
+        completedUnreadThreads.clear();
         pendingLearnByThread.clear();
         threadUiStateById.clear();
         liveStatesByThread.clear();
         restoreThreadUiState(null);
         syncScopeUi();
-        loadThreads();
+        loadFreeformAiRuns();
+        threadsLoadPromise = loadThreads();
       }
     },
     onStatus: function (status) {
@@ -3896,28 +3964,31 @@
       }
     },
     onStreamEvent: function (eventType, data) {
+      const evProf = data && data.profile_name ? String(data.profile_name).trim() : "";
+      if (
+        eventType === "settings_updated" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
+        return;
+      }
+      if (
+        eventType === "broadcast" &&
+        data &&
+        (data.kind === "profile_switched" || data.kind === "mock_profile_switched")
+      ) {
+        resetAndReloadForProfileSwitch(data, { force: data.action === "cleared" });
+        return;
+      }
       if (eventType === "ai_policy_updated") {
         loadPolicy();
       } else if (eventType === "env_discovery_updated") {
         loadKnowledgeOverview();
       } else if (eventType === "broadcast" && data && data.kind === "knowledge_updated") {
         loadKnowledgeOverview();
-      } else if (eventType === "settings_updated" && data && data.kind === "mock_profile_switched") {
-        const badge = document.getElementById("ffMockIsolationBadge");
-        if (badge && typeof data.mock_isolation_active === "boolean") {
-          badge.classList.toggle("sl-hidden", !data.mock_isolation_active);
-        }
-        abortAllActiveStreams();
-        activeStreamsByThread.clear();
-        pendingLearnByThread.clear();
-        threadUiStateById.clear();
-        liveStatesByThread.clear();
-        activeThreadId = "";
-        renderedThreadId = "";
-        threads = [];
-        restoreThreadUiState(null);
-        loadThreads();
       } else if (eventType === "chat_live_state") {
+        if (evProf && evProf !== currentProfileName()) return;
         if (data && data.scope_type === "freeform" && data.scope_id) {
           const nextStates = Array.isArray(data.states) ? data.states : [];
           liveStatesByThread.set(data.scope_id, nextStates);
@@ -3938,6 +4009,8 @@
         }
       } else if (eventType === "ai_run_updated") {
         const r = (data && data.run && typeof data.run === "object") ? data.run : data;
+        const rProf = r && r.profile_name ? String(r.profile_name).trim() : evProf;
+        if (rProf && rProf !== currentProfileName()) return;
         if (!r || !r.scope_type || r.scope_type === "freeform") {
           const rActive = r && (typeof r.is_active === "boolean"
             ? r.is_active
@@ -3961,6 +4034,7 @@
           loadFreeformAiRuns();
         }
       } else if (eventType === "freeform_thread_updated") {
+        if (evProf && evProf !== currentProfileName()) return;
         const myCid = getTabClientId();
         const evTid = data && data.thread_id ? String(data.thread_id) : "";
         if (evTid && isThreadStreaming(evTid) && data && data.client_id && myCid && data.client_id === myCid) {

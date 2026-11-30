@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -1007,6 +1008,30 @@ async def list_profiles_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(await anyio.to_thread.run_sync(_run))
 
 
+def _publish_profile_switched_sse(
+    runtime: WebRuntimeState,
+    *,
+    previous_profile: str = "",
+    action: str = "switched",
+) -> None:
+    cur_prof = (
+        str(getattr(getattr(runtime.storage, "config", None), "profile_name", "default") or "default").strip()
+        or "default"
+    )
+    runtime.sse_bus.publish(
+        "settings_updated",
+        {
+            "kind": "profile_switched",
+            "action": str(action or "switched"),
+            "previous_profile": str(previous_profile or "").strip(),
+            "profile_name": cur_prof,
+            "active_profile": get_active_profile_name(),
+            "mock_isolation_active": runtime.is_mock_isolation_active(),
+            "is_db_isolated": runtime.is_mock_db_isolated(),
+        },
+    )
+
+
 async def activate_profile_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
     try:
@@ -1026,6 +1051,15 @@ async def activate_profile_endpoint(request: Request) -> JSONResponse:
     sess_uid, user_unlocked, sess_dek = get_request_user_context(request)
 
     def _run() -> tuple[dict[str, Any], int]:
+        env_prof = str(os.environ.get("SOCLENS_PROFILE") or "").strip()
+        if env_prof and env_prof != profile:
+            return {
+                "ok": False,
+                "error": (
+                    f"Active profile is pinned to {env_prof!r} by SOCLENS_PROFILE; "
+                    "unset SOCLENS_PROFILE or restart without it to switch profiles."
+                ),
+            }, 409
         existing_profiles = _list_all_profiles(runtime)
         exists = profile in existing_profiles
         if not exists and not is_admin:
@@ -1038,6 +1072,9 @@ async def activate_profile_endpoint(request: Request) -> JSONResponse:
                 "ok": False,
                 "error": "Admin mode is required to create new profiles.",
             }, 403
+        prev_profile = str(
+            getattr(getattr(runtime.storage, "config", None), "profile_name", "default") or "default"
+        ).strip()
         try:
             set_active_profile(profile, create=bool(create_profile or exists))
             clear_microsoft_auth_cache()
@@ -1052,6 +1089,7 @@ async def activate_profile_endpoint(request: Request) -> JSONResponse:
                 runtime.set_active_user_session(sess_uid, creds)
             else:
                 runtime.reload_clients(reset_ssl_override=True)
+            _publish_profile_switched_sse(runtime, previous_profile=prev_profile)
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=is_admin), 200
@@ -1075,14 +1113,27 @@ async def delete_profile_endpoint(request: Request) -> JSONResponse:
     profile = str(body.get("profile") or "").strip()
     if not profile:
         return JSONResponse({"ok": False, "error": "Missing profile name."}, status_code=400)
+    sess_uid, user_unlocked, sess_dek = get_request_user_context(request)
 
     def _run() -> tuple[dict[str, Any], int]:
+        prev_profile = str(
+            getattr(getattr(runtime.storage, "config", None), "profile_name", "default") or "default"
+        ).strip()
         try:
             delete_profile(profile)
             clear_microsoft_auth_cache()
             runtime.clear_copilot_conversations()
             runtime.rebind_storage_from_settings()
-            runtime.reload_clients(reset_ssl_override=True)
+            if user_unlocked and sess_uid and sess_dek is not None and runtime.storage_error is None:
+                creds = runtime.storage.get_user_credentials(
+                    sess_uid,
+                    profile_name=runtime.storage.config.profile_name,
+                    dek=sess_dek,
+                )
+                runtime.set_active_user_session(sess_uid, creds)
+            else:
+                runtime.reload_clients(reset_ssl_override=True)
+            _publish_profile_switched_sse(runtime, previous_profile=prev_profile, action="cleared")
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=True), 200
@@ -1104,14 +1155,27 @@ async def clear_profile_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     profile = str(body.get("profile") or "").strip() or None
+    sess_uid, user_unlocked, sess_dek = get_request_user_context(request)
 
     def _run() -> tuple[dict[str, Any], int]:
+        prev_profile = str(
+            getattr(getattr(runtime.storage, "config", None), "profile_name", "default") or "default"
+        ).strip()
         try:
             clear_profile_settings(profile=profile)
             clear_microsoft_auth_cache()
             runtime.clear_copilot_conversations()
             runtime.rebind_storage_from_settings()
-            runtime.reload_clients(reset_ssl_override=True)
+            if user_unlocked and sess_uid and sess_dek is not None and runtime.storage_error is None:
+                creds = runtime.storage.get_user_credentials(
+                    sess_uid,
+                    profile_name=runtime.storage.config.profile_name,
+                    dek=sess_dek,
+                )
+                runtime.set_active_user_session(sess_uid, creds)
+            else:
+                runtime.reload_clients(reset_ssl_override=True)
+            _publish_profile_switched_sse(runtime, previous_profile=prev_profile, action="cleared")
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=True), 200
@@ -3128,12 +3192,15 @@ async def user_auth_unlock_endpoint(request: Request) -> JSONResponse:
 async def user_auth_lock_endpoint(request: Request) -> JSONResponse:
     """Lock the user session and purge decrypted personal credentials from memory."""
     runtime: WebRuntimeState = request.app.state.runtime
+    sess_uid, _u_ok, _u_dek = get_request_user_context(request)
     session = getattr(request.state, "web_session", None)
     if session is not None:
         runtime.auth_manager.set_session_user_unlocked(
             session.session_id, analyst_id="", dek=None, unlocked=False
         )
-    await anyio.to_thread.run_sync(runtime.clear_active_user_session)
+    await anyio.to_thread.run_sync(
+        lambda: runtime.clear_active_user_session(analyst_id=sess_uid or None)
+    )
     payload = await anyio.to_thread.run_sync(
         lambda: _build_user_profile_and_creds_payload(runtime, request)
     )

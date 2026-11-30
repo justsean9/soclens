@@ -1169,11 +1169,29 @@ class AlertCacheStore:
     def storage(self) -> StorageManager | None:
         return self._storage
 
+    @staticmethod
+    def _storage_scope_key(storage: StorageManager | None) -> tuple[str, str] | None:
+        if storage is None:
+            return None
+        cfg = getattr(storage, "config", None)
+        return (
+            str(getattr(cfg, "dsn", "") or ""),
+            str(getattr(cfg, "profile_name", "default") or "default").strip() or "default",
+        )
+
     def rebind_storage(self, storage: StorageManager | None) -> None:
         """Thread-safely rebind the backing ``StorageManager`` and warm missing snapshots."""
+        next_key = self._storage_scope_key(storage)
         with self._io_lock:
             with self._lock:
+                prev_key = getattr(self, "_bound_storage_key", self._storage_scope_key(self._storage))
                 self._storage = storage
+                self._bound_storage_key = next_key
+                if storage is not None and prev_key != next_key:
+                    self._entries.clear()
+                    self._images.clear()
+                    self._prepared_images.clear()
+                    self._unavailable_images.clear()
         if storage is not None:
             self._load_from_storage_sources()
 

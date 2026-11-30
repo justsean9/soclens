@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import hashlib
 import inspect
 import json
 import logging
@@ -123,7 +124,12 @@ from soclens.splunk_es import (
     SplunkESClient,
 )
 from soclens.storage import DatabaseConfig, StorageManager, _sanitize_db_error
-from soclens.web.security import WebAuthManager, parse_strict_bool, redact_web_payload
+from soclens.web.security import (
+    WebAuthManager,
+    get_request_user_scope,
+    parse_strict_bool,
+    redact_web_payload,
+)
 from soclens.web.sse import SSEEventBus
 
 logger = logging.getLogger("soclens.web")
@@ -926,6 +932,8 @@ class WebRuntimeState:
         self._active_user_analyst_id: str = ""
         self._active_user_creds: dict[tuple[str, str], dict[str, Any]] = {}
         self._user_pam_creds: dict[tuple[str, str], dict[str, Any]] = {}
+        self._user_creds_by_analyst: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+        self._user_pam_creds_by_analyst: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
         self._user_pam_last_error: str = ""
         self._platform_alias_lock = threading.Lock()
         self._learned_platform_aliases: dict[str, str] = {}
@@ -1049,7 +1057,6 @@ class WebRuntimeState:
                         and str(db_cfg.sqlite_path) != ":memory:"
                         and Path(db_cfg.sqlite_path).is_file()
                     )
-                    has_cache_dir = ai_cache_root.is_dir()
                     try:
                         self.storage.ensure_schema()
                         if db_cfg.effective_dialect() == "sqlite" and not db_existed_before:
@@ -1063,8 +1070,9 @@ class WebRuntimeState:
                                 _describe_db_target(db_cfg),
                             )
                         migrated_any = False
-                        if has_cache_dir:
-                            mig_counts = self.storage.migrate_legacy_files(ai_cache_root)
+                        legacy_root = self._profile_cache_dir(db_cfg.profile_name)
+                        if legacy_root.is_dir():
+                            mig_counts = self.storage.migrate_legacy_files(legacy_root)
                             migrated_any = any(v > 0 for v in mig_counts.values())
                             if migrated_any:
                                 summary = ", ".join(
@@ -1096,6 +1104,13 @@ class WebRuntimeState:
                 None if self.storage_error is not None else self.storage
             )
 
+            prof_cache_root = (
+                self.mock_api_manager.mock_dir
+                if self.is_mock_db_isolated()
+                else self._profile_cache_dir(
+                    getattr(getattr(active_storage, "config", None), "profile_name", "default")
+                )
+            )
             injected_alert_cache = _get_session_override_obj(session_state, "alert_cache")
             if isinstance(injected_alert_cache, AlertCacheStore):
                 self.alert_cache = injected_alert_cache
@@ -1103,7 +1118,7 @@ class WebRuntimeState:
                 cache_dir = (
                     (self.mock_api_manager.mock_dir / "alert_cache")
                     if self.is_mock_db_isolated()
-                    else (ai_cache_root / "alerts")
+                    else (prof_cache_root / "alerts")
                 )
                 cache_stor = None if self._is_real_db_blocked_for_ai() else active_storage
                 self.alert_cache = AlertCacheStore(
@@ -1127,15 +1142,15 @@ class WebRuntimeState:
             self.api_access = ApiAccessRegistry(state_path=ai_cache_root / "api_access.json")
             self._seed_api_access_from_error_log()
             self.ai_policy_store = AIPolicyStore(
-                path=ai_cache_root / "ai_policy.json",
+                path=prof_cache_root / "ai_policy.json",
                 storage=active_storage,
             )
             self.ai_audit_store = AuditLogStore(
-                path=ai_cache_root / "ai_audit.jsonl",
+                path=prof_cache_root / "ai_audit.jsonl",
                 storage=active_storage,
             )
             self.event_ai_store = EventAIStore(
-                path=ai_cache_root / "event_ai_panels.json",
+                path=prof_cache_root / "event_ai_panels.json",
                 storage=active_storage,
             )
 
@@ -1677,6 +1692,7 @@ class WebRuntimeState:
     ) -> None:
         """Hydrate decrypted personal user credentials in memory for the active analyst session."""
         clean_id = str(analyst_id or "").strip()
+        norm_id = clean_id.lower()
         cred_map: dict[tuple[str, str], dict[str, Any]] = {}
         for item in creds or []:
             if not isinstance(item, dict):
@@ -1688,6 +1704,8 @@ class WebRuntimeState:
         with self._user_cred_lock:
             self._active_user_analyst_id = clean_id
             self._active_user_creds = cred_map
+            if norm_id:
+                self._user_creds_by_analyst[norm_id] = dict(cred_map)
             if pam_creds is not None:
                 pam_map: dict[tuple[str, str], dict[str, Any]] = {}
                 for item in pam_creds:
@@ -1698,18 +1716,32 @@ class WebRuntimeState:
                     if svc:
                         pam_map[(svc, inst)] = dict(item)
                 self._user_pam_creds = pam_map
+                if norm_id:
+                    self._user_pam_creds_by_analyst[norm_id] = dict(pam_map)
                 self._user_pam_last_error = ""
         for svc_name in ("recorded_future", "recorded_future_sandbox", "sentinelone", "splunk", "splunk_es"):
             self.clear_service_denials(svc_name)
         self.reload_clients()
 
-    def clear_active_user_session(self) -> None:
+    def clear_active_user_session(self, *, analyst_id: str | None = None) -> None:
         """Purge in-memory decrypted personal & PAM-hydrated user credentials on lock."""
+        norm_target = str(analyst_id or "").strip().lower()
         with self._user_cred_lock:
-            self._active_user_analyst_id = ""
-            self._active_user_creds.clear()
-            self._user_pam_creds.clear()
-            self._user_pam_last_error = ""
+            if norm_target:
+                self._user_creds_by_analyst.pop(norm_target, None)
+                self._user_pam_creds_by_analyst.pop(norm_target, None)
+                if str(self._active_user_analyst_id or "").strip().lower() == norm_target:
+                    self._active_user_analyst_id = ""
+                    self._active_user_creds.clear()
+                    self._user_pam_creds.clear()
+                    self._user_pam_last_error = ""
+            else:
+                self._active_user_analyst_id = ""
+                self._active_user_creds.clear()
+                self._user_pam_creds.clear()
+                self._user_creds_by_analyst.clear()
+                self._user_pam_creds_by_analyst.clear()
+                self._user_pam_last_error = ""
         self.reload_clients()
 
     def get_user_pam_status(self) -> dict[str, Any]:
@@ -1720,12 +1752,35 @@ class WebRuntimeState:
                 "last_error": self._user_pam_last_error,
             }
 
-    def _get_user_cred(self, service: str, instance_id: str = "primary") -> dict[str, Any] | None:
+    def _get_user_cred(
+        self,
+        service: str,
+        instance_id: str = "primary",
+        *,
+        analyst_id: str | None = None,
+    ) -> dict[str, Any] | None:
         svc = str(service or "").strip().lower()
         inst = str(instance_id or "").strip() or "primary"
+        req_scope = get_request_user_scope()
+        eff_aid = str(analyst_id or "").strip()
+        if not eff_aid and req_scope is not None:
+            req_uid, req_unlocked = req_scope
+            if not req_unlocked:
+                return None
+            eff_aid = req_uid
+        norm_aid = eff_aid.lower()
         with self._user_cred_lock:
-            pam_rec = self._user_pam_creds.get((svc, inst))
-            db_rec = self._active_user_creds.get((svc, inst))
+            if norm_aid:
+                pam_map = self._user_pam_creds_by_analyst.get(norm_aid, {})
+                db_map = self._user_creds_by_analyst.get(norm_aid, {})
+                if not pam_map and not db_map and str(self._active_user_analyst_id or "").strip().lower() == norm_aid:
+                    pam_map = self._user_pam_creds
+                    db_map = self._active_user_creds
+            else:
+                pam_map = self._user_pam_creds
+                db_map = self._active_user_creds
+            pam_rec = pam_map.get((svc, inst))
+            db_rec = db_map.get((svc, inst))
             if pam_rec is not None:
                 merged = dict(db_rec or {})
                 merged.update(pam_rec)
@@ -5197,10 +5252,31 @@ class WebRuntimeState:
             "env_scan_aborted": env_scan_aborted,
         }
 
+    def _profile_cache_dir(self, profile_name: str | None = None) -> Path:
+        """Return isolated local cache directory for ``profile_name`` (compatible with ``default``)."""
+        raw = (
+            profile_name
+            if profile_name is not None
+            else getattr(getattr(getattr(self, "storage", None), "config", None), "profile_name", "default")
+        )
+        clean = str(raw or "").strip()[:128] or "default"
+        base = self.workspace_dir / ".soclens_cache"
+        if clean == "default":
+            return base
+        safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", clean).strip("._-") or "profile"
+        digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:8]
+        return base / "profiles" / f"{safe}-{digest}"
+
     def rebind_storage_from_settings(self) -> StorageManager:
         """Reload ``DatabaseConfig`` from active settings and rebind stores."""
         with self._lock:
+            prev_cfg = getattr(self.storage, "config", None)
+            prev_profile = str(getattr(prev_cfg, "profile_name", "default") or "default").strip() or "default"
+            prev_dsn = str(getattr(prev_cfg, "dsn", "") or "")
             db_cfg = get_database_config(workspace_dir=self.workspace_dir)
+            next_profile = str(getattr(db_cfg, "profile_name", "default") or "default").strip() or "default"
+            profile_changed = prev_profile != next_profile
+            dsn_changed = prev_dsn != str(getattr(db_cfg, "dsn", "") or "")
             self.storage.rebind_config(db_cfg)
             try:
                 self.storage.ensure_schema()
@@ -5217,20 +5293,35 @@ class WebRuntimeState:
                 self.s1_site_resolver.rebind(storage=None)
                 self.sse_bus.publish("status", self.get_status_payload())
                 raise
+            prof_cache_root = (
+                self.mock_api_manager.mock_dir
+                if self.is_mock_db_isolated()
+                else self._profile_cache_dir(next_profile)
+            )
             cache_dir = (
                 (self.mock_api_manager.mock_dir / "alert_cache")
                 if self.is_mock_db_isolated()
-                else (self.workspace_dir / ".soclens_cache" / "alerts")
+                else (prof_cache_root / "alerts")
             )
+            self.ai_policy_store.rebind_path(prof_cache_root / "ai_policy.json")
+            self.ai_audit_store.rebind_path(prof_cache_root / "ai_audit.jsonl")
+            self.event_ai_store.rebind_path(prof_cache_root / "event_ai_panels.json")
+            self.alert_cache.rebind_cache_dir(cache_dir)
             self.alert_cache.rebind_storage(
                 None if self._is_real_db_blocked_for_ai() else self.storage
             )
-            self.alert_cache.rebind_cache_dir(cache_dir)
             self.ai_policy_store.rebind_storage(self.storage)
             self.ai_audit_store.rebind_storage(self.storage)
             self.event_ai_store.rebind_storage(self.storage)
             self.s1_site_resolver.rebind(storage=self.storage, alert_cache=self.alert_cache)
             self.s1_site_resolver.invalidate_live_caches()
+            if profile_changed or dsn_changed:
+                self._es_closing_schema_cache.clear()
+                self.clear_ai_models_cache()
+                if profile_changed:
+                    self._active_user_creds.clear()
+                    self._user_creds_by_analyst.clear()
+                    self._user_pam_creds.clear()
             try:
                 self.learning_manager.load_base_knowledge(self.workspace_dir)
             except Exception:
@@ -7410,7 +7501,12 @@ class WebRuntimeState:
         t.start()
         return True
 
-    def get_status_payload(self) -> dict[str, Any]:
+    def get_status_payload(
+        self,
+        *,
+        request_analyst_id: str | None = None,
+        user_unlocked_override: bool | None = None,
+    ) -> dict[str, Any]:
         """Return non-sensitive runtime status metadata."""
         total_logs, warn_logs, err_logs = self.log_store.counts()
         try:
@@ -7426,6 +7522,7 @@ class WebRuntimeState:
             auto_splunk_learning_enabled = False
             auto_s1_learning_enabled = False
             env_tenant_fields = []
+        from soclens.identity import normalize_analyst_id
         from soclens.storage import normalize_ui_branding
         from soclens.timezone import describe_timezone_for_web
 
@@ -7433,7 +7530,16 @@ class WebRuntimeState:
         id_info = self.get_analyst_identity()
         runtime_uid = self.get_active_user_analyst_id()
         runtime_unlocked = bool(runtime_uid)
-        lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
+        eff_req_uid = str(request_analyst_id or "").strip()
+        if eff_req_uid and user_unlocked_override is True:
+            eff_analyst_id = eff_req_uid
+            eff_canonical_id = normalize_analyst_id(eff_req_uid)
+            eff_source = "web_session"
+        else:
+            eff_analyst_id = str(id_info["analyst_id"])
+            eff_canonical_id = str(id_info["canonical_id"])
+            eff_source = str(id_info["source"])
+        lookup_uid = eff_req_uid or runtime_uid or str(id_info.get("analyst_id") or "").strip()
         prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
 
         pending_knowledge_count = 0
@@ -7528,9 +7634,9 @@ class WebRuntimeState:
             "profile_name": self.storage.config.profile_name,
             "branding": branding,
             "ui_prefs": self.get_local_ui_prefs(),
-            "analyst_id": id_info["analyst_id"],
-            "analyst_canonical_id": id_info["canonical_id"],
-            "analyst_source": id_info["source"],
+            "analyst_id": eff_analyst_id,
+            "analyst_canonical_id": eff_canonical_id,
+            "analyst_source": eff_source,
             "is_windows_ad": bool(id_info["is_windows_ad"]),
             "analyst_auto_id": id_info["auto_detected_id"],
             "analyst_auto_source": id_info["auto_source"],
