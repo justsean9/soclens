@@ -5120,6 +5120,7 @@ class StorageManager:
         dek: bytes | None = None,
         expires_at: float | None = None,
         clear_expires_at: bool = False,
+        clear_fields: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Upsert a personal service credential (encrypted with ``dek``) for ``analyst_id`` and ``profile_name``."""
         self._ensure_ready()
@@ -5129,6 +5130,12 @@ class StorageManager:
         clean_inst = str(instance_id or "").strip() or "primary"
         if not clean_id or clean_svc not in {"sentinelone", "splunk", "recorded_future"}:
             raise ValueError("Invalid analyst_id or service for user credential.")
+        clear_set = {str(f).strip() for f in (clear_fields or ()) if str(f).strip()}
+        if "username" in clear_set and username is None:
+            username = ""
+        if "expires_at" in clear_set:
+            clear_expires_at = True
+        secret_clear = clear_set & {"api_token", "token", "password", "sandbox_token"}
         now = time.time()
 
         def _tx(sess: Session) -> None:
@@ -5151,10 +5158,15 @@ class StorageManager:
 
             new_secret_enc = str(existing[2] or "") if existing else ""
             new_input_at = float(existing[3] or 0.0) if existing else 0.0
-            if secrets_dict is not None:
+            new_username = (
+                str(username).strip()[:256]
+                if username is not None
+                else (str(existing[1] or "") if existing else "")
+            )
+            if secrets_dict is not None or secret_clear:
                 clean_secrets = {
                     str(k): str(v).strip()
-                    for k, v in secrets_dict.items()
+                    for k, v in (secrets_dict or {}).items()
                     if v is not None and str(v).strip()
                 }
                 if clean_secrets:
@@ -5163,20 +5175,29 @@ class StorageManager:
                     merged_secrets = (
                         self._decrypt_user_secret(new_secret_enc, dek) if new_secret_enc else {}
                     )
+                    for cf in secret_clear:
+                        merged_secrets.pop(cf, None)
                     merged_secrets.update(clean_secrets)
                     new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
                     new_input_at = now
+                elif secret_clear and new_secret_enc:
+                    if dek is None:
+                        raise ValueError("User session must be unlocked to update encrypted secrets.")
+                    merged_secrets = self._decrypt_user_secret(new_secret_enc, dek)
+                    for cf in secret_clear:
+                        merged_secrets.pop(cf, None)
+                    if merged_secrets:
+                        new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
+                        new_input_at = now
+                    else:
+                        new_secret_enc = ""
+                        new_input_at = now if new_username else 0.0
                 else:
                     new_secret_enc = ""
-                    new_input_at = now if (username and username.strip()) else 0.0
+                    new_input_at = now if new_username else 0.0
             elif username is not None and username.strip() and new_input_at == 0.0:
                 new_input_at = now
 
-            new_username = (
-                str(username).strip()[:256]
-                if username is not None
-                else (str(existing[1] or "") if existing else "")
-            )
             if clear_expires_at:
                 new_expires: float | None = None
             elif expires_at is not None:
@@ -5185,20 +5206,125 @@ class StorageManager:
                 new_expires = existing[4] if existing else None
 
             if existing is None:
-                sess.execute(
-                    insert(user_credentials_table).values(
-                        analyst_id=clean_id,
-                        profile_name=clean_prof,
-                        service=clean_svc,
-                        instance_id=clean_inst,
-                        username=new_username,
-                        secret_enc=new_secret_enc,
-                        input_at=new_input_at,
-                        expires_at=new_expires,
-                        updated_at=now,
+                if new_username or new_secret_enc or new_expires is not None:
+                    sess.execute(
+                        insert(user_credentials_table).values(
+                            analyst_id=clean_id,
+                            profile_name=clean_prof,
+                            service=clean_svc,
+                            instance_id=clean_inst,
+                            username=new_username,
+                            secret_enc=new_secret_enc,
+                            input_at=new_input_at,
+                            expires_at=new_expires,
+                            updated_at=now,
+                        )
+                    )
+            else:
+                if not new_username and not new_secret_enc and new_expires is None:
+                    sess.execute(
+                        delete(user_credentials_table).where(user_credentials_table.c.id == existing[0])
+                    )
+                else:
+                    sess.execute(
+                        update(user_credentials_table)
+                        .where(user_credentials_table.c.id == existing[0])
+                        .values(
+                            username=new_username,
+                            secret_enc=new_secret_enc,
+                            input_at=new_input_at,
+                            expires_at=new_expires,
+                            updated_at=now,
+                        )
+                    )
+
+        self._run_write_tx(_tx)
+        creds = self.get_user_credentials(clean_id, profile_name=clean_prof, dek=None)
+        for c in creds:
+            if c["service"] == clean_svc and c["instance_id"] == clean_inst:
+                return c
+        return {"profile_name": clean_prof, "service": clean_svc, "instance_id": clean_inst}
+
+    def clear_user_credential_field(
+        self,
+        analyst_id: str,
+        *,
+        profile_name: str | None = None,
+        service: str,
+        instance_id: str = "primary",
+        field: str,
+        dek: bytes | None = None,
+    ) -> bool:
+        """Clear a single field (token, password, username, expires_at) on a personal credential."""
+        self._ensure_ready()
+        clean_id = normalize_analyst_id(analyst_id)
+        clean_prof = str(profile_name or self.config.profile_name or "default").strip() or "default"
+        clean_svc = str(service or "").strip().lower()
+        clean_inst = str(instance_id or "").strip() or "primary"
+        clean_field = str(field or "").strip()
+        allowed_fields = {"api_token", "token", "password", "sandbox_token", "username", "expires_at"}
+        if not clean_id or clean_svc not in {"sentinelone", "splunk", "recorded_future"}:
+            raise ValueError("Invalid analyst_id or service for user credential.")
+        if clean_field not in allowed_fields:
+            raise ValueError(f"Unsupported user credential field: {field!r}")
+        changed = False
+        now = time.time()
+
+        def _tx(sess: Session) -> None:
+            nonlocal changed
+            existing = sess.execute(
+                select(
+                    user_credentials_table.c.id,
+                    user_credentials_table.c.username,
+                    user_credentials_table.c.secret_enc,
+                    user_credentials_table.c.input_at,
+                    user_credentials_table.c.expires_at,
+                ).where(
+                    and_(
+                        user_credentials_table.c.analyst_id == clean_id,
+                        user_credentials_table.c.profile_name == clean_prof,
+                        user_credentials_table.c.service == clean_svc,
+                        user_credentials_table.c.instance_id == clean_inst,
                     )
                 )
+            ).first()
+            if existing is None:
+                return
+
+            new_username = str(existing[1] or "")
+            new_secret_enc = str(existing[2] or "")
+            new_input_at = float(existing[3] or 0.0)
+            new_expires = existing[4]
+
+            if clean_field == "username":
+                if new_username:
+                    changed = True
+                new_username = ""
+            elif clean_field == "expires_at":
+                if new_expires is not None:
+                    changed = True
+                new_expires = None
             else:
+                if new_secret_enc:
+                    if dek is None:
+                        raise ValueError("User session must be unlocked to update encrypted secrets.")
+                    merged = self._decrypt_user_secret(new_secret_enc, dek)
+                    if clean_field in merged:
+                        merged.pop(clean_field, None)
+                        changed = True
+                    if merged:
+                        new_secret_enc = self._encrypt_user_secret(merged, dek)
+                    else:
+                        new_secret_enc = ""
+                        if not new_username:
+                            new_input_at = 0.0
+
+            if not new_username and not new_secret_enc and new_expires is None:
+                sess.execute(
+                    delete(user_credentials_table).where(user_credentials_table.c.id == existing[0])
+                )
+                changed = True
+            elif changed:
                 sess.execute(
                     update(user_credentials_table)
                     .where(user_credentials_table.c.id == existing[0])
@@ -5212,11 +5338,7 @@ class StorageManager:
                 )
 
         self._run_write_tx(_tx)
-        creds = self.get_user_credentials(clean_id, profile_name=clean_prof, dek=None)
-        for c in creds:
-            if c["service"] == clean_svc and c["instance_id"] == clean_inst:
-                return c
-        return {"profile_name": clean_prof, "service": clean_svc, "instance_id": clean_inst}
+        return changed
 
     def delete_user_credential(
         self,
@@ -5295,6 +5417,10 @@ class StorageManager:
                 "instance_id": str(r[1]),
                 "username": str(r[2] or ""),
                 "cred_configured": bool(enc),
+                "api_token_configured": False,
+                "sandbox_token_configured": False,
+                "token_configured": False,
+                "password_configured": False,
                 "input_at": float(r[4] or 0.0),
                 "expires_at": float(r[5]) if r[5] is not None else None,
                 "updated_at": float(r[6] or 0.0),
@@ -5304,6 +5430,7 @@ class StorageManager:
                     dec = self._decrypt_user_secret(enc, dek)
                     item["secrets"] = dec
                     item["api_token_configured"] = bool(dec.get("api_token"))
+                    item["sandbox_token_configured"] = bool(dec.get("sandbox_token"))
                     item["token_configured"] = bool(dec.get("token"))
                     item["password_configured"] = bool(dec.get("password"))
                 except Exception:

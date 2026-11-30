@@ -3354,6 +3354,20 @@ html[data-analyst-theme="retro-pipboy"] .topbar .kbd {
   padding: 4px 2px;
   flex-wrap: wrap;
 }
+.settings-dropdown-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  flex-wrap: wrap;
+}
+.setting-mini-btn {
+  padding: 1px 5px !important;
+  font-size: 9.5px !important;
+  line-height: 1.25 !important;
+}
 .btn-save-prominent {
   font-weight: 700 !important;
   padding: 5px 14px !important;

@@ -108,12 +108,15 @@ from soclens.settings import (
     ENCRYPTION_MODE_PASSPHRASE,
     MIN_PASSPHRASE_LENGTH,
     SECRET_MANAGED_SETTING_KEYS,
+    SETTING_CATEGORIES,
+    SETTING_SPECS,
     SETTING_SPECS_BY_KEY,
     SUPPORTED_ENCRYPTION_MODES,
     SUPPORTED_SECRET_PROVIDERS,
     SettingsCryptoError,
     SettingsLockedError,
     clear_profile_settings,
+    clear_session_overrides,
     collect_env_importable_settings,
     delete_profile,
     describe_all_settings,
@@ -3441,8 +3444,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_set_del.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview without saving")
     p_set_del.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
-    p_set_reset = settings_sub.add_parser("reset", help="Clear all saved values in a settings profile")
-    p_set_reset.add_argument("--profile", default=None, help="Target profile to clear (default: active)")
+    p_set_reset = settings_sub.add_parser("reset", help="Clear saved values in a settings profile (all, by --category, or by --key)")
+    p_set_reset.add_argument("--profile", default=None, help="Target profile to reset (default: active)")
+    p_set_reset.add_argument("--key", action="append", default=[], help="Reset specific setting key or ENV alias (repeatable)")
+    p_set_reset.add_argument("--category", default=None, help="Reset all settings in a category (e.g. recorded_future, osint, ai)")
     p_set_reset.add_argument("--yes", action="store_true", default=False, help="Approve clearing saved profile values")
     p_set_reset.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview without modifying")
     p_set_reset.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
@@ -9387,15 +9392,56 @@ def _handle_settings(
             target_profile = validate_profile_name(target_profile)
         else:
             target_profile = get_active_profile_name()
+        raw_reset_keys = list(getattr(args, "key", None) or [])
+        raw_reset_cat = str(getattr(args, "category", None) or "").strip()
+        scoped_keys: list[str] = []
+        seen_reset: set[str] = set()
+        for rk in raw_reset_keys:
+            canon = resolve_setting_key(str(rk))
+            if canon is None:
+                raise ValueError(f"Unknown setting key: {rk!r}")
+            if canon not in seen_reset:
+                seen_reset.add(canon)
+                scoped_keys.append(canon)
+        if raw_reset_cat:
+            valid_cats = {cid for cid, _clbl in SETTING_CATEGORIES}
+            if raw_reset_cat not in valid_cats:
+                raise ValueError(f"Unknown setting category: {raw_reset_cat!r}")
+            for spec in SETTING_SPECS:
+                if spec.category == raw_reset_cat and spec.key not in seen_reset:
+                    seen_reset.add(spec.key)
+                    scoped_keys.append(spec.key)
+
+        is_scoped = bool(raw_reset_keys or raw_reset_cat)
         if is_dry:
             if use_json:
-                _emit_json({"dry_run": True, "action": "reset", "profile": target_profile})
+                payload: dict[str, Any] = {
+                    "dry_run": True,
+                    "action": "reset",
+                    "profile": target_profile,
+                }
+                if is_scoped:
+                    payload["keys"] = scoped_keys
+                    if raw_reset_cat:
+                        payload["category"] = raw_reset_cat
+                _emit_json(payload)
             else:
-                print(f"[DRY-RUN] Would clear all saved settings in profile '{target_profile}'.")
+                if is_scoped:
+                    print(
+                        f"[DRY-RUN] Would reset {len(scoped_keys)} setting(s) in profile "
+                        f"'{target_profile}': {', '.join(scoped_keys)}"
+                    )
+                else:
+                    print(f"[DRY-RUN] Would clear all saved settings in profile '{target_profile}'.")
             return 0
         if not (bool(getattr(args, "yes", False)) or is_auto_approved()):
+            scope_desc = (
+                f"{len(scoped_keys)} setting(s) in profile '{target_profile}'"
+                if is_scoped
+                else f"saved settings in profile '{target_profile}'"
+            )
             msg = (
-                f"Approval required to clear saved settings in profile '{target_profile}'. "
+                f"Approval required to clear {scope_desc}. "
                 "Pass --yes or set SOCLENS_AUTO_APPROVE=true (or use --dry-run to preview)."
             )
             if use_json:
@@ -9409,6 +9455,26 @@ def _handle_settings(
             else:
                 print(f"[-] {msg}", file=sys.stderr)
             return 1
+        if is_scoped:
+            path = save_profile_settings({k: None for k in scoped_keys}, profile=target_profile)
+            if target_profile == get_active_profile_name():
+                clear_session_overrides(scoped_keys)
+            if use_json:
+                _emit_json(
+                    {
+                        "reset": True,
+                        "profile": target_profile,
+                        "keys": scoped_keys,
+                        "category": raw_reset_cat or None,
+                        "path": str(path),
+                    }
+                )
+            else:
+                print(
+                    f"[+] Reset {len(scoped_keys)} setting(s) in profile '{target_profile}' "
+                    f"({path}): {', '.join(scoped_keys)}"
+                )
+            return 0
         path = clear_profile_settings(profile=target_profile)
         if use_json:
             _emit_json({"reset": True, "profile": target_profile, "path": str(path)})

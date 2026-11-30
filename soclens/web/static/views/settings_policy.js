@@ -381,9 +381,55 @@
     }
     const raw = String((item && item.source) || "default").trim().toUpperCase();
     if (raw === "SESSION") return { label: "SESSION", cls: "origin-SESSION" };
-    if (raw === "ENV") return { label: "ENV", cls: "origin-ENV" };
-    if (raw === "PROFILE") return { label: "PROFILE", cls: "origin-PROFILE" };
+    if (raw === "ENV" || raw.startsWith("ENV:")) return { label: "ENV", cls: "origin-ENV" };
+    if (raw === "PROFILE" || raw === "SETTINGS") return { label: "PROFILE", cls: "origin-PROFILE" };
+    if (raw === "UNSET") return { label: "UNSET", cls: "origin-DEFAULT" };
     return { label: "DEFAULT", cls: "origin-DEFAULT" };
+  }
+
+  function getSettingSpecByKey(key) {
+    const list = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+    return list.find(function (s) { return s && s.key === key; }) || null;
+  }
+
+  function canResetSetting(item) {
+    if (!item) return false;
+    const src = String(item.source || "").trim().toLowerCase();
+    if (
+      item.has_saved ||
+      item.vault_hydrated ||
+      item.admin_controlled ||
+      src === "session"
+    ) {
+      return true;
+    }
+    if (item.env_override) return false;
+    if (item.secret && item.configured) return true;
+    const curVal = item.value != null ? String(item.value) : "";
+    const defVal = item.default != null ? String(item.default) : "";
+    return Boolean(curVal && curVal !== defVal);
+  }
+
+  function canResetKey(key) {
+    return canResetSetting(getSettingSpecByKey(key));
+  }
+
+  function createMiniResetBtn(opts) {
+    const o = opts || {};
+    const attrs = {
+      type: "button",
+      className: "btn btn-xs " + (o.variant || "btn-ghost") + " setting-mini-btn",
+      title: o.title || "Reset",
+    };
+    if (o.disabled) attrs.disabled = true;
+    if (o.resetKey) attrs["data-reset-key"] = o.resetKey;
+    if (o.resetField) attrs["data-reset-field"] = o.resetField;
+    const btn = el("button", attrs, o.label || "Reset");
+    btn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (typeof o.onClick === "function") o.onClick(ev);
+    });
+    return btn;
   }
 
   function getSettingCurrentValue(item) {
@@ -1113,7 +1159,31 @@
 
         if (provSpec && provSpec.urlKey) {
           const urlFg = el("div", { className: "field-group" });
-          urlFg.appendChild(el("label", { className: "field-label" }, provSpec.urlLabel));
+          const urlLblRow = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px" } });
+          urlLblRow.appendChild(el("label", { className: "field-label" }, provSpec.urlLabel));
+          const urlBtns = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
+          if (dirtyEdits.has(provSpec.urlKey)) {
+            urlBtns.appendChild(createMiniResetBtn({
+              label: "\u21BA",
+              title: "Discard unsaved edit",
+              onClick: function () {
+                dirtyEdits.delete(provSpec.urlKey);
+                secretsInlineCreds.delete(provSpec.urlKey);
+                updateDirtyBadges();
+                renderMain();
+              },
+            }));
+          }
+          if (canResetKey(provSpec.urlKey)) {
+            urlBtns.appendChild(createMiniResetBtn({
+              label: "Reset",
+              resetKey: provSpec.urlKey,
+              title: "Reset " + provSpec.urlLabel + " (" + provSpec.urlKey + ")",
+              onClick: function () { resetSettingsKeys([provSpec.urlKey]); },
+            }));
+          }
+          if (urlBtns.children.length) urlLblRow.appendChild(urlBtns);
+          urlFg.appendChild(urlLblRow);
           const urlInp = el("input", {
             id: "secretsQuickUrlInput",
             type: "text",
@@ -1152,14 +1222,47 @@
 
       for (const rf of authFieldsList) {
         const keyFg = el("div", { className: "field-group" });
-        const lblRow = el("div", { style: { display: "flex", justifyContent: "space-between", gap: "4px" } });
+        const lblRow = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px" } });
         lblRow.appendChild(el("label", { className: "field-label" }, rf.label || rf.key));
         const stRf = Array.isArray(stData.required_fields)
           ? stData.required_fields.find(function (x) { return x && x.key === rf.key; })
           : null;
+        const rfBadges = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
         if (rf.type === "password" && stRf && stRf.configured) {
-          lblRow.appendChild(el("span", { className: "readonly-badge", style: { fontSize: "9.5px", padding: "1px 5px" } }, "SET"));
+          rfBadges.appendChild(el("span", { className: "readonly-badge", style: { fontSize: "9.5px", padding: "1px 5px" } }, "SET"));
         }
+        if (isAdmin) {
+          if (dirtyEdits.has(rf.key)) {
+            rfBadges.appendChild(createMiniResetBtn({
+              label: "\u21BA",
+              title: "Discard unsaved edit",
+              onClick: function () {
+                dirtyEdits.delete(rf.key);
+                secretsInlineCreds.delete(rf.key);
+                updateDirtyBadges();
+                renderMain();
+              },
+            }));
+          }
+          if (canResetKey(rf.key) || (stRf && stRf.configured && !getSettingSpecByKey(rf.key))) {
+            rfBadges.appendChild(createMiniResetBtn({
+              label: "Reset",
+              resetKey: rf.key,
+              title: "Clear " + (rf.label || rf.key) + " (" + rf.key + ")",
+              onClick: function () { resetSettingsKeys([rf.key]); },
+            }));
+          }
+        } else if (secretsInlineCreds.has(rf.key)) {
+          rfBadges.appendChild(createMiniResetBtn({
+            label: "Clear",
+            title: "Clear entered transient secret",
+            onClick: function () {
+              secretsInlineCreds.delete(rf.key);
+              renderMain();
+            },
+          }));
+        }
+        if (rfBadges.children.length) lblRow.appendChild(rfBadges);
         keyFg.appendChild(lblRow);
         const curRfVal = rf.type === "password"
           ? (secretsInlineCreds.has(rf.key) ? secretsInlineCreds.get(rf.key) : (dirtyEdits.has(rf.key) ? dirtyEdits.get(rf.key) : ""))
@@ -1426,7 +1529,7 @@
         "db_password",
       ]);
       const visibleTargets = stData.admin_targets.filter(function (t) {
-        return t.mapped || t.vault_hydrated || importantKeys.has(t.key);
+        return t.mapped || t.vault_hydrated || t.configured || importantKeys.has(t.key);
       });
       const stWrap = el("div", { style: { marginTop: "10px", paddingTop: "8px", borderTop: "1px solid var(--border)" } });
       stWrap.appendChild(el("div", { style: { fontSize: "11px", fontWeight: "700", color: "var(--text-bright)", marginBottom: "6px" } },
@@ -1468,6 +1571,15 @@
           stTxt = "MAPPED";
         }
         rightInfo.appendChild(el("span", { className: stCls, style: { fontSize: "9.5px", padding: "1px 5px" } }, stTxt));
+        if (canResetKey(t.key) || t.vault_hydrated || (t.configured && !t.env_override)) {
+          rightInfo.appendChild(createMiniResetBtn({
+            label: "Reset",
+            variant: "btn-warn",
+            resetKey: t.key,
+            title: "Clear saved/session key for " + t.key,
+            onClick: function () { resetSettingsKeys([t.key]); },
+          }));
+        }
         if (t.mapped) {
           const unBtn = el("button", { type: "button", className: "btn btn-xs btn-danger", style: { padding: "1px 5px", fontSize: "9.5px" } }, "Unmap");
           unBtn.addEventListener("click", function () {
@@ -1571,6 +1683,266 @@
       render();
     } catch (err) {
       if (shell) shell.showToast("Save failed: " + err.message);
+    }
+  }
+
+  async function finalizeResetResponse(res, resetKeysList) {
+    const resetSet = new Set(Array.isArray(resetKeysList) ? resetKeysList : []);
+    snapshot = res;
+    for (const rk of resetSet) {
+      dirtyEdits.delete(rk);
+      secretsInlineCreds.delete(rk);
+      if (rk === "rf_llm_model") aiManualModelMode = false;
+    }
+    const mi = (snapshot && snapshot.multi_instances) ? snapshot.multi_instances : {};
+    for (const miKey of MULTI_INSTANCE_KEYS) {
+      if (resetSet.has(miKey) || !dirtyEdits.has(miKey)) {
+        const src = Array.isArray(mi[miKey]) ? mi[miKey] : [];
+        multiInstancesDraft[miKey] = src.map(function (item) {
+          return Object.assign({}, item);
+        });
+      }
+    }
+    const aiChanged = Array.from(resetSet).some(isAiRelatedKey);
+    if (aiChanged) {
+      aiDiscoveredByProvider.clear();
+      aiModelsLoaded = false;
+      aiManualModelMode = false;
+      const effProv = getEffectiveAiProvider();
+      await loadAiModels({
+        probe: Boolean(activeCat === "ai" && effProv),
+        provider: effProv || undefined,
+        userTriggered: false,
+        skipPreRender: true,
+        skipRender: true,
+      });
+    }
+    if (shell) {
+      shell.showToast((res && res.message) || ("Reset " + resetSet.size + " setting(s)."));
+    }
+    API.broadcastSync("view_sync", { kind: "settings_updated", keys: Array.from(resetSet) });
+    window.dispatchEvent(new CustomEvent("soclens:settings_updated", { detail: { keys: Array.from(resetSet) } }));
+    await refreshStatusAndHealth();
+    try {
+      userProfileData = await API.apiFetch("/api/user/profile");
+    } catch (_err) {}
+    await refreshSecretsStatus();
+    updateDirtyBadges();
+    render();
+  }
+
+  async function resetSettingsKeys(rawKeys, opts) {
+    const o = opts || {};
+    const uniqKeys = [];
+    const seen = new Set();
+    for (const rk of (Array.isArray(rawKeys) ? rawKeys : [rawKeys])) {
+      const k = String(rk || "").trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        uniqKeys.push(k);
+      }
+    }
+    if (!uniqKeys.length && !o.category) return false;
+
+    const serverKeys = uniqKeys.filter(canResetKey);
+    const dirtyOnlyKeys = uniqKeys.filter(function (k) {
+      return !canResetKey(k) && (dirtyEdits.has(k) || secretsInlineCreds.has(k));
+    });
+
+    if (!serverKeys.length && !o.category) {
+      if (!dirtyOnlyKeys.length) {
+        if (shell) shell.showToast("Already at default / unset state.");
+        return false;
+      }
+      for (const dk of dirtyOnlyKeys) {
+        dirtyEdits.delete(dk);
+        secretsInlineCreds.delete(dk);
+        if (dk === "rf_llm_model") aiManualModelMode = false;
+      }
+      syncMultiInstancesDraftFromSnapshot();
+      updateDirtyBadges();
+      renderMain();
+      if (shell) shell.showToast("Discarded unsaved edit(s) for " + dirtyOnlyKeys.join(", ") + ".");
+      return true;
+    }
+
+    if (shell && typeof shell.confirmDouble === "function" && !o.skipConfirm) {
+      let title = o.title;
+      let desc = o.description;
+      let confirmLabel = o.confirmLabel || "Reset";
+      if (serverKeys.length === 1 && !o.category) {
+        const spec = getSettingSpecByKey(serverKeys[0]);
+        const lbl = (spec && spec.label) || serverKeys[0];
+        const defVal = spec && spec.default != null && String(spec.default) !== ""
+          ? ("default ('" + spec.default + "')")
+          : "unset";
+        title = title || ("Reset " + lbl);
+        desc = desc || (
+          "Reset '" + lbl + "' (" + serverKeys[0] + ") to " + defVal +
+          "? This clears any saved profile value, session/PAM override, and DB admin override." +
+          (spec && spec.env_override ? (" Note: OS ENV override " + spec.env_override + " will remain active.") : "")
+        );
+        confirmLabel = o.confirmLabel || (spec && spec.secret ? "Clear Key" : "Reset Setting");
+      } else {
+        title = title || "Reset Settings Section";
+        const preview = serverKeys.slice(0, 6).join(", ") + (serverKeys.length > 6 ? (" +" + (serverKeys.length - 6) + " more") : "");
+        desc = desc || (
+          "Reset " + serverKeys.length + " configured setting(s) back to defaults/unset" +
+          (preview ? (" (" + preview + ")") : "") +
+          "? Environment variables and built-in defaults will remain active."
+        );
+      }
+      const ok = await shell.confirmDouble(title, desc, confirmLabel);
+      if (!ok) return false;
+    }
+
+    try {
+      const scopeMode = adminMountMode ? "admin" : "user";
+      const body = {
+        profile: (snapshot && snapshot.active_profile) || undefined,
+        scope: scopeMode,
+      };
+      if (o.category && !o.explicitKeysOnly) {
+        body.category = o.category;
+      } else {
+        body.keys = serverKeys;
+      }
+      const res = await API.apiFetch("/api/settings/reset", { method: "POST", body: body });
+      const returnedKeys = Array.isArray(res && res.reset_keys) && res.reset_keys.length
+        ? res.reset_keys
+        : uniqKeys;
+      await finalizeResetResponse(res, returnedKeys.concat(dirtyOnlyKeys));
+      return true;
+    } catch (err) {
+      if (shell) shell.showToast("Reset failed: " + err.message);
+      return false;
+    }
+  }
+
+  async function resetCategoryLocation(catId, catLabel) {
+    const allSettings = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+    const catKeys = allSettings
+      .filter(function (s) { return s && s.category === catId; })
+      .map(function (s) { return s.key; });
+    const resettable = catKeys.filter(function (k) {
+      return canResetKey(k) || dirtyEdits.has(k);
+    });
+    if (!resettable.length) {
+      if (shell) shell.showToast("No configured or modified settings to reset in " + (catLabel || catId) + ".");
+      return false;
+    }
+    return resetSettingsKeys(resettable, {
+      category: catId,
+      title: "Reset Category: " + (catLabel || catId),
+      confirmLabel: "Reset Category",
+      description: "Reset all " + resettable.length + " configured/modified setting(s) in '" + (catLabel || catId) + "' (including any saved keys, session/PAM overrides, and DB overrides)?",
+    });
+  }
+
+  async function resetMultiInstanceLocation(multiKey, inst, idx, fieldsList, opts) {
+    const o = opts || {};
+    const instId = String((inst && inst.id) || "");
+    const miSaved = (snapshot && snapshot.multi_instances && Array.isArray(snapshot.multi_instances[multiKey]))
+      ? snapshot.multi_instances[multiKey]
+      : [];
+    const savedInst = miSaved.find(function (x) { return x && x.id === instId; }) || null;
+    const isSingleField = Array.isArray(fieldsList) && fieldsList.length === 1;
+    const fldName = isSingleField ? fieldsList[0] : "";
+
+    const DEFAULTS = {
+      rf_additional_tokens: { api_token: "", base_url: "" },
+      s1_instances: { console_url: "", api_token: "", account_id: "", site_id: "", verify_ssl: "", timeout: "30.0" },
+      splunk_instances: { host: "", token: "", username: "", password: "", app: "SplunkEnterpriseSecuritySuite", verify_ssl: "false" },
+    };
+    const defMap = DEFAULTS[multiKey] || {};
+
+    function applyDraftFieldReset(targetInst) {
+      for (const fld of fieldsList) {
+        if (fld === "label") {
+          const pfx = multiKey === "rf_additional_tokens" ? "RF Token" : (multiKey === "s1_instances" ? "SentinelOne" : "Splunk");
+          targetInst.label = pfx + " " + (idx + 2);
+        } else if (fld === "enabled") {
+          targetInst.enabled = true;
+        } else {
+          targetInst[fld] = Object.prototype.hasOwnProperty.call(defMap, fld) ? defMap[fld] : "";
+          if (fld === "api_token" || fld === "token") targetInst.cred_configured = false;
+          if (fld === "password") targetInst.pass_configured = false;
+        }
+      }
+    }
+
+    function isSavedFieldActive(sItem, fld) {
+      if (!sItem) return false;
+      if (fld === "api_token" || fld === "token") return Boolean(sItem.cred_configured);
+      if (fld === "password") return Boolean(sItem.pass_configured);
+      const cur = sItem[fld] != null ? String(sItem[fld]).trim() : "";
+      const def = Object.prototype.hasOwnProperty.call(defMap, fld) ? String(defMap[fld]) : "";
+      return Boolean(cur && cur !== def);
+    }
+
+    const needsServerReset = Boolean(
+      savedInst && fieldsList.some(function (fld) { return isSavedFieldActive(savedInst, fld); })
+    );
+
+    if (!needsServerReset) {
+      applyDraftFieldReset(inst);
+      commitMultiInstancesEdit(multiKey);
+      renderMain();
+      if (shell) {
+        shell.showToast(
+          isSingleField
+            ? ("Reset unsaved " + fldName + " on " + (inst.label || instId) + ".")
+            : ("Reset unsaved fields on " + (inst.label || instId) + ".")
+        );
+      }
+      return true;
+    }
+
+    if (shell && typeof shell.confirmDouble === "function" && !o.skipConfirm) {
+      const lbl = (inst && inst.label) || instId;
+      const title = o.title || (isSingleField ? ("Reset " + lbl + " — " + fldName) : ("Reset Instance Fields: " + lbl));
+      const desc = o.description || (
+        isSingleField
+          ? ("Reset '" + fldName + "' on '" + lbl + "' back to default/unset?")
+          : ("Reset all configurable fields and credentials on '" + lbl + "' back to defaults/unset (keeping the instance slot)?")
+      );
+      const ok = await shell.confirmDouble(title, desc, o.confirmLabel || "Reset");
+      if (!ok) return false;
+    }
+
+    try {
+      const scopeMode = adminMountMode ? "admin" : "user";
+      const hadDirtyMulti = dirtyEdits.has(multiKey);
+      const res = await API.apiFetch("/api/settings/reset", {
+        method: "POST",
+        body: {
+          multi_instance: { key: multiKey, instance_id: instId, fields: fieldsList },
+          profile: (snapshot && snapshot.active_profile) || undefined,
+          scope: scopeMode,
+        },
+      });
+      snapshot = res;
+      if (hadDirtyMulti) {
+        applyDraftFieldReset(inst);
+        commitMultiInstancesEdit(multiKey);
+      } else {
+        dirtyEdits.delete(multiKey);
+        syncMultiInstancesDraftFromSnapshot();
+      }
+      if (shell) shell.showToast((res && res.message) || "Updated multi-instance settings.");
+      API.broadcastSync("view_sync", { kind: "settings_updated", keys: [multiKey] });
+      window.dispatchEvent(new CustomEvent("soclens:settings_updated", { detail: { keys: [multiKey] } }));
+      await refreshStatusAndHealth();
+      try {
+        userProfileData = await API.apiFetch("/api/user/profile");
+      } catch (_err) {}
+      await refreshSecretsStatus();
+      updateDirtyBadges();
+      render();
+      return true;
+    } catch (err) {
+      if (shell) shell.showToast("Reset instance field failed: " + err.message);
+      return false;
     }
   }
 
@@ -1944,8 +2316,16 @@
         disabled: !dirtyEdits.has(item.key),
         onClick: function () {
           dirtyEdits.delete(item.key);
+          if (item.key === "rf_llm_model") aiManualModelMode = false;
           updateDirtyBadges();
           renderMain();
+        },
+      },
+      {
+        label: item.secret ? "Clear Key / Reset Setting" : "Reset to Default / Unset",
+        disabled: !canResetSetting(item),
+        onClick: function () {
+          resetSettingsKeys([item.key]);
         },
       },
     ];
@@ -2443,9 +2823,58 @@
     });
     const pWarn = el("input", { type: "number", min: "1", max: "365", className: "input", value: String(prof.token_expiry_warn_days || 14) });
 
-    function mkProfField(lbl, inner) {
+    const initAid = String(prof.analyst_id || data.analyst_id || "").trim();
+    const canResetAid = canResetKey("analyst_id");
+    async function resetProfileFieldsPatch(fieldLabel, payloadPatch) {
+      const ok = (!shell || typeof shell.confirmDouble !== "function")
+        ? true
+        : await shell.confirmDouble(
+            "Reset " + fieldLabel,
+            "Reset '" + fieldLabel + "' on your User Profile back to its default/unset value?",
+            "Reset"
+          );
+      if (!ok) return;
+      try {
+        const body = Object.assign({ analyst_id: pAid.value.trim() || initAid }, payloadPatch);
+        userProfileData = await API.apiFetch("/api/user/profile", {
+          method: "POST",
+          body: body,
+        });
+        rfMappingsData = null;
+        if (shell) shell.showToast("Reset " + fieldLabel + ".");
+        renderSidebar();
+        renderMain();
+      } catch (err) {
+        if (shell) shell.showToast("Reset failed: " + err.message);
+      }
+    }
+
+    function mkProfField(lbl, inner, resetOpts) {
       const g = el("div", { className: "field-group" });
-      g.appendChild(el("label", { className: "field-label" }, lbl));
+      if (resetOpts && (resetOpts.onReset || resetOpts.canReset !== undefined)) {
+        const lblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } });
+        lblRow.appendChild(el("label", { className: "field-label" }, lbl));
+        const rWrap = el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } });
+        if (resetOpts.badgeText) {
+          rWrap.appendChild(el("span", {
+            className: resetOpts.badgeCls || "readonly-badge",
+            style: { fontSize: "9.5px", padding: "1px 5px" },
+          }, resetOpts.badgeText));
+        }
+        rWrap.appendChild(createMiniResetBtn({
+          label: resetOpts.label || "Reset",
+          title: resetOpts.title || ("Reset " + lbl),
+          variant: resetOpts.variant || "btn-ghost",
+          disabled: Boolean(resetOpts.disabled),
+          resetField: resetOpts.resetField,
+          resetKey: resetOpts.resetKey,
+          onClick: resetOpts.onReset,
+        }));
+        lblRow.appendChild(rWrap);
+        g.appendChild(lblRow);
+      } else {
+        g.appendChild(el("label", { className: "field-label" }, lbl));
+      }
       if (Array.isArray(inner)) {
         inner.forEach(function (x) { if (x) g.appendChild(x); });
       } else {
@@ -2453,14 +2882,50 @@
       }
       return g;
     }
-    profGrid.appendChild(mkProfField("Analyst ID", pAid));
-    profGrid.appendChild(mkProfField("Display Name", pDisp));
-    profGrid.appendChild(mkProfField("Splunk ES User Profile (Default Owner)", [pEsSelect, pEsInput]));
-    profGrid.appendChild(mkProfField("Recorded Future User Account (Global Fallback)", [pRfSelect, pRfInput]));
-    profGrid.appendChild(mkProfField("Token Expiration Warning (Days)", pWarn));
+    profGrid.appendChild(mkProfField("Analyst ID", pAid, {
+      resetKey: "analyst_id",
+      disabled: !canResetAid,
+      title: canResetAid ? "Reset Analyst ID setting to system/environment default" : "Already at default",
+      onReset: function () {
+        resetSettingsKeys(["analyst_id"], {
+          explicitKeysOnly: true,
+          title: "Reset Analyst ID",
+          confirmLabel: "Reset Analyst ID",
+        });
+      },
+    }));
+    profGrid.appendChild(mkProfField("Display Name", pDisp, {
+      resetField: "display_name",
+      disabled: !String(prof.display_name || "").trim(),
+      onReset: function () { resetProfileFieldsPatch("Display Name", { display_name: "" }); },
+    }));
+    profGrid.appendChild(mkProfField("Splunk ES User Profile (Default Owner)", [pEsSelect, pEsInput], {
+      resetField: "splunk_es_user",
+      disabled: !String(prof.splunk_es_user || "").trim(),
+      onReset: function () { resetProfileFieldsPatch("Splunk ES User Profile", { splunk_es_user: "" }); },
+    }));
+    profGrid.appendChild(mkProfField("Recorded Future User Account (Global Fallback)", [pRfSelect, pRfInput], {
+      resetField: "rf_user",
+      disabled: !String(initRfVal || "").trim(),
+      onReset: function () {
+        resetProfileFieldsPatch("Recorded Future User Account", {
+          rf_user: "",
+          rf_user_id: "",
+          rf_email: "",
+          rf_username: "",
+          rf_display_name: "",
+        });
+      },
+    }));
+    profGrid.appendChild(mkProfField("Token Expiration Warning (Days)", pWarn, {
+      resetField: "token_expiry_warn_days",
+      disabled: Number(prof.token_expiry_warn_days || 14) === 14,
+      onReset: function () { resetProfileFieldsPatch("Token Expiration Warning (Days)", { token_expiry_warn_days: 14 }); },
+    }));
     profCard.appendChild(profGrid);
 
-    const saveProfBtn = el("button", { type: "button", className: "btn btn-xs btn-ok", style: { marginTop: "8px" } }, "Save User Profile");
+    const profActs = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "8px" } });
+    const saveProfBtn = el("button", { type: "button", className: "btn btn-xs btn-ok" }, "Save User Profile");
     saveProfBtn.addEventListener("click", async function () {
       try {
         const cleanRf = pRfInput.value.trim();
@@ -2489,7 +2954,33 @@
         if (shell) shell.showToast("Save profile failed: " + err.message);
       }
     });
-    profCard.appendChild(saveProfBtn);
+    profActs.appendChild(saveProfBtn);
+    const hasCustomProfFields = Boolean(
+      String(prof.display_name || "").trim() ||
+      String(prof.splunk_es_user || "").trim() ||
+      String(initRfVal || "").trim() ||
+      Number(prof.token_expiry_warn_days || 14) !== 14
+    );
+    const resetProfFieldsBtn = el("button", {
+      type: "button",
+      className: "btn btn-xs btn-ghost",
+      disabled: !hasCustomProfFields,
+      title: "Clear display name, Splunk ES owner, RF fallback account, and reset expiry warning days to 14",
+    }, "Reset Profile Fields");
+    resetProfFieldsBtn.addEventListener("click", function () {
+      resetProfileFieldsPatch("All User Profile Fields", {
+        display_name: "",
+        splunk_es_user: "",
+        rf_user: "",
+        rf_user_id: "",
+        rf_email: "",
+        rf_username: "",
+        rf_display_name: "",
+        token_expiry_warn_days: 14,
+      });
+    });
+    profActs.appendChild(resetProfFieldsBtn);
+    profCard.appendChild(profActs);
     container.appendChild(profCard);
 
     // 2b. Secret Management (PAM / Vault) Discovery, Mapping & Hydration (Admin + User)
@@ -2559,22 +3050,78 @@
         row.appendChild(head);
 
         const inputs = el("div", { className: "settings-instance-grid", style: { marginTop: "6px" } });
+        const pwSet = typeof cred.password_configured === "boolean" ? cred.password_configured : Boolean(cred.cred_configured);
+        const tokSet = typeof cred.token_configured === "boolean" ? cred.token_configured : Boolean(cred.cred_configured);
+        const apiTokSet = typeof cred.api_token_configured === "boolean" ? cred.api_token_configured : Boolean(cred.cred_configured);
+
+        async function resetPersonalField(fieldName, fieldLabel) {
+          if (shell && typeof shell.confirmDouble === "function") {
+            const ok = await shell.confirmDouble(
+              "Reset Personal " + slot.label + " — " + fieldLabel,
+              "Clear only '" + fieldLabel + "' for personal " + slot.label + " without clearing other saved fields on this slot?",
+              "Clear Field"
+            );
+            if (!ok) return;
+          }
+          try {
+            userProfileData = await API.apiFetch(
+              "/api/user/credentials?service=" + encodeURIComponent(serviceKey) +
+                "&instance_id=" + encodeURIComponent(slot.instance_id) +
+                "&field=" + encodeURIComponent(fieldName),
+              { method: "DELETE" }
+            );
+            await refreshUserPanel("Cleared " + fieldLabel + " on personal " + slot.label + ".");
+          } catch (err) {
+            if (shell) shell.showToast("Clear failed: " + err.message);
+          }
+        }
+
         let inpUser = null;
         let inpPass = null;
         let inpTok = null;
         if (serviceKey === "splunk") {
           inpUser = el("input", { type: "text", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM" : "Personal Splunk username", value: cred.username || "" });
-          inpPass = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal Splunk password") });
-          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal Splunk Bearer token") });
-          inputs.appendChild(mkProfField("Username", inpUser));
-          inputs.appendChild(mkProfField("Password", inpPass));
-          inputs.appendChild(mkProfField("Bearer Token", inpTok));
+          inpPass = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (pwSet ? "******** (leave blank to keep)" : "Personal Splunk password") });
+          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (tokSet ? "******** (leave blank to keep)" : "Personal Splunk Bearer token") });
+          inputs.appendChild(mkProfField("Username", inpUser, {
+            label: "Reset",
+            resetField: "username",
+            disabled: isPamManaged || !unlocked || !cred.username,
+            title: isPamManaged ? "Managed by PAM" : (cred.username ? "Clear personal Splunk username" : "Not set"),
+            onReset: function () { resetPersonalField("username", "Username"); },
+          }));
+          inputs.appendChild(mkProfField("Password", inpPass, {
+            label: "Clear",
+            resetField: "password",
+            disabled: isPamManaged || !unlocked || !pwSet,
+            title: isPamManaged ? "Managed by PAM" : (pwSet ? "Clear personal Splunk password" : "Not set"),
+            onReset: function () { resetPersonalField("password", "Password"); },
+          }));
+          inputs.appendChild(mkProfField("Bearer Token", inpTok, {
+            label: "Clear",
+            resetField: "token",
+            disabled: isPamManaged || !unlocked || !tokSet,
+            title: isPamManaged ? "Managed by PAM" : (tokSet ? "Clear personal Splunk Bearer token" : "Not set"),
+            onReset: function () { resetPersonalField("token", "Bearer Token"); },
+          }));
         } else {
-          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (cred.cred_configured ? "******** (leave blank to keep)" : "Personal API token...") });
-          inputs.appendChild(mkProfField("Personal API Token", inpTok));
+          inpTok = el("input", { type: "password", className: "input", disabled: isPamManaged, placeholder: isPamManaged ? "Managed by PAM (locked)" : (apiTokSet ? "******** (leave blank to keep)" : "Personal API token...") });
+          inputs.appendChild(mkProfField("Personal API Token", inpTok, {
+            label: "Clear",
+            resetField: "api_token",
+            disabled: isPamManaged || !unlocked || !apiTokSet,
+            title: isPamManaged ? "Managed by PAM" : (apiTokSet ? "Clear personal API token" : "Not set"),
+            onReset: function () { resetPersonalField("api_token", "Personal API Token"); },
+          }));
         }
         const inpExp = el("input", { type: "date", className: "input", disabled: isPamManaged, value: cred.expires_at_iso || "" });
-        inputs.appendChild(mkProfField("Expiration Date (Optional)", inpExp));
+        inputs.appendChild(mkProfField("Expiration Date (Optional)", inpExp, {
+          label: "Reset",
+          resetField: "expires_at",
+          disabled: isPamManaged || !unlocked || !cred.expires_at_iso,
+          title: isPamManaged ? "Managed by PAM" : (cred.expires_at_iso ? "Clear expiration date" : "Not set"),
+          onReset: function () { resetPersonalField("expires_at", "Expiration Date"); },
+        }));
         row.appendChild(inputs);
 
         if (isPamManaged) {
@@ -2607,7 +3154,7 @@
           }
         });
         acts.appendChild(saveBtn);
-        if (cred.cred_configured || cred.username) {
+        if (cred.cred_configured || cred.username || cred.expires_at_iso) {
           const delBtn = el("button", { type: "button", className: "btn btn-xs btn-danger", disabled: !unlocked }, "Clear");
           delBtn.addEventListener("click", async function () {
             try {
@@ -3241,6 +3788,23 @@
       }
     }
 
+    const resetCatBtn = document.getElementById("btnResetSettingsCategory");
+    if (resetCatBtn) {
+      const isStdCat = !searchQuery && Boolean(cats.find(function (c) { return c.id === activeCat; }));
+      resetCatBtn.classList.toggle("sl-hidden", !isStdCat);
+      if (isStdCat) {
+        const allSettings = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
+        const hasResettable = allSettings.some(function (s) {
+          return s && s.category === activeCat && (canResetSetting(s) || dirtyEdits.has(s.key));
+        });
+        resetCatBtn.disabled = !hasResettable;
+        resetCatBtn.textContent = "Reset " + catObj.label;
+        resetCatBtn.title = hasResettable
+          ? ("Reset all configured/modified settings in '" + catObj.label + "' to defaults/unset")
+          : ("All settings in '" + catObj.label + "' are already at default/unset");
+      }
+    }
+
     container.innerHTML = "";
 
     const totalDirtyMain = dirtyEdits.size + (policyDirty ? 1 : 0);
@@ -3472,6 +4036,21 @@
       const body = el("div", { className: "settings-dropdown-body" + (open ? "" : " sl-hidden") });
       if (typeof opts.buildBody === "function") {
         opts.buildBody(body);
+      }
+      if (typeof opts.onResetSection === "function") {
+        const foot = el("div", { className: "settings-dropdown-footer" });
+        const secResetBtn = el("button", {
+          type: "button",
+          className: "btn btn-xs btn-ghost",
+          disabled: Boolean(opts.resetSectionDisabled),
+          title: opts.resetSectionTitle || "Reset configured settings in this section back to defaults/unset",
+        }, opts.resetSectionLabel || "Reset Section");
+        secResetBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          opts.onResetSection();
+        });
+        foot.appendChild(secResetBtn);
+        body.appendChild(foot);
       }
 
       header.addEventListener("click", function () {
@@ -3880,7 +4459,8 @@
       const resetBtn = el("button", {
         type: "button",
         className: "btn btn-xs btn-ghost",
-        title: "Reset unsaved edit",
+        title: "Discard unsaved edit",
+        disabled: !isModified,
       }, "\u21BA");
       resetBtn.addEventListener("click", function () {
         dirtyEdits.delete(s.key);
@@ -3889,9 +4469,22 @@
         }
         updateDirtyBadges();
         renderMain();
-        if (shell) shell.showToast("Reset " + s.key);
+        if (shell) shell.showToast("Discarded unsaved edit for " + s.key);
       });
       right.appendChild(resetBtn);
+
+      const canRowReset = canResetSetting(s);
+      right.appendChild(createMiniResetBtn({
+        label: s.secret ? "Clear Key" : "Reset",
+        title: canRowReset
+          ? ("Reset " + s.key + " to default/unset (clears saved, session/PAM, and DB overrides)")
+          : (s.env_override ? ("Set via environment variable " + s.env_override) : "Already at default / unset"),
+        disabled: !canRowReset,
+        resetKey: s.key,
+        onClick: function () {
+          resetSettingsKeys([s.key], { explicitKeysOnly: true });
+        },
+      }));
 
       if (Ctx) {
         right.appendChild(Ctx.createParityButton(function () { return buildSettingRowMenu(s); }));
@@ -3904,9 +4497,22 @@
       return row;
     }
 
-    function renderInstanceField(grid, labelTxt, inputType, value, placeholder, onChange) {
+    function renderInstanceField(grid, labelTxt, inputType, value, placeholder, onChange, resetOpts) {
       const fg = el("div", { className: "field-group" });
-      fg.appendChild(el("label", { className: "field-label" }, labelTxt));
+      if (resetOpts && (resetOpts.onReset || resetOpts.canReset !== undefined)) {
+        const lblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } });
+        lblRow.appendChild(el("label", { className: "field-label" }, labelTxt));
+        lblRow.appendChild(createMiniResetBtn({
+          label: resetOpts.label || "Reset",
+          title: resetOpts.title || ("Reset " + labelTxt),
+          disabled: resetOpts.disabled !== undefined ? Boolean(resetOpts.disabled) : !resetOpts.canReset,
+          resetField: resetOpts.resetField,
+          onClick: resetOpts.onReset,
+        }));
+        fg.appendChild(lblRow);
+      } else {
+        fg.appendChild(el("label", { className: "field-label" }, labelTxt));
+      }
       const inp = el("input", {
         type: inputType,
         className: "input",
@@ -3955,7 +4561,34 @@
             className: "origin-badge origin-SESSION",
             style: { fontSize: "9.5px", padding: "1px 5px" },
           }, "MODIFIED"));
+          const undoMini = el("button", {
+            type: "button",
+            className: "btn btn-xs btn-ghost setting-mini-btn",
+            title: "Discard unsaved edit for " + s.key,
+          }, "\u21BA");
+          undoMini.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            dirtyEdits.delete(s.key);
+            if (s.category === "secret_manager") secretsInlineCreds.delete(s.key);
+            if (s.key === "rf_llm_model") aiManualModelMode = false;
+            updateDirtyBadges();
+            renderMain();
+            if (shell) shell.showToast("Discarded unsaved edit for " + s.key);
+          });
+          badgesWrap.appendChild(undoMini);
         }
+        const canRstField = canResetSetting(s);
+        badgesWrap.appendChild(createMiniResetBtn({
+          label: s.secret ? "Clear Key" : "Reset",
+          title: canRstField
+            ? ("Reset " + (s.label || s.key) + " (" + s.key + ") to default/unset")
+            : (s.env_override ? ("Set via environment variable " + s.env_override) : "Already at default / unset"),
+          disabled: !canRstField,
+          resetKey: s.key,
+          onClick: function () {
+            resetSettingsKeys([s.key], { explicitKeysOnly: true });
+          },
+        }));
         lblRow.appendChild(badgesWrap);
         fg.appendChild(lblRow);
 
@@ -4485,6 +5118,9 @@
       const primarySub = primaryHostSpec
         ? (getSettingCurrentValue(primaryHostSpec) || primaryHostSpec.default || "")
         : (primaryRows.length + " settings");
+      const primaryResettable = primaryRows.filter(function (s) {
+        return canResetSetting(s) || dirtyEdits.has(s.key);
+      });
       container.appendChild(createCollapsibleDropdown({
         id: catId + "_primary",
         title: primaryTitles[catId] || "Primary Settings",
@@ -4497,6 +5133,14 @@
           },
         ],
         defaultOpen: true,
+        resetSectionLabel: "Reset " + (primaryTitles[catId] || "Primary Settings"),
+        resetSectionDisabled: primaryResettable.length === 0,
+        onResetSection: function () {
+          resetSettingsKeys(
+            primaryRows.map(function (s) { return s.key; }),
+            { explicitKeysOnly: true, title: "Reset " + (primaryTitles[catId] || "Primary Settings") }
+          );
+        },
         buildBody: function (body) {
           renderCompactFieldGrid(body, primaryRows);
         },
@@ -4591,6 +5235,48 @@
             enLbl.appendChild(el("span", null, "Sync to Unified Queue (Enabled)"));
             topControls.appendChild(enLbl);
 
+            const miSavedList = (snapshot && snapshot.multi_instances && Array.isArray(snapshot.multi_instances[multiKey]))
+              ? snapshot.multi_instances[multiKey]
+              : [];
+            const savedInst = miSavedList.find(function (x) { return x && x.id === inst.id; }) || null;
+            const instDefMap = multiKey === "rf_additional_tokens"
+              ? { api_token: "", base_url: "" }
+              : (multiKey === "s1_instances"
+                ? { console_url: "", api_token: "", account_id: "", site_id: "", verify_ssl: "", timeout: "30.0" }
+                : { host: "", token: "", username: "", password: "", app: "SplunkEnterpriseSecuritySuite", verify_ssl: "false" });
+            const pfxLabel = multiKey === "rf_additional_tokens" ? "RF Token" : (multiKey === "s1_instances" ? "SentinelOne" : "Splunk");
+            const defaultLabel = pfxLabel + " " + (idx + 2);
+            function isInstFieldResettable(fld) {
+              if (fld === "label") {
+                const curL = String(inst.label || "").trim();
+                const savL = savedInst ? String(savedInst.label || "").trim() : "";
+                return Boolean((curL && curL !== defaultLabel) || (savL && savL !== defaultLabel));
+              }
+              if (fld === "api_token" || fld === "token") {
+                return Boolean((savedInst && savedInst.cred_configured) || inst.cred_configured || inst[fld]);
+              }
+              if (fld === "password") {
+                return Boolean((savedInst && savedInst.pass_configured) || inst.pass_configured || inst.password);
+              }
+              const defVal = Object.prototype.hasOwnProperty.call(instDefMap, fld) ? String(instDefMap[fld]) : "";
+              const curV = inst[fld] != null ? String(inst[fld]).trim() : "";
+              const savV = (savedInst && savedInst[fld] != null) ? String(savedInst[fld]).trim() : "";
+              return Boolean((curV && curV !== defVal) || (savV && savV !== defVal));
+            }
+            const instResettableFields = Object.keys(instDefMap);
+
+            const topRightActs = el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } });
+            const resetInstBtn = el("button", {
+              type: "button",
+              className: "btn btn-xs btn-ghost",
+              disabled: !instResettableFields.some(isInstFieldResettable),
+              title: "Reset credential and connection fields on this instance without removing the slot",
+            }, "Reset Fields");
+            resetInstBtn.addEventListener("click", function () {
+              resetMultiInstanceLocation(multiKey, inst, idx, instResettableFields);
+            });
+            topRightActs.appendChild(resetInstBtn);
+
             const remBtn = el("button", { type: "button", className: "btn btn-xs btn-danger" }, "Remove");
             remBtn.addEventListener("click", function () {
               multiInstancesDraft[multiKey].splice(idx, 1);
@@ -4598,13 +5284,18 @@
               commitMultiInstancesEdit(multiKey);
               renderMain();
             });
-            topControls.appendChild(remBtn);
+            topRightActs.appendChild(remBtn);
+            topControls.appendChild(topRightActs);
             body.appendChild(topControls);
 
             const grid = el("div", { className: "settings-instance-grid" });
             renderInstanceField(grid, "Instance Label", "text", inst.label, "e.g. Prod / MSSP Client", function (val) {
               inst.label = val;
               commitMultiInstancesEdit(multiKey);
+            }, {
+              resetField: "label",
+              canReset: isInstFieldResettable("label"),
+              onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["label"]); },
             });
 
             if (multiKey === "rf_additional_tokens") {
@@ -4617,16 +5308,30 @@
                 function (val) {
                   inst.api_token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "api_token",
+                  canReset: isInstFieldResettable("api_token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["api_token"]); },
                 }
               );
               renderInstanceField(grid, "RF Core Base URL", "text", inst.base_url, "api.recordedfuture.com (optional)", function (val) {
                 inst.base_url = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "base_url",
+                canReset: isInstFieldResettable("base_url"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["base_url"]); },
               });
             } else if (multiKey === "s1_instances") {
               renderInstanceField(grid, "Console URL", "text", inst.console_url, "tenant.sentinelone.net", function (val) {
                 inst.console_url = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "console_url",
+                canReset: isInstFieldResettable("console_url"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["console_url"]); },
               });
               renderInstanceField(
                 grid,
@@ -4637,18 +5342,40 @@
                 function (val) {
                   inst.api_token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "api_token",
+                  canReset: isInstFieldResettable("api_token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["api_token"]); },
                 }
               );
               renderInstanceField(grid, "Account ID (Optional)", "text", inst.account_id, "Optional account filter", function (val) {
                 inst.account_id = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "account_id",
+                canReset: isInstFieldResettable("account_id"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["account_id"]); },
               });
               renderInstanceField(grid, "Site ID (Optional)", "text", inst.site_id, "Optional site filter", function (val) {
                 inst.site_id = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "site_id",
+                canReset: isInstFieldResettable("site_id"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["site_id"]); },
               });
               const sslFg = el("div", { className: "field-group" });
-              sslFg.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              const s1SslLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              s1SslLblRow.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              s1SslLblRow.appendChild(createMiniResetBtn({
+                resetField: "verify_ssl",
+                disabled: !isInstFieldResettable("verify_ssl"),
+                title: "Reset SSL Verification to Inherit Primary S1 SSL",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["verify_ssl"]); },
+              }));
+              sslFg.appendChild(s1SslLblRow);
               sslFg.appendChild(createSslVerifyControl(inst.verify_ssl, "Inherit Primary S1 SSL", function (val) {
                 inst.verify_ssl = val;
                 commitMultiInstancesEdit(multiKey);
@@ -4657,11 +5384,19 @@
               renderInstanceField(grid, "Timeout (sec)", "text", inst.timeout, "30.0", function (val) {
                 inst.timeout = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "timeout",
+                canReset: isInstFieldResettable("timeout"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["timeout"]); },
               });
             } else {
               renderInstanceField(grid, "Splunk Management Host", "text", inst.host, "splunk.example.com:8089", function (val) {
                 inst.host = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "host",
+                canReset: isInstFieldResettable("host"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["host"]); },
               });
               renderInstanceField(
                 grid,
@@ -4672,11 +5407,21 @@
                 function (val) {
                   inst.token = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "token",
+                  canReset: isInstFieldResettable("token"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["token"]); },
                 }
               );
               renderInstanceField(grid, "Username (Optional)", "text", inst.username, "Used if no Bearer token", function (val) {
                 inst.username = val;
                 commitMultiInstancesEdit(multiKey);
+              }, {
+                resetField: "username",
+                canReset: isInstFieldResettable("username"),
+                onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["username"]); },
               });
               renderInstanceField(
                 grid,
@@ -4687,10 +5432,24 @@
                 function (val) {
                   inst.password = val;
                   commitMultiInstancesEdit(multiKey);
+                },
+                {
+                  label: "Clear",
+                  resetField: "password",
+                  canReset: isInstFieldResettable("password"),
+                  onReset: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["password"]); },
                 }
               );
               const appFg = el("div", { className: "field-group" });
-              appFg.appendChild(el("label", { className: "field-label" }, "Splunk App Namespace"));
+              const appLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              appLblRow.appendChild(el("label", { className: "field-label" }, "Splunk App Namespace"));
+              appLblRow.appendChild(createMiniResetBtn({
+                resetField: "app",
+                disabled: !isInstFieldResettable("app"),
+                title: "Reset Splunk App Namespace to SplunkEnterpriseSecuritySuite",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["app"]); },
+              }));
+              appFg.appendChild(appLblRow);
               appFg.appendChild(createChoicesWithCustomControl(inst.app || "SplunkEnterpriseSecuritySuite", [
                 { value: "SplunkEnterpriseSecuritySuite", label: "SplunkEnterpriseSecuritySuite (Splunk ES)" },
                 { value: "search", label: "search (Splunk Core)" },
@@ -4700,7 +5459,15 @@
               }));
               grid.appendChild(appFg);
               const spSslFg = el("div", { className: "field-group" });
-              spSslFg.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              const spSslLblRow = el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" } });
+              spSslLblRow.appendChild(el("label", { className: "field-label" }, "SSL Verification"));
+              spSslLblRow.appendChild(createMiniResetBtn({
+                resetField: "verify_ssl",
+                disabled: !isInstFieldResettable("verify_ssl"),
+                title: "Reset SSL Verification to Default (false)",
+                onClick: function () { resetMultiInstanceLocation(multiKey, inst, idx, ["verify_ssl"]); },
+              }));
+              spSslFg.appendChild(spSslLblRow);
               spSslFg.appendChild(createSslVerifyControl(inst.verify_ssl || "false", "Default (false)", function (val) {
                 inst.verify_ssl = val;
                 commitMultiInstancesEdit(multiKey);
@@ -4929,6 +5696,9 @@
         const badges = isActive
           ? [{ text: "ACTIVE PROVIDER", cls: "readonly-badge" }]
           : [{ text: grpRows.length + " settings", cls: "admin-pill-badge" }];
+        const grpResettable = grpRows.filter(function (s) {
+          return canResetSetting(s) || dirtyEdits.has(s.key);
+        });
         container.appendChild(createCollapsibleDropdown({
           id: "ai_llm_" + grp.id,
           title: grp.label,
@@ -4936,6 +5706,14 @@
           badges: badges,
           activeClass: isActive ? "active-llm" : "",
           defaultOpen: isActive,
+          resetSectionLabel: "Reset " + grp.label,
+          resetSectionDisabled: grpResettable.length === 0,
+          onResetSection: function () {
+            resetSettingsKeys(
+              grpRows.map(function (s) { return s.key; }),
+              { explicitKeysOnly: true, title: "Reset " + grp.label }
+            );
+          },
           buildBody: function (body) {
             renderMsAuthControlsBar(body, grp.id, byKey);
             renderCompactFieldGrid(body, grpRows);
@@ -4998,6 +5776,9 @@
         const badges = isProvActive
           ? [{ text: "ACTIVE PROVIDER", cls: "readonly-badge" }]
           : [{ text: grpRows.length + " settings", cls: "admin-pill-badge" }];
+        const grpResettable = grpRows.filter(function (s) {
+          return canResetSetting(s) || dirtyEdits.has(s.key);
+        });
         container.appendChild(createCollapsibleDropdown({
           id: grp.id,
           title: grp.title,
@@ -5005,6 +5786,14 @@
           badges: badges,
           activeClass: isProvActive ? "active-llm" : "",
           defaultOpen: defOpen,
+          resetSectionLabel: "Reset " + grp.title,
+          resetSectionDisabled: grpResettable.length === 0,
+          onResetSection: function () {
+            resetSettingsKeys(
+              grpRows.map(function (s) { return s.key; }),
+              { explicitKeysOnly: true, title: "Reset " + grp.title }
+            );
+          },
           buildBody: function (body) {
             renderCompactFieldGrid(body, grpRows);
           },
@@ -5238,6 +6027,21 @@
     const paneHeader = el("div", { className: "pane-header" });
     paneHeader.appendChild(el("div", { id: "settingsActiveCatTitle", className: "pane-title" }, "Settings"));
     const headerRight = el("div", { style: { display: "flex", alignItems: "center", gap: "7px" } });
+    const resetCatBtn = el("button", {
+      id: "btnResetSettingsCategory",
+      type: "button",
+      className: "btn btn-xs btn-ghost sl-hidden",
+      title: "Reset all configured settings in this category to defaults/unset",
+    }, "Reset Category");
+    resetCatBtn.addEventListener("click", function () {
+      if (resetCatBtn.disabled) return;
+      const cats = (snapshot && Array.isArray(snapshot.categories)) ? snapshot.categories : [];
+      const catObj = cats.find(function (c) { return c.id === activeCat; });
+      if (catObj) {
+        resetCategoryLocation(catObj.id, catObj.label);
+      }
+    });
+    headerRight.appendChild(resetCatBtn);
     headerRight.appendChild(el("span", {
       style: { fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" },
     }, "GET / POST /api/settings"));
