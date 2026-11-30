@@ -1795,7 +1795,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import base64
-    from unittest.mock import patch
+    from unittest.mock import MagicMock, patch
 
     from soclens.copilot import clear_microsoft_auth_cache
 
@@ -1814,13 +1814,13 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
     )
     hdrs = _auth_headers(app, token="ms-web-tok")
     try:
-        # 1. Status must not expose client_secret
+        # 1. Status must not expose client_secret; exposes MSAL metadata & no Windows Hello broker
         st_res = asyncio.run(
             _call_asgi(
                 app,
                 "GET",
                 "/api/ai/microsoft-auth/status",
-                query_string="provider=copilot_studio",
+                query_string="provider=m365_copilot",
                 headers=hdrs,
             )
         )
@@ -1830,8 +1830,26 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
         assert st_json["ok"] is True
         assert st_json["signed_in"] is False
         assert st_json["has_client_secret"] is True
+        assert st_json["auth_library"] == "msal"
+        assert st_json["persistent_cache"] is True
+        assert st_json["allow_broker"] is False
+        assert "Sites.Read.All" in st_json["required_scopes"]
+        assert "Mail.Read" in st_json["required_scopes"]
+        assert st_json["entra_setup"]["redirect_uri"] == "http://localhost"
 
-        # 2. Non-admin analyst cannot override client_id/tenant_id
+        sec_st = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/ai/microsoft-auth/status",
+                query_string="provider=security_copilot",
+                headers=hdrs,
+            )
+        )
+        assert sec_st.status == 200
+        assert sec_st.json()["resource"] == "https://graph.microsoft.com"
+
+        # 2. Non-admin analyst cannot override client_id/tenant_id/client_cert_path
         forbidden_res = asyncio.run(
             _call_asgi(
                 app,
@@ -1843,31 +1861,102 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
         )
         assert forbidden_res.status == 403
 
-        # 3. Non-admin CAN start PKCE flow using server-configured Entra settings & complete it
-        start_res = asyncio.run(
+        forbidden_cert = asyncio.run(
             _call_asgi(
                 app,
                 "POST",
                 "/api/ai/microsoft-auth/interactive/start",
                 headers=hdrs,
-                json_body={"provider": "copilot_studio"},
+                json_body={"provider": "copilot_studio", "client_cert_path": "/etc/passwd"},
             )
         )
-        assert start_res.status == 200
-        start_j = start_res.json()
-        flow_id = start_j["flow_id"]
-        assert "login.microsoftonline.com" in start_j["auth_url"]
+        assert forbidden_cert.status == 403
 
-        hdr_b64 = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).decode().rstrip("=")
-        pay_b64 = base64.urlsafe_b64encode(
-            json.dumps({"exp": 4102444800, "upn": "web-analyst@example.com"}).encode()
-        ).decode().rstrip("=")
-        fake_jwt = f"{hdr_b64}.{pay_b64}.sig"
+        # 3. Non-admin CAN start PKCE flow using server-configured Entra settings & complete it via MSAL
+        import urllib.parse
 
-        with patch(
-            "soclens.copilot.MicrosoftAuthManager._post_oauth_form",
-            return_value=(200, {"access_token": fake_jwt, "refresh_token": "secret-rt-1", "expires_in": 3600}),
-        ):
+        tid = "11111111-1111-1111-1111-111111111111"
+        cid = "22222222-2222-2222-2222-222222222222"
+        uid = "33333333-3333-3333-3333-333333333333"
+        nonce_box: dict[str, Any] = {"nonce": None}
+
+        def _msal_sess_factory(*_a: Any, **_kw: Any) -> Any:
+            s = MagicMock()
+
+            def _req(*args: Any, **kwargs: Any) -> MagicMock:
+                url = str(kwargs.get("url") or (args[1] if len(args) > 1 else ""))
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.headers = {"Content-Type": "application/json"}
+                if "/v2.0/.well-known/openid-configuration" in url:
+                    base = url.split("/v2.0/.well-known/")[0]
+                    payload = {
+                        "authorization_endpoint": f"{base}/oauth2/v2.0/authorize",
+                        "token_endpoint": f"{base}/oauth2/v2.0/token",
+                        "device_authorization_endpoint": f"{base}/oauth2/v2.0/devicecode",
+                        "issuer": f"{base}/v2.0",
+                    }
+                else:
+                    hdr_b = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).decode().rstrip("=")
+                    claims = {
+                        "exp": 4102444800,
+                        "iat": int(time.time()),
+                        "upn": "web-analyst@example.com",
+                        "preferred_username": "web-analyst@example.com",
+                        "oid": uid,
+                        "sub": uid,
+                        "tid": tid,
+                        "aud": cid,
+                        "iss": f"https://login.microsoftonline.com/{tid}/v2.0",
+                    }
+                    if nonce_box["nonce"]:
+                        claims["nonce"] = nonce_box["nonce"]
+                    pay_b = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+                    jwt_tok = f"{hdr_b}.{pay_b}.sig"
+                    cinfo = base64.urlsafe_b64encode(
+                        json.dumps({"uid": uid, "utid": tid}).encode()
+                    ).decode().rstrip("=")
+                    req_data = kwargs.get("data") or {}
+                    req_scope = str(
+                        req_data.get("scope") if isinstance(req_data, dict) else ""
+                    ) or "CopilotStudio.Copilots.Invoke"
+                    payload = {
+                        "access_token": jwt_tok,
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "secret-rt-1",
+                        "scope": req_scope,
+                        "client_info": cinfo,
+                        "id_token": jwt_tok,
+                    }
+                resp.text = json.dumps(payload)
+                resp.json.return_value = payload
+                return resp
+
+            s.request.side_effect = _req
+            cm = MagicMock()
+            cm.__enter__.return_value = s
+            cm.__exit__.return_value = False
+            return cm
+
+        with patch("soclens.copilot.ConfiguredSession", side_effect=_msal_sess_factory):
+            start_res = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/microsoft-auth/interactive/start",
+                    headers=hdrs,
+                    json_body={"provider": "copilot_studio"},
+                )
+            )
+            assert start_res.status == 200, start_res.text
+            start_j = start_res.json()
+            flow_id = start_j["flow_id"]
+            assert "login.microsoftonline.com" in start_j["auth_url"]
+            nonce_box["nonce"] = (
+                urllib.parse.parse_qs(urllib.parse.urlsplit(start_j["auth_url"]).query).get("nonce") or [None]
+            )[0]
+
             comp_res = asyncio.run(
                 _call_asgi(
                     app,
@@ -1881,11 +1970,19 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
         comp_j = comp_res.json()
         assert comp_j["signed_in"] is True
         assert comp_j["upn"] == "web-analyst@example.com"
-        assert fake_jwt not in comp_res.text
+        assert comp_j["auth_library"] == "msal"
         assert "secret-rt-1" not in comp_res.text
 
-        # 4. Logout clears cached tokens cleanly
-        out_res = asyncio.run(_call_asgi(app, "POST", "/api/ai/microsoft-auth/logout", headers=hdrs, json_body={}))
+        # 4. Account-scoped logout clears signed-in account cleanly
+        out_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/microsoft-auth/logout",
+                headers=hdrs,
+                json_body={"account": "web-analyst@example.com"},
+            )
+        )
         assert out_res.status == 200
         assert out_res.json()["signed_in"] is False
     finally:

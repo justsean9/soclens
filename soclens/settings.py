@@ -614,7 +614,22 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         label="MS Entra ID Client Secret",
         env_vars=("SOCLENS_MS_COPILOT_CLIENT_SECRET", "AZURE_CLIENT_SECRET"),
         secret=True,
-        description="Optional Entra ID Client Secret (required for entra_client_credentials; leave blank for public-client PKCE / Device Code).",
+        description="Optional Entra ID Client Secret (required for entra_client_credentials unless using a client certificate; leave blank for public-client PKCE / Device Code).",
+    ),
+    SettingSpec(
+        key="ms_copilot_client_cert_path",
+        category="ai",
+        label="MS Entra Client Cert (PEM Path)",
+        env_vars=("SOCLENS_MS_COPILOT_CLIENT_CERT_PATH", "AZURE_CLIENT_CERTIFICATE_PATH"),
+        value_type="path",
+        description="Optional path to a PEM X.509 certificate + private key for Entra ID Service Principal certificate auth (replaces static client secret).",
+    ),
+    SettingSpec(
+        key="ms_copilot_account",
+        category="ai",
+        label="Preferred MS Entra Account (UPN)",
+        env_vars=("SOCLENS_MS_COPILOT_ACCOUNT",),
+        description="Optional Microsoft Entra UPN / email login hint and preferred cached account when multiple M365 accounts are signed in.",
     ),
     SettingSpec(
         key="ms_copilot_oauth_scope",

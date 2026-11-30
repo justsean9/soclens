@@ -196,6 +196,8 @@ class CopilotAgentPreset:
     tenant_id: str | None = None
     client_id: str | None = None
     client_secret: str | None = field(default=None, repr=False)
+    client_cert_path: str | None = None
+    account: str | None = None
     oauth_scope: str | None = None
     authority_host: str | None = None
     d2e_url: str | None = None
@@ -229,6 +231,8 @@ class LocalLLMConfig:
     ms_tenant_id: str = ""
     ms_client_id: str = ""
     ms_client_secret: str | None = field(default=None, repr=False)
+    ms_client_cert_path: str | None = None
+    ms_account: str | None = None
     ms_oauth_scope: str | None = None
     ms_authority_host: str = DEFAULT_MS_AUTHORITY_HOST
     ms_d2e_url: str | None = None
@@ -1547,6 +1551,12 @@ def parse_copilot_agent_presets(raw: str | Sequence[Mapping[str, Any]] | None) -
                 client_secret=_clean_optional_str(
                     str(item["client_secret"]) if item.get("client_secret") is not None else None
                 ),
+                client_cert_path=_clean_optional_str(
+                    str(item["client_cert_path"]) if item.get("client_cert_path") is not None else None
+                ),
+                account=_clean_optional_str(
+                    str(item["account"]) if item.get("account") is not None else None
+                ),
                 oauth_scope=_clean_optional_str(
                     str(item["oauth_scope"]) if item.get("oauth_scope") is not None else None
                 ),
@@ -1679,6 +1689,8 @@ def get_local_llm_config(
     ms_tenant_id: str | None = None,
     ms_client_id: str | None = None,
     ms_client_secret: str | None = None,
+    ms_client_cert_path: str | None = None,
+    ms_account: str | None = None,
     ms_oauth_scope: str | None = None,
     ms_authority_host: str | None = None,
     ms_d2e_url: str | None = None,
@@ -1729,6 +1741,16 @@ def get_local_llm_config(
         _clean_optional_str(ms_client_secret)
         if ms_client_secret is not None
         else get_effective_setting("ms_copilot_client_secret")
+    )
+    resolved_client_cert_path = (
+        _clean_optional_str(ms_client_cert_path)
+        if ms_client_cert_path is not None
+        else get_effective_setting("ms_copilot_client_cert_path")
+    )
+    resolved_account = (
+        _clean_optional_str(ms_account)
+        if ms_account is not None
+        else get_effective_setting("ms_copilot_account")
     )
     resolved_oauth_scope = (
         _clean_optional_str(ms_oauth_scope)
@@ -1957,6 +1979,8 @@ def get_local_llm_config(
         ms_tenant_id=resolved_tenant_id,
         ms_client_id=resolved_client_id,
         ms_client_secret=resolved_client_secret,
+        ms_client_cert_path=resolved_client_cert_path,
+        ms_account=resolved_account,
         ms_oauth_scope=resolved_oauth_scope,
         ms_authority_host=resolved_authority_host,
         ms_d2e_url=resolved_d2e_url,

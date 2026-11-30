@@ -224,14 +224,16 @@
     {
       id: "m365_copilot",
       label: "Microsoft 365 Copilot (Graph Chat)",
-      desc: "Enterprise M365 Copilot Chat over Microsoft Graph with Entra ID OAuth 2.0.",
+      desc: "Enterprise M365 Copilot Chat over Microsoft Graph with MSAL Entra ID delegated OAuth 2.0.",
       keys: [
         "ms_copilot_auth_mode",
         "ms_copilot_tenant_id",
         "ms_copilot_client_id",
         "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
         "ms_copilot_oauth_scope",
         "ms_copilot_authority_host",
+        "ms_copilot_account",
         "ms_copilot_bearer_token",
         "ms_copilot_graph_base_url",
         "ms_copilot_web_grounding",
@@ -240,14 +242,16 @@
     {
       id: "copilot_studio",
       label: "Copilot Studio Direct (D2E + Microsoft Auth)",
-      desc: "Direct-to-Engine Power Platform SSE API — natively supports 'Authenticate with Microsoft' + Entra ID.",
+      desc: "Direct-to-Engine Power Platform SSE API — natively supports 'Authenticate with Microsoft' via MSAL + Entra ID.",
       keys: [
         "ms_copilot_auth_mode",
         "ms_copilot_tenant_id",
         "ms_copilot_client_id",
         "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
         "ms_copilot_oauth_scope",
         "ms_copilot_authority_host",
+        "ms_copilot_account",
         "ms_copilot_d2e_url",
         "ms_copilot_environment_id",
         "ms_copilot_agent_schema",
@@ -258,7 +262,7 @@
     {
       id: "copilot_directline",
       label: "Copilot Studio (Direct Line v3 + Microsoft SSO)",
-      desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID v2 OAuthCard SSO.",
+      desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID v2 OAuthCard SSO via MSAL.",
       keys: [
         "ms_copilot_directline_url",
         "ms_copilot_token_endpoint",
@@ -268,8 +272,10 @@
         "ms_copilot_tenant_id",
         "ms_copilot_client_id",
         "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
         "ms_copilot_oauth_scope",
         "ms_copilot_authority_host",
+        "ms_copilot_account",
         "ms_copilot_bearer_token",
         "ms_copilot_agents_json",
       ],
@@ -277,14 +283,16 @@
     {
       id: "security_copilot",
       label: "Microsoft Security Copilot",
-      desc: "Security Copilot workspace, polling interval, and Entra ID auth.",
+      desc: "Security Copilot workspace, polling interval, and MSAL Entra ID auth.",
       keys: [
         "ms_copilot_auth_mode",
         "ms_copilot_tenant_id",
         "ms_copilot_client_id",
         "ms_copilot_client_secret",
+        "ms_copilot_client_cert_path",
         "ms_copilot_oauth_scope",
         "ms_copilot_authority_host",
+        "ms_copilot_account",
         "ms_copilot_bearer_token",
         "ms_security_copilot_workspace",
         "ms_security_copilot_poll_interval",
@@ -4729,38 +4737,49 @@
 
       const hint = el("div", { style: { fontSize: "11px", color: "var(--text-muted)" } },
         provId === "copilot_directline"
-          ? "Direct Line v3 supports Entra ID v2 OAuthCard SSO ('Authenticate manually') or Token Endpoint without disabling auth."
+          ? "Direct Line v3 supports Entra ID v2 OAuthCard SSO ('Authenticate manually') or Token Endpoint without Windows Hello/WAM brokers."
           : (provId === "copilot_studio"
-            ? "Direct-to-Engine natively supports Copilot Studio 'Authenticate with Microsoft' via Entra ID (PKCE, Device Code, Client Secret, or pac CLI)."
-            : "Sign in with Microsoft Entra ID (PKCE, Device Code, Client Credentials, az CLI, or pac CLI) to obtain API tokens."));
+            ? "Direct-to-Engine uses official MSAL Entra ID authentication (Browser PKCE, Device Code, Client Secret/PEM Cert, or pac CLI; no Windows Hello broker)."
+            : (provId === "m365_copilot"
+              ? "M365 Copilot Chat requires delegated MSAL Entra ID user sign-in (Browser PKCE, Device Code, or az CLI; no app-only client credentials or Windows Hello)."
+              : "Sign in with Microsoft Entra ID via official MSAL (PKCE, Device Code, Client Secret/PEM Cert, or az CLI; persistent encrypted token cache).")));
       box.appendChild(hint);
 
+      const metaRow = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", fontSize: "11px" } });
+      box.appendChild(metaRow);
+
+      const setupDetails = el("details", { style: { fontSize: "11px", color: "var(--text-muted)" } });
+      box.appendChild(setupDetails);
+
       function collectAuthOverrides() {
-        if (!isAdmin) return {};
         const ovr = {};
+        const readVal = function (k) {
+          if (dirtyEdits.has(k)) return dirtyEdits.get(k);
+          const sp = byKey.get(k);
+          return sp ? getSettingCurrentValue(sp) : "";
+        };
+        const acctVal = readVal("ms_copilot_account");
+        if (acctVal) ovr.ms_copilot_account = acctVal;
+        if (!isAdmin) return ovr;
         const keys = [
           "ms_copilot_auth_mode",
           "ms_copilot_tenant_id",
           "ms_copilot_client_id",
           "ms_copilot_client_secret",
+          "ms_copilot_client_cert_path",
           "ms_copilot_oauth_scope",
           "ms_copilot_authority_host",
         ];
         for (const k of keys) {
-          if (dirtyEdits.has(k)) {
-            ovr[k] = dirtyEdits.get(k);
-          } else {
-            const sp = byKey.get(k);
-            if (sp) {
-              const cur = getSettingCurrentValue(sp);
-              if (cur) ovr[k] = cur;
-            }
-          }
+          const cur = readVal(k);
+          if (cur) ovr[k] = cur;
         }
         return ovr;
       }
 
       function applyStatusBadge(st) {
+        metaRow.innerHTML = "";
+        setupDetails.innerHTML = "";
         if (!st) {
           statusBadge.className = "status-pill";
           statusBadge.textContent = "Status unavailable";
@@ -4775,6 +4794,60 @@
         } else {
           statusBadge.className = "sev-pill sev-Medium";
           statusBadge.textContent = "NOT SIGNED IN (" + (st.auth_mode || "token") + ")";
+        }
+
+        if (st.auth_library) {
+          metaRow.appendChild(el("span", { className: "kbd" },
+            "MSAL " + (st.msal_version || "") + (st.persistent_cache ? " · Encrypted Cache" : "")));
+        }
+        if (st.has_client_cert) {
+          metaRow.appendChild(el("span", { className: "admin-pill-badge" }, "X.509 Cert Configured"));
+        }
+        if (Array.isArray(st.accounts) && st.accounts.length > 0) {
+          st.accounts.forEach(function (acct) {
+            const uname = String((acct && acct.username) || "").trim();
+            if (!uname) return;
+            const isActive = st.upn && uname.toLowerCase() === String(st.upn).toLowerCase();
+            const chip = el("span", {
+              className: isActive ? "readonly-badge" : "status-pill",
+              style: { display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10.5px" },
+            });
+            chip.appendChild(el("span", null, uname));
+            const rmBtn = el("button", {
+              type: "button",
+              className: "btn btn-xs btn-ghost",
+              title: "Remove cached account " + uname,
+              style: { padding: "0 4px", lineHeight: "1.2", fontSize: "10px" },
+            }, "×");
+            rmBtn.addEventListener("click", async function (ev) {
+              ev.stopPropagation();
+              try {
+                await API.microsoftAuth.logout(provId, uname);
+                refreshLocalStatus();
+                if (shell) shell.showToast("Removed cached Entra account " + uname);
+              } catch (err) {
+                if (shell) shell.showToast("Account removal failed: " + (err ? err.message : "Error"));
+              }
+            });
+            chip.appendChild(rmBtn);
+            metaRow.appendChild(chip);
+          });
+        }
+
+        if (st.entra_setup && Array.isArray(st.entra_setup.required_scopes) && st.entra_setup.required_scopes.length > 0) {
+          setupDetails.appendChild(el("summary", { style: { cursor: "pointer", fontWeight: "600", color: "var(--text-secondary)" } },
+            "Entra App Registration & Required Scopes (" + st.entra_setup.required_scopes.length + ")"));
+          const setupInner = el("div", { style: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" } });
+          setupInner.appendChild(el("div", null,
+            "Platform: " + (st.entra_setup.platform_type || "Public client/native") +
+            " · Redirect URI: " + (st.entra_setup.redirect_uri || "localhost") +
+            " · OS Broker: Disabled (Entra-only)"));
+          const scopeList = el("div", { style: { display: "flex", gap: "4px", flexWrap: "wrap" } });
+          st.entra_setup.required_scopes.forEach(function (sc) {
+            scopeList.appendChild(el("code", { className: "kbd", style: { fontSize: "10px" } }, sc));
+          });
+          setupInner.appendChild(scopeList);
+          setupDetails.appendChild(setupInner);
         }
       }
 

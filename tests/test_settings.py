@@ -759,3 +759,14 @@ def test_copilot_entra_settings_specs_secret_keys_and_validation(
     loaded = settings_mod.get_profile_settings(profile="default")
     assert loaded["ms_copilot_auth_mode"] == "entra_interactive"
     assert loaded["ms_copilot_client_secret"] == "fake-ms-client-secret-99"
+
+    # Enterprise MSAL cert path and preferred account specs + env var resolution
+    assert settings_mod.SETTING_SPECS_BY_KEY["ms_copilot_client_cert_path"].category == "ai"
+    assert settings_mod.SETTING_SPECS_BY_KEY["ms_copilot_account"].category == "ai"
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_CLIENT_CERT_PATH", str(tmp_path / "cert.pem"))
+    monkeypatch.setenv("SOCLENS_MS_COPILOT_ACCOUNT", "analyst@example.com")
+    from soclens.config import get_local_llm_config
+
+    cfg = get_local_llm_config(provider="m365_copilot")
+    assert cfg.ms_client_cert_path == str(tmp_path / "cert.pem")
+    assert cfg.ms_account == "analyst@example.com"

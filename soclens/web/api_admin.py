@@ -3339,6 +3339,8 @@ _CONTROLLED_AI_SETTING_KEYS: tuple[str, ...] = (
     "ms_copilot_tenant_id",
     "ms_copilot_client_id",
     "ms_copilot_client_secret",
+    "ms_copilot_client_cert_path",
+    "ms_copilot_account",
     "ms_copilot_oauth_scope",
     "ms_copilot_authority_host",
     "ms_copilot_bearer_token",

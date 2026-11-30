@@ -341,8 +341,11 @@
     );
   }
 
-  function fetchMicrosoftAuthStatus(provider) {
-    const q = provider ? ("?provider=" + encodeURIComponent(String(provider))) : "";
+  function fetchMicrosoftAuthStatus(provider, account) {
+    const params = [];
+    if (provider) params.push("provider=" + encodeURIComponent(String(provider)));
+    if (account) params.push("account=" + encodeURIComponent(String(account)));
+    const q = params.length ? ("?" + params.join("&")) : "";
     return apiFetch("/api/ai/microsoft-auth/status" + q);
   }
 
@@ -351,10 +354,13 @@
     return apiFetch("/api/ai/microsoft-auth/acquire", { method: "POST", body: body });
   }
 
-  function logoutMicrosoftAuth(provider) {
+  function logoutMicrosoftAuth(provider, account) {
+    const body = {};
+    if (provider) body.provider = provider;
+    if (account) body.account = account;
     return apiFetch("/api/ai/microsoft-auth/logout", {
       method: "POST",
-      body: provider ? { provider: provider } : {},
+      body: body,
     });
   }
 
@@ -491,6 +497,11 @@
       const pill = _msEl("span", { className: st.signed_in ? "readonly-badge" : "sev-pill sev-Medium" }, st.signed_in ? ("SIGNED IN: " + formatExpiresSummary(st)) : "NOT SIGNED IN");
       line1.appendChild(pill);
       line1.appendChild(_msEl("span", { className: "kbd" }, "Mode: " + (st.auth_mode || "token")));
+      if (st.auth_library) {
+        line1.appendChild(_msEl("span", { className: "kbd" },
+          "MSAL" + (st.msal_version ? (" " + st.msal_version) : "") + (st.persistent_cache ? " · Encrypted Cache" : "")));
+      }
+      if (st.has_client_cert) line1.appendChild(_msEl("span", { className: "admin-pill-badge" }, "X.509 Cert"));
       if (st.cli_tools) {
         if (st.cli_tools.pac) line1.appendChild(_msEl("span", { className: "admin-pill-badge" }, "pac CLI detected"));
         if (st.cli_tools.az) line1.appendChild(_msEl("span", { className: "admin-pill-badge" }, "az CLI detected"));
@@ -499,11 +510,70 @@
       const line2 = _msEl("div", { style: { fontSize: "11px", color: "var(--text-muted)", marginTop: "5px", fontFamily: "var(--font-mono)" } },
         "Resource: " + (st.resource || "-") + " | Tenant: " + (st.tenant_id || "(organizations)") + " | Client ID: " + (st.client_id || "(unset)"));
       statusBox.appendChild(line2);
+
+      if (Array.isArray(st.accounts) && st.accounts.length > 0) {
+        const acctRow = _msEl("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", marginTop: "6px" } });
+        acctRow.appendChild(_msEl("span", { style: { fontSize: "11px", color: "var(--text-muted)" } }, "Cached Entra accounts:"));
+        st.accounts.forEach(function (acct) {
+          const uname = String((acct && acct.username) || "").trim();
+          if (!uname) return;
+          const isCurrent = st.upn && uname.toLowerCase() === String(st.upn).toLowerCase();
+          const useBtn = _msEl("button", {
+            type: "button",
+            className: isCurrent ? "btn btn-xs btn-ok" : "btn btn-xs btn-ghost",
+            title: "Use cached Entra account " + uname,
+          }, uname);
+          useBtn.addEventListener("click", async function () {
+            overrides.account = uname;
+            showError("");
+            try {
+              const res = await acquireMicrosoftAuthToken(provider, Object.assign({}, overrides, { account: uname }));
+              notifyComplete(res);
+            } catch (err) {
+              await fetchMicrosoftAuthStatus(provider, uname).then(renderStatus).catch(function () {});
+              showError(err ? err.message : "Failed to switch account.");
+            }
+          });
+          const delBtn = _msEl("button", {
+            type: "button",
+            className: "btn btn-xs btn-ghost",
+            title: "Sign out " + uname,
+          }, "×");
+          delBtn.addEventListener("click", async function () {
+            showError("");
+            try {
+              await logoutMicrosoftAuth(provider, uname);
+              await refreshStatus();
+            } catch (err) {
+              showError(err ? err.message : "Failed to remove account.");
+            }
+          });
+          const pair = _msEl("span", { style: { display: "inline-flex", gap: "2px", alignItems: "center" } });
+          pair.appendChild(useBtn);
+          pair.appendChild(delBtn);
+          acctRow.appendChild(pair);
+        });
+        statusBox.appendChild(acctRow);
+      }
+
+      if (st.entra_setup && Array.isArray(st.entra_setup.required_scopes) && st.entra_setup.required_scopes.length > 0) {
+        const det = _msEl("details", { style: { marginTop: "6px", fontSize: "11px", color: "var(--text-muted)" } });
+        det.appendChild(_msEl("summary", { style: { cursor: "pointer", fontWeight: "600" } },
+          "Entra App Permissions & Redirect Setup (" + st.entra_setup.required_scopes.length + " scopes)"));
+        det.appendChild(_msEl("div", { style: { marginTop: "4px" } },
+          "Platform: " + (st.entra_setup.platform_type || "Public client") + " · Redirect URI: " + (st.entra_setup.redirect_uri || "localhost") + " · No Windows Hello/WAM broker"));
+        const scWrap = _msEl("div", { style: { display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px" } });
+        st.entra_setup.required_scopes.forEach(function (sc) {
+          scWrap.appendChild(_msEl("code", { className: "kbd", style: { fontSize: "10px" } }, sc));
+        });
+        det.appendChild(scWrap);
+        statusBox.appendChild(det);
+      }
     }
 
     async function refreshStatus() {
       try {
-        const st = await fetchMicrosoftAuthStatus(provider);
+        const st = await fetchMicrosoftAuthStatus(provider, overrides.account || overrides.ms_copilot_account || "");
         if (!closed) renderStatus(st);
         return st;
       } catch (err) {

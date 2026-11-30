@@ -658,6 +658,8 @@ class LocalLLMClient:
         ms_tenant_id: str | None = None,
         ms_client_id: str | None = None,
         ms_client_secret: str | None = None,
+        ms_client_cert_path: str | None = None,
+        ms_account: str | None = None,
         ms_oauth_scope: str | None = None,
         ms_authority_host: str | None = None,
         ms_d2e_url: str | None = None,
@@ -698,6 +700,8 @@ class LocalLLMClient:
                         ms_tenant_id,
                         ms_client_id,
                         ms_client_secret,
+                        ms_client_cert_path,
+                        ms_account,
                         ms_oauth_scope,
                         ms_authority_host,
                         ms_d2e_url,
@@ -762,6 +766,12 @@ class LocalLLMClient:
                             if ms_client_secret is not None
                             else config.ms_client_secret
                         ),
+                        ms_client_cert_path=(
+                            ms_client_cert_path
+                            if ms_client_cert_path is not None
+                            else config.ms_client_cert_path
+                        ),
+                        ms_account=ms_account if ms_account is not None else config.ms_account,
                         ms_oauth_scope=(
                             ms_oauth_scope if ms_oauth_scope is not None else config.ms_oauth_scope
                         ),
@@ -810,6 +820,8 @@ class LocalLLMClient:
                     ms_tenant_id=ms_tenant_id,
                     ms_client_id=ms_client_id,
                     ms_client_secret=ms_client_secret,
+                    ms_client_cert_path=ms_client_cert_path,
+                    ms_account=ms_account,
                     ms_oauth_scope=ms_oauth_scope,
                     ms_authority_host=ms_authority_host,
                     ms_d2e_url=ms_d2e_url,
@@ -899,6 +911,8 @@ class LocalLLMClient:
             ms_tenant_id=preset.tenant_id or cfg.ms_tenant_id,
             ms_client_id=preset.client_id or cfg.ms_client_id,
             ms_client_secret=preset.client_secret or cfg.ms_client_secret,
+            ms_client_cert_path=preset.client_cert_path or cfg.ms_client_cert_path,
+            ms_account=preset.account or cfg.ms_account,
             ms_oauth_scope=preset.oauth_scope or cfg.ms_oauth_scope,
             ms_authority_host=preset.authority_host or cfg.ms_authority_host,
             ms_d2e_url=preset.d2e_url or cfg.ms_d2e_url,
@@ -2433,6 +2447,8 @@ def discover_available_ai_models(
     ms_copilot_tenant_id: str | None = None,
     ms_copilot_client_id: str | None = None,
     ms_copilot_client_secret: str | None = None,
+    ms_copilot_client_cert_path: str | None = None,
+    ms_copilot_account: str | None = None,
     ms_copilot_oauth_scope: str | None = None,
     ms_copilot_authority_host: str | None = None,
     verify_ssl: bool | str | None = None,
@@ -2487,6 +2503,9 @@ def discover_available_ai_models(
     eff_ms_secret = _clean_optional_str(ms_copilot_client_secret) or _clean_optional_str(
         get_effective_setting("ms_copilot_client_secret")
     )
+    eff_ms_cert = _clean_optional_str(ms_copilot_client_cert_path) or _clean_optional_str(
+        get_effective_setting("ms_copilot_client_cert_path")
+    )
     eff_ms_auth_mode = (
         _clean_optional_str(ms_copilot_auth_mode)
         or _clean_optional_str(get_effective_setting("ms_copilot_auth_mode"))
@@ -2533,7 +2552,7 @@ def discover_available_ai_models(
             or (eff_ms_auth_mode in ("entra_interactive", "entra_device_code") and bool(eff_ms_client))
             or (
                 eff_ms_auth_mode == "entra_client_credentials"
-                and bool(eff_ms_tenant and eff_ms_client and eff_ms_secret)
+                and bool(eff_ms_tenant and eff_ms_client and (eff_ms_secret or eff_ms_cert))
             )
         )
         for cp in ("copilot_directline", "copilot_studio", "m365_copilot", "security_copilot"):
@@ -2588,6 +2607,8 @@ def discover_available_ai_models(
                 ms_tenant_id=ms_copilot_tenant_id,
                 ms_client_id=ms_copilot_client_id,
                 ms_client_secret=ms_copilot_client_secret,
+                ms_client_cert_path=ms_copilot_client_cert_path,
+                ms_account=ms_copilot_account,
                 ms_oauth_scope=ms_copilot_oauth_scope,
                 ms_authority_host=ms_copilot_authority_host,
                 agent_presets=eff_presets if eff_presets else None,

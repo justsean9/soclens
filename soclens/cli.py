@@ -3346,6 +3346,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--tenant-id", default=None, help="Microsoft Entra ID tenant ID (or organizations/common)")
         p.add_argument("--client-id", default=None, help="Microsoft Entra ID application (client) ID")
         p.add_argument("--client-secret", default=None, help="Entra ID confidential client secret")
+        p.add_argument(
+            "--client-cert",
+            default=None,
+            help="Path to X.509 PEM certificate + private key file for confidential client auth",
+        )
+        p.add_argument(
+            "--account",
+            default=None,
+            help="Preferred Entra account (UPN) to select from cache or hint on interactive sign-in",
+        )
         p.add_argument("--scope", default=None, help="Explicit OAuth2 scope(s) to request")
         p.add_argument("--authority-host", default=None, help="Entra authority host (default: https://login.microsoftonline.com)")
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
@@ -3362,7 +3372,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the Entra authorization URL without launching a local browser window",
     )
 
+    llm_auth_accounts = llm_auth_sub.add_parser("accounts", help="List cached Microsoft Entra ID accounts")
+    llm_auth_accounts.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
     llm_auth_logout = llm_auth_sub.add_parser("logout", help="Clear cached Microsoft Entra ID tokens")
+    llm_auth_logout.add_argument(
+        "--account",
+        default=None,
+        help="Remove only this Entra account UPN from cache (default: sign out all accounts)",
+    )
     llm_auth_logout.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
     # 8. Per-user settings & profile management subcommands
@@ -5574,23 +5592,45 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
 
     if subcmd == "auth":
         import time as _time
-        from urllib.parse import urlsplit as _urlsplit
 
-        from soclens.config import DEFAULT_M365_COPILOT_GRAPH_URL, get_local_llm_config
+        from soclens.config import get_local_llm_config
         from soclens.copilot import (
+            MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
             CopilotTokenResolver,
             clear_microsoft_auth_cache,
             default_oauth_scope_for_resource,
+            default_resource_for_provider,
             get_microsoft_auth_manager,
         )
 
         action = getattr(args, "llm_auth_action", None) or "status"
+        mgr = get_microsoft_auth_manager()
         if action == "logout":
-            cleared = clear_microsoft_auth_cache()
-            if use_json:
-                _emit_json({"ok": True, "cleared": cleared})
+            target_account = str(getattr(args, "account", None) or "").strip()
+            if target_account:
+                cleared = mgr.remove_account(target_account)
             else:
-                print(f"[+] Cleared {cleared} cached Microsoft Entra ID token(s).")
+                cleared = clear_microsoft_auth_cache()
+            if use_json:
+                _emit_json({"ok": True, "cleared": cleared, "account": target_account or None})
+            else:
+                if target_account:
+                    print(f"[+] Removed cached Entra session entries for {target_account} ({cleared}).")
+                else:
+                    print(f"[+] Cleared {cleared} cached Microsoft Entra ID token(s).")
+            return 0
+
+        if action == "accounts":
+            accounts = mgr.list_accounts()
+            if use_json:
+                _emit_json({"ok": True, "auth_library": "msal", "accounts": accounts})
+            elif not accounts:
+                print("No cached Microsoft Entra ID accounts.")
+            else:
+                for acct in accounts:
+                    uname = acct.get("username") or ""
+                    tid = acct.get("tenant_id") or ""
+                    print(f"- {uname} (tenant={tid})" if tid else f"- {uname}")
             return 0
 
         target_prov = getattr(args, "provider", "copilot_studio") or "copilot_studio"
@@ -5600,21 +5640,16 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             ms_tenant_id=getattr(args, "tenant_id", None),
             ms_client_id=getattr(args, "client_id", None),
             ms_client_secret=getattr(args, "client_secret", None),
+            ms_client_cert_path=getattr(args, "client_cert", None),
             ms_oauth_scope=getattr(args, "scope", None),
             ms_authority_host=getattr(args, "authority_host", None),
+            ms_account=getattr(args, "account", None),
         )
-        if target_prov == "m365_copilot":
-            g_parts = _urlsplit(cfg.ms_graph_base_url or DEFAULT_M365_COPILOT_GRAPH_URL)
-            resource = f"{g_parts.scheme}://{g_parts.netloc}" if g_parts.scheme and g_parts.netloc else "https://graph.microsoft.com"
-        elif target_prov == "security_copilot":
-            resource = "https://api.securitycopilot.microsoft.com"
-        else:
-            resource = "https://api.powerplatform.com"
-        mgr = get_microsoft_auth_manager()
+        resource = default_resource_for_provider(target_prov, cfg)
         eff_mode = cfg.ms_auth_mode or "token"
         eff_scope = (
             (cfg.ms_oauth_scope or "").strip()
-            or default_oauth_scope_for_resource(resource, auth_mode=eff_mode)
+            or default_oauth_scope_for_resource(resource, auth_mode=eff_mode, provider=target_prov)
         )
 
         if action == "status":
@@ -5623,15 +5658,24 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 tenant_id=cfg.ms_tenant_id,
                 client_id=cfg.ms_client_id,
                 client_secret=cfg.ms_client_secret,
+                client_cert_path=cfg.ms_client_cert_path,
                 resource=resource,
                 scope=eff_scope,
                 auth_mode=eff_mode,
+                account=cfg.ms_account,
+                provider=target_prov,
             )
             status["provider"] = target_prov
+            status["required_scopes"] = list(
+                MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER.get(target_prov, ())
+            )
             if use_json:
                 _emit_json(status)
             else:
-                print(f"Microsoft Auth Mode: {status.get('auth_mode')}")
+                print(
+                    f"Microsoft Auth Mode: {status.get('auth_mode')} "
+                    f"({status.get('auth_library', 'msal')} {status.get('msal_version') or ''})".strip()
+                )
                 print(f"Provider / Resource: {target_prov} ({status.get('resource')})")
                 print(f"Authority / Tenant: {status.get('authority_host')} / {status.get('tenant_id') or '<unset>'}")
                 print(f"Client ID: {status.get('client_id') or '<unset>'}")
@@ -5640,6 +5684,12 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                     print(f"Account: {status.get('upn')}")
                 if status.get("expires_at"):
                     print(f"Expires In: {status.get('expires_in_seconds')}s")
+                accounts = status.get("accounts") or []
+                if len(accounts) > 1:
+                    print(
+                        "Cached Accounts: "
+                        + ", ".join(str(a.get("username") or "") for a in accounts if a.get("username"))
+                    )
             return 0
 
         if action == "login":
@@ -5649,8 +5699,11 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                     tenant_id=cfg.ms_tenant_id,
                     client_id=cfg.ms_client_id,
                     client_secret=cfg.ms_client_secret,
+                    client_cert_path=cfg.ms_client_cert_path,
                     resource=resource,
                     scope=eff_scope,
+                    account_hint=cfg.ms_account,
+                    provider=target_prov,
                     verify_ssl=cfg.verify_ssl,
                     open_browser=not bool(getattr(args, "no_browser", False)),
                     wait=False,
@@ -5681,8 +5734,10 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                     tenant_id=cfg.ms_tenant_id,
                     client_id=cfg.ms_client_id,
                     client_secret=cfg.ms_client_secret,
+                    client_cert_path=cfg.ms_client_cert_path,
                     resource=resource,
                     scope=eff_scope,
+                    provider=target_prov,
                     verify_ssl=cfg.verify_ssl,
                 )
                 print(
@@ -5704,7 +5759,9 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                     print("[-] Timed out waiting for Entra ID device-code sign-in.", file=sys.stderr)
                     return 1
             else:
-                resolver = CopilotTokenResolver.from_config(cfg, resource=resource)
+                resolver = CopilotTokenResolver.from_config(
+                    cfg, resource=resource, provider=target_prov
+                )
                 resolver.get_token()
 
             final_status = mgr.get_status(
@@ -5712,17 +5769,20 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 tenant_id=cfg.ms_tenant_id,
                 client_id=cfg.ms_client_id,
                 client_secret=cfg.ms_client_secret,
+                client_cert_path=cfg.ms_client_cert_path,
                 resource=resource,
                 scope=eff_scope,
                 auth_mode=eff_mode,
+                account=cfg.ms_account,
+                provider=target_prov,
             )
             final_status["ok"] = True
             final_status["provider"] = target_prov
             if use_json:
                 _emit_json(final_status)
             else:
-                acct = final_status.get("upn") or final_status.get("auth_mode")
-                print(f"[+] Microsoft authentication succeeded ({acct}).")
+                signed_acct = final_status.get("upn") or final_status.get("auth_mode")
+                print(f"[+] Microsoft authentication succeeded ({signed_acct}).")
             return 0
 
         print(f"[-] Unsupported auth action: {action}", file=sys.stderr)

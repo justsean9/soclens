@@ -1,6 +1,8 @@
 # Microsoft Enterprise Copilot, Copilot Studio & Security Copilot Guide (KB & Install Appendix)
 
-This guide explains how to connect **SOCLens** to **Microsoft Enterprise Copilot Chat**, **Copilot Studio custom agents** (Direct-to-Engine and Direct Line v3), and **Microsoft Security Copilot** using **full Microsoft Entra ID authentication** (Browser PKCE, Device Code, Client Credentials, `pac CLI`, `az CLI`, or Direct Line Entra SSO) so you **do not** need to weaken Copilot Studio agents to `"No authentication"` — and how to run **multiple concurrent agent chat threads** in the SOCLens Web UI, store tokens safely in your PAM/Vault, and deploy offline.
+This guide explains how to connect **SOCLens** to **Microsoft Enterprise Copilot Chat**, **Copilot Studio custom agents** (Direct-to-Engine and Direct Line v3), and **Microsoft Security Copilot** using **Microsoft's official MSAL (`msal`) + `PyJWT` Entra ID authentication** (Browser PKCE, Device Code, Client Secret or X.509 PEM Certificate, `pac CLI`, `az CLI`, or Direct Line Entra SSO) so you **do not** need to weaken Copilot Studio agents to `"No authentication"` — and how to run **multiple concurrent agent chat threads** in the SOCLens Web UI, store tokens safely in your PAM/Vault, and deploy offline.
+
+> **Pure Entra ID Authentication (No Windows Hello / WAM Broker):** SOCLens explicitly disables OS token brokers (`allow_broker=False` in MSAL) and never invokes Windows Hello / WAM prompts. Authentication goes directly through Microsoft Entra ID (`login.microsoftonline.com`) and persists MSAL tokens in an encrypted cache alongside your settings (`msal_token_cache.enc`, encrypted via AES-256-GCM using `soclens.settings_crypto`).
 
 ---
 
@@ -10,35 +12,48 @@ SOCLens supports four Microsoft Copilot providers alongside Ollama, OpenAI-compa
 
 | Provider (`--provider`) | Microsoft Surface | Copilot Studio Auth Compatibility | Auth Options Supported | Best Use Case |
 | :--- | :--- | :--- | :--- | :--- |
-| **`copilot_studio`** *(Direct-to-Engine / D2E)* | Power Platform Agentic Runtime (`/copilotstudio/.../conversations`) | **Natively supports `"Authenticate with Microsoft"`** | `entra_interactive` (PKCE), `entra_device_code`, `entra_client_credentials`, `pac_cli`, `az_cli`, `token` | **Recommended** for authenticated Copilot Studio custom agents with native SSE streaming & reasoning traces |
+| **`copilot_studio`** *(Direct-to-Engine / D2E)* | Power Platform Agentic Runtime (`/copilotstudio/.../conversations`) | **Natively supports `"Authenticate with Microsoft"`** | `entra_interactive` (PKCE), `entra_device_code`, `entra_client_credentials` (Secret or X.509 PEM Cert), `pac_cli`, `az_cli`, `token` | **Recommended** for authenticated Copilot Studio custom agents with native SSE streaming & reasoning traces |
 | **`copilot_directline`** *(Direct Line v3)* | Bot Framework Direct Line v3 / Token Endpoint | Supports **"Authenticate manually" (Microsoft Entra ID v2 + SSO)** via `OAuthCard` / `signin/tokenExchange` *(not integrated-only M365 channel)* | `ms_copilot_directline_secret` / `ms_copilot_token_endpoint` + Entra ID OAuth SSO (`entra_interactive`, `entra_device_code`, `az_cli`, `pac_cli`) | Direct Line v3 bots & Token Endpoint channels with Microsoft user SSO |
-| **`m365_copilot`** | Microsoft 365 Enterprise Copilot Chat (`graph.microsoft.com/beta/copilot/conversations`) | M365 WorkIQ + Graph | `entra_interactive`, `entra_device_code`, `entra_client_credentials`, `az_cli`, `token` | Lowest-cost direct Enterprise Copilot Chat grounded in M365 work data + web search |
+| **`m365_copilot`** | Microsoft 365 Enterprise Copilot Chat (`graph.microsoft.com/beta/copilot/conversations`) | M365 WorkIQ + Graph *(Delegated User Auth Only)* | `entra_interactive`, `entra_device_code`, `az_cli`, `token` *(app-only `entra_client_credentials` is blocked by Graph)* | Lowest-cost direct Enterprise Copilot Chat grounded in M365 work data + web search |
 | **`security_copilot`** | Microsoft Security Copilot (`graph.microsoft.com/beta/security/securityCopilot/workspaces`) | Security Copilot SCUs + RBAC | `entra_interactive`, `entra_device_code`, `entra_client_credentials`, `az_cli`, `token` | Defender / Sentinel / Intune SOC investigations |
 
 ---
 
-## 2. Microsoft Authentication for Copilot Studio Direct (`copilot_studio` & `copilot_directline`)
+## 2. Microsoft Authentication for Enterprise M365 & Copilot Studio
 
-To keep **Security → Authentication** enabled on your Copilot Studio agent (avoiding `"No authentication"`), choose one of the Microsoft authentication paths below.
+To keep **Security → Authentication** enabled on your Copilot Studio agent (avoiding `"No authentication"`) and connect Enterprise M365 Copilot Chat cleanly, choose one of the Microsoft authentication paths below.
 
-### Option A: Entra ID App Registration + Browser PKCE / Device Code / Client Secret (Recommended)
+### Option A: Entra ID App Registration + Browser PKCE / Device Code / Confidential Client (Recommended)
 
 1. In **Microsoft Entra admin center** → **App registrations** → **New registration**:
    - **Redirect URI** (for Interactive Browser PKCE): select **Mobile and desktop applications** (`Public client/native`) and add `http://localhost`.
    - Under **Authentication → Advanced settings**: set **Allow public client flows = Yes** if you plan to use **Device Code** (`entra_device_code`).
-   - Under **API permissions → Add a permission → APIs my organization uses**:
-     - Search for **Power Platform API** (`https://api.powerplatform.com`) and add **Delegated permissions → `CopilotStudio.Copilots.Invoke`** *(required for `copilot_studio` Direct-to-Engine `"Authenticate with Microsoft"`)*.
-     - For `m365_copilot` / `security_copilot`, add the corresponding Microsoft Graph delegated scopes.
+   - Under **API permissions → Add a permission**:
+     - **For `copilot_studio` / `copilot_directline` (Power Platform API):** choose **APIs my organization uses → Power Platform API** (`https://api.powerplatform.com`) → **Delegated permissions → `CopilotStudio.Copilots.Invoke`**.
+     - **For `m365_copilot` (Microsoft Graph Delegated — Required by Microsoft):** choose **Microsoft Graph → Delegated permissions** and add all 8 scopes:
+       - `Sites.Read.All`
+       - `Mail.Read`
+       - `People.Read.All`
+       - `OnlineMeetingTranscript.Read.All`
+       - `Chat.Read`
+       - `ChannelMessage.Read.All`
+       - `ExternalItem.Read.All`
+       - `User.Read`
+     - **For `security_copilot` (Microsoft Graph Delegated):** choose **Microsoft Graph → Delegated permissions → `SecurityCopilotWorkspaces.ReadWrite.All`** and **`User.Read`**.
      - Grant admin consent (or configure enterprise pre-authorization as required by your tenant).
-2. In **SOCLens → Settings → AI & LLM → Copilot Studio Direct (D2E + Microsoft Auth)**:
-   - Set **MS Copilot Auth Mode** to `entra_interactive` (Browser PKCE with automatic silent refresh), `entra_device_code` (headless terminal/bastion), or `entra_client_credentials` (app-only daemon).
-   - Fill **MS Entra ID Tenant ID** (`organizations` or `<TENANT_UUID>`), **MS Entra ID App (Client) ID** (`<CLIENT_UUID>`), and optionally **MS Entra ID Client Secret** (`ms_copilot_client_secret`).
+2. In **SOCLens → Settings → AI & LLM → Copilot Studio Direct (D2E + Microsoft Auth)** or **Microsoft 365 Copilot (Graph Chat)**:
+   - Set **MS Copilot Auth Mode** to `entra_interactive` (Browser PKCE with automatic silent refresh), `entra_device_code` (headless terminal/bastion), or `entra_client_credentials` (for `copilot_studio` / `security_copilot` daemon flows — *not* supported by M365 Copilot Chat).
+   - Fill **MS Entra ID Tenant ID** (`organizations` or `<TENANT_UUID>`) and **MS Entra ID App (Client) ID** (`<CLIENT_UUID>`).
+   - Optional confidential credentials: set **MS Entra ID Client Secret** (`ms_copilot_client_secret`) or **MS Entra Client Certificate Path (PEM)** (`ms_copilot_client_cert_path`, combining your X.509 certificate + unencrypted PEM private key).
+   - Optional multi-account selection: set **MS Entra Account Hint / UPN** (`ms_copilot_account`) to select a specific cached Entra user without clearing other accounts.
    - Provide **Copilot Studio Direct-to-Engine URL** (`ms_copilot_d2e_url`), **OR** simply set **Power Platform Environment ID** (`ms_copilot_environment_id`) + **Copilot Studio Agent Schema** (`ms_copilot_agent_schema`) so SOCLens constructs the D2E endpoint automatically (`https://<env_prefix>.<env_suffix>.environment.api.powerplatform.com/copilotstudio/dataverse-backed/authenticated/bots/<schema>/conversations?api-version=2022-03-01-preview`).
 3. Click **Sign in with Microsoft...** in Settings (or directly inside **AI Threat Hunt** / **Queue Triage Chat** when prompted `[MICROSOFT_AUTH_REQUIRED]`), or run:
    ```bash
-   soclens llm auth login --provider copilot_studio --auth-mode entra_interactive
-   soclens llm auth status --provider copilot_studio
+   soclens llm auth login --provider m365_copilot --auth-mode entra_interactive
+   soclens llm auth status --provider m365_copilot
+   soclens llm auth accounts
    ```
+   All refresh tokens and cached access tokens persist encrypted across restarts in `msal_token_cache.enc` (`0o600`), and all Microsoft transports automatically retry once with `force_refresh=True` on HTTP 401.
 
 ### Option B: Direct Line v3 with Microsoft Auth (`copilot_directline` + `OAuthCard` SSO)
 
@@ -133,9 +148,11 @@ SOCLens includes a ready-to-use `security_copilot` provider targeting Microsoft 
 
 ```bash
 # Authenticate or inspect Microsoft Entra ID session
-soclens llm auth status --provider copilot_studio
-soclens llm auth login --provider copilot_studio --auth-mode entra_interactive
+soclens llm auth status --provider m365_copilot
+soclens llm auth login --provider m365_copilot --auth-mode entra_interactive
 soclens llm auth login --provider copilot_studio --auth-mode entra_device_code
+soclens llm auth accounts
+soclens llm auth logout --account analyst@contoso.com
 soclens llm auth logout
 
 # Check connectivity
@@ -162,17 +179,18 @@ soclens llm explain-sigma --provider m365_copilot --file suspicious_ps.yml
 
 ---
 
-## 6. Storing Tokens Securely (Encrypted Settings & PAM / Vault)
+## 6. Storing Tokens Securely (Encrypted Settings, Encrypted MSAL Cache & PAM / Vault)
 
 All Copilot secret fields (`ms_copilot_client_secret`, `ms_copilot_bearer_token`, `ms_copilot_token_endpoint`, `ms_copilot_directline_secret`) are:
 - Encrypted at rest in SOCLens's per-user `settings.json` (never committed to Git and never included in offline deployment bundles).
 - Registered as **PAM / Secret Manager managed keys**, so you can map them directly to **Akeyless**, **Bitwarden**, **HashiCorp Vault**, **1Password Connect**, or **Delinea Secret Server** via **Settings → Secret Manager (PAM / Vault)**.
+- Interactive and device-code MSAL OAuth tokens/refresh tokens persist across restarts in `msal_token_cache.enc` alongside your settings path (`0o600`), encrypted at rest with `soclens.settings_crypto` (respecting passphrase lock/unlock state when enabled).
 
 ---
 
 ## 7. Appendix: Online & Air-Gapped Offline Installation
 
-SOCLens's Microsoft Copilot integration uses the existing `requests` + `ConfiguredSession` stack, so **no extra Python packages are required** beyond the standard SOCLens dependencies.
+SOCLens uses **Microsoft's official `msal` library** (`msal>=1.31.0`) together with **`PyJWT`** and the existing `requests` + `ConfiguredSession` stack (respecting corporate SSL inspection bundles and proxy settings, with `allow_broker=False` so Windows Hello/WAM brokers are never invoked). Both packages are declared in `pyproject.toml`, locked in `uv.lock`, and exported in `.github/requirements/ci-dev.txt` and `.github/requirements/packaging.txt`.
 
 ### Standard Online Install
 ```bash

@@ -15,10 +15,13 @@ import pytest
 
 from soclens.config import build_copilot_d2e_url, get_local_llm_config, parse_copilot_agent_presets
 from soclens.copilot import (
+    MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
     CopilotDirectLineTransport,
     CopilotTokenResolver,
+    MicrosoftAuthManager,
     clear_microsoft_auth_cache,
     default_oauth_scope_for_resource,
+    default_resource_for_provider,
     extract_activity_text,
     extract_m365_reply_text,
     get_microsoft_auth_manager,
@@ -33,14 +36,45 @@ from soclens.llm import (
 )
 
 
-def _make_jwt(exp: float, upn: str = "analyst@contoso.com") -> str:
+def _make_jwt(
+    exp: float,
+    upn: str = "analyst@contoso.com",
+    *,
+    name: str | None = None,
+    nonce: str | None = None,
+    oid: str = "33333333-3333-3333-3333-333333333333",
+    tid: str = "11111111-1111-1111-1111-111111111111",
+    aud: str = "22222222-2222-2222-2222-222222222222",
+    iss: str | None = None,
+) -> str:
     header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).decode().rstrip("=")
-    payload = (
-        base64.urlsafe_b64encode(json.dumps({"exp": exp, "upn": upn}).encode())
+    claims: dict[str, Any] = {
+        "exp": exp,
+        "iat": int(time.time()),
+        "upn": upn,
+        "preferred_username": upn,
+        "name": name or upn.split("@", 1)[0],
+        "oid": oid,
+        "sub": oid,
+        "tid": tid,
+        "aud": aud,
+        "iss": iss or f"https://login.microsoftonline.com/{tid}/v2.0",
+    }
+    if nonce:
+        claims["nonce"] = nonce
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"{header}.{payload}.sig"
+
+
+def _make_client_info(
+    uid: str = "33333333-3333-3333-3333-333333333333",
+    tid: str = "11111111-1111-1111-1111-111111111111",
+) -> str:
+    return (
+        base64.urlsafe_b64encode(json.dumps({"uid": uid, "utid": tid}).encode())
         .decode()
         .rstrip("=")
     )
-    return f"{header}.{payload}.sig"
 
 
 def _fake_response(
@@ -51,6 +85,7 @@ def _fake_response(
 ) -> MagicMock:
     resp = MagicMock()
     resp.status_code = status_code
+    resp.headers = {"Content-Type": "application/json"}
     resp.text = text or (json.dumps(json_data) if json_data is not None else "")
     if json_data is not None:
         resp.json.return_value = json_data
@@ -59,6 +94,74 @@ def _fake_response(
     if lines is not None:
         resp.iter_lines.return_value = iter(lines)
     return resp
+
+
+def _build_msal_entra_session(
+    *,
+    token_responder: Any = None,
+    device_responses: list[tuple[int, dict[str, Any]]] | None = None,
+    extra_responses: list[MagicMock] | None = None,
+) -> MagicMock:
+    """Create a requests.Session stub supporting OIDC discovery + MSAL flows + non-Entra calls."""
+    dc_queue = list(device_responses or [])
+    extra_queue = list(extra_responses or [])
+    token_requests: list[dict[str, Any]] = []
+
+    def _handle_request(*args: Any, **kwargs: Any) -> MagicMock:
+        url = str(kwargs.get("url") or (args[1] if len(args) > 1 else ""))
+        data = kwargs.get("data") or {}
+        if "/v2.0/.well-known/openid-configuration" in url:
+            base = url.split("/v2.0/.well-known/")[0]
+            return _fake_response(
+                200,
+                {
+                    "authorization_endpoint": f"{base}/oauth2/v2.0/authorize",
+                    "token_endpoint": f"{base}/oauth2/v2.0/token",
+                    "device_authorization_endpoint": f"{base}/oauth2/v2.0/devicecode",
+                    "issuer": f"{base}/v2.0",
+                },
+            )
+        if url.endswith("/oauth2/v2.0/devicecode"):
+            if dc_queue:
+                st, body = dc_queue.pop(0)
+                return _fake_response(st, body)
+            return _fake_response(
+                200,
+                {
+                    "device_code": "dc-internal-secret-999",
+                    "user_code": "SOC-1234",
+                    "verification_uri": "https://login.example.test/devicelogin",
+                    "interval": 1,
+                    "expires_in": 600,
+                    "message": "Enter SOC-1234 at https://login.example.test/devicelogin",
+                },
+            )
+        if url.endswith("/oauth2/v2.0/token"):
+            req_data = dict(data) if isinstance(data, dict) else {}
+            token_requests.append(req_data)
+            if token_responder is not None:
+                st, body = token_responder(req_data)
+                return _fake_response(st, body)
+        if extra_queue:
+            return extra_queue.pop(0)
+        raise AssertionError(f"Unexpected request in offline test: {args} {kwargs}")
+
+    sess = MagicMock()
+    sess.token_requests = token_requests
+    sess.extra_calls: list[dict[str, Any]] = []
+
+    def _wrapped_request(*args: Any, **kwargs: Any) -> MagicMock:
+        url = str(kwargs.get("url") or (args[1] if len(args) > 1 else ""))
+        if (
+            "/v2.0/.well-known/openid-configuration" not in url
+            and not url.endswith("/oauth2/v2.0/devicecode")
+            and not url.endswith("/oauth2/v2.0/token")
+        ):
+            sess.extra_calls.append({"args": args, "kwargs": kwargs})
+        return _handle_request(*args, **kwargs)
+
+    sess.request.side_effect = _wrapped_request
+    return sess
 
 
 def test_inspect_jwt_expiry_and_token_resolver_expired() -> None:
@@ -453,31 +556,43 @@ def test_build_copilot_d2e_url_and_no_ollama_leak(monkeypatch: pytest.MonkeyPatc
     assert cfg_exp.base_url == d2e_explicit
 
 
-def test_microsoft_auth_manager_client_creds_and_refresh() -> None:
+def test_microsoft_auth_manager_client_creds_and_refresh(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
     clear_microsoft_auth_cache()
     mgr = get_microsoft_auth_manager()
     try:
         tok_soon = _make_jwt(time.time() + 10, upn="svc@example.com")
         tok_fresh = _make_jwt(time.time() + 3600, upn="svc@example.com")
-        sess = MagicMock()
-        sess.request.side_effect = [
-            _fake_response(
-                200,
-                {
-                    "access_token": tok_soon,
-                    "refresh_token": "rf-tok-1",
-                    "expires_in": 10,
-                },
-            ),
-            _fake_response(
-                200,
-                {
-                    "access_token": tok_fresh,
-                    "refresh_token": "rf-tok-2",
+        tok_cert = _make_jwt(time.time() + 3600, upn="cert-svc@example.com")
+        calls = {"n": 0}
+
+        def _on_token(req_data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            calls["n"] += 1
+            if "client_assertion" in req_data:
+                return 200, {
+                    "access_token": tok_cert,
+                    "token_type": "Bearer",
                     "expires_in": 3600,
-                },
-            ),
-        ]
+                }
+            if calls["n"] == 1:
+                return 200, {
+                    "access_token": tok_soon,
+                    "token_type": "Bearer",
+                    "expires_in": 10,
+                }
+            return 200, {
+                "access_token": tok_fresh,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            }
+
+        sess = _build_msal_entra_session(token_responder=_on_token)
         got1 = mgr.get_token(
             auth_mode="entra_client_credentials",
             authority_host="https://login.microsoftonline.com",
@@ -490,7 +605,7 @@ def test_microsoft_auth_manager_client_creds_and_refresh() -> None:
         )
         assert got1 == tok_soon
 
-        # Second call sees expiring token (<60s remaining) and uses refresh_token automatically
+        # Short-lived app token is re-acquired automatically via client_credentials; valid cached token reuses cache
         got2 = mgr.get_token(
             auth_mode="entra_client_credentials",
             authority_host="https://login.microsoftonline.com",
@@ -502,9 +617,19 @@ def test_microsoft_auth_manager_client_creds_and_refresh() -> None:
             session=sess,
         )
         assert got2 == tok_fresh
-        assert sess.request.call_count == 2
-        assert sess.request.call_args_list[1].kwargs["data"]["grant_type"] == "refresh_token"
-        assert sess.request.call_args_list[1].kwargs["data"]["refresh_token"] == "rf-tok-1"
+        got2_cached = mgr.get_token(
+            auth_mode="entra_client_credentials",
+            authority_host="https://login.microsoftonline.com",
+            tenant_id="11111111-1111-1111-1111-111111111111",
+            client_id="22222222-2222-2222-2222-222222222222",
+            client_secret="test-secret-value-1",
+            resource="https://api.example.test",
+            scope="https://api.example.test/.default",
+            session=sess,
+        )
+        assert got2_cached == tok_fresh
+        assert len(sess.token_requests) == 2
+        assert sess.token_requests[1]["grant_type"] == "client_credentials"
 
         status = mgr.get_status(
             authority_host="https://login.microsoftonline.com",
@@ -516,64 +641,222 @@ def test_microsoft_auth_manager_client_creds_and_refresh() -> None:
             auth_mode="entra_client_credentials",
         )
         assert status["signed_in"] is True
+        assert status["auth_library"] == "msal"
         assert status["upn"] == "svc@example.com"
+
+        # X.509 PEM certificate + RSA key credential path sends JWT client_assertion via MSAL
+        priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "soclens.example.test")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subj)
+            .issuer_name(subj)
+            .public_key(priv_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(UTC) - timedelta(minutes=5))
+            .not_valid_after(datetime.now(UTC) + timedelta(days=7))
+            .sign(priv_key, hashes.SHA256())
+        )
+        pem_path = tmp_path / "entra_client_cert.pem"
+        pem_path.write_bytes(
+            cert.public_bytes(serialization.Encoding.PEM)
+            + priv_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        got_cert = mgr.get_token(
+            auth_mode="entra_client_credentials",
+            authority_host="https://login.microsoftonline.com",
+            tenant_id="11111111-1111-1111-1111-111111111111",
+            client_id="22222222-2222-2222-2222-222222222222",
+            client_secret=None,
+            client_cert_path=str(pem_path),
+            resource="https://cert-api.example.test",
+            scope="https://cert-api.example.test/.default",
+            session=sess,
+        )
+        assert got_cert == tok_cert
+        assert (
+            sess.token_requests[-1]["client_assertion_type"]
+            == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        )
+        raw_assertion = sess.token_requests[-1]["client_assertion"]
+        assertion_str = (
+            raw_assertion.decode("utf-8") if isinstance(raw_assertion, bytes) else str(raw_assertion)
+        )
+        assert assertion_str.count(".") == 2
+
+        with pytest.raises(RuntimeError, match="not found"):
+            mgr.get_token(
+                auth_mode="entra_client_credentials",
+                authority_host="https://login.microsoftonline.com",
+                tenant_id="11111111-1111-1111-1111-111111111111",
+                client_id="22222222-2222-2222-2222-222222222222",
+                client_secret=None,
+                client_cert_path=str(tmp_path / "missing_cert.pem"),
+                resource="https://cert-api.example.test",
+                scope="https://cert-api.example.test/.default",
+                session=sess,
+            )
     finally:
         clear_microsoft_auth_cache()
 
 
-def test_microsoft_auth_manager_device_code_and_pkce_flows() -> None:
+def test_microsoft_auth_manager_device_code_and_pkce_flows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.parse
+
+    import msal
+    import requests as req_mod
+
     clear_microsoft_auth_cache()
+    # Ensure explicit allow_broker=False (no Windows Hello / WAM broker)
+    broker_flags: list[Any] = []
+    orig_pca = msal.PublicClientApplication
+
+    def _spy_pca(*args: Any, **kwargs: Any) -> Any:
+        broker_flags.append(kwargs.get("allow_broker"))
+        return orig_pca(*args, **kwargs)
+
     mgr = get_microsoft_auth_manager()
     try:
-        tok = _make_jwt(time.time() + 3600, upn="soc-analyst@example.com")
-        sess = MagicMock()
-        sess.request.side_effect = [
-            _fake_response(
-                200,
-                {
-                    "device_code": "dc-internal-secret-999",
-                    "user_code": "SOC-1234",
-                    "verification_uri": "https://login.example.test/devicelogin",
-                    "interval": 2,
-                    "expires_in": 600,
-                    "message": "Enter SOC-1234",
-                },
-            ),
-            _fake_response(400, {"error": "authorization_pending"}),
-            _fake_response(200, {"access_token": tok, "expires_in": 3600, "refresh_token": "r-dc"}),
-        ]
-        started = mgr.start_device_code_flow(
-            authority_host="https://login.microsoftonline.com",
-            tenant_id="organizations",
-            client_id="22222222-2222-2222-2222-222222222222",
-            client_secret=None,
-            resource="https://api.example.test",
-            scope=default_oauth_scope_for_resource(
-                "https://api.example.test", auth_mode="entra_device_code"
-            ),
-            session=sess,
+        tid = "11111111-1111-1111-1111-111111111111"
+        cid = "22222222-2222-2222-2222-222222222222"
+        uid1 = "33333333-3333-3333-3333-333333333331"
+        uid2 = "33333333-3333-3333-3333-333333333332"
+        tok_dc = _make_jwt(time.time() + 3600, upn="soc-analyst@example.com", oid=uid1, tid=tid, aud=cid)
+        tok_dc_refreshed = _make_jwt(
+            time.time() + 7200, upn="soc-analyst@example.com", oid=uid1, tid=tid, aud=cid
         )
-        assert started["user_code"] == "SOC-1234"
-        assert "device_code" not in started
+        tok_pkce = _make_jwt(time.time() + 3600, upn="pkce-user@example.com", oid=uid2, tid=tid, aud=cid)
+        state_holder: dict[str, Any] = {
+            "dc_polls": 0,
+            "pkce_nonce": None,
+            "current_scope": "https://api.example.test/CopilotStudio.Copilots.Invoke",
+        }
 
-        p1 = mgr.poll_device_code_flow(started["flow_id"], session=sess)
-        assert p1["status"] == "pending"
-        p2 = mgr.poll_device_code_flow(started["flow_id"], session=sess)
-        assert p2["status"] == "authenticated"
-        assert p2["upn"] == "soc-analyst@example.com"
+        def _on_token(req_data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            gt = str(req_data.get("grant_type") or "")
+            if gt == "urn:ietf:params:oauth:grant-type:device_code":
+                state_holder["dc_polls"] += 1
+                if state_holder["dc_polls"] == 1:
+                    return 400, {"error": "authorization_pending"}
+                return 200, {
+                    "access_token": tok_dc,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "r-dc-secret",
+                    "scope": state_holder["current_scope"],
+                    "client_info": _make_client_info(uid=uid1, tid=tid),
+                    "id_token": tok_dc,
+                }
+            if gt == "refresh_token":
+                return 200, {
+                    "access_token": tok_dc_refreshed,
+                    "token_type": "Bearer",
+                    "expires_in": 7200,
+                    "refresh_token": "r-dc-secret-2",
+                    "scope": state_holder["current_scope"],
+                    "client_info": _make_client_info(uid=uid1, tid=tid),
+                    "id_token": _make_jwt(time.time() + 7200, upn="soc-analyst@example.com", oid=uid1, tid=tid, aud=cid),
+                }
+            if gt == "authorization_code":
+                id_tok = _make_jwt(
+                    time.time() + 3600,
+                    upn="pkce-user@example.com",
+                    nonce=state_holder["pkce_nonce"],
+                    oid=uid2,
+                    tid=tid,
+                    aud=cid,
+                )
+                return 200, {
+                    "access_token": tok_pkce,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "r-pkce-secret",
+                    "scope": "https://api.example.test/CopilotStudio.Copilots.Invoke",
+                    "client_info": _make_client_info(uid=uid2, tid=tid),
+                    "id_token": id_tok,
+                }
+            raise AssertionError(f"Unexpected grant_type: {gt}")
 
-        # Now test Interactive PKCE + localhost callback server with real HTTP GET to redirect_uri
-        import urllib.parse
+        sess = _build_msal_entra_session(token_responder=_on_token)
+        with patch("soclens.copilot.msal.PublicClientApplication", side_effect=_spy_pca):
+            started = mgr.start_device_code_flow(
+                authority_host="https://login.microsoftonline.com",
+                tenant_id=tid,
+                client_id=cid,
+                client_secret=None,
+                resource="https://api.example.test",
+                scope=default_oauth_scope_for_resource(
+                    "https://api.example.test", auth_mode="entra_device_code", provider="copilot_studio"
+                ),
+                session=sess,
+            )
+            assert started["user_code"] == "SOC-1234"
+            assert "device_code" not in started
 
-        import requests as req_mod
+            p1 = mgr.poll_device_code_flow(started["flow_id"], session=sess)
+            assert p1["status"] == "pending"
+            p2 = mgr.poll_device_code_flow(started["flow_id"], session=sess)
+            assert p2["status"] == "authenticated"
+            assert p2["upn"] == "soc-analyst@example.com"
 
+        assert broker_flags and all(flag is False for flag in broker_flags)
+
+        # Verify persistent AES-256-GCM encrypted MSAL cache across simulated process restart
+        _, cache_file = mgr._cache_paths()
+        assert cache_file.is_file()
+        raw_disk = cache_file.read_text(encoding="utf-8")
+        assert tok_dc not in raw_disk
+        assert "r-dc-secret" not in raw_disk
+
+        fresh_mgr = MicrosoftAuthManager()
+        restarted_status = fresh_mgr.get_status(
+            authority_host="https://login.microsoftonline.com",
+            tenant_id=tid,
+            client_id=cid,
+            resource="https://api.example.test",
+            scope="https://api.example.test/CopilotStudio.Copilots.Invoke",
+            auth_mode="entra_device_code",
+            provider="copilot_studio",
+        )
+        assert restarted_status["signed_in"] is True
+        assert restarted_status["upn"] == "soc-analyst@example.com"
+
+        class _ConfiguredSessCM:
+            def __enter__(self) -> MagicMock:
+                return sess
+
+            def __exit__(self, *args: Any) -> bool:
+                return False
+
+        # Silent refresh via MSAL refresh_token grant on force_refresh=True
+        with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
+            refreshed = mgr.get_token(
+                auth_mode="entra_device_code",
+                authority_host="https://login.microsoftonline.com",
+                tenant_id=tid,
+                client_id=cid,
+                client_secret=None,
+                resource="https://api.example.test",
+                scope="https://api.example.test/CopilotStudio.Copilots.Invoke",
+                force_refresh=True,
+                session=sess,
+            )
+        assert refreshed == tok_dc_refreshed
+        assert any(r.get("grant_type") == "refresh_token" for r in sess.token_requests)
+
+        # Now test Interactive PKCE + localhost callback server with real HTTP POST (form_post) or GET
         pkce_start = mgr.start_interactive_pkce_flow(
             authority_host="https://login.microsoftonline.com",
-            tenant_id="organizations",
-            client_id="22222222-2222-2222-2222-222222222222",
+            tenant_id=tid,
+            client_id=cid,
             client_secret=None,
             resource="https://api.example.test",
             scope="https://api.example.test/CopilotStudio.Copilots.Invoke offline_access openid profile",
+            session=sess,
             open_browser=False,
             wait=False,
         )
@@ -581,25 +864,31 @@ def test_microsoft_auth_manager_device_code_and_pkce_flows() -> None:
         auth_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(pkce_start["auth_url"]).query)
         assert auth_qs["code_challenge_method"] == ["S256"]
         assert auth_qs["redirect_uri"] == [pkce_start["redirect_uri"]]
+        state_holder["pkce_nonce"] = auth_qs["nonce"][0]
         state_val = auth_qs["state"][0]
 
-        tok_pkce = _make_jwt(time.time() + 3600, upn="pkce-user@example.com")
-        with patch.object(
-            mgr,
-            "_post_oauth_form",
-            return_value=(200, {"access_token": tok_pkce, "refresh_token": "r-pkce", "expires_in": 3600}),
-        ):
-            cb_resp = req_mod.get(
+        with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
+            cb_resp = req_mod.post(
                 pkce_start["redirect_uri"],
-                params={"code": "auth-code-xyz", "state": state_val},
+                data={"code": "auth-code-xyz", "state": state_val},
                 timeout=5,
             )
-            assert cb_resp.status_code == 200
-            assert "SOCLens Microsoft Auth Complete" in cb_resp.text
+        assert cb_resp.status_code == 200
+        assert "SOCLens Microsoft Auth Complete" in cb_resp.text
 
         polled_pkce = mgr.poll_interactive_pkce_flow(pkce_start["flow_id"])
         assert polled_pkce["status"] == "authenticated"
         assert polled_pkce["upn"] == "pkce-user@example.com"
+
+        # Multi-account inspection & selective single-account sign-out
+        accts = mgr.list_accounts()
+        assert {a["username"] for a in accts} == {
+            "soc-analyst@example.com",
+            "pkce-user@example.com",
+        }
+        removed = mgr.remove_account("soc-analyst@example.com")
+        assert removed >= 1
+        assert [a["username"] for a in mgr.list_accounts()] == ["pkce-user@example.com"]
     finally:
         clear_microsoft_auth_cache()
 
@@ -671,30 +960,38 @@ def test_directline_oauth_card_requires_auth_or_performs_sso_exchange() -> None:
         with LocalLLMClient(config=cfg_no_auth, session=sess_no_auth) as client:
             client.chat([{"role": "user", "content": "Investigate alert"}])
 
-    # 2. With Entra Client Credentials -> obtains Microsoft token, sends signin/tokenExchange invoke, returns authenticated answer
+    # 2. With Entra Client Credentials -> obtains Microsoft token via MSAL, sends signin/tokenExchange invoke, returns authenticated answer
     tok_sso = _make_jwt(time.time() + 3600, upn="sso-bot@example.com")
-    sess_sso = MagicMock()
-    sess_sso.request.side_effect = [
-        _fake_response(200, {"token": "dl-tok-2"}),
-        _fake_response(201, {"conversationId": "dl-conv-oa-2", "token": "dl-tok-2"}),
-        _fake_response(200, {"watermark": "0", "activities": []}),
-        _fake_response(200, {"id": "act-user-2"}),
-        _fake_response(200, {"watermark": "1", "activities": [oauth_card_activity]}),
-        # _acquire_token_for_oauth_card triggers _post_oauth_form -> POST /oauth2/v2.0/token
-        _fake_response(200, {"access_token": tok_sso, "expires_in": 3600}),
-        # signin/tokenExchange invoke POST:
-        _fake_response(200, {"id": "act-invoke-resp"}),
-        # Poll post-SSO answer:
-        _fake_response(
+    sess_sso = _build_msal_entra_session(
+        token_responder=lambda _req: (
             200,
-            {
-                "watermark": "2",
-                "activities": [
-                    {"id": "act-bot-2", "type": "message", "from": {"id": "bot"}, "text": "Authenticated triage summary"}
-                ],
-            },
+            {"access_token": tok_sso, "token_type": "Bearer", "expires_in": 3600},
         ),
-    ]
+        extra_responses=[
+            _fake_response(200, {"token": "dl-tok-2"}),
+            _fake_response(201, {"conversationId": "dl-conv-oa-2", "token": "dl-tok-2"}),
+            _fake_response(200, {"watermark": "0", "activities": []}),
+            _fake_response(200, {"id": "act-user-2"}),
+            _fake_response(200, {"watermark": "1", "activities": [oauth_card_activity]}),
+            # signin/tokenExchange invoke POST:
+            _fake_response(200, {"id": "act-invoke-resp"}),
+            # Poll post-SSO answer:
+            _fake_response(
+                200,
+                {
+                    "watermark": "2",
+                    "activities": [
+                        {
+                            "id": "act-bot-2",
+                            "type": "message",
+                            "from": {"id": "bot"},
+                            "text": "Authenticated triage summary",
+                        }
+                    ],
+                },
+            ),
+        ],
+    )
     cfg_sso = get_local_llm_config(
         provider="copilot_directline",
         ms_directline_secret="dl-sec-1",
@@ -707,8 +1004,10 @@ def test_directline_oauth_card_requires_auth_or_performs_sso_exchange() -> None:
         with LocalLLMClient(config=cfg_sso, session=sess_sso) as client:
             out = client.chat([{"role": "user", "content": "Investigate alert"}])
         assert out["content"] == "Authenticated triage summary"
-        assert sess_sso.request.call_args_list[6].kwargs["json"]["name"] == "signin/tokenExchange"
-        assert sess_sso.request.call_args_list[6].kwargs["json"]["value"]["token"] == tok_sso
+        invoke_call = next(
+            c for c in sess_sso.extra_calls if (c["kwargs"].get("json") or {}).get("name") == "signin/tokenExchange"
+        )
+        assert invoke_call["kwargs"]["json"]["value"]["token"] == tok_sso
     finally:
         clear_microsoft_auth_cache()
 
@@ -798,21 +1097,40 @@ def test_cli_llm_auth_subcommands(
     monkeypatch.setenv("SOCLENS_MS_COPILOT_CLIENT_SECRET", "fake-cli-secret-val")
 
     tok = _make_jwt(time.time() + 3600, upn="cli-svc@example.com")
+    fake_sess = _build_msal_entra_session(
+        token_responder=lambda _req: (
+            200,
+            {"access_token": tok, "token_type": "Bearer", "expires_in": 3600},
+        )
+    )
+
+    class _ConfiguredSessCM:
+        def __enter__(self) -> MagicMock:
+            return fake_sess
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
     monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "login", "--provider", "copilot_studio"])
-    with patch(
-        "soclens.copilot.MicrosoftAuthManager._post_oauth_form",
-        return_value=(200, {"access_token": tok, "expires_in": 3600}),
-    ):
+    with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
         assert cli_mod.main() is None
     login_out = json.loads(capsys.readouterr().out)
     assert login_out["signed_in"] is True
+    assert login_out["auth_library"] == "msal"
     assert login_out["upn"] == "cli-svc@example.com"
     assert tok not in json.dumps(login_out)
 
-    monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "status", "--provider", "copilot_studio"])
+    monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "status", "--provider", "security_copilot"])
     assert cli_mod.main() is None
     st_out = json.loads(capsys.readouterr().out)
-    assert st_out["signed_in"] is True
+    assert st_out["resource"] == "https://graph.microsoft.com"
+    assert "SecurityCopilotWorkspaces.ReadWrite.All" in st_out["required_scopes"]
+
+    monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "accounts"])
+    assert cli_mod.main() is None
+    acct_out = json.loads(capsys.readouterr().out)
+    assert acct_out["ok"] is True
+    assert acct_out["auth_library"] == "msal"
 
     monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "logout"])
     assert cli_mod.main() is None
@@ -820,3 +1138,107 @@ def test_cli_llm_auth_subcommands(
     assert out_json["ok"] is True
     assert out_json["cleared"] >= 1
     clear_microsoft_auth_cache()
+
+
+def test_m365_copilot_enterprise_scopes_delegated_only_tz_and_401_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_microsoft_auth_cache()
+    # 1. Verify required M365 Copilot & Security Copilot Graph scopes and resources
+    m365_scope_str = default_oauth_scope_for_resource(
+        "https://graph.microsoft.com", auth_mode="entra_interactive", provider="m365_copilot"
+    )
+    for perm in MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["m365_copilot"]:
+        assert f"https://graph.microsoft.com/{perm}" in m365_scope_str
+    assert len(MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["m365_copilot"]) == 8
+
+    sec_cfg = get_local_llm_config(provider="security_copilot")
+    assert default_resource_for_provider("security_copilot", sec_cfg) == "https://graph.microsoft.com"
+
+    # 2. M365 Copilot explicitly blocks app-only client_credentials with clear error
+    cfg_app = get_local_llm_config(
+        provider="m365_copilot",
+        ms_auth_mode="entra_client_credentials",
+        ms_tenant_id="11111111-1111-1111-1111-111111111111",
+        ms_client_id="22222222-2222-2222-2222-222222222222",
+        ms_client_secret="app-secret",
+    )
+    with pytest.raises(LocalLLMError, match="delegated"):
+        with LocalLLMClient(config=cfg_app, session=MagicMock()) as client:
+            client.chat([{"role": "user", "content": "Hello"}])
+
+    # 3. Delegated user session uses active IANA timezone and retries once with force_refresh=True on HTTP 401
+    monkeypatch.setattr("soclens.copilot.get_active_timezone", lambda: "America/Chicago")
+    tid = "11111111-1111-1111-1111-111111111111"
+    cid = "22222222-2222-2222-2222-222222222222"
+    uid = "33333333-3333-3333-3333-333333333339"
+    tok_initial = _make_jwt(time.time() + 3600, upn="m365-user@example.com", oid=uid, tid=tid, aud=cid)
+    tok_refreshed = _make_jwt(time.time() + 7200, upn="m365-user@example.com", oid=uid, tid=tid, aud=cid)
+
+    def _on_token(req_data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        gt = str(req_data.get("grant_type") or "")
+        if gt == "urn:ietf:params:oauth:grant-type:device_code":
+            return 200, {
+                "access_token": tok_initial,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "refresh_token": "rt-m365-1",
+                "scope": " ".join(MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["m365_copilot"]),
+                "client_info": _make_client_info(uid=uid, tid=tid),
+                "id_token": tok_initial,
+            }
+        if gt == "refresh_token":
+            return 200, {
+                "access_token": tok_refreshed,
+                "token_type": "Bearer",
+                "expires_in": 7200,
+                "refresh_token": "rt-m365-2",
+                "scope": " ".join(MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["m365_copilot"]),
+                "client_info": _make_client_info(uid=uid, tid=tid),
+                "id_token": tok_refreshed,
+            }
+        raise AssertionError(f"Unexpected token grant {gt}")
+
+    graph_sess = _build_msal_entra_session(
+        token_responder=_on_token,
+        extra_responses=[
+            # start_conversation returns 401 -> triggers MSAL refresh_token retry -> 201 conversation
+            _fake_response(401, {"error": {"code": "InvalidAuthenticationToken", "message": "Expired"}}),
+            _fake_response(201, {"id": "m365-conv-1"}),
+            _fake_response(
+                200,
+                {
+                    "id": "m365-conv-1",
+                    "messages": [{"text": "Hello back from Enterprise M365 Copilot."}],
+                },
+            ),
+        ],
+    )
+    mgr = get_microsoft_auth_manager()
+    try:
+        flow = mgr.start_device_code_flow(
+            authority_host="https://login.microsoftonline.com",
+            tenant_id=tid,
+            client_id=cid,
+            resource="https://graph.microsoft.com",
+            scope=m365_scope_str,
+            provider="m365_copilot",
+            session=graph_sess,
+        )
+        assert mgr.poll_device_code_flow(flow["flow_id"], session=graph_sess)["status"] == "authenticated"
+
+        cfg_user = get_local_llm_config(
+            provider="m365_copilot",
+            ms_auth_mode="entra_device_code",
+            ms_tenant_id=tid,
+            ms_client_id=cid,
+        )
+        with LocalLLMClient(config=cfg_user, session=graph_sess) as client:
+            reply = client.chat([{"role": "user", "content": "Check my schedule and alerts"}])
+        assert reply["content"] == "Hello back from Enterprise M365 Copilot."
+        assert reply["conversation_id"] == "m365-conv-1"
+        assert graph_sess.extra_calls[0]["kwargs"]["headers"]["Authorization"] == f"Bearer {tok_initial}"
+        assert graph_sess.extra_calls[1]["kwargs"]["headers"]["Authorization"] == f"Bearer {tok_refreshed}"
+        assert graph_sess.extra_calls[2]["kwargs"]["json"]["locationHint"]["timeZone"] == "America/Chicago"
+    finally:
+        clear_microsoft_auth_cache()

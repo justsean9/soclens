@@ -1,11 +1,10 @@
 """Microsoft Copilot (M365 Chat, Copilot Studio Direct/D2E, Direct Line, Security Copilot) transports.
 
-All transports operate synchronously over ``requests.Session`` / ``ConfiguredSession``
-with zero extra runtime dependencies so air-gapped ``wheelhouse/`` builds remain small
-and reliable. Authentication supports both zero-App-Reg token paths and full Microsoft
-Entra ID OAuth 2.0 flows:
+All API transports operate synchronously over ``requests.Session`` / ``ConfiguredSession``
+while Microsoft Entra ID OAuth 2.0 authentication is powered by Microsoft's official
+``msal`` (MSAL Python) library with AES-256-GCM encrypted persistent token caching:
 
-- ``m365_copilot``: Microsoft Graph ``/beta/copilot/conversations``.
+- ``m365_copilot``: Microsoft Graph ``/beta/copilot/conversations`` (delegated Entra user login).
 - ``copilot_studio``: Copilot Studio Direct-to-Engine (D2E) POST + SSE (supports ``Authenticate with Microsoft``).
 - ``copilot_directline``: Copilot Studio Direct Line v3 with optional Entra ID OAuthCard SSO.
 - ``security_copilot``: Microsoft Graph ``/beta/security/securityCopilot/workspaces``.
@@ -13,25 +12,32 @@ Entra ID OAuth 2.0 flows:
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import html as html_lib
 import json
 import logging
+import os
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
+import warnings
 import webbrowser
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
 
+import jwt
+import msal  # type: ignore[import-untyped]
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 
 from soclens.config import (
     DEFAULT_COPILOT_DIRECTLINE_URL,
@@ -43,8 +49,17 @@ from soclens.config import (
     get_clean_subprocess_env,
     is_copilot_d2e_url,
 )
+from soclens.settings import get_settings_path
+from soclens.settings_crypto import (
+    SettingsLockedError,
+    decrypt_settings_envelope,
+    encrypt_settings_payload,
+)
+from soclens.timezone import get_active_timezone
 
 __all__ = [
+    "MICROSOFT_AUTH_REQUIRED_TAG",
+    "MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER",
     "CopilotDirectLineTransport",
     "CopilotStudioD2ETransport",
     "CopilotTokenResolver",
@@ -54,6 +69,7 @@ __all__ = [
     "build_copilot_d2e_url",
     "clear_microsoft_auth_cache",
     "default_oauth_scope_for_resource",
+    "default_resource_for_provider",
     "extract_activity_text",
     "extract_m365_reply_text",
     "extract_oauth_card",
@@ -68,20 +84,39 @@ _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 _USER_AGENT = "SOCLens/3.0"
 _JWT_EXTRACT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 MICROSOFT_AUTH_REQUIRED_TAG = "[MICROSOFT_AUTH_REQUIRED]"
+_RESERVED_OIDC_SCOPES: frozenset[str] = frozenset({"openid", "profile", "offline_access"})
+
+MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER: dict[str, tuple[str, ...]] = {
+    "m365_copilot": (
+        "Sites.Read.All",
+        "Mail.Read",
+        "People.Read.All",
+        "OnlineMeetingTranscript.Read.All",
+        "Chat.Read",
+        "ChannelMessage.Read.All",
+        "ExternalItem.Read.All",
+        "User.Read",
+    ),
+    "security_copilot": (
+        "SecurityCopilotWorkspaces.ReadWrite.All",
+        "User.Read",
+    ),
+    "copilot_studio": ("CopilotStudio.Copilots.Invoke",),
+    "copilot_directline": ("CopilotStudio.Copilots.Invoke",),
+}
 
 
 def _inspect_jwt_claims(token: str) -> dict[str, Any]:
     raw = (token or "").strip()
     if raw.lower().startswith("bearer "):
         raw = raw[7:].strip()
-    parts = raw.split(".")
-    if len(parts) != 3:
+    if raw.count(".") != 2:
         return {}
-    payload_b64 = parts[1]
-    pad = "=" * (-len(payload_b64) % 4)
     try:
-        decoded = base64.urlsafe_b64decode(payload_b64 + pad)
-        claims = json.loads(decoded.decode("utf-8", errors="replace"))
+        claims = jwt.decode(
+            raw,
+            options={"verify_signature": False, "verify_aud": False, "verify_exp": False},
+        )
     except Exception:
         return {}
     return claims if isinstance(claims, dict) else {}
@@ -154,24 +189,100 @@ def _powerplatform_resource_from_url(d2e_url: str) -> str:
     return "https://api.powerplatform.com"
 
 
+def default_resource_for_provider(provider: str, cfg: LocalLLMConfig | None = None) -> str:
+    """Resolve the default Microsoft Entra ID resource/audience URL for ``provider``."""
+    prov = (provider or "copilot_studio").strip().lower()
+    if prov in ("m365_copilot", "security_copilot"):
+        graph_url = (
+            getattr(cfg, "ms_graph_base_url", None)
+            or (getattr(cfg, "base_url", None) if prov == "m365_copilot" else None)
+            or DEFAULT_M365_COPILOT_GRAPH_URL
+        )
+        return _graph_resource_from_url(graph_url)
+
+    d2e_url = (
+        getattr(cfg, "copilot_d2e_url", None)
+        or getattr(cfg, "base_url", None)
+        or (
+            build_copilot_d2e_url(
+                getattr(cfg, "ms_environment_id", "") or "",
+                getattr(cfg, "ms_agent_schema", "") or "",
+                authority_host=getattr(cfg, "ms_authority_host", None),
+            )
+            if getattr(cfg, "ms_environment_id", None)
+            else ""
+        )
+    )
+    if d2e_url and ("powerplatform" in d2e_url.lower() or "appsplatform" in d2e_url.lower()):
+        return _powerplatform_resource_from_url(d2e_url)
+    auth_host = str(getattr(cfg, "ms_authority_host", "") or "").lower()
+    if "microsoftonline.us" in auth_host:
+        return "https://api.powerplatform.microsoft.us"
+    if "chinacloudapi.cn" in auth_host or "partner.microsoftonline.cn" in auth_host:
+        return "https://api.powerplatform.partner.microsoftonline.cn"
+    return "https://api.powerplatform.com"
+
+
 def default_oauth_scope_for_resource(
     resource: str,
     *,
     auth_mode: str = "entra_interactive",
+    provider: str | None = None,
 ) -> str:
     """Return the default Microsoft Entra ID OAuth 2.0 scope string for ``resource``."""
     res = (resource or "https://graph.microsoft.com").strip().rstrip("/")
     mode = (auth_mode or "").strip().lower()
+    prov = (provider or "").strip().lower()
     if mode == "entra_client_credentials":
         if res.startswith("api://") and res.count("/") > 2:
             base_res = "api://" + res[6:].split("/", 1)[0]
             return f"{base_res}/.default"
         return f"{res}/.default"
-    if "powerplatform" in res.lower() or "appsplatform" in res.lower():
-        return f"{res}/CopilotStudio.Copilots.Invoke offline_access openid profile"
+    if prov == "m365_copilot":
+        return " ".join(f"{res}/{perm}" for perm in MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["m365_copilot"])
+    if prov == "security_copilot":
+        return " ".join(
+            f"{res}/{perm}" for perm in MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER["security_copilot"]
+        )
+    if "powerplatform" in res.lower() or "appsplatform" in res.lower() or prov in (
+        "copilot_studio",
+        "copilot_directline",
+    ):
+        if res.startswith("api://") and res.count("/") > 2:
+            return res
+        return f"{res}/CopilotStudio.Copilots.Invoke"
     if res.startswith("api://") and res.count("/") > 2:
-        return f"{res} offline_access openid profile"
-    return f"{res}/.default offline_access openid profile"
+        return res
+    return f"{res}/.default"
+
+
+def _normalize_msal_scopes(scope_str: str) -> list[str]:
+    """Split a space/comma-separated scope string and strip MSAL-reserved OIDC scopes."""
+    parts = [p.strip() for p in re.split(r"[\s,]+", scope_str or "") if p.strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if p.lower() in _RESERVED_OIDC_SCOPES:
+            continue
+        key = p.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def _short_graph_scopes(scopes: list[str], resource: str) -> list[str]:
+    """Strip ``https://graph.microsoft.com/`` prefix for MSAL cache fallback matching."""
+    prefix = resource.rstrip("/") + "/"
+    short: list[str] = []
+    for s in scopes:
+        if s.lower().startswith(prefix.lower()):
+            rem = s[len(prefix) :]
+            if rem and rem != ".default":
+                short.append(rem)
+                continue
+        short.append(s)
+    return short
 
 
 def extract_oauth_card(activity: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -351,65 +462,130 @@ def extract_m365_reply_text(payload: Mapping[str, Any]) -> str:
     return body
 
 
-@dataclass
-class _CachedMicrosoftToken:
-    access_token: str
-    expires_at: float
-    auth_mode: str
-    resource: str
-    scope: str
-    refresh_token: str | None = None
-    upn: str | None = None
-    display_name: str | None = None
-    tenant_id: str | None = None
-    acquired_at: float = 0.0
+class _MsalHttpResponse:
+    """Minimal response wrapper satisfying MSAL's ``HttpClient`` protocol."""
+
+    def __init__(self, status_code: int, text: str, headers: dict[str, str]) -> None:
+        self.status_code = status_code
+        self.text = text
+        self.headers = headers
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"Microsoft Entra HTTP {self.status_code}: {self.text[:300]}")
 
 
-@dataclass
-class _PendingDeviceCodeFlow:
-    flow_id: str
-    cache_key: tuple[str, ...]
-    authority_host: str
-    tenant_id: str
-    client_id: str
-    client_secret: str | None
-    resource: str
-    scope: str
-    device_code: str
-    user_code: str
-    verification_uri: str
-    verification_uri_complete: str | None
-    interval: float
-    expires_at: float
-    verify_ssl: bool | str = True
-    message: str = ""
+class _MsalHttpClient:
+    """Bridges MSAL HTTP calls onto SOCLens's ``requests.Session`` / ``ConfiguredSession``."""
+
+    def __init__(
+        self,
+        *,
+        session: requests.Session | None = None,
+        verify_ssl: bool | str = True,
+        timeout: float = 30.0,
+    ) -> None:
+        self._session = session
+        self._verify_ssl = verify_ssl
+        self._timeout = max(5.0, float(timeout))
+
+    def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        data: Any = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> _MsalHttpResponse:
+        eff_timeout = float(timeout) if isinstance(timeout, (int, float)) else self._timeout
+        req_headers = {"User-Agent": _USER_AGENT, **dict(headers or {})}
+        if self._session is not None:
+            resp = self._session.request(
+                method=method,
+                url=url,
+                params=params,
+                data=data,
+                headers=req_headers,
+                verify=self._verify_ssl,
+                timeout=eff_timeout,
+            )
+            try:
+                return _MsalHttpResponse(int(resp.status_code), resp.text or "", dict(resp.headers))
+            finally:
+                resp.close()
+
+        with ConfiguredSession() as owned:
+            resp = owned.request(
+                method=method,
+                url=url,
+                params=params,
+                data=data,
+                headers=req_headers,
+                verify=self._verify_ssl,
+                timeout=eff_timeout,
+            )
+            try:
+                return _MsalHttpResponse(int(resp.status_code), resp.text or "", dict(resp.headers))
+            finally:
+                resp.close()
+
+    def get(
+        self,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> _MsalHttpResponse:
+        return self._send(
+            "GET",
+            url,
+            params=params,
+            headers=headers,
+            timeout=kwargs.get("timeout"),
+        )
+
+    def post(
+        self,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        data: Any = None,
+        headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> _MsalHttpResponse:
+        return self._send(
+            "POST",
+            url,
+            params=params,
+            data=data,
+            headers=headers,
+            timeout=kwargs.get("timeout"),
+        )
 
 
-@dataclass
-class _PendingInteractiveFlow:
-    flow_id: str
-    cache_key: tuple[str, ...]
-    authority_host: str
-    tenant_id: str
-    client_id: str
-    client_secret: str | None
-    resource: str
-    scope: str
-    redirect_uri: str
-    code_verifier: str
-    state: str
-    expires_at: float
-    status: str = "pending"
-    error: str | None = None
-    done_event: threading.Event | None = None
-    server: HTTPServer | None = None
-
-
-def _pkce_pair() -> tuple[str, str]:
-    verifier = secrets.token_urlsafe(64)
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-    return verifier, challenge
+def _load_client_cert_credential(cert_path: str) -> dict[str, Any]:
+    """Load an X.509 PEM certificate + private key for MSAL ConfidentialClientApplication."""
+    resolved = Path(cert_path).expanduser()
+    if not resolved.is_file():
+        raise RuntimeError(f"Entra client certificate file not found: {resolved}")
+    raw_bytes = resolved.read_bytes()
+    if len(raw_bytes) > 262_144:
+        raise RuntimeError(f"Entra client certificate file exceeds 256 KB limit: {resolved}")
+    pem_text = raw_bytes.decode("utf-8", errors="strict")
+    try:
+        cert = x509.load_pem_x509_certificate(raw_bytes)
+        serialization.load_pem_private_key(raw_bytes, password=None)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Invalid unencrypted PEM certificate/private key at {resolved}: {exc}"
+        ) from exc
+    sha256_hex = cert.fingerprint(hashes.SHA256()).hex().upper()
+    return {
+        "private_key": pem_text,
+        "thumbprint": sha256_hex,
+        "public_certificate": pem_text,
+    }
 
 
 def _secret_fingerprint(secret: str | None) -> str:
@@ -419,17 +595,62 @@ def _secret_fingerprint(secret: str | None) -> str:
     return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
 
 
-class MicrosoftAuthManager:
-    """Thread-safe in-memory Microsoft Entra ID OAuth 2.0 token manager.
+@dataclass
+class _PendingDeviceCodeFlow:
+    flow_id: str
+    authority_url: str
+    tenant_id: str
+    client_id: str
+    client_secret: str | None
+    client_cert_path: str | None
+    resource: str
+    scopes: tuple[str, ...]
+    user_scope: str
+    msal_flow: dict[str, Any]
+    verify_ssl: bool | str = True
+    timeout: float = 30.0
+    expires_at: float = 0.0
 
-    Supports Authorization Code + PKCE (interactive browser), Device Code Flow,
-    Client Credentials (S2S), refresh-token renewal, and safe status inspection
-    with zero plaintext token persistence on disk.
+
+@dataclass
+class _PendingInteractiveFlow:
+    flow_id: str
+    authority_url: str
+    tenant_id: str
+    client_id: str
+    client_secret: str | None
+    client_cert_path: str | None
+    resource: str
+    scopes: tuple[str, ...]
+    user_scope: str
+    msal_flow: dict[str, Any]
+    redirect_uri: str
+    expires_at: float
+    verify_ssl: bool | str = True
+    timeout: float = 30.0
+    status: str = "pending"
+    error: str | None = None
+    upn: str | None = None
+    display_name: str | None = None
+    done_event: threading.Event | None = None
+    server: HTTPServer | None = None
+
+
+class MicrosoftAuthManager:
+    """Thread-safe Microsoft Entra ID OAuth 2.0 manager powered by MSAL Python.
+
+    Uses ``msal.PublicClientApplication`` and ``msal.ConfidentialClientApplication``
+    (explicitly disabling Windows Hello / WAM OS brokers via ``allow_broker=False``)
+    with AES-256-GCM encrypted ``SerializableTokenCache`` persistence via
+    ``soclens.settings_crypto``.
     """
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._tokens: dict[tuple[str, ...], _CachedMicrosoftToken] = {}
+        self._token_cache: msal.SerializableTokenCache = msal.SerializableTokenCache()
+        self._loaded_settings_path: Path | None = None
+        self._app_cache: dict[tuple[Any, ...], msal.ClientApplication] = {}
+        self._client_credential_tokens_meta: dict[tuple[str, ...], dict[str, Any]] = {}
         self._device_flows: dict[str, _PendingDeviceCodeFlow] = {}
         self._interactive_flows: dict[str, _PendingInteractiveFlow] = {}
 
@@ -444,14 +665,16 @@ class MicrosoftAuthManager:
         scope: str,
         auth_mode: str,
         user_scope: str = "",
+        client_cert_path: str | None = None,
     ) -> tuple[str, ...]:
         eff_tenant = (tenant_id or "organizations").strip().lower() or "organizations"
         eff_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/").lower()
+        cred_tag = _secret_fingerprint(client_secret) or _secret_fingerprint(client_cert_path)
         return (
             eff_host,
             eff_tenant,
             (client_id or "").strip(),
-            _secret_fingerprint(client_secret),
+            cred_tag,
             (resource or "").strip().rstrip("/").lower(),
             (scope or "").strip(),
             (auth_mode or "").strip().lower(),
@@ -459,122 +682,209 @@ class MicrosoftAuthManager:
         )
 
     @staticmethod
-    def _post_oauth_form(
-        url: str,
-        form: dict[str, str],
-        *,
-        session: requests.Session | None = None,
-        verify_ssl: bool | str = True,
-        timeout: float = 30.0,
-    ) -> tuple[int, dict[str, Any]]:
-        owns_session = session is None
-        sess = session if session is not None else ConfiguredSession()
-        try:
-            resp = sess.request(
-                method="POST",
-                url=url,
-                data=form,
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "User-Agent": _USER_AGENT,
-                },
-                timeout=timeout,
-                verify=verify_ssl,
-            )
-            try:
-                payload = resp.json()
-            except ValueError:
-                payload = {"error": "invalid_json", "error_description": (resp.text or "")[:300]}
-            finally:
-                status = int(resp.status_code)
-                resp.close()
-            if not isinstance(payload, dict):
-                payload = {"error": "unexpected_response", "error_description": str(payload)[:300]}
-            return status, payload
-        finally:
-            if owns_session:
-                sess.close()
-
-    @staticmethod
-    def _oauth_error_message(payload: Mapping[str, Any], status: int, *, action: str) -> str:
+    def _msal_error_message(payload: Mapping[str, Any], *, action: str) -> str:
         err_code = str(payload.get("error") or "").strip()
         desc = str(payload.get("error_description") or payload.get("message") or "").strip()
         first_line = desc.splitlines()[0] if desc else ""
         if err_code and first_line:
-            return f"Microsoft Entra ID {action} failed ({err_code}, HTTP {status}): {first_line[:350]}"
+            return f"Microsoft Entra ID {action} failed ({err_code}): {first_line[:350]}"
         if first_line:
-            return f"Microsoft Entra ID {action} failed (HTTP {status}): {first_line[:350]}"
-        return f"Microsoft Entra ID {action} failed (HTTP {status})."
+            return f"Microsoft Entra ID {action} failed: {first_line[:350]}"
+        if err_code:
+            return f"Microsoft Entra ID {action} failed ({err_code})."
+        return f"Microsoft Entra ID {action} failed."
 
-    def _store_token_locked(
-        self,
-        key: tuple[str, ...],
-        payload: Mapping[str, Any],
-        *,
-        auth_mode: str,
-        resource: str,
-        scope: str,
-        fallback_refresh: str | None = None,
-        fallback_tenant: str | None = None,
-    ) -> _CachedMicrosoftToken:
-        raw_tok = str(payload.get("access_token") or "").strip()
-        if not raw_tok:
-            raise RuntimeError("Microsoft Entra ID token response did not contain an access_token.")
-        now = time.time()
-        expires_in_raw = payload.get("expires_in")
-        expires_at = now + 3600.0
-        if isinstance(expires_in_raw, (int, float, str)):
+    @staticmethod
+    def _cache_paths() -> tuple[Path, Path]:
+        settings_file = get_settings_path()
+        cache_file = settings_file.parent / "msal_token_cache.enc"
+        return settings_file, cache_file
+
+    def _ensure_cache_loaded_locked(self) -> None:
+        settings_file, cache_file = self._cache_paths()
+        if self._loaded_settings_path != settings_file:
+            self._token_cache = msal.SerializableTokenCache()
+            self._app_cache.clear()
+            self._client_credential_tokens_meta.clear()
+            self._loaded_settings_path = settings_file
+            if cache_file.is_file():
+                try:
+                    raw_env = json.loads(cache_file.read_text(encoding="utf-8"))
+                    dec = decrypt_settings_envelope(
+                        raw_env,
+                        settings_path=settings_file,
+                        allow_env_passphrase=True,
+                    )
+                    serialized = dec.get("msal_cache") if isinstance(dec, Mapping) else None
+                    if isinstance(serialized, str) and serialized.strip():
+                        self._token_cache.deserialize(serialized)
+                except SettingsLockedError:
+                    pass
+                except Exception as exc:
+                    logger.debug("Skipping unreadable encrypted MSAL token cache %s: %s", cache_file, exc)
+
+    def _persist_cache_locked(self) -> None:
+        if not self._token_cache.has_state_changed:
+            return
+        settings_file, cache_file = self._cache_paths()
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            serialized = self._token_cache.serialize()
+            envelope = encrypt_settings_payload(
+                {"msal_cache": serialized},
+                settings_path=settings_file,
+            )
+            payload_txt = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            fd, tmp_name = tempfile.mkstemp(prefix=".msal_cache_", dir=str(cache_file.parent))
+            tmp_path = Path(tmp_name)
             try:
-                expires_at = now + max(30.0, float(expires_in_raw))
-            except ValueError:
-                pass
-        claims = _inspect_jwt_claims(raw_tok)
-        if isinstance(claims.get("exp"), (int, float)):
-            expires_at = float(claims["exp"])
-        upn = claims.get("upn") or claims.get("preferred_username") or claims.get("unique_name")
-        display_name = claims.get("name")
-        tid = claims.get("tid") or fallback_tenant
-        raw_rt = str(payload.get("refresh_token") or "").strip() or fallback_refresh
-        entry = _CachedMicrosoftToken(
-            access_token=raw_tok,
-            expires_at=expires_at,
-            auth_mode=auth_mode,
-            resource=resource,
-            scope=str(payload.get("scope") or scope or ""),
-            refresh_token=raw_rt,
-            upn=str(upn) if upn else None,
-            display_name=str(display_name) if display_name else None,
-            tenant_id=str(tid) if tid else None,
-            acquired_at=now,
-        )
-        self._tokens[key] = entry
-        return entry
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload_txt)
+                os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, cache_file)
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+        except SettingsLockedError:
+            pass
+        except Exception as exc:
+            logger.debug("Unable to persist encrypted MSAL token cache %s: %s", cache_file, exc)
 
-    def _find_matching_entry_locked(
+    def _build_msal_app_locked(
         self,
-        key: tuple[str, ...],
         *,
         authority_host: str,
         tenant_id: str,
         client_id: str,
-        resource: str,
-        user_scope: str,
-    ) -> tuple[tuple[str, ...], _CachedMicrosoftToken] | None:
-        if key in self._tokens:
-            return key, self._tokens[key]
-        eff_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/").lower()
-        eff_tenant = (tenant_id or "organizations").strip().lower() or "organizations"
-        eff_client = (client_id or "").strip()
-        eff_res = (resource or "").strip().rstrip("/").lower()
-        eff_user = (user_scope or "").strip().lower()
-        for k, entry in self._tokens.items():
-            if len(k) < 8:
+        client_secret: str | None = None,
+        client_cert_path: str | None = None,
+        require_confidential: bool = False,
+        allow_confidential: bool = True,
+        session: requests.Session | None = None,
+        verify_ssl: bool | str = True,
+        timeout: float = 30.0,
+    ) -> msal.ClientApplication:
+        self._ensure_cache_loaded_locked()
+        eff_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/")
+        eff_tenant = (tenant_id or "organizations").strip() or "organizations"
+        authority_url = f"{eff_host}/{eff_tenant}"
+        eff_secret = (client_secret or "").strip() or None
+        eff_cert = (client_cert_path or "").strip() or None
+
+        credential: Any = None
+        if allow_confidential and (eff_cert or eff_secret):
+            credential = _load_client_cert_credential(eff_cert) if eff_cert else eff_secret
+
+        if require_confidential and credential is None:
+            raise RuntimeError(
+                "MS Entra ID Client Secret or PEM Client Certificate is required for "
+                "'entra_client_credentials'."
+            )
+
+        use_confidential = credential is not None
+        cred_fp = _secret_fingerprint(eff_cert or eff_secret) if use_confidential else ""
+        cache_key = (
+            use_confidential,
+            authority_url.lower(),
+            client_id.strip(),
+            cred_fp,
+            str(verify_ssl),
+        )
+        if session is None and cache_key in self._app_cache:
+            return self._app_cache[cache_key]
+
+        http_client = _MsalHttpClient(
+            session=session,
+            verify_ssl=verify_ssl,
+            timeout=timeout,
+        )
+        common_kw: dict[str, Any] = {
+            "client_id": client_id.strip(),
+            "authority": authority_url,
+            "validate_authority": False,
+            "instance_discovery": False,
+            "allow_broker": False,
+            "token_cache": self._token_cache,
+            "http_client": http_client,
+        }
+        app: msal.ClientApplication
+        if use_confidential:
+            app = msal.ConfidentialClientApplication(client_credential=credential, **common_kw)
+        else:
+            app = msal.PublicClientApplication(**common_kw)
+        if session is None:
+            self._app_cache[cache_key] = app
+        return app
+
+    @staticmethod
+    def _extract_account_identity(result: Mapping[str, Any]) -> tuple[str | None, str | None, str | None]:
+        claims = result.get("id_token_claims")
+        if not isinstance(claims, Mapping):
+            tok = str(result.get("access_token") or "")
+            claims = _inspect_jwt_claims(tok) if tok else {}
+        upn = claims.get("upn") or claims.get("preferred_username") or claims.get("unique_name")
+        name = claims.get("name")
+        tid = claims.get("tid")
+        return (
+            str(upn).strip() if upn else None,
+            str(name).strip() if name else None,
+            str(tid).strip() if tid else None,
+        )
+
+    def _select_account_locked(
+        self,
+        app: msal.ClientApplication,
+        *,
+        preferred_account: str | None = None,
+        authority_host: str = DEFAULT_MS_AUTHORITY_HOST,
+        tenant_id: str = "",
+    ) -> dict[str, Any] | None:
+        accounts = app.get_accounts()
+        if not accounts:
+            return None
+        if preferred_account and preferred_account.strip():
+            needle = preferred_account.strip().lower()
+            for acc in accounts:
+                if str(acc.get("username") or "").strip().lower() == needle:
+                    return dict(acc)
+            for acc in accounts:
+                if needle in str(acc.get("username") or "").strip().lower():
+                    return dict(acc)
+        eff_host = (urlsplit(authority_host or DEFAULT_MS_AUTHORITY_HOST).hostname or "").lower()
+        eff_tid = (tenant_id or "").strip().lower()
+        for acc in accounts:
+            env = str(acc.get("environment") or "").lower()
+            realm = str(acc.get("realm") or "").lower()
+            if eff_host and env and eff_host != env:
                 continue
-            if k[0] == eff_host and k[1] == eff_tenant and k[2] == eff_client and k[7] == eff_user:
-                if k[4] == eff_res or (entry.refresh_token and eff_client):
-                    return k, entry
-        return None
+            if eff_tid and eff_tid not in ("organizations", "common", "consumers") and realm and realm != eff_tid:
+                continue
+            return dict(acc)
+        return dict(accounts[-1])
+
+    def _resolve_msal_scopes(
+        self,
+        *,
+        resource: str,
+        scope: str,
+        auth_mode: str,
+        provider: str | None = None,
+    ) -> list[str]:
+        raw_scope = (scope or "").strip() or default_oauth_scope_for_resource(
+            resource, auth_mode=auth_mode, provider=provider
+        )
+        scopes_out = _normalize_msal_scopes(raw_scope) or _normalize_msal_scopes(
+            default_oauth_scope_for_resource(resource, auth_mode=auth_mode, provider=provider)
+        )
+        if (
+            auth_mode != "entra_client_credentials"
+            and resource.strip().rstrip("/").lower() == "https://graph.microsoft.com"
+        ):
+            return _short_graph_scopes(scopes_out, resource)
+        return scopes_out
 
     def get_token(
         self,
@@ -587,6 +897,10 @@ class MicrosoftAuthManager:
         resource: str,
         scope: str,
         user_scope: str = "",
+        client_cert_path: str | None = None,
+        account: str | None = None,
+        provider: str | None = None,
+        force_refresh: bool = False,
         session: requests.Session | None = None,
         verify_ssl: bool | str = True,
         timeout: float = 30.0,
@@ -595,143 +909,124 @@ class MicrosoftAuthManager:
         eff_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/")
         eff_tenant = (tenant_id or "organizations").strip() or "organizations"
         eff_client = (client_id or "").strip()
-        eff_scope = (scope or default_oauth_scope_for_resource(resource, auth_mode=auth_mode)).strip()
         if not eff_client:
             raise error_cls(
                 f"Microsoft Auth Mode '{auth_mode}' requires MS Entra ID App (Client) ID "
                 "(SOCLENS_MS_COPILOT_CLIENT_ID). Configure Client ID & Tenant ID in Settings -> AI & LLM."
             )
-        if auth_mode == "entra_client_credentials" and not (client_secret or "").strip():
+        if auth_mode == "entra_client_credentials" and not (
+            (client_secret or "").strip() or (client_cert_path or "").strip()
+        ):
             raise error_cls(
-                "MS Entra ID Client Secret (SOCLENS_MS_COPILOT_CLIENT_SECRET) is required for "
-                "'entra_client_credentials'. Use 'entra_interactive' or 'entra_device_code' for "
-                "public-client user sign-in without a secret."
+                "MS Entra ID Client Secret (SOCLENS_MS_COPILOT_CLIENT_SECRET) or Client Cert PEM Path "
+                "(SOCLENS_MS_COPILOT_CLIENT_CERT_PATH) is required for 'entra_client_credentials'. "
+                "Use 'entra_interactive' or 'entra_device_code' for user sign-in without credentials."
             )
 
-        key = self.build_cache_key(
-            authority_host=eff_host,
-            tenant_id=eff_tenant,
-            client_id=eff_client,
-            client_secret=client_secret,
+        msal_scopes = self._resolve_msal_scopes(
             resource=resource,
-            scope=eff_scope,
+            scope=scope,
             auth_mode=auth_mode,
-            user_scope=user_scope,
+            provider=provider,
         )
 
         with self._lock:
-            now = time.time()
-            matched = self._find_matching_entry_locked(
-                key,
-                authority_host=eff_host,
-                tenant_id=eff_tenant,
-                client_id=eff_client,
-                resource=resource,
-                user_scope=user_scope,
-            )
-            if matched is not None:
-                matched_key, entry = matched
-                if matched_key == key and now < (entry.expires_at - 60.0):
-                    return entry.access_token
-                if entry.refresh_token:
-                    refreshed = self._refresh_token_locked(
-                        target_key=key,
-                        refresh_token=entry.refresh_token,
+            try:
+                if auth_mode == "entra_client_credentials":
+                    app = self._build_msal_app_locked(
                         authority_host=eff_host,
                         tenant_id=eff_tenant,
                         client_id=eff_client,
                         client_secret=client_secret,
+                        client_cert_path=client_cert_path,
+                        require_confidential=True,
+                        allow_confidential=True,
+                        session=session,
+                        verify_ssl=verify_ssl,
+                        timeout=timeout,
+                    )
+                    res = app.acquire_token_for_client(scopes=msal_scopes)
+                    if not isinstance(res, dict) or "access_token" not in res:
+                        msg = self._msal_error_message(
+                            res if isinstance(res, Mapping) else {},
+                            action="client_credentials",
+                        )
+                        raise error_cls(msg)
+                    tok = str(res["access_token"])
+                    self._persist_cache_locked()
+                    key = self.build_cache_key(
+                        authority_host=eff_host,
+                        tenant_id=eff_tenant,
+                        client_id=eff_client,
+                        client_secret=client_secret,
+                        client_cert_path=client_cert_path,
                         resource=resource,
-                        scope=eff_scope,
+                        scope=" ".join(msal_scopes),
                         auth_mode=auth_mode,
-                        session=session,
-                        verify_ssl=verify_ssl,
-                        timeout=timeout,
+                        user_scope=user_scope,
                     )
-                    if refreshed is not None:
-                        return refreshed.access_token
+                    jwt_info = inspect_jwt_expiry(tok)
+                    self._client_credential_tokens_meta[key] = {
+                        "expires_at": float(jwt_info["expires_at"])
+                        if jwt_info["expires_at"] is not None
+                        else (time.time() + float(res.get("expires_in") or 3600)),
+                        "upn": jwt_info.get("upn"),
+                        "tenant_id": eff_tenant,
+                    }
+                    return tok
 
-            if auth_mode == "entra_client_credentials":
-                token_url = f"{eff_host}/{eff_tenant}/oauth2/v2.0/token"
-                form = {
-                    "grant_type": "client_credentials",
-                    "client_id": eff_client,
-                    "client_secret": (client_secret or "").strip(),
-                    "scope": eff_scope,
-                }
-                try:
-                    status, payload = self._post_oauth_form(
-                        token_url,
-                        form,
-                        session=session,
-                        verify_ssl=verify_ssl,
-                        timeout=timeout,
-                    )
-                except requests.RequestException as exc:
-                    raise error_cls(f"Failed contacting Microsoft Entra ID at {token_url}: {exc}") from exc
-                if status >= 400 or "access_token" not in payload:
-                    raise error_cls(self._oauth_error_message(payload, status, action="client_credentials"))
-                stored = self._store_token_locked(
-                    key,
-                    payload,
-                    auth_mode=auth_mode,
-                    resource=resource,
-                    scope=eff_scope,
-                    fallback_tenant=eff_tenant,
+                app = self._build_msal_app_locked(
+                    authority_host=eff_host,
+                    tenant_id=eff_tenant,
+                    client_id=eff_client,
+                    client_secret=client_secret,
+                    client_cert_path=client_cert_path,
+                    require_confidential=False,
+                    allow_confidential=(auth_mode != "entra_device_code"),
+                    session=session,
+                    verify_ssl=verify_ssl,
+                    timeout=timeout,
                 )
-                return stored.access_token
+            except Exception as exc:
+                if isinstance(exc, RuntimeError) and error_cls is not RuntimeError:
+                    raise error_cls(str(exc)) from exc
+                if isinstance(exc, Exception) and not isinstance(exc, error_cls if isinstance(error_cls, type) else Exception):
+                    raise error_cls(f"Microsoft Entra initialization failed: {exc}") from exc
+                raise
+
+            acc = self._select_account_locked(
+                app,
+                preferred_account=account,
+                authority_host=eff_host,
+                tenant_id=eff_tenant,
+            )
+            if acc is not None:
+                res = app.acquire_token_silent(
+                    msal_scopes,
+                    account=acc,
+                    force_refresh=force_refresh,
+                )
+                if not res and "graph.microsoft" in resource.lower():
+                    short_scopes = _short_graph_scopes(msal_scopes, resource)
+                    if short_scopes != msal_scopes:
+                        res = app.acquire_token_silent(
+                            short_scopes,
+                            account=acc,
+                            force_refresh=force_refresh,
+                        )
+                if isinstance(res, dict) and res.get("access_token"):
+                    self._persist_cache_locked()
+                    return str(res["access_token"])
+                if isinstance(res, dict) and res.get("error"):
+                    err_msg = self._msal_error_message(res, action="silent_refresh")
+                    raise error_cls(
+                        f"{MICROSOFT_AUTH_REQUIRED_TAG} {err_msg} Sign in again with Microsoft Entra ID."
+                    )
 
         raise error_cls(
-            f"{MICROSOFT_AUTH_REQUIRED_TAG} Microsoft sign-in required ({auth_mode}) for {resource}. "
-            "Click 'Sign in with Microsoft' in Settings -> AI & LLM (or chat auth banner), or run "
-            "`soclens llm auth login`."
-        )
-
-    def _refresh_token_locked(
-        self,
-        *,
-        target_key: tuple[str, ...],
-        refresh_token: str,
-        authority_host: str,
-        tenant_id: str,
-        client_id: str,
-        client_secret: str | None,
-        resource: str,
-        scope: str,
-        auth_mode: str,
-        session: requests.Session | None,
-        verify_ssl: bool | str,
-        timeout: float,
-    ) -> _CachedMicrosoftToken | None:
-        token_url = f"{authority_host.rstrip('/')}/{tenant_id}/oauth2/v2.0/token"
-        form: dict[str, str] = {
-            "grant_type": "refresh_token",
-            "client_id": client_id,
-            "refresh_token": refresh_token,
-            "scope": scope,
-        }
-        if client_secret and client_secret.strip():
-            form["client_secret"] = client_secret.strip()
-        try:
-            status, payload = self._post_oauth_form(
-                token_url,
-                form,
-                session=session,
-                verify_ssl=verify_ssl,
-                timeout=timeout,
-            )
-        except requests.RequestException:
-            return None
-        if status >= 400 or "access_token" not in payload:
-            return None
-        return self._store_token_locked(
-            target_key,
-            payload,
-            auth_mode=auth_mode,
-            resource=resource,
-            scope=scope,
-            fallback_refresh=refresh_token,
-            fallback_tenant=tenant_id,
+            f"{MICROSOFT_AUTH_REQUIRED_TAG} No active Microsoft Entra ID session for client '{eff_client}'. "
+            "Sign in with Microsoft in Settings -> AI & LLM (or click 'Sign in with Microsoft' in chat, "
+            "or run `soclens llm auth login`)."
         )
 
     def start_device_code_flow(
@@ -740,10 +1035,12 @@ class MicrosoftAuthManager:
         authority_host: str,
         tenant_id: str,
         client_id: str,
-        client_secret: str | None,
-        resource: str,
-        scope: str,
+        client_secret: str | None = None,
+        client_cert_path: str | None = None,
+        resource: str = "https://graph.microsoft.com",
+        scope: str = "",
         user_scope: str = "",
+        provider: str | None = None,
         session: requests.Session | None = None,
         verify_ssl: bool | str = True,
         timeout: float = 30.0,
@@ -753,64 +1050,60 @@ class MicrosoftAuthManager:
         eff_client = (client_id or "").strip()
         if not eff_client:
             raise RuntimeError("MS Entra ID App (Client) ID is required for Device Code sign-in.")
-        eff_scope = (scope or default_oauth_scope_for_resource(resource, auth_mode="entra_device_code")).strip()
-        dc_url = f"{eff_host}/{eff_tenant}/oauth2/v2.0/devicecode"
-        status, payload = self._post_oauth_form(
-            dc_url,
-            {"client_id": eff_client, "scope": eff_scope},
-            session=session,
-            verify_ssl=verify_ssl,
-            timeout=timeout,
-        )
-        if status >= 400 or not payload.get("device_code") or not payload.get("user_code"):
-            raise RuntimeError(self._oauth_error_message(payload, status, action="device_code"))
-
-        now = time.time()
-        expires_in = float(payload.get("expires_in") or 900)
-        interval = max(1.0, float(payload.get("interval") or 5))
-        flow_id = secrets.token_urlsafe(16)
-        key = self.build_cache_key(
-            authority_host=eff_host,
-            tenant_id=eff_tenant,
-            client_id=eff_client,
-            client_secret=client_secret,
+        msal_scopes = self._resolve_msal_scopes(
             resource=resource,
-            scope=eff_scope,
+            scope=scope,
             auth_mode="entra_device_code",
-            user_scope=user_scope,
-        )
-        flow = _PendingDeviceCodeFlow(
-            flow_id=flow_id,
-            cache_key=key,
-            authority_host=eff_host,
-            tenant_id=eff_tenant,
-            client_id=eff_client,
-            client_secret=client_secret,
-            resource=resource.rstrip("/"),
-            scope=eff_scope,
-            device_code=str(payload["device_code"]),
-            user_code=str(payload["user_code"]),
-            verification_uri=str(payload.get("verification_uri") or "https://microsoft.com/devicelogin"),
-            verification_uri_complete=(
-                str(payload["verification_uri_complete"])
-                if payload.get("verification_uri_complete")
-                else None
-            ),
-            interval=interval,
-            expires_at=now + expires_in,
-            verify_ssl=verify_ssl,
-            message=str(payload.get("message") or ""),
+            provider=provider,
         )
         with self._lock:
-            self._device_flows[flow_id] = flow
+            app = self._build_msal_app_locked(
+                authority_host=eff_host,
+                tenant_id=eff_tenant,
+                client_id=eff_client,
+                client_secret=None,
+                client_cert_path=None,
+                require_confidential=False,
+                allow_confidential=False,
+                session=session,
+                verify_ssl=verify_ssl,
+                timeout=timeout,
+            )
+            msal_flow = app.initiate_device_flow(scopes=msal_scopes)
+        if not isinstance(msal_flow, dict) or "user_code" not in msal_flow:
+            msg = self._msal_error_message(
+                msal_flow if isinstance(msal_flow, Mapping) else {},
+                action="device_code",
+            )
+            raise RuntimeError(msg)
+        flow_id = secrets.token_urlsafe(16)
+        expires_in = float(msal_flow.get("expires_in") or 900)
+        expires_at = float(msal_flow.get("expires_at") or (time.time() + expires_in))
+        flow_obj = _PendingDeviceCodeFlow(
+            flow_id=flow_id,
+            authority_url=f"{eff_host}/{eff_tenant}",
+            tenant_id=eff_tenant,
+            client_id=eff_client,
+            client_secret=client_secret,
+            client_cert_path=client_cert_path,
+            resource=resource,
+            scopes=tuple(msal_scopes),
+            user_scope=user_scope,
+            msal_flow=msal_flow,
+            verify_ssl=verify_ssl,
+            timeout=timeout,
+            expires_at=expires_at,
+        )
+        with self._lock:
+            self._device_flows[flow_id] = flow_obj
         return {
             "flow_id": flow_id,
-            "user_code": flow.user_code,
-            "verification_uri": flow.verification_uri,
-            "verification_uri_complete": flow.verification_uri_complete,
-            "interval": flow.interval,
+            "user_code": str(msal_flow["user_code"]),
+            "verification_uri": str(msal_flow.get("verification_uri") or ""),
+            "verification_uri_complete": msal_flow.get("verification_uri_complete"),
+            "interval": float(msal_flow.get("interval") or 5.0),
             "expires_in": int(expires_in),
-            "message": flow.message,
+            "message": str(msal_flow.get("message") or ""),
         }
 
     def poll_device_code_flow(
@@ -829,57 +1122,64 @@ class MicrosoftAuthManager:
                 self._device_flows.pop(flow_id, None)
             return {"status": "expired", "error": "Device code expired before sign-in completed."}
 
-        token_url = f"{flow.authority_host}/{flow.tenant_id}/oauth2/v2.0/token"
-        form: dict[str, str] = {
-            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            "client_id": flow.client_id,
-            "device_code": flow.device_code,
-        }
-        if flow.client_secret and flow.client_secret.strip():
-            form["client_secret"] = flow.client_secret.strip()
-        status, payload = self._post_oauth_form(
-            token_url,
-            form,
-            session=session,
-            verify_ssl=flow.verify_ssl,
-            timeout=timeout,
-        )
-        if status == 200 and payload.get("access_token"):
+        with self._lock:
+            eff_host, _, _ = flow.authority_url.rpartition("/")
+            app = self._build_msal_app_locked(
+                authority_host=eff_host or DEFAULT_MS_AUTHORITY_HOST,
+                tenant_id=flow.tenant_id,
+                client_id=flow.client_id,
+                client_secret=None,
+                client_cert_path=None,
+                require_confidential=False,
+                allow_confidential=False,
+                session=session,
+                verify_ssl=flow.verify_ssl,
+                timeout=timeout,
+            )
+            res = app.acquire_token_by_device_flow(
+                flow.msal_flow,
+                exit_condition=lambda _f: True,
+            )
+
+        if isinstance(res, dict) and res.get("access_token"):
             with self._lock:
-                entry = self._store_token_locked(
-                    flow.cache_key,
-                    payload,
-                    auth_mode="entra_device_code",
-                    resource=flow.resource,
-                    scope=flow.scope,
-                    fallback_tenant=flow.tenant_id,
-                )
+                self._persist_cache_locked()
                 self._device_flows.pop(flow_id, None)
+            upn, display_name, tid = self._extract_account_identity(res)
+            exp_ts = time.time() + float(res.get("expires_in") or 3600)
+            jwt_info = inspect_jwt_expiry(str(res["access_token"]))
+            if jwt_info["expires_at"] is not None:
+                exp_ts = float(jwt_info["expires_at"])
             return {
                 "status": "authenticated",
-                "upn": entry.upn,
-                "display_name": entry.display_name,
-                "tenant_id": entry.tenant_id,
-                "expires_at": entry.expires_at,
-                "resource": entry.resource,
-                "scope": entry.scope,
+                "upn": upn,
+                "display_name": display_name,
+                "tenant_id": tid or flow.tenant_id,
+                "expires_at": exp_ts,
+                "expires_in_seconds": max(0, int(exp_ts - time.time())),
+                "resource": flow.resource,
+                "scope": " ".join(flow.scopes),
             }
-        err_code = str(payload.get("error") or "").strip().lower()
-        if err_code == "authorization_pending":
-            return {"status": "pending", "interval": flow.interval}
-        if err_code == "slow_down":
+
+        err_code = str((res or {}).get("error") or "").strip().lower() if isinstance(res, dict) else ""
+        if err_code in ("authorization_pending", "slow_down"):
+            return {
+                "status": "pending",
+                "interval": float(flow.msal_flow.get("interval") or 5.0),
+            }
+        if err_code == "expired_token":
             with self._lock:
-                if flow_id in self._device_flows:
-                    self._device_flows[flow_id].interval = min(15.0, flow.interval + 5.0)
-                    next_int = self._device_flows[flow_id].interval
-                else:
-                    next_int = flow.interval + 5.0
-            return {"status": "pending", "interval": next_int}
+                self._device_flows.pop(flow_id, None)
+            return {"status": "expired", "error": "Device code expired before sign-in completed."}
+
         with self._lock:
             self._device_flows.pop(flow_id, None)
         return {
             "status": "error",
-            "error": self._oauth_error_message(payload, status, action="device_code_token"),
+            "error": self._msal_error_message(
+                res if isinstance(res, Mapping) else {},
+                action="device_code_token",
+            ),
         }
 
     def start_interactive_pkce_flow(
@@ -888,10 +1188,14 @@ class MicrosoftAuthManager:
         authority_host: str,
         tenant_id: str,
         client_id: str,
-        client_secret: str | None,
-        resource: str,
-        scope: str,
+        client_secret: str | None = None,
+        client_cert_path: str | None = None,
+        resource: str = "https://graph.microsoft.com",
+        scope: str = "",
         user_scope: str = "",
+        account_hint: str | None = None,
+        provider: str | None = None,
+        session: requests.Session | None = None,
         verify_ssl: bool | str = True,
         timeout: float = 30.0,
         open_browser: bool = False,
@@ -904,178 +1208,201 @@ class MicrosoftAuthManager:
         eff_client = (client_id or "").strip()
         if not eff_client:
             raise RuntimeError("MS Entra ID App (Client) ID is required for Interactive Browser PKCE sign-in.")
-        eff_scope = (scope or default_oauth_scope_for_resource(resource, auth_mode="entra_interactive")).strip()
-
-        verifier, challenge = _pkce_pair()
-        state = secrets.token_urlsafe(24)
-        flow_id = secrets.token_urlsafe(16)
-        done_event = threading.Event()
-        cache_key = self.build_cache_key(
-            authority_host=eff_host,
-            tenant_id=eff_tenant,
-            client_id=eff_client,
-            client_secret=client_secret,
+        msal_scopes = self._resolve_msal_scopes(
             resource=resource,
-            scope=eff_scope,
+            scope=scope,
             auth_mode="entra_interactive",
-            user_scope=user_scope,
+            provider=provider,
         )
 
+        flow_id = secrets.token_urlsafe(16)
+        done_event = threading.Event()
         manager_ref = self
         server: HTTPServer | None = None
+
+        class _PKCECallbackHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _process_params(self, raw_params: dict[str, str]) -> None:
+                err_param = str(raw_params.get("error") or "").strip()
+                err_desc = str(raw_params.get("error_description") or "").strip()
+                if err_param:
+                    msg = f"Microsoft sign-in failed ({err_param}): {err_desc or err_param}"
+                    manager_ref._finish_interactive_flow(flow_id, error=msg)
+                    self._send_html(False, msg)
+                    return
+                if not raw_params.get("code"):
+                    msg = "Missing authorization code in Microsoft callback."
+                    manager_ref._finish_interactive_flow(flow_id, error=msg)
+                    self._send_html(False, msg)
+                    return
+                try:
+                    info = manager_ref.complete_interactive_pkce_code(
+                        flow_id=flow_id,
+                        auth_response=raw_params,
+                        session=session,
+                        verify_ssl=verify_ssl,
+                        timeout=timeout,
+                    )
+                    who = info.get("upn") or "your Microsoft account"
+                    self._send_html(
+                        True,
+                        f"Signed in as {who}. You may close this window and return to SOCLens.",
+                    )
+                except Exception as exc:
+                    err_str = str(exc)
+                    manager_ref._finish_interactive_flow(flow_id, error=err_str)
+                    self._send_html(False, err_str)
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urlsplit(self.path)
+                if parsed.path not in ("/callback", "/"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                qs = parse_qs(parsed.query)
+                flat = {k: str(v[0]) for k, v in qs.items() if v}
+                self._process_params(flat)
+
+            def do_POST(self) -> None:  # noqa: N802
+                parsed = urlsplit(self.path)
+                if parsed.path not in ("/callback", "/"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                try:
+                    length = max(0, min(int(self.headers.get("Content-Length") or 0), 65536))
+                except ValueError:
+                    length = 0
+                raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
+                qs = parse_qs(raw_body)
+                flat = {k: str(v[0]) for k, v in qs.items() if v}
+                self._process_params(flat)
+
+            def _send_html(self, ok_html: bool, status_msg: str) -> None:
+                safe_msg = html_lib.escape(status_msg)
+                title = "SOCLens Microsoft Auth Complete" if ok_html else "SOCLens Microsoft Auth Error"
+                auto_close = (
+                    "<script>if(window.opener){setTimeout(function(){window.close();},900);}</script>"
+                    if ok_html
+                    else ""
+                )
+                body_bytes = (
+                    f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title>"
+                    "<style>body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;"
+                    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}"
+                    ".card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:24px;"
+                    "max-width:480px;line-height:1.5;}</style></head><body>"
+                    f"<div class='card'><h3>{title}</h3><p>{safe_msg}</p></div>{auto_close}</body></html>"
+                ).encode()
+                self.send_response(200 if ok_html else 400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body_bytes)
+
         if redirect_uri_override:
             redirect_uri = redirect_uri_override
         else:
-            class _PKCECallbackHandler(BaseHTTPRequestHandler):
-                def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-                    return
-
-                def do_GET(self) -> None:  # noqa: N802
-                    parsed = urlparse(self.path)
-                    if parsed.path not in ("/callback", "/"):
-                        self.send_response(404)
-                        self.end_headers()
-                        return
-                    qs = parse_qs(parsed.query)
-                    cb_state = (qs.get("state") or [""])[0]
-                    cb_code = (qs.get("code") or [""])[0]
-                    cb_err = (qs.get("error") or [""])[0]
-                    cb_desc = (qs.get("error_description") or [""])[0]
-
-                    ok_html = False
-                    status_msg = ""
-                    if not cb_state or not secrets.compare_digest(cb_state, state):
-                        status_msg = "State mismatch in Microsoft OAuth callback."
-                        manager_ref._finish_interactive_flow(flow_id, error=status_msg)
-                    elif cb_err:
-                        status_msg = f"Microsoft sign-in failed ({cb_err}): {cb_desc[:260]}"
-                        manager_ref._finish_interactive_flow(flow_id, error=status_msg)
-                    elif not cb_code:
-                        status_msg = "Authorization code missing from Microsoft OAuth callback."
-                        manager_ref._finish_interactive_flow(flow_id, error=status_msg)
-                    else:
-                        try:
-                            entry = manager_ref.complete_interactive_pkce_code(
-                                flow_id=flow_id,
-                                code=cb_code,
-                                verify_ssl=verify_ssl,
-                                timeout=timeout,
-                            )
-                            ok_html = True
-                            who = entry.upn or entry.display_name or "Microsoft account"
-                            status_msg = f"Signed in as {who}. You may close this window and return to SOCLens."
-                        except Exception as exc:
-                            status_msg = str(exc)
-
-                    safe_msg = html_lib.escape(status_msg)
-                    title = "SOCLens Microsoft Auth Complete" if ok_html else "SOCLens Microsoft Auth Error"
-                    auto_close = "<script>if(window.opener){setTimeout(function(){window.close();},900);}</script>" if ok_html else ""
-                    body_bytes = (
-                        f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title>"
-                        "<style>body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;"
-                        "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}"
-                        ".card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:24px;"
-                        "max-width:480px;line-height:1.5;}</style></head><body>"
-                        f"<div class='card'><h3>{title}</h3><p>{safe_msg}</p></div>{auto_close}</body></html>"
-                    ).encode()
-                    self.send_response(200 if ok_html else 400)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body_bytes)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(body_bytes)
-
             server = HTTPServer(("127.0.0.1", 0), _PKCECallbackHandler)
             server.timeout = 1.0
             port = int(server.server_address[1])
             redirect_uri = f"http://localhost:{port}/callback"
 
-        flow = _PendingInteractiveFlow(
+        with self._lock:
+            app = self._build_msal_app_locked(
+                authority_host=eff_host,
+                tenant_id=eff_tenant,
+                client_id=eff_client,
+                client_secret=client_secret,
+                client_cert_path=client_cert_path,
+                require_confidential=False,
+                allow_confidential=True,
+                session=session,
+                verify_ssl=verify_ssl,
+                timeout=timeout,
+            )
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*form_post.*")
+                msal_flow = app.initiate_auth_code_flow(
+                    scopes=msal_scopes,
+                    redirect_uri=redirect_uri,
+                    login_hint=(account_hint or "").strip() or None,
+                    response_mode="query",
+                )
+
+        if not isinstance(msal_flow, dict) or not msal_flow.get("auth_uri"):
+            if server is not None:
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
+            raise RuntimeError(
+                self._msal_error_message(
+                    msal_flow if isinstance(msal_flow, Mapping) else {},
+                    action="auth_code_init",
+                )
+            )
+
+        now = time.time()
+        expires_at = now + max(30.0, float(wait_timeout))
+        pending = _PendingInteractiveFlow(
             flow_id=flow_id,
-            cache_key=cache_key,
-            authority_host=eff_host,
+            authority_url=f"{eff_host}/{eff_tenant}",
             tenant_id=eff_tenant,
             client_id=eff_client,
             client_secret=client_secret,
-            resource=resource.rstrip("/"),
-            scope=eff_scope,
+            client_cert_path=client_cert_path,
+            resource=resource,
+            scopes=tuple(msal_scopes),
+            user_scope=user_scope,
+            msal_flow=msal_flow,
             redirect_uri=redirect_uri,
-            code_verifier=verifier,
-            state=state,
-            expires_at=time.time() + max(30.0, float(wait_timeout)),
+            expires_at=expires_at,
+            verify_ssl=verify_ssl,
+            timeout=timeout,
             done_event=done_event,
             server=server,
         )
         with self._lock:
-            self._interactive_flows[flow_id] = flow
+            self._interactive_flows[flow_id] = pending
 
         if server is not None:
-            def _serve_once() -> None:
+            def _serve_loop() -> None:
                 try:
-                    deadline = flow.expires_at
-                    while not done_event.is_set() and time.time() < deadline:
+                    while not done_event.is_set() and time.time() < expires_at:
                         server.handle_request()
-                    if not done_event.is_set():
-                        manager_ref._finish_interactive_flow(
-                            flow_id,
-                            error="Timed out waiting for Microsoft browser sign-in.",
-                        )
-                except Exception as exc:
-                    if not done_event.is_set():
-                        manager_ref._finish_interactive_flow(flow_id, error=str(exc))
+                except Exception:
+                    pass
                 finally:
                     try:
                         server.server_close()
                     except Exception:
                         pass
 
-            t = threading.Thread(
-                target=_serve_once,
-                name=f"soclens-ms-pkce-{flow_id[:8]}",
+            threading.Thread(
+                target=_serve_loop,
                 daemon=True,
-            )
-            t.start()
+                name=f"soclens-msal-cb-{flow_id[:8]}",
+            ).start()
 
-        auth_params = {
-            "client_id": eff_client,
-            "response_type": "code",
-            "redirect_uri": redirect_uri,
-            "response_mode": "query",
-            "scope": eff_scope,
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "prompt": "select_account",
-        }
-        auth_url = f"{eff_host}/{eff_tenant}/oauth2/v2.0/authorize?{urlencode(auth_params)}"
-
+        auth_url = str(msal_flow["auth_uri"])
         if open_browser:
             try:
                 webbrowser.open(auth_url)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to open default browser for Entra PKCE sign-in: %s", exc)
 
         if wait:
             done_event.wait(timeout=max(5.0, float(wait_timeout)))
-            with self._lock:
-                final_flow = self._interactive_flows.get(flow_id)
-                err = final_flow.error if final_flow else None
-                entry = self._tokens.get(cache_key)
-                self._interactive_flows.pop(flow_id, None)
-            if err:
-                raise RuntimeError(err)
-            if entry is None:
+            polled = self.poll_interactive_pkce_flow(flow_id)
+            if polled.get("status") == "error":
+                raise RuntimeError(str(polled.get("error") or "Interactive MSAL sign-in failed."))
+            if polled.get("status") != "authenticated":
                 raise RuntimeError("Timed out waiting for Microsoft Interactive PKCE sign-in.")
-            return {
-                "flow_id": flow_id,
-                "status": "authenticated",
-                "upn": entry.upn,
-                "display_name": entry.display_name,
-                "tenant_id": entry.tenant_id,
-                "expires_at": entry.expires_at,
-                "resource": entry.resource,
-                "scope": entry.scope,
-            }
+            return polled
 
         return {
             "flow_id": flow_id,
@@ -1099,51 +1426,77 @@ class MicrosoftAuthManager:
         self,
         *,
         flow_id: str,
-        code: str,
+        code: str | None = None,
+        auth_response: Mapping[str, str] | None = None,
         session: requests.Session | None = None,
         verify_ssl: bool | str = True,
         timeout: float = 30.0,
-    ) -> _CachedMicrosoftToken:
+    ) -> dict[str, Any]:
         with self._lock:
             flow = self._interactive_flows.get(flow_id)
         if flow is None:
             raise RuntimeError("Microsoft interactive sign-in session not found or expired.")
-        token_url = f"{flow.authority_host}/{flow.tenant_id}/oauth2/v2.0/token"
-        form: dict[str, str] = {
-            "grant_type": "authorization_code",
-            "client_id": flow.client_id,
-            "code": code,
-            "redirect_uri": flow.redirect_uri,
-            "code_verifier": flow.code_verifier,
-            "scope": flow.scope,
-        }
-        if flow.client_secret and flow.client_secret.strip():
-            form["client_secret"] = flow.client_secret.strip()
-        status, payload = self._post_oauth_form(
-            token_url,
-            form,
-            session=session,
-            verify_ssl=verify_ssl,
-            timeout=timeout,
-        )
-        if status >= 400 or "access_token" not in payload:
-            msg = self._oauth_error_message(payload, status, action="authorization_code")
-            self._finish_interactive_flow(flow_id, error=msg)
-            raise RuntimeError(msg)
+
+        eff_response: dict[str, str] = dict(auth_response) if auth_response else {}
+        if code and not eff_response.get("code"):
+            eff_response["code"] = code
+        if "state" not in eff_response and flow.msal_flow.get("state"):
+            eff_response["state"] = str(flow.msal_flow["state"])
+
         with self._lock:
-            entry = self._store_token_locked(
-                flow.cache_key,
-                payload,
-                auth_mode="entra_interactive",
-                resource=flow.resource,
-                scope=flow.scope,
-                fallback_tenant=flow.tenant_id,
+            eff_host, _, _ = flow.authority_url.rpartition("/")
+            app = self._build_msal_app_locked(
+                authority_host=eff_host or DEFAULT_MS_AUTHORITY_HOST,
+                tenant_id=flow.tenant_id,
+                client_id=flow.client_id,
+                client_secret=flow.client_secret,
+                client_cert_path=flow.client_cert_path,
+                require_confidential=False,
+                allow_confidential=True,
+                session=session,
+                verify_ssl=verify_ssl,
+                timeout=timeout,
             )
+            try:
+                res = app.acquire_token_by_auth_code_flow(
+                    flow.msal_flow,
+                    auth_response=eff_response,
+                )
+            except Exception as exc:
+                self._finish_interactive_flow(flow_id, error=str(exc))
+                raise RuntimeError(str(exc)) from exc
+
+            if not isinstance(res, dict) or "access_token" not in res:
+                msg = self._msal_error_message(
+                    res if isinstance(res, Mapping) else {},
+                    action="authorization_code",
+                )
+                self._finish_interactive_flow(flow_id, error=msg)
+                raise RuntimeError(msg)
+
+            self._persist_cache_locked()
+            upn, display_name, tid = self._extract_account_identity(res)
+            exp_ts = time.time() + float(res.get("expires_in") or 3600)
+            jwt_info = inspect_jwt_expiry(str(res["access_token"]))
+            if jwt_info["expires_at"] is not None:
+                exp_ts = float(jwt_info["expires_at"])
+
             flow.status = "authenticated"
             flow.error = None
+            flow.upn = upn
+            flow.display_name = display_name
             if flow.done_event is not None:
                 flow.done_event.set()
-        return entry
+            return {
+                "status": "authenticated",
+                "upn": upn,
+                "display_name": display_name,
+                "tenant_id": tid or flow.tenant_id,
+                "expires_at": exp_ts,
+                "expires_in_seconds": max(0, int(exp_ts - time.time())),
+                "resource": flow.resource,
+                "scope": " ".join(flow.scopes),
+            }
 
     def poll_interactive_pkce_flow(self, flow_id: str) -> dict[str, Any]:
         """Return current status of an interactive PKCE flow without blocking."""
@@ -1173,20 +1526,88 @@ class MicrosoftAuthManager:
                 "expires_in": max(0, int(flow.expires_at - now)),
             }
             if flow.status == "authenticated":
-                entry = self._tokens.get(flow.cache_key)
-                if entry is not None:
-                    res.update(
-                        {
-                            "upn": entry.upn,
-                            "display_name": entry.display_name,
-                            "tenant_id": entry.tenant_id,
-                            "expires_at": entry.expires_at,
-                            "expires_in_seconds": max(0, int(entry.expires_at - now)),
-                            "resource": entry.resource,
-                            "scope": entry.scope,
-                        }
-                    )
+                st = self.get_status(
+                    authority_host=flow.authority_url.rpartition("/")[0],
+                    tenant_id=flow.tenant_id,
+                    client_id=flow.client_id,
+                    client_secret=flow.client_secret,
+                    client_cert_path=flow.client_cert_path,
+                    resource=flow.resource,
+                    scope=" ".join(flow.scopes),
+                    auth_mode="entra_interactive",
+                    account=flow.upn,
+                )
+                res.update(
+                    {
+                        "upn": flow.upn or st.get("upn"),
+                        "display_name": flow.display_name or st.get("display_name"),
+                        "tenant_id": st.get("tenant_id") or flow.tenant_id,
+                        "expires_at": st.get("expires_at"),
+                        "expires_in_seconds": st.get("expires_in_seconds", 0),
+                        "resource": flow.resource,
+                        "scope": " ".join(flow.scopes),
+                    }
+                )
             return res
+
+    def list_accounts(
+        self,
+        *,
+        client_id: str = "",
+        authority_host: str = DEFAULT_MS_AUTHORITY_HOST,
+    ) -> list[dict[str, str]]:
+        """List Microsoft Entra accounts currently cached in MSAL's encrypted cache."""
+        with self._lock:
+            self._ensure_cache_loaded_locked()
+            raw_accounts = list(
+                self._token_cache.search(msal.TokenCache.CredentialType.ACCOUNT)
+            )
+            eff_host = (urlsplit(authority_host or DEFAULT_MS_AUTHORITY_HOST).hostname or "").lower()
+            out: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for acc in raw_accounts:
+                if not isinstance(acc, Mapping):
+                    continue
+                env = str(acc.get("environment") or "").lower()
+                if eff_host and env and eff_host != env:
+                    continue
+                uname = str(acc.get("username") or "").strip()
+                hid = str(acc.get("home_account_id") or "").strip()
+                dedupe_key = uname.lower() or hid
+                if not dedupe_key or dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                out.append(
+                    {
+                        "username": uname,
+                        "display_name": str(acc.get("name") or "").strip(),
+                        "home_account_id": hid,
+                        "local_account_id": str(acc.get("local_account_id") or "").strip(),
+                        "tenant_id": str(acc.get("realm") or "").strip(),
+                        "environment": str(acc.get("environment") or "").strip(),
+                    }
+                )
+            _ = client_id
+            return out
+
+    def remove_account(self, username: str) -> int:
+        """Remove cached tokens for a single Entra UPN and update encrypted cache."""
+        needle = (username or "").strip().lower()
+        if not needle:
+            return 0
+        with self._lock:
+            self._ensure_cache_loaded_locked()
+            raw_accounts = list(
+                self._token_cache.search(msal.TokenCache.CredentialType.ACCOUNT)
+            )
+            removed = 0
+            for acc in raw_accounts:
+                if isinstance(acc, Mapping) and str(acc.get("username") or "").strip().lower() == needle:
+                    self._token_cache.remove_account(dict(acc))
+                    removed += 1
+            if removed:
+                self._persist_cache_locked()
+            return removed
 
     def get_status(
         self,
@@ -1195,41 +1616,29 @@ class MicrosoftAuthManager:
         tenant_id: str = "",
         client_id: str = "",
         client_secret: str | None = None,
-        resource: str = "https://api.powerplatform.com",
+        client_cert_path: str | None = None,
+        resource: str = "https://graph.microsoft.com",
         scope: str = "",
         auth_mode: str = "token",
         user_scope: str = "",
+        account: str | None = None,
+        provider: str | None = None,
     ) -> dict[str, Any]:
         eff_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/")
         eff_tenant = (tenant_id or "organizations").strip() or "organizations"
         eff_client = (client_id or "").strip()
-        eff_scope = (scope or default_oauth_scope_for_resource(resource, auth_mode=auth_mode)).strip()
-        key = self.build_cache_key(
-            authority_host=eff_host,
-            tenant_id=eff_tenant,
-            client_id=eff_client,
-            client_secret=client_secret,
+        msal_scopes = self._resolve_msal_scopes(
             resource=resource,
-            scope=eff_scope,
+            scope=scope,
             auth_mode=auth_mode,
-            user_scope=user_scope,
+            provider=provider,
         )
+
         with self._lock:
+            self._ensure_cache_loaded_locked()
             now = time.time()
-            matched = self._find_matching_entry_locked(
-                key,
-                authority_host=eff_host,
-                tenant_id=eff_tenant,
-                client_id=eff_client,
-                resource=resource,
-                user_scope=user_scope,
-            )
-            if matched is None and not eff_client:
-                # Fallback to most recent user-scoped token if client_id wasn't echoed
-                for k, ent in reversed(list(self._tokens.items())):
-                    if len(k) >= 8 and k[7] == (user_scope or "").strip().lower():
-                        matched = (k, ent)
-                        break
+            accounts = self.list_accounts(client_id=eff_client, authority_host=eff_host)
+            _, cache_file = self._cache_paths()
 
             pending_interactive = [
                 {
@@ -1239,72 +1648,147 @@ class MicrosoftAuthManager:
                     "expires_in": max(0, int(f.expires_at - now)),
                 }
                 for f in self._interactive_flows.values()
-                if f.cache_key[7] == (user_scope or "").strip().lower()
-                and f.expires_at > now
+                if f.user_scope.lower() == (user_scope or "").strip().lower() and f.expires_at > now
             ]
 
-            if matched is None:
-                return {
-                    "signed_in": False,
-                    "auth_mode": auth_mode,
-                    "resource": resource,
-                    "upn": None,
-                    "display_name": None,
-                    "tenant_id": eff_tenant if eff_tenant != "organizations" else None,
-                    "expires_at": None,
-                    "expires_in_seconds": 0,
-                    "has_refresh_token": False,
-                    "pending_interactive": pending_interactive[-1] if pending_interactive else None,
-                }
-            _, entry = matched
-            rem = max(0, int(entry.expires_at - now))
-            valid_or_refreshable = rem > 60 or bool(entry.refresh_token)
+            access_tokens = list(
+                self._token_cache.search(
+                    msal.TokenCache.CredentialType.ACCESS_TOKEN,
+                    query={"client_id": eff_client} if eff_client else None,
+                )
+            )
+            refresh_tokens = list(
+                self._token_cache.search(
+                    msal.TokenCache.CredentialType.REFRESH_TOKEN,
+                    query={"client_id": eff_client} if eff_client else None,
+                )
+            )
+
+            best_at: Mapping[str, Any] | None = None
+            best_exp = 0.0
+            pref_acc = (account or "").strip().lower()
+            matching_account: dict[str, str] | None = None
+            for acc in accounts:
+                if pref_acc and acc["username"].lower() == pref_acc:
+                    matching_account = acc
+                    break
+            if matching_account is None and accounts:
+                matching_account = accounts[-1]
+
+            wanted_hids = {matching_account["home_account_id"]} if matching_account else set()
+            scope_tokens = {s.lower().rsplit("/", 1)[-1] for s in msal_scopes}
+
+            for at in access_tokens:
+                if not isinstance(at, Mapping):
+                    continue
+                if wanted_hids and str(at.get("home_account_id") or "") not in wanted_hids:
+                    if auth_mode != "entra_client_credentials":
+                        continue
+                at_target = {t.lower().rsplit("/", 1)[-1] for t in str(at.get("target") or "").split()}
+                if scope_tokens and at_target and not (scope_tokens & at_target) and ".default" not in at_target:
+                    continue
+                try:
+                    exp_val = float(at.get("expires_on") or 0)
+                except (TypeError, ValueError):
+                    exp_val = 0.0
+                if exp_val >= best_exp:
+                    best_exp = exp_val
+                    best_at = at
+
+            has_rt = False
+            for rt in refresh_tokens:
+                if isinstance(rt, Mapping):
+                    if not wanted_hids or str(rt.get("home_account_id") or "") in wanted_hids:
+                        has_rt = True
+                        break
+
+            rem = max(0, int(best_exp - now)) if best_exp > 0 else 0
+            signed_in = (rem > 60) or (has_rt and auth_mode in ("entra_interactive", "entra_device_code"))
+
+            cc_meta: dict[str, Any] | None = None
+            if auth_mode == "entra_client_credentials":
+                cc_key = self.build_cache_key(
+                    authority_host=eff_host,
+                    tenant_id=eff_tenant,
+                    client_id=eff_client,
+                    client_secret=client_secret,
+                    client_cert_path=client_cert_path,
+                    resource=resource,
+                    scope=" ".join(msal_scopes),
+                    auth_mode=auth_mode,
+                    user_scope=user_scope,
+                )
+                cc_meta = self._client_credential_tokens_meta.get(cc_key)
+                if not signed_in and cc_meta and float(cc_meta.get("expires_at") or 0) > (now + 60.0):
+                    signed_in = True
+                    best_exp = float(cc_meta["expires_at"])
+                    rem = max(0, int(best_exp - now))
+
+            best_at_upn: str | None = None
+            if isinstance(best_at, Mapping) and best_at.get("secret"):
+                raw_upn = inspect_jwt_expiry(str(best_at.get("secret") or "")).get("upn")
+                best_at_upn = str(raw_upn) if raw_upn else None
+
+            upn = (
+                matching_account["username"]
+                if matching_account and matching_account["username"]
+                else ((cc_meta.get("upn") if cc_meta else None) or best_at_upn)
+            )
+            display_name = (
+                matching_account["display_name"]
+                if matching_account and matching_account["display_name"]
+                else None
+            )
+            resolved_tid = (
+                (best_at.get("realm") if isinstance(best_at, Mapping) else None)
+                or (matching_account["tenant_id"] if matching_account else None)
+                or (eff_tenant if eff_tenant != "organizations" else None)
+            )
             return {
-                "signed_in": valid_or_refreshable,
-                "auth_mode": entry.auth_mode,
-                "resource": entry.resource,
-                "scope": entry.scope,
-                "upn": entry.upn,
-                "display_name": entry.display_name,
-                "tenant_id": entry.tenant_id,
-                "expires_at": entry.expires_at,
+                "signed_in": bool(signed_in),
+                "auth_mode": auth_mode,
+                "auth_library": "msal",
+                "msal_version": msal.__version__,
+                "persistent_cache": True,
+                "persistent_cache_exists": cache_file.is_file(),
+                "resource": resource,
+                "scope": " ".join(msal_scopes),
+                "upn": upn,
+                "display_name": display_name,
+                "tenant_id": str(resolved_tid) if resolved_tid else None,
+                "expires_at": best_exp if best_exp > 0 else None,
                 "expires_in_seconds": rem,
-                "has_refresh_token": bool(entry.refresh_token),
+                "has_refresh_token": bool(has_rt),
+                "accounts": accounts,
                 "pending_interactive": pending_interactive[-1] if pending_interactive else None,
             }
 
     def clear_cache(self, *, user_scope: str | None = None) -> int:
         with self._lock:
-            if user_scope is None:
-                cnt = len(self._tokens)
-                self._tokens.clear()
-                self._device_flows.clear()
-                for flow in self._interactive_flows.values():
-                    if flow.done_event is not None:
-                        flow.done_event.set()
-                    if flow.server is not None:
-                        try:
-                            flow.server.server_close()
-                        except Exception:
-                            pass
-                self._interactive_flows.clear()
-                return cnt
-            norm_user = user_scope.strip().lower()
-            drop_keys = [k for k in self._tokens if len(k) >= 8 and k[7] == norm_user]
-            for k in drop_keys:
-                self._tokens.pop(k, None)
-            for fid in [fid for fid, f in self._device_flows.items() if f.cache_key[7] == norm_user]:
-                self._device_flows.pop(fid, None)
-            for fid in [fid for fid, f in self._interactive_flows.items() if f.cache_key[7] == norm_user]:
-                fl = self._interactive_flows.pop(fid, None)
-                if fl and fl.done_event is not None:
-                    fl.done_event.set()
-                if fl and fl.server is not None:
+            _ = user_scope
+            self._ensure_cache_loaded_locked()
+            cnt = len(list(self._token_cache.search(msal.TokenCache.CredentialType.ACCESS_TOKEN)))
+            cnt += len(self._client_credential_tokens_meta)
+            self._token_cache = msal.SerializableTokenCache()
+            self._app_cache.clear()
+            self._client_credential_tokens_meta.clear()
+            self._device_flows.clear()
+            for flow in self._interactive_flows.values():
+                if flow.done_event is not None:
+                    flow.done_event.set()
+                if flow.server is not None:
                     try:
-                        fl.server.server_close()
+                        flow.server.server_close()
                     except Exception:
                         pass
-            return len(drop_keys)
+            self._interactive_flows.clear()
+            _, cache_file = self._cache_paths()
+            if cache_file.is_file():
+                try:
+                    cache_file.unlink()
+                except OSError:
+                    pass
+            return cnt
 
 
 _MS_AUTH_MANAGER = MicrosoftAuthManager()
@@ -1316,12 +1800,12 @@ def get_microsoft_auth_manager() -> MicrosoftAuthManager:
 
 
 def clear_microsoft_auth_cache(*, user_scope: str | None = None) -> int:
-    """Clear cached in-memory Microsoft Entra ID OAuth tokens."""
+    """Clear cached in-memory and encrypted-disk Microsoft Entra ID OAuth tokens."""
     return _MS_AUTH_MANAGER.clear_cache(user_scope=user_scope)
 
 
 class CopilotTokenResolver:
-    """Resolves Microsoft Bearer tokens via static token, Azure/Power Platform CLI, or Entra ID OAuth 2.0."""
+    """Resolves Microsoft Bearer tokens via static token, Azure/Power Platform CLI, or MSAL Entra ID."""
 
     def __init__(
         self,
@@ -1332,6 +1816,9 @@ class CopilotTokenResolver:
         tenant_id: str = "",
         client_id: str = "",
         client_secret: str | None = None,
+        client_cert_path: str | None = None,
+        account: str | None = None,
+        provider: str | None = None,
         oauth_scope: str | None = None,
         authority_host: str = DEFAULT_MS_AUTHORITY_HOST,
         verify_ssl: bool | str = True,
@@ -1346,6 +1833,9 @@ class CopilotTokenResolver:
         self.tenant_id = (tenant_id or "").strip()
         self.client_id = (client_id or "").strip()
         self.client_secret = (client_secret or "").strip() or None
+        self.client_cert_path = (client_cert_path or "").strip() or None
+        self.account = (account or "").strip() or None
+        self.provider = (provider or "").strip().lower() or None
         self.oauth_scope = (oauth_scope or "").strip() or None
         self.authority_host = (authority_host or DEFAULT_MS_AUTHORITY_HOST).strip().rstrip("/")
         self.verify_ssl = verify_ssl
@@ -1366,6 +1856,7 @@ class CopilotTokenResolver:
         bearer_token: str | None = None,
         session: requests.Session | None = None,
         user_scope: str = "",
+        provider: str | None = None,
         auth_manager: MicrosoftAuthManager | None = None,
     ) -> CopilotTokenResolver:
         eff_token = bearer_token if bearer_token is not None else (config.ms_bearer_token or config.api_key)
@@ -1376,6 +1867,9 @@ class CopilotTokenResolver:
             tenant_id=config.ms_tenant_id,
             client_id=config.ms_client_id,
             client_secret=config.ms_client_secret,
+            client_cert_path=config.ms_client_cert_path,
+            account=config.ms_account,
+            provider=provider or config.provider,
             oauth_scope=config.ms_oauth_scope,
             authority_host=config.ms_authority_host,
             verify_ssl=config.verify_ssl,
@@ -1391,7 +1885,13 @@ class CopilotTokenResolver:
 
     def can_supply_microsoft_token(self) -> bool:
         """Return True if this resolver can produce a Microsoft Entra ID / Graph / Power Platform token."""
-        if self.auth_mode in ("az_cli", "pac_cli", "entra_interactive", "entra_device_code", "entra_client_credentials"):
+        if self.auth_mode in (
+            "az_cli",
+            "pac_cli",
+            "entra_interactive",
+            "entra_device_code",
+            "entra_client_credentials",
+        ):
             return True
         return bool(self._static_token)
 
@@ -1407,19 +1907,18 @@ class CopilotTokenResolver:
     def resolved_scope(self, scope_override: str | None = None) -> str:
         if scope_override and scope_override.strip():
             raw = scope_override.strip()
-            if self.auth_mode in ("entra_interactive", "entra_device_code") and "offline_access" not in raw:
-                return f"{raw} offline_access openid profile"
             if self.auth_mode == "entra_client_credentials" and not raw.endswith("/.default"):
                 if raw.startswith(("http://", "https://", "api://")):
                     base = raw if raw.count("/") <= 2 else raw.rsplit("/", 1)[0]
                     return f"{base.rstrip('/')}/.default"
             return raw
         if self.oauth_scope:
-            raw_cfg = self.oauth_scope
-            if self.auth_mode in ("entra_interactive", "entra_device_code") and "offline_access" not in raw_cfg:
-                return f"{raw_cfg} offline_access openid profile"
-            return raw_cfg
-        return default_oauth_scope_for_resource(self.resource, auth_mode=self.auth_mode)
+            return self.oauth_scope
+        return default_oauth_scope_for_resource(
+            self.resource,
+            auth_mode=self.auth_mode,
+            provider=self.provider,
+        )
 
     def get_token(
         self,
@@ -1427,6 +1926,7 @@ class CopilotTokenResolver:
         error_cls: Callable[[str], Exception] = RuntimeError,
         scope_override: str | None = None,
         resource_override: str | None = None,
+        force_refresh: bool = False,
     ) -> str:
         """Return a valid Bearer token or raise ``error_cls`` with actionable guidance."""
         target_resource = (resource_override or self.resource).rstrip("/")
@@ -1445,9 +1945,13 @@ class CopilotTokenResolver:
                 tenant_id=self.tenant_id,
                 client_id=self.client_id,
                 client_secret=self.client_secret,
+                client_cert_path=self.client_cert_path,
+                account=self.account,
+                provider=self.provider,
                 resource=target_resource,
                 scope=self.resolved_scope(scope_override),
                 user_scope=self.user_scope,
+                force_refresh=force_refresh,
                 session=self.session,
                 verify_ssl=self.verify_ssl,
                 timeout=self.timeout,
@@ -1476,10 +1980,13 @@ class CopilotTokenResolver:
                 tenant_id=self.tenant_id,
                 client_id=self.client_id,
                 client_secret=self.client_secret,
+                client_cert_path=self.client_cert_path,
                 resource=self.resource,
                 scope=self.resolved_scope(),
                 auth_mode=self.auth_mode,
                 user_scope=self.user_scope,
+                account=self.account,
+                provider=self.provider,
             )
             return str(st["upn"]) if st.get("upn") else None
         if self._static_token:
@@ -1809,6 +2316,45 @@ class _BaseCopilotTransport:
             endpoint=url,
         )
 
+    def _request_with_token_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers_fn: Callable[[bool], dict[str, str]],
+        token_resolver: CopilotTokenResolver,
+        auth_active: bool = True,
+        json_payload: dict[str, Any] | None = None,
+        stream: bool = False,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        """Issue request and retry once with ``force_refresh=True`` on HTTP 401 for Entra MSAL modes."""
+        try:
+            return self._request(
+                method,
+                url,
+                headers=headers_fn(False),
+                json_payload=json_payload,
+                stream=stream,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            if (
+                auth_active
+                and getattr(exc, "status_code", None) == 401
+                and token_resolver.auth_mode
+                in ("entra_interactive", "entra_device_code", "entra_client_credentials")
+            ):
+                return self._request(
+                    method,
+                    url,
+                    headers=headers_fn(True),
+                    json_payload=json_payload,
+                    stream=stream,
+                    timeout=timeout,
+                )
+            raise
+
 
 class M365CopilotTransport(_BaseCopilotTransport):
     """Enterprise Microsoft 365 Copilot Chat API transport (Microsoft Graph Beta)."""
@@ -1844,13 +2390,28 @@ class M365CopilotTransport(_BaseCopilotTransport):
             resource=_graph_resource_from_url(base),
             bearer_token=token,
             session=session,
+            provider="m365_copilot",
         )
 
-    def _headers(self, *, accept: str = "application/json") -> dict[str, str]:
+    def _headers(
+        self,
+        *,
+        accept: str = "application/json",
+        force_refresh: bool = False,
+    ) -> dict[str, str]:
+        if self.token_resolver.auth_mode == "entra_client_credentials":
+            raise self._make_error(
+                "Microsoft 365 Copilot Chat API requires delegated Microsoft Entra user sign-in "
+                "(app-only 'entra_client_credentials' is not supported by Graph /copilot/conversations). "
+                "Switch MS Copilot Auth Mode to 'entra_interactive' or 'entra_device_code' and sign in.",
+                provider=self.provider_name,
+                endpoint=self.graph_base_url,
+            )
         token = self.token_resolver.get_token(
+            force_refresh=force_refresh,
             error_cls=lambda msg: self._make_error(
                 msg, provider=self.provider_name, endpoint=self.graph_base_url
-            )
+            ),
         )
         return {
             "Authorization": f"Bearer {token}",
@@ -1859,12 +2420,35 @@ class M365CopilotTransport(_BaseCopilotTransport):
             "User-Agent": _USER_AGENT,
         }
 
+    def _request_with_msal_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        accept: str = "application/json",
+        json_payload: dict[str, Any] | None = None,
+        stream: bool = False,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        return self._request_with_token_retry(
+            method,
+            url,
+            headers_fn=lambda force_refresh: self._headers(
+                accept=accept, force_refresh=force_refresh
+            ),
+            token_resolver=self.token_resolver,
+            json_payload=json_payload,
+            stream=stream,
+            timeout=timeout,
+        )
+
     def check_connection(self) -> dict[str, Any]:
         """Validate Graph token and probe ``/me`` (gracefully handles minimal token scopes)."""
         try:
-            headers = self._headers()
             url = f"{self.graph_base_url}/me"
-            resp = self._request("GET", url, headers=headers, timeout=min(20.0, self.config.timeout))
+            resp = self._request_with_msal_retry(
+                "GET", url, timeout=min(20.0, self.config.timeout)
+            )
             try:
                 data = resp.json()
             except ValueError:
@@ -1893,7 +2477,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
 
     def start_conversation(self) -> str:
         url = f"{self.graph_base_url}/copilot/conversations"
-        resp = self._request("POST", url, headers=self._headers(), json_payload={})
+        resp = self._request_with_msal_retry("POST", url, json_payload={})
         try:
             data = resp.json()
         except ValueError as exc:
@@ -1929,7 +2513,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
         else:
             self.conversation_id = conv_id
 
-        tz_name = time.tzname[0] if time.tzname else "UTC"
+        tz_name = get_active_timezone() or "UTC"
         payload: dict[str, Any] = {
             "message": {"text": text},
             "locationHint": {"timeZone": tz_name},
@@ -1940,10 +2524,10 @@ class M365CopilotTransport(_BaseCopilotTransport):
 
         if stream_callback is not None:
             url = f"{self.graph_base_url}/copilot/conversations/{conv_id}/chatOverStream"
-            resp = self._request(
+            resp = self._request_with_msal_retry(
                 "POST",
                 url,
-                headers=self._headers(accept="text/event-stream"),
+                accept="text/event-stream",
                 json_payload=payload,
                 stream=True,
             )
@@ -1959,7 +2543,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
                 resp.close()
 
         url = f"{self.graph_base_url}/copilot/conversations/{conv_id}/chat"
-        resp = self._request("POST", url, headers=self._headers(), json_payload=payload)
+        resp = self._request_with_msal_retry("POST", url, json_payload=payload)
         try:
             data = resp.json()
         except ValueError as exc:
@@ -2098,6 +2682,7 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
             resource="https://graph.microsoft.com",
             bearer_token=config.ms_bearer_token,
             session=session,
+            provider="copilot_directline",
         )
         self._user_name = "SOCLens Analyst"
         self._bind_dl_user = bool(
@@ -2556,10 +3141,10 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                         act_type = str(act.get("type") or "").lower()
                         if act_type != "message":
                             continue
-                        card = extract_oauth_card(act)
-                        if card is not None:
+                        oauth_card = extract_oauth_card(act)
+                        if oauth_card is not None:
                             self._handle_oauth_card(
-                                card,
+                                oauth_card,
                                 conv_id=conv_id,
                                 dl_token=token,
                                 handled_cards=handled_cards,
@@ -2666,6 +3251,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
             resource=resource,
             bearer_token=token,
             session=session,
+            provider="copilot_studio",
         )
 
     @staticmethod
@@ -2684,7 +3270,12 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
     def _turn_url(self, conv_id: str) -> str:
         return f"{self._turn_url_prefix}/{conv_id}?{self._query}"
 
-    def _headers(self, *, accept: str = "text/event-stream") -> dict[str, str]:
+    def _headers(
+        self,
+        *,
+        accept: str = "text/event-stream",
+        force_refresh: bool = False,
+    ) -> dict[str, str]:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": accept,
@@ -2693,9 +3284,10 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         }
         if self._requires_auth or self.token_resolver.is_auth_configured():
             token = self.token_resolver.get_token(
+                force_refresh=force_refresh,
                 error_cls=lambda msg: self._make_error(
                     msg, provider=self.provider_name, endpoint=self._start_url
-                )
+                ),
             )
             headers["Authorization"] = f"Bearer {token}"
         return headers
@@ -2894,10 +3486,12 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
 
     def start_conversation(self) -> str:
         self._ensure_url()
-        resp = self._request(
+        resp = self._request_with_token_retry(
             "POST",
             self._start_url,
-            headers=self._headers(accept="text/event-stream"),
+            headers_fn=lambda fr: self._headers(accept="text/event-stream", force_refresh=fr),
+            token_resolver=self.token_resolver,
+            auth_active=bool(self._requires_auth or self.token_resolver.is_auth_configured()),
             json_payload={"emitStartConversationEvent": True},
             stream=True,
         )
@@ -2945,10 +3539,12 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     "channelData": {"locale": "en-US"},
                 }
             }
-            resp = self._request(
+            resp = self._request_with_token_retry(
                 "POST",
                 url,
-                headers=self._headers(accept="text/event-stream"),
+                headers_fn=lambda fr: self._headers(accept="text/event-stream", force_refresh=fr),
+                token_resolver=self.token_resolver,
+                auth_active=bool(self._requires_auth or self.token_resolver.is_auth_configured()),
                 json_payload=payload,
                 stream=True,
             )
@@ -2997,10 +3593,12 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                 "channelData": {"locale": "en-US"},
             }
         }
-        resp = self._request(
+        resp = self._request_with_token_retry(
             "POST",
             url,
-            headers=self._headers(accept="text/event-stream"),
+            headers_fn=lambda fr: self._headers(accept="text/event-stream", force_refresh=fr),
+            token_resolver=self.token_resolver,
+            auth_active=bool(self._requires_auth or self.token_resolver.is_auth_configured()),
             json_payload=payload,
             stream=True,
         )
@@ -3079,13 +3677,15 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
             resource=_graph_resource_from_url(base),
             bearer_token=token,
             session=session,
+            provider="security_copilot",
         )
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, *, force_refresh: bool = False) -> dict[str, str]:
         token = self.token_resolver.get_token(
+            force_refresh=force_refresh,
             error_cls=lambda msg: self._make_error(
                 msg, provider=self.provider_name, endpoint=self.graph_base_url
-            )
+            ),
         )
         return {
             "Authorization": f"Bearer {token}",
@@ -3097,11 +3697,28 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
     def _workspace_url(self) -> str:
         return f"{self.graph_base_url}/security/securityCopilot/workspaces/{self.workspace_id}"
 
+    def _request_msal(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_payload: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        return self._request_with_token_retry(
+            method,
+            url,
+            headers_fn=lambda fr: self._headers(force_refresh=fr),
+            token_resolver=self.token_resolver,
+            json_payload=json_payload,
+            timeout=timeout,
+        )
+
     def check_connection(self) -> dict[str, Any]:
         """Probe the configured Security Copilot workspace."""
         url = self._workspace_url()
         try:
-            resp = self._request("GET", url, headers=self._headers(), timeout=min(20.0, self.config.timeout))
+            resp = self._request_msal("GET", url, timeout=min(20.0, self.config.timeout))
             try:
                 data = resp.json()
             except ValueError:
@@ -3128,10 +3745,9 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
     def create_session(self, display_name: str | None = None) -> str:
         url = f"{self._workspace_url()}/sessions"
         title = display_name or f"SOCLens Investigation {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}"
-        resp = self._request(
+        resp = self._request_msal(
             "POST",
             url,
-            headers=self._headers(),
             json_payload={"displayName": title},
         )
         try:
@@ -3170,10 +3786,9 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
 
         # 1. Create prompt
         prompts_url = f"{self._workspace_url()}/sessions/{session_id}/prompts"
-        p_resp = self._request(
+        p_resp = self._request_msal(
             "POST",
             prompts_url,
-            headers=self._headers(),
             json_payload={"content": text, "type": "prompt"},
         )
         try:
@@ -3197,7 +3812,7 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
 
         # 2. Trigger evaluation
         evals_url = f"{prompts_url}/{prompt_id}/evaluations"
-        e_resp = self._request("POST", evals_url, headers=self._headers(), json_payload={})
+        e_resp = self._request_msal("POST", evals_url, json_payload={})
         try:
             e_data = e_resp.json()
         except ValueError as exc:
@@ -3251,7 +3866,7 @@ class SecurityCopilotTransport(_BaseCopilotTransport):
                 )
 
             self._wait_or_cancel(self.poll_interval, poll_url)
-            g_resp = self._request("GET", poll_url, headers=self._headers())
+            g_resp = self._request_msal("GET", poll_url)
             try:
                 polled = g_resp.json()
                 if isinstance(polled, dict):

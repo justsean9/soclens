@@ -1981,6 +1981,8 @@ class SocAgentOrchestrator:
                     ms_tenant_id=old.ms_tenant_id or None,
                     ms_client_id=old.ms_client_id or None,
                     ms_client_secret=old.ms_client_secret or None,
+                    ms_client_cert_path=old.ms_client_cert_path or None,
+                    ms_account=old.ms_account or None,
                     ms_oauth_scope=old.ms_oauth_scope or None,
                     ms_authority_host=old.ms_authority_host or None,
                     ms_d2e_url=old.ms_d2e_url or None,
