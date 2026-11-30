@@ -967,8 +967,68 @@
     return list.slice(0, 6);
   }
 
+  function extractRawInstanceMetadata(raw, meta) {
+    const r = (raw && typeof raw === "object") ? raw : {};
+    const m = (meta && typeof meta === "object")
+      ? meta
+      : ((r.metadata && typeof r.metadata === "object") ? r.metadata : {});
+    const nestedRaw = (r.raw && typeof r.raw === "object") ? r.raw : {};
+    const nestedMeta = (nestedRaw.metadata && typeof nestedRaw.metadata === "object") ? nestedRaw.metadata : {};
+    const instanceId = String(
+      r.instance_id
+      || r._instance_id
+      || nestedRaw.instance_id
+      || nestedRaw._instance_id
+      || m.instance_id
+      || m._instance_id
+      || nestedMeta._instance_id
+      || ""
+    ).trim();
+    const instanceLabel = String(
+      r.instance_label
+      || r._instance_label
+      || nestedRaw.instance_label
+      || nestedRaw._instance_label
+      || m.instance_label
+      || m._instance_label
+      || nestedMeta._instance_label
+      || ""
+    ).trim();
+    return { instanceId: instanceId, instanceLabel: instanceLabel };
+  }
+
+  function getItemInstanceId(item) {
+    if (!item || typeof item !== "object") return "";
+    if (item.instance_id && String(item.instance_id).trim()) return String(item.instance_id).trim();
+    return extractRawInstanceMetadata(item.raw, null).instanceId;
+  }
+
+  function getItemInstanceLabel(item) {
+    if (!item || typeof item !== "object") return "";
+    if (item.instance_label && String(item.instance_label).trim()) return String(item.instance_label).trim();
+    return extractRawInstanceMetadata(item.raw, null).instanceLabel;
+  }
+
+  function groupItemsByInstance(items) {
+    const groups = [];
+    const byKey = new Map();
+    for (const it of (Array.isArray(items) ? items : [])) {
+      if (!it) continue;
+      const instId = getItemInstanceId(it);
+      let grp = byKey.get(instId);
+      if (!grp) {
+        grp = { instanceId: instId, items: [] };
+        byKey.set(instId, grp);
+        groups.push(grp);
+      }
+      grp.items.push(it);
+    }
+    return groups;
+  }
+
   function normalizeQueueItem(raw, fallbackKind) {
     const meta = (raw && typeof raw.metadata === "object" && raw.metadata) ? raw.metadata : {};
+    const instMeta = extractRawInstanceMetadata(raw, meta);
     const sourceKind = String(raw.source_kind || meta.source_kind || fallbackKind || "splunk_es");
     const nativeId = String(
       raw.native_id || raw.event_id || raw.finding_id || raw.id || raw.playbook_alert_id || raw.case_id || API.generateId("item")
@@ -1033,6 +1093,8 @@
       native_id: nativeId,
       source: source,
       source_kind: sourceKind,
+      instance_id: instMeta.instanceId,
+      instance_label: instMeta.instanceLabel,
       category: category,
       severity: normalizeSeverity(raw.severity || raw.urgency || meta.severity),
       lifecycle: lifecycle,
@@ -2831,7 +2893,8 @@
         native_id: item.native_id,
       };
       if (item.category) payload.category = item.category;
-      if (item.raw && item.raw._instance_id) payload.instance_id = item.raw._instance_id;
+      const instId = getItemInstanceId(item);
+      if (instId) payload.instance_id = instId;
       const res = await API.apiFetch("/api/queue/assign-self", {
         method: "POST",
         body: payload,
@@ -2899,7 +2962,8 @@
       };
       if (titleText && String(titleText).trim()) payload.title = String(titleText).trim();
       if (item.category) payload.category = item.category;
-      if (item.raw && item.raw._instance_id) payload.instance_id = item.raw._instance_id;
+      const instId = getItemInstanceId(item);
+      if (instId) payload.instance_id = instId;
       const res = await API.apiFetch("/api/queue/note", {
         method: "POST",
         body: payload,
@@ -4693,7 +4757,15 @@
 
   function getS1TargetType(item) {
     if (!item) return "threat";
-    if (item.source_kind === "s1_cloud_alert" || (item.raw && item.raw.recordType === "cloud_alert")) {
+    const raw = (item.raw && typeof item.raw === "object") ? item.raw : {};
+    const nestedRaw = (raw.raw && typeof raw.raw === "object") ? raw.raw : {};
+    if (
+      item.source_kind === "s1_cloud_alert"
+      || raw.recordType === "cloud_alert"
+      || nestedRaw.recordType === "cloud_alert"
+      || (raw.alertInfo && !raw.threatInfo)
+      || (nestedRaw.alertInfo && !nestedRaw.threatInfo)
+    ) {
       return "cloud_alert";
     }
     return "threat";
@@ -4762,10 +4834,15 @@
 
     const epHint = document.getElementById("cmEndpointHint");
     if (epHint) {
+      const instGroups = groupItemsByInstance(targetItems);
+      const instHintTxt = instGroups.length > 1
+        ? "multiple instances"
+        : (getItemInstanceLabel(primary) || getItemInstanceId(primary));
+      const instSuffix = instHintTxt ? (" [" + instHintTxt + "]") : "";
       const epMap = {
-        SPLUNK: "POST /api/splunk-es/action (triage_findings_hybrid + create_note)",
-        S1: "POST /api/sentinelone/action (Case-Only: close_case • " + getS1TargetType(primary) + ")",
-        RF: "POST /api/rf/alerts/close (" + detectRfKind(primary) + ")",
+        SPLUNK: "POST /api/splunk-es/action (triage_findings_hybrid + create_note)" + instSuffix,
+        S1: "POST /api/sentinelone/action (Case-Only: close_case • " + getS1TargetType(primary) + ")" + instSuffix,
+        RF: "POST /api/rf/alerts/close (" + detectRfKind(primary) + ")" + instSuffix,
       };
       epHint.textContent = epMap[primary.source] || "";
     }
@@ -4816,7 +4893,7 @@
     if (primary.source === "SPLUNK") {
       activeEsSchema = { source: "fallback", statuses: ES_FALLBACK_STATUSES, dispositions: ES_FALLBACK_DISPOSITIONS, default_owner: "soc_analyst" };
       try {
-        const instId = primary.instance_id || (primary.raw && primary.raw._instance_id) || "";
+        const instId = getItemInstanceId(primary);
         const baseSchemaPath = "/api/splunk-es/closing-schema" + (instId ? ("?instance_id=" + encodeURIComponent(instId)) : "");
         let schema = await API.apiFetch(baseSchemaPath);
         if (schema && schema.source === "fallback") {
@@ -5407,100 +5484,162 @@
 
     try {
       let res = null;
-      const primaryInstId = primary.instance_id || (primary.raw && primary.raw._instance_id) || undefined;
+      const primaryInstId = getItemInstanceId(primary) || undefined;
       if (primary.source === "SPLUNK") {
         const statusVal = (document.getElementById("esCloseStatus") || {}).value || "5";
         const dispVal = (document.getElementById("esCloseDisposition") || {}).value || "disposition:6";
         const ownerVal = (document.getElementById("esOwner") || {}).value || "soc_analyst";
         const condVal = (document.getElementById("esCondInput") || {}).value || "";
+        const esGroups = groupItemsByInstance(closingTargetItems);
+        const esResults = [];
+        const esDryBatches = [];
 
-        try {
-          res = await API.apiFetch("/api/splunk-es/action", {
-            method: "POST",
-            body: {
-              record_ids: targetIds,
-              status: statusVal,
-              disposition: dispVal,
-              owner: ownerVal,
-              comment: note,
-              custom_field_value: condVal,
-              create_investigation_note: true,
-              instance_id: primaryInstId,
-              double_confirmed: true,
-              dry_run: isDry,
-            },
-          });
-        } catch (err) {
-          if (err && (err.status === 404 || err.status === 405)) {
-            for (const rid of targetIds) {
-              res = await API.apiFetch("/api/splunk-es/triage", {
-                method: "POST",
-                body: {
-                  event_id: rid,
-                  status: statusVal,
-                  owner: ownerVal,
-                  comment: note,
-                  double_confirmed: true,
-                },
-              });
+        for (const esGrp of esGroups) {
+          const grpInstId = esGrp.instanceId || primaryInstId;
+          const grpIds = esGrp.items.map(function (it) { return it.native_id; });
+          let grpRes = null;
+          try {
+            grpRes = await API.apiFetch("/api/splunk-es/action", {
+              method: "POST",
+              body: {
+                record_ids: grpIds,
+                event_key: esGrp.items.length === 1 ? esGrp.items[0].event_key : undefined,
+                status: statusVal,
+                disposition: dispVal,
+                owner: ownerVal,
+                comment: note,
+                custom_field_value: condVal,
+                create_investigation_note: true,
+                instance_id: grpInstId,
+                double_confirmed: true,
+                dry_run: isDry,
+              },
+            });
+          } catch (err) {
+            if (err && (err.status === 404 || err.status === 405)) {
+              for (const esItem of esGrp.items) {
+                grpRes = await API.apiFetch("/api/splunk-es/triage", {
+                  method: "POST",
+                  body: {
+                    event_id: esItem.native_id,
+                    event_key: esItem.event_key,
+                    status: statusVal,
+                    owner: ownerVal,
+                    comment: note,
+                    instance_id: getItemInstanceId(esItem) || grpInstId,
+                    double_confirmed: true,
+                  },
+                });
+              }
+            } else {
+              throw err;
             }
-          } else {
-            throw err;
           }
+          if (isDry && grpRes && grpRes.dry_run) {
+            esDryBatches.push(grpRes);
+          } else {
+            for (const esItem of esGrp.items) {
+              esResults.push({ id: esItem.native_id, instance_id: grpInstId, response: grpRes });
+            }
+            res = grpRes;
+          }
+        }
+        if (isDry && esDryBatches.length > 0) {
+          res = esDryBatches.length === 1
+            ? esDryBatches[0]
+            : { ok: true, dry_run: true, batches: esDryBatches };
+        } else if (esGroups.length > 1) {
+          res = { ok: true, dry_run: false, count: esResults.length, results: esResults };
         }
       } else if (primary.source === "S1") {
         const s1Status = (document.getElementById("s1CloseStatus") || {}).value || "resolved";
         const s1Verdict = (document.getElementById("s1CloseVerdict") || {}).value || "true_positive";
         const targetType = getS1TargetType(primary);
+        const s1Groups = groupItemsByInstance(closingTargetItems);
+        const s1Results = [];
+        const s1DryBatches = [];
 
-        try {
-          res = await API.apiFetch("/api/sentinelone/action", {
-            method: "POST",
-            body: {
-              action: "close_case",
-              target_type: targetType,
-              ids: targetIds,
-              verdict: s1Verdict,
-              status: s1Status,
-              note: note,
-              instance_id: primaryInstId,
-              double_confirmed: true,
-              dry_run: isDry,
-            },
-          });
-        } catch (err) {
-          const isUnsupportedCloseCase = Boolean(
-            err && (
-              err.status === 404 ||
-              (err.status === 400 && /unsupported/i.test(String(err.message || "")))
-            )
-          );
-          if (isUnsupportedCloseCase) {
-            const verdictAction = targetType === "cloud_alert" ? "update_cloud_alert_verdict" : "update_threat_verdict";
-            const statusAction = targetType === "cloud_alert" ? "update_cloud_alert_status" : "update_threat_status";
-            await API.apiFetch("/api/sentinelone/action", {
+        for (const s1Grp of s1Groups) {
+          const grpInstId = s1Grp.instanceId || primaryInstId;
+          const grpIds = s1Grp.items.map(function (it) { return it.native_id; });
+          const singleEventKey = s1Grp.items.length === 1 ? s1Grp.items[0].event_key : undefined;
+          let grpRes = null;
+          try {
+            grpRes = await API.apiFetch("/api/sentinelone/action", {
               method: "POST",
               body: {
-                action: verdictAction,
-                ids: targetIds,
+                action: "close_case",
+                target_type: targetType,
+                ids: grpIds,
+                event_key: singleEventKey,
                 verdict: s1Verdict,
-                double_confirmed: true,
-                dry_run: isDry,
-              },
-            });
-            res = await API.apiFetch("/api/sentinelone/action", {
-              method: "POST",
-              body: {
-                action: statusAction,
-                ids: targetIds,
                 status: s1Status,
+                note: note,
+                instance_id: grpInstId,
                 double_confirmed: true,
                 dry_run: isDry,
               },
             });
-          } else {
-            throw err;
+          } catch (err) {
+            const isUnsupportedCloseCase = Boolean(
+              err && (
+                err.status === 404 ||
+                (err.status === 400 && /unsupported/i.test(String(err.message || "")))
+              )
+            );
+            if (isUnsupportedCloseCase) {
+              const verdictAction = targetType === "cloud_alert" ? "update_cloud_alert_verdict" : "update_threat_verdict";
+              const statusAction = targetType === "cloud_alert" ? "update_cloud_alert_status" : "update_threat_status";
+              await API.apiFetch("/api/sentinelone/action", {
+                method: "POST",
+                body: {
+                  action: verdictAction,
+                  ids: grpIds,
+                  event_key: singleEventKey,
+                  verdict: s1Verdict,
+                  instance_id: grpInstId,
+                  double_confirmed: true,
+                  dry_run: isDry,
+                },
+              });
+              grpRes = await API.apiFetch("/api/sentinelone/action", {
+                method: "POST",
+                body: {
+                  action: statusAction,
+                  ids: grpIds,
+                  event_key: singleEventKey,
+                  status: s1Status,
+                  instance_id: grpInstId,
+                  double_confirmed: true,
+                  dry_run: isDry,
+                },
+              });
+            } else {
+              throw err;
+            }
           }
+          if (isDry && grpRes && grpRes.dry_run) {
+            s1DryBatches.push(grpRes);
+          } else {
+            for (const s1Item of s1Grp.items) {
+              s1Results.push({ id: s1Item.native_id, instance_id: grpInstId, response: grpRes });
+            }
+            res = grpRes;
+          }
+        }
+        if (isDry && s1DryBatches.length > 0) {
+          res = s1DryBatches.length === 1
+            ? s1DryBatches[0]
+            : {
+                ok: true,
+                dry_run: true,
+                target_type: targetType,
+                planned_calls: s1DryBatches.reduce(function (acc, b) {
+                  return acc.concat(Array.isArray(b.planned_calls) ? b.planned_calls : []);
+                }, []),
+              };
+        } else if (s1Groups.length > 1) {
+          res = { ok: true, dry_run: false, count: s1Results.length, results: s1Results };
         }
       } else {
         const rfStatus = (document.getElementById("rfCloseStatus") || {}).value || "Resolved";
@@ -5511,12 +5650,13 @@
         try {
           for (const item of closingTargetItems) {
             const itemKind = detectRfKind(item);
-            const itemInstId = item.instance_id || (item.raw && item.raw._instance_id) || primaryInstId;
+            const itemInstId = getItemInstanceId(item) || primaryInstId;
             const itemRes = await API.apiFetch("/api/rf/alerts/close", {
               method: "POST",
               body: {
                 alert_kind: itemKind,
                 id: item.native_id,
+                event_key: item.event_key,
                 category: item.category || undefined,
                 status: rfStatus,
                 priority: itemKind === "playbook" ? rfPrio : undefined,
@@ -5624,9 +5764,34 @@
           displayStatus = (stMeta && stMeta.label) ? String(stMeta.label) : selectedOptionText(stSel) || displayStatus;
         } else if (primary.source === "S1") {
           const s1Sel = document.getElementById("s1CloseStatus");
+          const s1VerdSel = document.getElementById("s1CloseVerdict");
           const chosenS1 = s1Sel ? String(s1Sel.value || "resolved").toLowerCase() : "resolved";
+          const chosenS1Verdict = s1VerdSel ? String(s1VerdSel.value || "true_positive").toLowerCase() : "true_positive";
           isClosedAction = chosenS1 === "resolved";
           displayStatus = chosenS1 === "in_progress" ? "In Progress" : (chosenS1 === "unresolved" ? "Unresolved" : "Resolved");
+          if (item.raw && typeof item.raw === "object") {
+            const isCloudItem = getS1TargetType(item) === "cloud_alert";
+            const storedStatus = isCloudItem ? chosenS1.toUpperCase() : chosenS1;
+            const storedVerdict = isCloudItem ? chosenS1Verdict.toUpperCase() : chosenS1Verdict;
+            item.raw.status = chosenS1;
+            item.raw.status_label = chosenS1;
+            item.raw.incidentStatus = storedStatus;
+            item.raw.analystVerdict = storedVerdict;
+            const subKey = isCloudItem ? "alertInfo" : "threatInfo";
+            if (item.raw[subKey] && typeof item.raw[subKey] === "object") {
+              item.raw[subKey].incidentStatus = storedStatus;
+              item.raw[subKey].analystVerdict = storedVerdict;
+            }
+            if (item.raw.raw && typeof item.raw.raw === "object") {
+              item.raw.raw.incidentStatus = storedStatus;
+              item.raw.raw.analystVerdict = storedVerdict;
+              item.raw.raw.status = chosenS1;
+              if (item.raw.raw[subKey] && typeof item.raw.raw[subKey] === "object") {
+                item.raw.raw[subKey].incidentStatus = storedStatus;
+                item.raw.raw[subKey].analystVerdict = storedVerdict;
+              }
+            }
+          }
         } else {
           const rfSel = document.getElementById("rfCloseStatus");
           const chosenRf = rfSel ? String(rfSel.value || "Resolved") : "Resolved";

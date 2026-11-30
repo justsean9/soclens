@@ -942,6 +942,19 @@ class AlertCacheStore:
         self._persist_entry(entry)
         return entry
 
+    @staticmethod
+    def _item_matches_id(item: Mapping[str, Any], clean_id: str) -> bool:
+        if any(
+            str(item.get(k) or "").strip() == clean_id
+            for k in ("id", "event_id", "playbook_alert_id", "alert_id", "finding_id")
+        ):
+            return True
+        for sub_key, nested_id_key in (("alertInfo", "alertId"), ("threatInfo", "threatId")):
+            sub = item.get(sub_key)
+            if isinstance(sub, Mapping) and str(sub.get(nested_id_key) or "").strip() == clean_id:
+                return True
+        return False
+
     def update_cached_item(
         self,
         source: str,
@@ -949,24 +962,40 @@ class AlertCacheStore:
         *,
         item_updates: Mapping[str, Any] | None = None,
         detail: dict[str, Any] | None = None,
+        instance_id: str | None = None,
     ) -> bool:
         """Update a single cached item and/or its detail record in memory and on disk."""
         clean_id = str(item_id or "").strip()
         if not clean_id:
             return False
+        clean_inst = str(instance_id or "").strip()
         payload: dict[str, Any] | None = None
         path: Path | None = None
         with self._lock:
             entry = self._entries.get(source)
             if entry is None:
                 return False
+            has_exact_inst_match = False
+            if clean_inst:
+                for it in entry.items:
+                    if not self._item_matches_id(it, clean_id):
+                        continue
+                    it_inst = str(it.get("_instance_id") or "").strip()
+                    if it_inst == clean_inst or (clean_inst == "primary" and not it_inst):
+                        has_exact_inst_match = True
+                        break
             found = False
             updated_items: list[dict[str, Any]] = []
             for it in entry.items:
-                if any(
-                    str(it.get(k) or "").strip() == clean_id
-                    for k in ("id", "event_id", "playbook_alert_id", "alert_id")
-                ):
+                id_match = self._item_matches_id(it, clean_id)
+                inst_match = True
+                if id_match and clean_inst:
+                    it_inst = str(it.get("_instance_id") or "").strip()
+                    if it_inst:
+                        inst_match = it_inst == clean_inst
+                    elif has_exact_inst_match and clean_inst != "primary":
+                        inst_match = False
+                if id_match and inst_match:
                     found = True
                     copy_it = dict(it)
                     if item_updates:

@@ -1594,6 +1594,7 @@ class SentinelOneClient:
         computer_name: str | None = None,
         account_ids: Sequence[str] | str | None = None,
         site_ids: Sequence[str] | str | None = None,
+        ids: Sequence[str] | str | None = None,
         created_after: str | None = None,
         created_before: str | None = None,
         sort_by: str | None = "createdAt",
@@ -1604,6 +1605,9 @@ class SentinelOneClient:
     ) -> list[dict[str, Any]]:
         """List SentinelOne threats with optional incident/verdict/query/time filters."""
         params = self._scope_params(account_ids=account_ids, site_ids=site_ids)
+        ids_csv = _csv_param(ids)
+        if ids_csv:
+            params["ids"] = ids_csv
         if query and query.strip():
             params["query"] = query.strip()
         if computer_name and computer_name.strip():
