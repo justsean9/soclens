@@ -4968,27 +4968,47 @@ class WebRuntimeState:
             return self.storage
 
     def rehydrate_controlled_settings_from_db(self) -> int:
-        """Hydrate DB-stored admin_controlled_settings into runtime session overrides."""
+        """Hydrate DB-stored admin_controlled_settings into runtime session overrides.
+
+        Preserves any secret-managed settings currently hydrated from a secret
+        manager (``is_vault_hydrated_setting``) so DB sync/rebind operations never
+        clobber in-memory PAM/Vault credentials with stale DB copies.
+        """
         if self.storage_error is not None:
             return 0
         try:
-            from soclens.settings import clear_session_overrides, set_session_overrides
+            from soclens.settings import (
+                clear_session_overrides,
+                is_vault_hydrated_setting,
+                set_session_overrides,
+            )
 
             if self._db_controlled_override_keys:
-                clear_session_overrides(sorted(self._db_controlled_override_keys))
+                keys_to_clear = [
+                    k
+                    for k in sorted(self._db_controlled_override_keys)
+                    if not is_vault_hydrated_setting(k)
+                ]
+                if keys_to_clear:
+                    clear_session_overrides(keys_to_clear)
                 self._db_controlled_override_keys.clear()
             db_map = self.storage.get_admin_controlled_setting_map(
                 profile_name=self.storage.config.profile_name
             )
-            if db_map:
-                set_session_overrides(db_map)
-                self._db_controlled_override_keys = set(db_map.keys())
+            filtered_db_map = {
+                k: v
+                for k, v in db_map.items()
+                if not is_vault_hydrated_setting(k)
+            }
+            if filtered_db_map:
+                set_session_overrides(filtered_db_map)
+                self._db_controlled_override_keys = set(filtered_db_map.keys())
             if hasattr(self, "background_triage_queue"):
                 try:
                     self.reload_clients()
                 except Exception:
                     pass
-            return len(db_map)
+            return len(filtered_db_map)
         except Exception as exc:
             logger.debug("Unable to rehydrate DB controlled settings: %s", exc)
             return 0
