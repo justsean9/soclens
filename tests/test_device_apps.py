@@ -634,6 +634,10 @@ class TestAppIconsAndDeviceAppPackager:
         assert "slsa-provenance" in jobs
         slsa_job = jobs["slsa-provenance"]
         assert slsa_job["needs"] == ["prepare", "publish-release"]
+        slsa_if = str(slsa_job.get("if") or "")
+        assert "needs.prepare.result == 'success'" in slsa_if
+        assert "needs.publish-release.result == 'success'" in slsa_if
+        assert "!cancelled()" in slsa_if
         assert str(slsa_job.get("uses") or "").startswith(
             "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@"
         )
