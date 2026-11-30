@@ -1500,6 +1500,42 @@ class EventAIStore:
             self._save_locked()
         return entry
 
+    def get_panels_map(
+        self,
+        event_keys: Sequence[str],
+        *,
+        chat_id: str | None = None,
+    ) -> dict[str, list[EventAIPanelEntry]]:
+        """Batch-return persisted AI panels keyed by ``event_key``."""
+        clean_keys = list(dict.fromkeys(str(k or "").strip() for k in event_keys if str(k or "").strip()))
+        out: dict[str, list[EventAIPanelEntry]] = {k: [] for k in clean_keys}
+        if not clean_keys:
+            return out
+        stor = self._storage
+        if stor is not None:
+            raw_map = stor.get_event_panels_map(clean_keys, chat_id=chat_id)
+            for key, raw_panels in raw_map.items():
+                parsed_list: list[EventAIPanelEntry] = []
+                for p_raw in raw_panels:
+                    if isinstance(p_raw, Mapping):
+                        parsed = EventAIPanelEntry.from_dict(p_raw)
+                        if parsed is not None:
+                            parsed_list.append(parsed)
+                out[key] = parsed_list
+            return out
+        clean_cid = str(chat_id or "").strip() if chat_id is not None else None
+        with self._lock:
+            self._reload_if_needed_locked()
+            for key in clean_keys:
+                panels = list(self._panels.get(key, []))
+                if clean_cid is not None:
+                    if clean_cid in ("", "default"):
+                        panels = [p for p in panels if str(p.chat_id or "") in ("", "default")]
+                    else:
+                        panels = [p for p in panels if p.chat_id == clean_cid]
+                out[key] = panels
+        return out
+
     def get_panels(
         self,
         event_key: str,

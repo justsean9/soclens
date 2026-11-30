@@ -994,3 +994,196 @@ def test_bulk_alert_snapshot_audit_batch_and_consolidated_readers(
     finally:
         event.remove(engine, "before_cursor_execute", _count_sql)
         stor.dispose()
+
+
+def test_snapshot_versions_event_panels_map_and_queue_alias_bundle(
+    isolated_db_ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify metadata-first cache hydration, batch EventAI panels map, and queue alias bundle."""
+    cache_dir = isolated_db_ws / ".soclens_cache"
+    stor = StorageManager(DatabaseConfig(sqlite_path=cache_dir / "batch_readers.db"))
+    stor.ensure_schema()
+    try:
+        fixed_ts = time.time() - 30.0
+        stor.upsert_alerts_snapshot(
+            "es_notables_24h",
+            [{"id": "es-1", "rule_name": "Rule 1", "_time": fixed_ts}],
+            timeframe="last_24h",
+            fetched_at=fixed_ts,
+        )
+        stor.upsert_alerts_snapshot(
+            "rf_alerts_24h",
+            [{"id": "rf-1", "title": "RF 1", "triggered": fixed_ts}],
+            timeframe="last_24h",
+            fetched_at=fixed_ts,
+        )
+
+        vers = stor.list_alert_snapshot_versions(["es_notables_24h", "rf_alerts_24h"])
+        assert set(vers) == {"es_notables_24h", "rf_alerts_24h"}
+        assert abs(vers["es_notables_24h"]["fetched_at"] - fixed_ts) < 1e-4
+
+        multi = stor.get_alerts_snapshots(["es_notables_24h", "rf_alerts_24h"])
+        assert len(multi["es_notables_24h"]["items"]) == 1
+        assert len(multi["rf_alerts_24h"]["items"]) == 1
+
+        ac = AlertCacheStore(cache_dir / "alerts", load_on_init=True, storage=stor)
+        payload_reads = 0
+        orig_multi = stor.get_alerts_snapshots
+        orig_single = stor.get_alerts_snapshot
+
+        def _count_multi(*args: object, **kwargs: object) -> dict[str, dict[str, object]]:
+            nonlocal payload_reads
+            payload_reads += 1
+            return orig_multi(*args, **kwargs)  # type: ignore[arg-type]
+
+        def _count_single(*args: object, **kwargs: object) -> dict[str, object] | None:
+            nonlocal payload_reads
+            payload_reads += 1
+            return orig_single(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(stor, "get_alerts_snapshots", _count_multi)
+        monkeypatch.setattr(stor, "get_alerts_snapshot", _count_single)
+        # In-memory cache already matches DB version -> zero full snapshot transfers
+        assert ac.refresh_from_storage() == []
+        assert payload_reads == 0
+
+        # Newer timestamp in DB -> fetches ONLY that stale source in batch
+        stor.upsert_alerts_snapshot(
+            "es_notables_24h",
+            [{"id": "es-1", "rule_name": "Rule 1", "_time": fixed_ts}, {"id": "es-2", "rule_name": "Rule 2", "_time": fixed_ts + 5}],
+            timeframe="last_7d",
+            fetched_at=fixed_ts + 10.0,
+        )
+        refreshed = ac.refresh_from_storage()
+        assert refreshed == ["es_notables_24h"]
+        assert payload_reads == 1
+
+        # Batch event_ai_panels map via StorageManager and EventAIStore
+        tracker = EventAIStore(storage=stor)
+        ev1 = UniqueEvent(
+            event_key="splunk_es::default::es-1",
+            source_kind="splunk_es",
+            native_id="es-1",
+            scope="default",
+            title="Rule 1",
+            timestamp="2026-11-30T00:00:00Z",
+            severity="high",
+            status="New",
+        )
+        ev2 = UniqueEvent(
+            event_key="rf_alert::default::rf-1",
+            source_kind="rf_alert",
+            native_id="rf-1",
+            scope="default",
+            title="RF 1",
+            timestamp="2026-11-30T00:00:00Z",
+            severity="medium",
+            status="New",
+        )
+        res_ok = InvestigationResult(
+            run_id="r-1",
+            event_key=ev1.event_key,
+            mode="ask_only",
+            provider="gemini",
+            model="gemini-test",
+            question="Triage?",
+            answer_markdown="Benign",
+            tool_calls=[],
+            blocked_actions=[],
+            status="completed",
+        )
+        tracker.upsert_event(ev1)
+        tracker.attach_ai_response(ev1, res_ok)
+        pmap = tracker.get_panels_map([ev1.event_key, ev2.event_key, "missing::key"])
+        assert len(pmap[ev1.event_key]) == 1
+        assert pmap[ev2.event_key] == []
+        assert pmap["missing::key"] == []
+
+        # Single-session queue alias bundle
+        stor.create_or_update_user_profile("sean", password="user-secret-pw-123", display_name="Sean", splunk_es_user="sean_es")
+        _, dek = stor.verify_and_unlock_user("sean", "user-secret-pw-123") or (None, None)
+        assert dek is not None
+        stor.set_user_credential(
+            "sean",
+            profile_name="default",
+            service="splunk",
+            instance_id="primary",
+            username="sean_es_cred",
+            secrets_dict={"token": "es-tok"},
+            dek=dek,
+        )
+        stor.upsert_rf_user_mapping("sean", rf_user_id="uhash:99", source="manual")
+        qbundle = stor.get_queue_alias_bundle(profile_name="default")
+        assert any(p["analyst_id"] == "sean" for p in qbundle["user_profiles"])
+        assert any(m["rf_user_id"] == "uhash:99" for m in qbundle["rf_user_mappings"])
+        assert any(c["username"] == "sean_es_cred" for c in qbundle["user_credential_usernames"])
+    finally:
+        stor.dispose()
+
+
+def test_attach_idle_pre_ping_skips_active_and_recycles_stale(tmp_path: Path) -> None:
+    """Idle-aware pre-ping skips SELECT 1 on active checkouts and recycles failed idle connections."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import QueuePool
+
+    from soclens.storage import _attach_idle_pre_ping
+
+    db_file = tmp_path / "idle_ping.db"
+    eng = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        poolclass=QueuePool,
+        pool_size=2,
+        pool_pre_ping=False,
+        future=True,
+    )
+    _attach_idle_pre_ping(eng, idle_seconds=30.0)
+    pings: list[bool] = []
+    ping_result = True
+    orig_do_ping = eng.dialect.do_ping
+
+    def _mock_do_ping(dbapi_conn: object) -> bool:
+        pings.append(ping_result)
+        return bool(ping_result and orig_do_ping(dbapi_conn))
+
+    eng.dialect.do_ping = _mock_do_ping  # type: ignore[method-assign]
+    try:
+        # 1. Rapid active checkouts skip do_ping completely
+        for _ in range(5):
+            with eng.connect() as conn:
+                conn.execute(text("SELECT 1")).scalar()
+        assert pings == []
+
+        # 2. Simulate idle checkout (>30s) with healthy ping -> runs 1 ping
+        raw_conn = eng.connect()
+        rec = raw_conn.connection._connection_record
+        raw_conn.close()
+        rec.info["_soclens_last_ok_at"] = time.monotonic() - 45.0
+        with eng.connect() as conn:
+            conn.execute(text("SELECT 1")).scalar()
+        assert pings == [True]
+
+        # 3. Simulate stale socket returning False on first ping -> invalidates & reconnects cleanly
+        pings.clear()
+        ping_result = False
+        with eng.connect() as conn:
+            rec2 = conn.connection._connection_record
+        rec2.info["_soclens_last_ok_at"] = time.monotonic() - 45.0
+        ping_result = False
+
+        calls = 0
+
+        def _fail_once_ping(dbapi_conn: object) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                pings.append(False)
+                return False
+            pings.append(True)
+            return orig_do_ping(dbapi_conn)
+
+        eng.dialect.do_ping = _fail_once_ping  # type: ignore[method-assign]
+        with eng.connect() as conn:
+            assert conn.execute(text("SELECT 1")).scalar() == 1
+        assert pings[0] is False
+    finally:
+        eng.dispose()

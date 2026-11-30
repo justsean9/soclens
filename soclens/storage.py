@@ -65,7 +65,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects import postgresql as pg_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.engine import URL, CursorResult, Engine, RowMapping, make_url
-from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from soclens.agent_audit import VALID_AUDIT_EVENT_TYPES, AuditEntry, redact_sensitive_data
@@ -1127,6 +1127,32 @@ def _build_ssl_context(cfg: DatabaseConfig) -> ssl.SSLContext | None:
     return ctx
 
 
+def _attach_idle_pre_ping(engine: Engine, *, idle_seconds: float = 15.0) -> None:
+    """Ping pooled DB connections only after idle gaps to avoid extra WAN RTTs per query."""
+
+    @event.listens_for(engine, "connect")
+    def _mark_connected(_dbapi_conn: Any, conn_record: Any) -> None:
+        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
+
+    @event.listens_for(engine, "checkin")
+    def _mark_checked_in(_dbapi_conn: Any, conn_record: Any) -> None:
+        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _ping_if_idle(dbapi_conn: Any, conn_record: Any, _conn_proxy: Any) -> None:
+        now_mono = time.monotonic()
+        last_ok = float(conn_record.info.get("_soclens_last_ok_at") or 0.0)
+        if last_ok > 0.0 and (now_mono - last_ok) < idle_seconds:
+            return
+        try:
+            ok = engine.dialect.do_ping(dbapi_conn)
+        except Exception as exc:
+            raise DisconnectionError() from exc
+        if not ok:
+            raise DisconnectionError()
+        conn_record.info["_soclens_last_ok_at"] = now_mono
+
+
 def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
     raw_dsn = cfg.dsn or ""
     if not raw_dsn:
@@ -1197,9 +1223,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
             max_overflow=cfg.max_overflow,
             pool_timeout=cfg.pool_timeout,
             pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=True,
+            pool_pre_ping=False,
             future=True,
         )
+        _attach_idle_pre_ping(engine)
         return engine, "postgres"
 
     if dialect == "mysql":
@@ -1228,9 +1255,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
             max_overflow=cfg.max_overflow,
             pool_timeout=cfg.pool_timeout,
             pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=True,
+            pool_pre_ping=False,
             future=True,
         )
+        _attach_idle_pre_ping(engine)
         return engine, "mysql"
 
     engine = create_engine(
@@ -1239,9 +1267,10 @@ def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
         max_overflow=cfg.max_overflow,
         pool_timeout=cfg.pool_timeout,
         pool_recycle=cfg.pool_recycle,
-        pool_pre_ping=True,
+        pool_pre_ping=False,
         future=True,
     )
+    _attach_idle_pre_ping(engine)
     return engine, dialect
 
 
@@ -1685,18 +1714,8 @@ class StorageManager:
                     return parsed
         return fetched_at
 
-    def get_alerts_snapshot(self, source: str) -> dict[str, Any] | None:
-        """Return latest snapshot dict for ``source`` or ``None`` if absent."""
-        self._ensure_ready()
-        clean_src = str(source or "").strip()
-        if not clean_src:
-            return None
-        with self.session() as sess:
-            row = sess.execute(
-                select(alert_snapshots_table).where(alert_snapshots_table.c.source == clean_src)
-            ).mappings().first()
-        if row is None:
-            return None
+    @staticmethod
+    def _row_to_alert_snapshot(row: Mapping[Any, Any]) -> dict[str, Any]:
         try:
             items = json.loads(row["items_json"] or "[]")
         except ValueError:
@@ -1712,6 +1731,72 @@ class StorageManager:
             "meta": meta if isinstance(meta, dict) else {},
             "items": items if isinstance(items, list) else [],
         }
+
+    def list_alert_snapshot_versions(
+        self,
+        sources: Sequence[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Return lightweight ``{source: {timeframe, fetched_at, updated_at}}`` without payload JSON."""
+        self._ensure_ready()
+        stmt = select(
+            alert_snapshots_table.c.source,
+            alert_snapshots_table.c.timeframe,
+            alert_snapshots_table.c.fetched_at,
+            alert_snapshots_table.c.updated_at,
+        )
+        if sources is not None:
+            clean_srcs = [str(s or "").strip() for s in sources if str(s or "").strip()]
+            if not clean_srcs:
+                return {}
+            stmt = stmt.where(alert_snapshots_table.c.source.in_(clean_srcs))
+        with self.session() as sess:
+            rows = sess.execute(stmt).mappings().all()
+        return {
+            str(r["source"]): {
+                "source": str(r["source"]),
+                "timeframe": str(r.get("timeframe") or "last_24h"),
+                "fetched_at": float(r.get("fetched_at") or 0.0),
+                "updated_at": str(r.get("updated_at") or ""),
+            }
+            for r in rows
+            if str(r.get("source") or "").strip()
+        }
+
+    def get_alerts_snapshots(self, sources: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Fetch full cached snapshot dicts for ``sources`` in a single session."""
+        clean_srcs = [str(s or "").strip() for s in sources if str(s or "").strip()]
+        if not clean_srcs:
+            return {}
+        self._ensure_ready()
+        with self.session() as sess:
+            rows = (
+                sess.execute(
+                    select(alert_snapshots_table).where(
+                        alert_snapshots_table.c.source.in_(clean_srcs)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return {
+            str(r["source"]): self._row_to_alert_snapshot(r)
+            for r in rows
+            if str(r.get("source") or "").strip()
+        }
+
+    def get_alerts_snapshot(self, source: str) -> dict[str, Any] | None:
+        """Return latest snapshot dict for ``source`` or ``None`` if absent."""
+        self._ensure_ready()
+        clean_src = str(source or "").strip()
+        if not clean_src:
+            return None
+        with self.session() as sess:
+            row = sess.execute(
+                select(alert_snapshots_table).where(alert_snapshots_table.c.source == clean_src)
+            ).mappings().first()
+        if row is None:
+            return None
+        return self._row_to_alert_snapshot(row)
 
     def _bulk_upsert_alerts_history(
         self,
@@ -3273,6 +3358,76 @@ class StorageManager:
             "analyst_id": analyst_id,
         }
 
+    @staticmethod
+    def _row_to_event_panel(row: Mapping[Any, Any]) -> dict[str, Any]:
+        try:
+            tcs = json.loads(row.get("tool_calls_json") or "[]")
+        except ValueError:
+            tcs = []
+        try:
+            blks = json.loads(row.get("blocked_actions_json") or "[]")
+        except ValueError:
+            blks = []
+        return {
+            "entry_id": row["entry_id"],
+            "run_id": row["run_id"],
+            "timestamp": row["panel_timestamp"],
+            "mode": row["mode"],
+            "provider": row["provider"],
+            "model": row["model"],
+            "question": row["question"],
+            "answer_markdown": row["answer_markdown"],
+            "tool_calls": tcs if isinstance(tcs, list) else [],
+            "blocked_actions": blks if isinstance(blks, list) else [],
+            "status": row["status"],
+            "auto_triggered": bool(row["auto_triggered"]),
+            "error": row["error"],
+            "chat_id": str(row.get("chat_id") or ""),
+            "chat_title": str(row.get("chat_title") or ""),
+            "analyst_id": str(row.get("analyst_id") or ""),
+        }
+
+    def get_event_panels_map(
+        self,
+        event_keys: Sequence[str],
+        *,
+        chat_id: str | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Batch-fetch persisted Event AI panels keyed by ``event_key`` in one session."""
+        clean_keys = list(dict.fromkeys(str(k or "").strip() for k in event_keys if str(k or "").strip()))
+        out: dict[str, list[dict[str, Any]]] = {k: [] for k in clean_keys}
+        if not clean_keys:
+            return out
+        self._ensure_ready()
+        all_rows: list[Mapping[Any, Any]] = []
+        with self.session() as sess:
+            for start in range(0, len(clean_keys), 400):
+                chunk = clean_keys[start : start + 400]
+                stmt = select(event_ai_panels_table).where(
+                    event_ai_panels_table.c.event_key.in_(chunk)
+                )
+                if chat_id is not None:
+                    clean_cid = str(chat_id or "").strip()
+                    if clean_cid in ("", "default"):
+                        stmt = stmt.where(
+                            or_(
+                                event_ai_panels_table.c.chat_id == "",
+                                event_ai_panels_table.c.chat_id == "default",
+                            )
+                        )
+                    else:
+                        stmt = stmt.where(event_ai_panels_table.c.chat_id == clean_cid)
+                stmt = stmt.order_by(
+                    event_ai_panels_table.c.created_at.asc(),
+                    event_ai_panels_table.c.entry_id.asc(),
+                )
+                all_rows.extend(sess.execute(stmt).mappings().all())
+        for row in all_rows:
+            ek = str(row.get("event_key") or "").strip()
+            if ek in out:
+                out[ek].append(self._row_to_event_panel(row))
+        return out
+
     def get_event_panels(
         self,
         event_key: str,
@@ -3304,37 +3459,7 @@ class StorageManager:
         )
         with self.session() as sess:
             rows = sess.execute(stmt).mappings().all()
-        panels: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                tcs = json.loads(row.get("tool_calls_json") or "[]")
-            except ValueError:
-                tcs = []
-            try:
-                blks = json.loads(row.get("blocked_actions_json") or "[]")
-            except ValueError:
-                blks = []
-            panels.append(
-                {
-                    "entry_id": row["entry_id"],
-                    "run_id": row["run_id"],
-                    "timestamp": row["panel_timestamp"],
-                    "mode": row["mode"],
-                    "provider": row["provider"],
-                    "model": row["model"],
-                    "question": row["question"],
-                    "answer_markdown": row["answer_markdown"],
-                    "tool_calls": tcs if isinstance(tcs, list) else [],
-                    "blocked_actions": blks if isinstance(blks, list) else [],
-                    "status": row["status"],
-                    "auto_triggered": bool(row["auto_triggered"]),
-                    "error": row["error"],
-                    "chat_id": str(row.get("chat_id") or ""),
-                    "chat_title": str(row.get("chat_title") or ""),
-                    "analyst_id": str(row.get("analyst_id") or ""),
-                }
-            )
-        return panels
+        return [self._row_to_event_panel(row) for row in rows]
 
     def list_queue_item_chats(self, event_key: str) -> list[dict[str, Any]]:
         """List unified team chats attached to a queue item ``event_key``."""
@@ -4568,6 +4693,79 @@ class StorageManager:
             }
             for r in rows
         ]
+
+    def get_queue_alias_bundle(
+        self,
+        *,
+        profile_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Load user profiles, RF mappings, and credential usernames in a single session."""
+        self._ensure_ready()
+        clean_prof = str(profile_name or "").strip()
+        cred_stmt = select(
+            user_credentials_table.c.analyst_id,
+            user_credentials_table.c.profile_name,
+            user_credentials_table.c.service,
+            user_credentials_table.c.instance_id,
+            user_credentials_table.c.username,
+        )
+        if clean_prof:
+            cred_stmt = cred_stmt.where(user_credentials_table.c.profile_name == clean_prof)
+        with self.session() as sess:
+            prof_rows = sess.execute(
+                select(
+                    user_profiles_table.c.analyst_id,
+                    user_profiles_table.c.display_name,
+                    user_profiles_table.c.password_hash,
+                    user_profiles_table.c.splunk_es_user,
+                    user_profiles_table.c.rf_user,
+                    user_profiles_table.c.token_expiry_warn_days,
+                    user_profiles_table.c.updated_at,
+                ).order_by(user_profiles_table.c.analyst_id)
+            ).all()
+            rf_rows = list(
+                sess.execute(
+                    select(rf_user_mappings_table).order_by(
+                        rf_user_mappings_table.c.analyst_id.asc(),
+                        rf_user_mappings_table.c.instance_id.asc(),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            cred_rows = sess.execute(cred_stmt).all()
+
+        profiles = [
+            {
+                "analyst_id": str(r[0]),
+                "display_name": str(r[1] or ""),
+                "password_configured": bool(str(r[2] or "").strip()),
+                "splunk_es_user": str(r[3] or ""),
+                "rf_user": str(r[4] or ""),
+                "token_expiry_warn_days": int(r[5] if r[5] is not None else 14),
+                "updated_at": float(r[6] or 0.0),
+            }
+            for r in prof_rows
+        ]
+        cred_usernames: list[dict[str, str]] = []
+        for r in cred_rows:
+            uname = str(r[4] or "").strip()
+            if not uname or uname.lower() in {"__token__", "token"}:
+                continue
+            cred_usernames.append(
+                {
+                    "analyst_id": str(r[0] or "").strip(),
+                    "profile_name": str(r[1] or "default").strip() or "default",
+                    "service": str(r[2] or "").strip(),
+                    "instance_id": str(r[3] or "primary").strip() or "primary",
+                    "username": uname,
+                }
+            )
+        return {
+            "user_profiles": profiles,
+            "rf_user_mappings": [self._row_to_rf_user_mapping(r) for r in rf_rows],
+            "user_credential_usernames": cred_usernames,
+        }
 
     def create_or_update_user_profile(
         self,

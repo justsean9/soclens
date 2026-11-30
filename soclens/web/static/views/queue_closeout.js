@@ -32,6 +32,12 @@
   let loadedScopeBySource = { SPLUNK: "", S1: "", RF: "" };
   let queueLoading = false;
   let queueLoadSeq = 0;
+  let liveRefreshActive = false;
+  let liveRefreshLabel = "";
+  let liveRefreshSources = {};
+  let pendingSseReloadTimer = null;
+  const pendingSseApiSources = new Set();
+  let pendingSseFullReload = false;
   let activeSyncLeases = [];
   let pendingQueueLearn = null;
 
@@ -40,8 +46,14 @@
     if (!refreshBtn) return;
     if (queueLoading) {
       refreshBtn.disabled = true;
-      refreshBtn.textContent = "Refreshing…";
-      refreshBtn.title = "Refreshing queue…";
+      refreshBtn.textContent = "Loading…";
+      refreshBtn.title = "Loading cached queue…";
+      return;
+    }
+    if (liveRefreshActive) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "Live Loading…";
+      refreshBtn.title = (liveRefreshLabel || "Live loading newest alerts first, then older history") + " (click to restart)";
       return;
     }
     const matching = activeSyncLeases.filter(function (l) {
@@ -188,7 +200,11 @@
             covHint = " • DB cached: " + (TIMEFRAME_LABELS[maxCov] || maxCov) + " (max " + queueMaxCacheDays + "d)";
           }
         }
-        noteEl.textContent = (queueLoading ? "Fetching " : "Pulls ") + labels.join("+") + " (" + tfLbl + ")" + covHint;
+        if (liveRefreshActive && liveRefreshLabel) {
+          noteEl.textContent = liveRefreshLabel + " (" + labels.join("+") + " • " + tfLbl + ")";
+        } else {
+          noteEl.textContent = (queueLoading ? "Fetching " : "Pulls ") + labels.join("+") + " (" + tfLbl + ")" + covHint;
+        }
         noteEl.classList.remove("empty");
       }
     }
@@ -1109,7 +1125,7 @@
     const warnItems = Array.isArray(queueWarnings) ? queueWarnings : [];
     const unmappedS1 = Array.isArray(queueUnmappedS1Sites) ? queueUnmappedS1Sites : [];
 
-    if (bannerDismissed || (errEntries.length === 0 && warnItems.length === 0 && warmingKeys.length === 0 && unmappedS1.length === 0)) {
+    if (bannerDismissed || (errEntries.length === 0 && warnItems.length === 0 && warmingKeys.length === 0 && unmappedS1.length === 0 && !liveRefreshActive)) {
       banner.classList.add("sl-hidden");
       banner.innerHTML = "";
       return;
@@ -1120,6 +1136,20 @@
 
     const listEl = document.createElement("div");
     listEl.className = "queue-status-list";
+
+    if (liveRefreshActive) {
+      const liveRow = document.createElement("div");
+      const stageDesc = liveRefreshLabel || "Live loading newest alerts first, then older ranges…";
+      const srcMap = liveRefreshSources && typeof liveRefreshSources === "object" ? Object.values(liveRefreshSources) : [];
+      const activeTags = srcMap
+        .filter(function (s) { return s && s.status !== "done"; })
+        .map(function (s) {
+          const shortLbl = SOURCE_SHORT_LABEL[CACHE_KEY_TO_SOURCE[s.source] || ""] || s.source;
+          return shortLbl + (s.stage ? (" (" + s.stage + ")") : "");
+        });
+      liveRow.textContent = stageDesc + (activeTags.length ? (" [" + activeTags.join(", ") + "]") : "");
+      listEl.appendChild(liveRow);
+    }
 
     for (const pair of errEntries) {
       const src = pair[0];
@@ -1209,6 +1239,106 @@
     banner.appendChild(actionsEl);
   }
 
+  function scheduleSseCacheReload(updSrcUi) {
+    if (updSrcUi && SOURCE_TO_API[updSrcUi]) {
+      pendingSseApiSources.add(SOURCE_TO_API[updSrcUi]);
+    } else {
+      pendingSseFullReload = true;
+    }
+    if (pendingSseReloadTimer) return;
+    pendingSseReloadTimer = setTimeout(function () {
+      pendingSseReloadTimer = null;
+      if (queueLoading) {
+        scheduleSseCacheReload("");
+        return;
+      }
+      if (!shell || shell.getState().activeView !== "queue-chat") {
+        pendingCacheReload = true;
+        pendingSseApiSources.clear();
+        pendingSseFullReload = false;
+        return;
+      }
+      const useFull = pendingSseFullReload || pendingSseApiSources.size === 0;
+      const srcs = Array.from(pendingSseApiSources);
+      pendingSseApiSources.clear();
+      pendingSseFullReload = false;
+      loadQueue({
+        refresh: false,
+        cachedOnly: true,
+        sourcesList: useFull ? undefined : srcs,
+        mergePartial: !useFull,
+      });
+    }, 140);
+  }
+
+  function applyLiveRefreshProgress(progress) {
+    if (!progress || typeof progress !== "object") return;
+    const wasActive = liveRefreshActive;
+    liveRefreshActive = Boolean(progress.active);
+    liveRefreshLabel = String(progress.stage_label || (liveRefreshActive ? "Live loading newest alerts first…" : ""));
+    liveRefreshSources = (progress.sources && typeof progress.sources === "object") ? progress.sources : {};
+    updateRefreshButtonState();
+    syncTimePickerUi();
+    renderQueueStatusBanner();
+    if (wasActive && !liveRefreshActive && shell && shell.getState().activeView === "queue-chat") {
+      scheduleSseCacheReload("");
+    }
+  }
+
+  async function triggerProgressiveLiveRefresh(requestedApiSources, forceRefresh) {
+    try {
+      liveRefreshActive = true;
+      liveRefreshLabel = forceRefresh
+        ? "Loading newest alerts first…"
+        : "Expanding window: newest first, then older…";
+      updateRefreshButtonState();
+      syncTimePickerUi();
+      renderQueueStatusBanner();
+      const res = await API.apiFetch("/api/queue/live-refresh", {
+        method: "POST",
+        body: {
+          sources: requestedApiSources,
+          timeframe: selectedTimeframe || "last_24h",
+          date_from: selectedTimeframe === "custom" ? customDateFrom : "",
+          date_to: selectedTimeframe === "custom" ? customDateTo : "",
+          force_refresh: Boolean(forceRefresh),
+          limit: 200,
+        },
+      });
+      if (res) {
+        applyLiveRefreshProgress(res);
+      }
+    } catch (err) {
+      liveRefreshActive = false;
+      liveRefreshLabel = "";
+      updateRefreshButtonState();
+      syncTimePickerUi();
+      renderQueueStatusBanner();
+    }
+  }
+
+  function coverageSatisfiesSelection(coverageMap, apiSources) {
+    if (!selectedTimeframe || selectedTimeframe === "custom" || selectedTimeframe === "any") {
+      return false;
+    }
+    const needSecs = timeframeWindowSeconds(selectedTimeframe);
+    if (!needSecs) return false;
+    const cov = coverageMap || {};
+    const wantedCacheKeys = [];
+    for (const src of apiSources || []) {
+      if (src === "splunk_es") wantedCacheKeys.push("es_notables_24h");
+      else if (src === "sentinelone") wantedCacheKeys.push("s1_threats_24h");
+      else if (src === "recorded_future") wantedCacheKeys.push("rf_alerts_24h", "rf_playbook_24h");
+    }
+    for (const ck of wantedCacheKeys) {
+      const status = queueCacheStatus && queueCacheStatus[ck];
+      if (status && status !== "cached" && status !== "warming") return false;
+      const covSecs = timeframeWindowSeconds(cov[ck]);
+      if (!covSecs || covSecs < needSecs) return false;
+    }
+    return wantedCacheKeys.length > 0;
+  }
+
   async function loadQueue(opts) {
     const o = opts || {};
     if (warmingRetryTimer) {
@@ -1245,6 +1375,12 @@
       return;
     }
 
+    const wantLiveRefresh = Boolean(o.refresh || o.live);
+    const useCachedOnly = Boolean(o.cachedOnly || wantLiveRefresh || !o.syncBlock);
+    if (o.refresh) {
+      backgroundNotesSynced = false;
+    }
+
     const params = new URLSearchParams();
     params.set("sources", requestedApiSources.join(","));
     params.set("timeframe", selectedTimeframe || "last_24h");
@@ -1252,8 +1388,12 @@
       if (customDateFrom) params.set("date_from", customDateFrom);
       if (customDateTo) params.set("date_to", customDateTo);
     }
-    if (o.refresh) params.set("refresh", "1");
-    if (o.hydrateNotes) params.set("hydrate_notes", "1");
+    if (useCachedOnly) {
+      params.set("cached_only", "1");
+    } else if (o.refresh) {
+      params.set("refresh", "1");
+    }
+    if (o.hydrateNotes && !useCachedOnly) params.set("hydrate_notes", "1");
     params.set("limit", "200");
 
     const refreshBtn = document.getElementById("qRefreshBtn");
@@ -1341,12 +1481,22 @@
       const hasWarming = Object.values(queueCacheStatus).some(function (st) {
         return st === "warming" || st === "running" || st === "loading";
       });
-      if (hasWarming && warmingRetryCount < 6) {
+      if (data.live_refresh && typeof data.live_refresh === "object") {
+        liveRefreshActive = Boolean(data.live_refresh.active);
+        liveRefreshLabel = String(data.live_refresh.stage_label || "");
+        liveRefreshSources = (data.live_refresh.sources && typeof data.live_refresh.sources === "object")
+          ? data.live_refresh.sources
+          : {};
+      }
+      const needCoverageBackfill = !o.cachedOnly && !coverageSatisfiesSelection(queueCacheCoverage, requestedApiSources);
+      if ((wantLiveRefresh || needCoverageBackfill) && !o.skipLiveTrigger) {
+        triggerProgressiveLiveRefresh(requestedApiSources, Boolean(o.refresh));
+      } else if (hasWarming && !liveRefreshActive && warmingRetryCount < 6) {
         warmingRetryCount += 1;
         warmingRetryTimer = setTimeout(function () {
-          loadQueue({ refresh: false });
+          loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
         }, 1500);
-      } else if (!hasWarming) {
+      } else if (!hasWarming && !liveRefreshActive) {
         warmingRetryCount = 0;
         if (!o.hydrateNotes && !backgroundNotesSynced && !backgroundNotesSyncing && queueItems.length > 0) {
           backgroundNotesSyncing = true;
@@ -1357,7 +1507,7 @@
           }).then(function (syncRes) {
             backgroundNotesSyncing = false;
             if (syncRes && Number(syncRes.updated || 0) > 0 && !queueLoading) {
-              loadQueue({ refresh: false });
+              loadQueue({ refresh: false, cachedOnly: true, skipLiveTrigger: true });
             }
           }).catch(function () {
             backgroundNotesSyncing = false;
@@ -5593,7 +5743,7 @@
         customDateTo = swap;
       }
       syncTimePickerUi();
-      loadQueue({ refresh: Boolean(forceRefresh), hydrateNotes: Boolean(forceRefresh) });
+      loadQueue({ refresh: Boolean(forceRefresh), live: true });
     }
 
     if (tfSel) {
@@ -5648,7 +5798,7 @@
           applyCustomRangeRefresh(true);
           return;
         }
-        loadQueue({ refresh: true, hydrateNotes: true });
+        loadQueue({ refresh: true, live: true });
       });
     }
 
@@ -6191,6 +6341,8 @@
       } else if (eventType === "sync_status" && data) {
         activeSyncLeases = Array.isArray(data.leases) ? data.leases : [];
         updateRefreshButtonState();
+      } else if (eventType === "live_refresh_progress" && data) {
+        applyLiveRefreshProgress(data);
       } else if (eventType === "cache_updated") {
         const updSrcUi = data && data.source ? (CACHE_KEY_TO_SOURCE[data.source] || "") : "";
         const isSrcEnabled = !updSrcUi || Boolean(queueSources[updSrcUi]);
@@ -6199,23 +6351,19 @@
         const coveredTf = data && data.covered_timeframe ? String(data.covered_timeframe) : "";
         const coveredSecs = Number((data && data.covered_seconds) || 0);
         const selSecs = timeframeWindowSeconds(selectedTimeframe);
-        const isPollMatch = (pollKind === "15m" || pollKind === "24h")
+        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || liveRefreshActive)
           && selectedTimeframe !== "custom"
           && !String(selectedTimeframe || "").startsWith("older_");
         const sameTf = !data || !data.timeframe || data.timeframe === scopeKey
           || (coveredTf && coveredTf === scopeKey)
           || (selSecs > 0 && coveredSecs >= selSecs && selectedTimeframe !== "custom")
-          || isPollMatch;
+          || isPollMatch
+          || (selectedTimeframe === "custom" && liveRefreshActive);
         if (!isSrcEnabled || !sameTf) {
           return;
         }
-        if (queueLoading) return;
         if (shell && shell.getState().activeView === "queue-chat") {
-          loadQueue({
-            refresh: false,
-            sourcesList: updSrcUi && SOURCE_TO_API[updSrcUi] ? [SOURCE_TO_API[updSrcUi]] : undefined,
-            mergePartial: Boolean(updSrcUi && SOURCE_TO_API[updSrcUi]),
-          });
+          scheduleSseCacheReload(updSrcUi);
         } else {
           pendingCacheReload = true;
         }
@@ -6264,7 +6412,7 @@
     },
     onRefresh: async function (opts) {
       const force = !opts || opts.force !== false;
-      await loadQueue({ refresh: force });
+      await loadQueue({ refresh: force, live: force });
       const focused = getExplicitFocusedItem() || getFocusedItem();
       if (focused) {
         await Promise.allSettled([
