@@ -289,12 +289,17 @@ def desktop_main(argv: Sequence[str] | None = None) -> int:
         return cli_main(cleaned)
 
     log_path: Path | None = None
+    prev_insecure_env = os.environ.get("SOCLENS_INSECURE_SSL")
+    prev_ca_bundle_env = os.environ.get("RF_CA_BUNDLE")
+    applied_insecure_env = False
+    applied_ca_bundle_env = False
     try:
         from soclens.config import (
             ConfigurationError,
             configure_logging,
             ensure_utf8_console,
             get_database_config,
+            suppress_insecure_ssl_warnings,
         )
         from soclens.settings import is_settings_locked, unlock_settings
         from soclens.settings_crypto import SettingsLockedError
@@ -318,8 +323,11 @@ def desktop_main(argv: Sequence[str] | None = None) -> int:
 
         if args.insecure:
             os.environ["SOCLENS_INSECURE_SSL"] = "1"
-        if args.ca_bundle and str(args.ca_bundle).strip():
+            applied_insecure_env = True
+            suppress_insecure_ssl_warnings()
+        elif args.ca_bundle and str(args.ca_bundle).strip():
             os.environ["RF_CA_BUNDLE"] = str(args.ca_bundle).strip()
+            applied_ca_bundle_env = True
 
         if is_settings_locked():
             try:
@@ -377,6 +385,17 @@ def desktop_main(argv: Sequence[str] | None = None) -> int:
             log_path=log_path,
         )
         return 1
+    finally:
+        if applied_insecure_env:
+            if prev_insecure_env is None:
+                os.environ.pop("SOCLENS_INSECURE_SSL", None)
+            else:
+                os.environ["SOCLENS_INSECURE_SSL"] = prev_insecure_env
+        if applied_ca_bundle_env:
+            if prev_ca_bundle_env is None:
+                os.environ.pop("RF_CA_BUNDLE", None)
+            else:
+                os.environ["RF_CA_BUNDLE"] = prev_ca_bundle_env
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, unquote
@@ -24,6 +25,7 @@ from soclens.alert_cache import (
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
     MAX_ALERT_CACHE_DAYS,
+    build_cached_item_current_state,
     entry_covered_seconds,
     entry_covered_timeframe,
     entry_covers_timeframe,
@@ -33,6 +35,7 @@ from soclens.client import RecordedFutureClient, RecordedFutureError
 from soclens.config import get_s1_tier_config, record_api_error
 from soclens.event_tracker import (
     EventSourceKind,
+    UniqueEvent,
     infer_s1_source_kind,
     normalize_unique_event,
 )
@@ -46,6 +49,7 @@ from soclens.filters import (
     build_playbook_date_range,
     timestamp_matches_timeframe,
 )
+from soclens.identity import analyst_ids_match
 from soclens.llm import infer_ai_verdict, normalize_concise_ticket_note
 from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.osint import OSINT_SOURCE_CATALOG
@@ -199,6 +203,305 @@ def _apply_s1_incident_status(
     if inc_status == "resolved":
         fn(target_ids, "in_progress")
     return fn(target_ids, inc_status)
+
+
+def _cached_record_matches_id(item: Mapping[str, Any], clean_id: str) -> bool:
+    if any(
+        str(item.get(k) or "").strip() == clean_id
+        for k in ("id", "event_id", "finding_id", "playbook_alert_id", "alert_id")
+    ):
+        return True
+    for sub_key, nid_key in (("alertInfo", "alertId"), ("threatInfo", "threatId")):
+        sub = item.get(sub_key)
+        if isinstance(sub, Mapping) and str(sub.get(nid_key) or "").strip() == clean_id:
+            return True
+    return False
+
+
+def _find_cached_item_for_action(
+    cached_entry: Any,
+    target_id: str,
+    *,
+    instance_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Find cached alert item matching ``target_id`` and (when present) ``instance_id``."""
+    if cached_entry is None or not target_id:
+        return None
+    clean_id = str(target_id).strip()
+    clean_inst = str(instance_id or "").strip()
+    untagged_fallback: dict[str, Any] | None = None
+    for it in getattr(cached_entry, "items", []) or []:
+        if not isinstance(it, Mapping) or not _cached_record_matches_id(it, clean_id):
+            continue
+        if not clean_inst:
+            return dict(it)
+        it_inst = str(it.get("_instance_id") or "").strip()
+        if it_inst == clean_inst:
+            return dict(it)
+        if not it_inst:
+            if clean_inst == "primary":
+                return dict(it)
+            if untagged_fallback is None:
+                untagged_fallback = dict(it)
+    return untagged_fallback
+
+
+def _resolve_action_instance_from_cache(
+    runtime: WebRuntimeState,
+    *,
+    cache_source: str,
+    target_ids: Sequence[str],
+    event_key: str = "",
+    explicit_instance_id: str | None = None,
+) -> tuple[str | None, Any]:
+    """Hydrate ``cache_source`` if needed and resolve target ``instance_id`` when omitted."""
+    cached = runtime.alert_cache.get(cache_source)
+    if cached is None:
+        runtime._sync_hydrate_from_storage([cache_source], emit_sse=False)
+        cached = runtime.alert_cache.get(cache_source)
+    clean_explicit = str(explicit_instance_id or "").strip()
+    if clean_explicit:
+        return clean_explicit, cached
+    clean_ek = str(event_key or "").strip()
+    if clean_ek:
+        _, _, matched_item, _, matched_entry = _find_queue_item(runtime, event_key=clean_ek)
+        if isinstance(matched_item, Mapping):
+            ek_inst = str(matched_item.get("_instance_id") or "").strip()
+            if ek_inst:
+                return ek_inst, matched_entry or cached
+    clean_ids = [str(tid).strip() for tid in target_ids if str(tid).strip()]
+    if cached is not None and clean_ids:
+        found_insts: list[str] = []
+        seen_insts: set[str] = set()
+        for it in getattr(cached, "items", []) or []:
+            if not isinstance(it, Mapping):
+                continue
+            if not any(_cached_record_matches_id(it, tid) for tid in clean_ids):
+                continue
+            it_inst = str(it.get("_instance_id") or "").strip()
+            if it_inst and it_inst not in seen_insts:
+                seen_insts.add(it_inst)
+                found_insts.append(it_inst)
+        if len(found_insts) > 1:
+            raise ValueError(
+                "Target IDs span multiple configured instances "
+                f"({', '.join(found_insts)}). Submit one instance per request or pass instance_id."
+            )
+        if len(found_insts) == 1:
+            return found_insts[0], cached
+    return None, cached
+
+
+def _extract_s1_affected(res_obj: Any) -> int | None:
+    """Extract SentinelOne ``affected`` count from flat or ``data``-wrapped payloads."""
+    if not isinstance(res_obj, Mapping):
+        return None
+    val = res_obj.get("affected")
+    if val is None and isinstance(res_obj.get("data"), Mapping):
+        val = res_obj["data"].get("affected")
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, str) and val.strip().isdigit():
+        return int(val.strip())
+    return None
+
+
+def _verify_s1_mutation_outcome(
+    s1: Any,
+    *,
+    action: str,
+    is_cloud: bool,
+    target_ids: list[str],
+    res: Any,
+    eff_verdict: str | None,
+    eff_status: str | None,
+    instance_id: str | None,
+) -> str | None:
+    """Return an error string if S1 returned ``affected=0`` and the target was not updated."""
+    inst_desc = instance_id or getattr(s1, "instance_id", None) or "primary"
+    kind_label = "cloud alert" if is_cloud else "threat"
+    if action == "add_threat_note":
+        if not isinstance(res, list) or not res:
+            return None
+        note_counts: list[int] = []
+        for entry in res:
+            if not isinstance(entry, Mapping) or entry.get("deduplicated"):
+                continue
+            if _extract_created_note_id(entry):
+                return None
+            cnt = _extract_s1_affected(entry)
+            if cnt is not None:
+                note_counts.append(cnt)
+        if note_counts and all(c == 0 for c in note_counts):
+            return (
+                f"SentinelOne returned affected=0 adding note to threat ID(s) {', '.join(target_ids[:3])} "
+                f"on instance '{inst_desc}': threat was not found on this console or token lacks permission."
+            )
+        return None
+
+    steps: list[tuple[str, Any]] = []
+    if action == "close_case" and isinstance(res, Mapping):
+        if "verdict" in res:
+            steps.append(("verdict", res.get("verdict")))
+        if "status" in res:
+            steps.append(("status", res.get("status")))
+    else:
+        step_lbl = (
+            "verdict"
+            if action in ("update_threat_verdict", "update_cloud_alert_verdict")
+            else "status"
+        )
+        steps.append((step_lbl, res))
+
+    explicit = [(lbl, cnt) for lbl, obj in steps if (cnt := _extract_s1_affected(obj)) is not None]
+    if not explicit or not any(cnt == 0 for _, cnt in explicit):
+        return None
+
+    list_fn = getattr(s1, "list_cloud_alerts" if is_cloud else "list_threats", None)
+    if callable(list_fn) and _accepts_kwarg(list_fn, "ids"):
+        try:
+            fetched = list_fn(ids=target_ids, limit=max(len(target_ids), 20))
+        except Exception as exc:
+            if all(cnt == 0 for _, cnt in explicit):
+                return (
+                    f"SentinelOne returned affected=0 on instance '{inst_desc}' "
+                    f"and readback verification failed: {exc}"
+                )
+            return None
+        by_id: dict[str, Mapping[str, Any]] = {}
+        for row in fetched or []:
+            if not isinstance(row, Mapping):
+                continue
+            for tid in target_ids:
+                if _cached_record_matches_id(row, tid) and tid not in by_id:
+                    by_id[tid] = row
+        missing_ids = [tid for tid in target_ids if tid not in by_id]
+        if missing_ids:
+            return (
+                f"SentinelOne returned affected=0 for {kind_label} ID(s) {', '.join(missing_ids[:3])} "
+                f"on instance '{inst_desc}': alert was not found on this SentinelOne console "
+                f"or your API token lacks scope."
+            )
+        mismatches: list[str] = []
+        sub_key = "alertInfo" if is_cloud else "threatInfo"
+        for tid in target_ids:
+            row = by_id[tid]
+            sub = _as_map(row.get(sub_key))
+            raw_inner = _as_map(row.get("raw"))
+            raw_sub = _as_map(raw_inner.get(sub_key))
+            live_verdict = str(
+                sub.get("analystVerdict")
+                or row.get("analystVerdict")
+                or raw_sub.get("analystVerdict")
+                or ""
+            ).strip().lower()
+            live_status = str(
+                sub.get("incidentStatus")
+                or row.get("incidentStatus")
+                or raw_sub.get("incidentStatus")
+                or ""
+            ).strip().lower()
+            if eff_verdict is not None and live_verdict != eff_verdict.strip().lower():
+                mismatches.append(f"{tid} verdict={live_verdict or 'unknown'}")
+            if eff_status is not None and live_status != eff_status.strip().lower():
+                mismatches.append(f"{tid} status={live_status or 'unknown'}")
+        if mismatches:
+            return (
+                f"SentinelOne returned affected=0 on instance '{inst_desc}'; "
+                f"live console state remains {', '.join(mismatches[:2])}."
+            )
+        return None
+
+    if all(cnt == 0 for _, cnt in explicit):
+        return (
+            f"SentinelOne returned affected=0 for {kind_label} ID(s) {', '.join(target_ids[:3])} "
+            f"on instance '{inst_desc}': no alerts were updated on the SentinelOne console."
+        )
+    return None
+
+
+def _resolve_s1_target_clients(
+    runtime: WebRuntimeState,
+    *,
+    instance_id: str | None = None,
+) -> list[tuple[str, str, Any]]:
+    """Return configured SentinelOne ``(instance_id, label, client)`` tuples for live reads."""
+    clean_inst = str(instance_id or "").strip() or None
+    entries = (
+        list(runtime.get_s1_clients())
+        if callable(getattr(runtime, "get_s1_clients", None))
+        else []
+    )
+    if clean_inst:
+        selected = runtime.get_s1_client(instance_id=clean_inst)
+        if selected is None:
+            return []
+        for cid, clabel, _cl in entries:
+            if cid == clean_inst or (
+                clean_inst == "primary" and entries and cid == entries[0][0]
+            ):
+                return [(cid, clabel, selected)]
+        return [
+            (
+                clean_inst,
+                str(getattr(selected, "instance_label", clean_inst) or clean_inst),
+                selected,
+            )
+        ]
+    fallback_single = runtime.get_s1_client()
+    if len(entries) == 1 and fallback_single is not None and fallback_single is not entries[0][2]:
+        return [(entries[0][0], entries[0][1], fallback_single)]
+    if entries:
+        return entries
+    if fallback_single is None:
+        return []
+    return [("primary", "SentinelOne", fallback_single)]
+
+
+def _fetch_s1_live_view_items(
+    runtime: WebRuntimeState,
+    *,
+    view: str,
+    query: str,
+    limit: int,
+    instance_id: str | None = None,
+) -> tuple[bool, list[dict[str, Any]], Exception | None]:
+    """Fetch SentinelOne threats/cloud_alerts/unified items across targeted instances and tag provenance."""
+    clients = _resolve_s1_target_clients(runtime, instance_id=instance_id)
+    if not clients:
+        return False, [], None
+    aggregated: list[dict[str, Any]] = []
+    any_ok = False
+    last_exc: Exception | None = None
+    for cid, clabel, s1_client in clients:
+        try:
+            if view in ("cloud", "cloud_alerts"):
+                raw_rows = s1_client.list_cloud_alerts(query=query or None, limit=limit)
+            elif view == "unified":
+                raw_rows = s1_client.list_unified_alerts(query=query or None, limit=limit)
+            else:
+                raw_rows = s1_client.list_threats(query=query or None, limit=limit)
+            any_ok = True
+            for row in raw_rows or []:
+                if not isinstance(row, Mapping):
+                    continue
+                item_copy = dict(row)
+                item_copy["_instance_id"] = cid
+                item_copy["_instance_label"] = clabel
+                aggregated.append(item_copy)
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("SentinelOne %s live fetch (%s) failed: %s", view, clabel, exc)
+    if not any_ok:
+        return True, [], last_exc
+    resolved = runtime.s1_site_resolver.resolve_items(
+        aggregated,
+        allow_live_api=True,
+        persist=True,
+    )
+    return True, resolved, None
 
 
 def _extract_created_note_id(res_obj: Any) -> str:
@@ -1029,7 +1332,34 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"Unknown Splunk ES action: {action}"}, status_code=404)
 
     def _run() -> tuple[dict[str, Any], int]:
-        inst_id = str(body.get("instance_id") or "").strip() or None
+        raw_ids = body.get("record_ids")
+        record_ids = (
+            [str(rid).strip() for rid in raw_ids if str(rid).strip()]
+            if isinstance(raw_ids, list)
+            else []
+        )
+        if not record_ids:
+            fallback_id = str(
+                body.get("event_id") or body.get("finding_id") or body.get("id") or ""
+            ).strip()
+            if fallback_id:
+                record_ids = [fallback_id]
+        explicit_inst_id = str(body.get("instance_id") or "").strip() or None
+        event_key_in = str(body.get("event_key") or "").strip()
+        try:
+            inst_id, cached_es = (
+                _resolve_action_instance_from_cache(
+                    runtime,
+                    cache_source=CACHE_SOURCE_ES,
+                    target_ids=record_ids,
+                    event_key=event_key_in,
+                    explicit_instance_id=explicit_inst_id,
+                )
+                if action in ("action", "triage")
+                else (explicit_inst_id, runtime.alert_cache.get(CACHE_SOURCE_ES))
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         if action == "enrich-rf":
             es = None
         else:
@@ -1041,18 +1371,6 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
         try:
             if action in ("action", "triage"):
                 assert es is not None
-                raw_ids = body.get("record_ids")
-                record_ids = (
-                    [str(rid).strip() for rid in raw_ids if str(rid).strip()]
-                    if isinstance(raw_ids, list)
-                    else []
-                )
-                if not record_ids:
-                    fallback_id = str(
-                        body.get("event_id") or body.get("finding_id") or body.get("id") or ""
-                    ).strip()
-                    if fallback_id:
-                        record_ids = [fallback_id]
                 comment_val = str(body.get("comment") or body.get("note") or "").strip()
                 separate_note = bool(
                     comment_val and create_note_flag and callable(getattr(es, "create_note", None))
@@ -1177,15 +1495,9 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                 cached_notes_out: list[dict[str, Any]] = []
                 cached_notes_cnt = 0
                 cached_latest_note = ""
-                cached_es = runtime.alert_cache.get(CACHE_SOURCE_ES)
+                if cached_es is None:
+                    cached_es = runtime.alert_cache.get(CACHE_SOURCE_ES)
                 if cached_es is not None:
-                    es_by_id: dict[str, dict[str, Any]] = {}
-                    for it in cached_es.items:
-                        if isinstance(it, dict):
-                            for k_id in (it.get("event_id"), it.get("finding_id"), it.get("id")):
-                                sv = str(k_id or "").strip()
-                                if sv and sv not in es_by_id:
-                                    es_by_id[sv] = it
                     st_val_in = body.get("status")
                     disp_val_in = body.get("disposition")
                     own_val_in = body.get("owner")
@@ -1214,10 +1526,13 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                         det_update_es: dict[str, Any] | None = None
                         if comment_val:
                             upd_es["comment"] = comment_val
+                            existing_es_item = _find_cached_item_for_action(
+                                cached_es, rid, instance_id=inst_id
+                            )
                             cached_notes_out, cached_notes_cnt, cached_latest_note = (
                                 _merge_action_note_into_updates(
                                     upd_es,
-                                    es_by_id.get(rid),
+                                    existing_es_item,
                                     note_text=comment_val,
                                     author=actor_lbl_es,
                                     cache_source=CACHE_SOURCE_ES,
@@ -1234,7 +1549,11 @@ async def splunk_es_action_endpoint(request: Request) -> JSONResponse:
                             else:
                                 det_update_es = {"notes": cached_notes_out}
                         if upd_es and runtime.alert_cache.update_cached_item(
-                            CACHE_SOURCE_ES, rid, item_updates=upd_es, detail=det_update_es
+                            CACHE_SOURCE_ES,
+                            rid,
+                            item_updates=upd_es,
+                            detail=det_update_es,
+                            instance_id=inst_id,
                         ):
                             es_cache_updated = True
                     if es_cache_updated:
@@ -1284,8 +1603,8 @@ async def s1_threats_endpoint(request: Request) -> JSONResponse:
 
     def _run() -> tuple[dict[str, Any], int]:
         inst_id = str(qp.get("instance_id") or "").strip() or None
-        s1 = runtime.get_s1_client(instance_id=inst_id) if (inst_id and inst_id != "primary") else runtime.get_s1_client()
-        if s1 is None or (not live and source_kind == "threats"):
+        s1_clients = _resolve_s1_target_clients(runtime, instance_id=inst_id)
+        if not s1_clients or (not live and source_kind == "threats"):
             if not live:
                 runtime._sync_hydrate_from_storage([CACHE_SOURCE_S1], emit_sse=False)
             cached = runtime.alert_cache.get(CACHE_SOURCE_S1)
@@ -1294,6 +1613,13 @@ async def s1_threats_endpoint(request: Request) -> JSONResponse:
                 cached = runtime.alert_cache.get(CACHE_SOURCE_S1)
             if cached is not None and not live:
                 cached_items = [dict(x) for x in cached.items]
+                if inst_id:
+                    cached_items = [
+                        x
+                        for x in cached_items
+                        if str(x.get("_instance_id") or "").strip() == inst_id
+                        or (inst_id == "primary" and not str(x.get("_instance_id") or "").strip())
+                    ]
                 if entry_covered_seconds(cached) > 86400.0:
                     sliced_items: list[dict[str, Any]] = []
                     for x in cached_items:
@@ -1322,7 +1648,7 @@ async def s1_threats_endpoint(request: Request) -> JSONResponse:
                     "items": redact_web_payload(items),
                     "presets": dict(S1_PRESETS_BY_VIEW),
                 }, 200
-            if s1 is None:
+            if not s1_clients:
                 return {
                     "ok": True,
                     "source": "unconfigured",
@@ -1331,27 +1657,23 @@ async def s1_threats_endpoint(request: Request) -> JSONResponse:
                 }, 200
 
         try:
-            if source_kind == "cloud":
-                items = s1.list_cloud_alerts(query=q or None, limit=100)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
-                )
-            elif source_kind == "unified":
-                items = s1.list_unified_alerts(query=q or None, limit=100)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
-                )
-            else:
-                items = s1.list_threats(query=q or None, limit=100)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
-                )
+            configured, items, fetch_exc = _fetch_s1_live_view_items(
+                runtime,
+                view=source_kind,
+                query=q,
+                limit=100,
+                instance_id=inst_id,
+            )
+            if not configured:
+                return {
+                    "ok": True,
+                    "source": "unconfigured",
+                    "items": [],
+                    "presets": dict(S1_PRESETS_BY_VIEW),
+                }, 200
+            if fetch_exc is not None:
+                raise fetch_exc
+            if source_kind not in ("cloud", "unified"):
                 runtime.store_workbench_24h_items(CACHE_SOURCE_S1, items)
                 runtime._clear_source_error(CACHE_SOURCE_S1)
         except Exception as exc:
@@ -1417,6 +1739,7 @@ async def s1_subview_endpoint(request: Request) -> JSONResponse:
     q = str(qp.get("q") or "").strip()
     live = str(qp.get("live") or "").lower() in ("1", "true", "yes")
     threat_id = str(qp.get("threat_id") or "").strip()
+    inst_id_param = str(qp.get("instance_id") or "").strip() or None
     try:
         limit = max(1, min(int(qp.get("limit") or 100), 500))
     except ValueError:
@@ -1427,13 +1750,25 @@ async def s1_subview_endpoint(request: Request) -> JSONResponse:
 
     def _run() -> tuple[dict[str, Any], int]:
         if view == "threats" and not live:
+            runtime._sync_hydrate_from_storage([CACHE_SOURCE_S1], emit_sse=False)
             cached = runtime.alert_cache.get(CACHE_SOURCE_S1)
             if cached is None:
                 runtime.wait_for_alert_preload([CACHE_SOURCE_S1], timeout=2.0)
                 cached = runtime.alert_cache.get(CACHE_SOURCE_S1)
             if cached is not None:
+                cached_items = [dict(x) for x in cached.items]
+                if inst_id_param:
+                    cached_items = [
+                        x
+                        for x in cached_items
+                        if str(x.get("_instance_id") or "").strip() == inst_id_param
+                        or (
+                            inst_id_param == "primary"
+                            and not str(x.get("_instance_id") or "").strip()
+                        )
+                    ]
                 resolved_cached = runtime.s1_site_resolver.resolve_items(
-                    [dict(x) for x in cached.items],
+                    cached_items,
                     allow_live_api=False,
                     persist=False,
                 )
@@ -1445,35 +1780,39 @@ async def s1_subview_endpoint(request: Request) -> JSONResponse:
                     "items": redact_web_payload(items[:limit]),
                 }, 200
 
-        s1 = runtime.get_s1_client()
-        if s1 is None:
-            return {"ok": True, "source": "unconfigured", "view": view, "items": []}, 200
+        eff_inst_id = inst_id_param
+        if view == "timeline" and not eff_inst_id and threat_id:
+            try:
+                eff_inst_id, _ = _resolve_action_instance_from_cache(
+                    runtime,
+                    cache_source=CACHE_SOURCE_S1,
+                    target_ids=[threat_id],
+                    explicit_instance_id=None,
+                )
+            except ValueError:
+                eff_inst_id = None
+
         try:
-            if view == "unified":
-                items = s1.list_unified_alerts(query=q or None, limit=limit)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
+            if view in ("unified", "threats", "cloud_alerts"):
+                configured, items, fetch_exc = _fetch_s1_live_view_items(
+                    runtime,
+                    view=view,
+                    query=q,
+                    limit=limit,
+                    instance_id=eff_inst_id,
                 )
-            elif view == "threats":
-                items = s1.list_threats(query=q or None, limit=limit)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
-                )
-                runtime.store_workbench_24h_items(CACHE_SOURCE_S1, items)
-                runtime._clear_source_error(CACHE_SOURCE_S1)
-            elif view == "cloud_alerts":
-                items = s1.list_cloud_alerts(query=q or None, limit=limit)
-                items = runtime.s1_site_resolver.resolve_items(
-                    items,
-                    allow_live_api=True,
-                    persist=True,
-                )
+                if not configured:
+                    return {"ok": True, "source": "unconfigured", "view": view, "items": []}, 200
+                if fetch_exc is not None:
+                    raise fetch_exc
+                if view == "threats":
+                    runtime.store_workbench_24h_items(CACHE_SOURCE_S1, items)
+                    runtime._clear_source_error(CACHE_SOURCE_S1)
             else:
-                items = s1.get_threat_timeline(threat_id, limit=limit)
+                tl_clients = _resolve_s1_target_clients(runtime, instance_id=eff_inst_id)
+                if not tl_clients:
+                    return {"ok": True, "source": "unconfigured", "view": view, "items": []}, 200
+                items = tl_clients[0][2].get_threat_timeline(threat_id, limit=limit)
         except Exception as exc:
             _record_workbench_error(
                 runtime,
@@ -1680,7 +2019,17 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
         )
 
     def _run() -> tuple[dict[str, Any], int]:
-        inst_id = str(body.get("instance_id") or "").strip() or None
+        event_key_in = str(body.get("event_key") or "").strip()
+        try:
+            inst_id, cached_s1 = _resolve_action_instance_from_cache(
+                runtime,
+                cache_source=CACHE_SOURCE_S1,
+                target_ids=target_ids,
+                event_key=event_key_in,
+                explicit_instance_id=str(body.get("instance_id") or "").strip() or None,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         s1 = runtime.get_personal_s1_client(instance_id=inst_id)
         if s1 is None:
             return runtime.describe_missing_personal_credential_payload(
@@ -1788,10 +2137,6 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             )
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
 
-        cache_updated = False
-        s1_cached_notes: list[dict[str, Any]] = []
-        s1_cached_cnt = 0
-        s1_cached_latest = ""
         is_cloud = (action == "close_case" and target_type == "cloud_alert") or action in (
             "update_cloud_alert_verdict",
             "update_cloud_alert_status",
@@ -1806,16 +2151,26 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
             if inc_status is not None
             else ("in_progress" if action in ("update_threat_status", "update_cloud_alert_status") else None)
         )
-        cached_s1 = runtime.alert_cache.get(CACHE_SOURCE_S1)
-        items_by_id = (
-            {
-                str(it.get("id") or "").strip(): it
-                for it in cached_s1.items
-                if isinstance(it, dict)
-            }
-            if cached_s1 is not None
-            else {}
+        verify_err = _verify_s1_mutation_outcome(
+            s1,
+            action=action,
+            is_cloud=is_cloud,
+            target_ids=target_ids,
+            res=res,
+            eff_verdict=eff_verdict,
+            eff_status=eff_status,
+            instance_id=inst_id,
         )
+        if verify_err:
+            logger.warning("SentinelOne mutation verification failed: %s", verify_err)
+            return {"ok": False, "error": str(redact_web_payload(verify_err))}, 400
+
+        cache_updated = False
+        s1_cached_notes: list[dict[str, Any]] = []
+        s1_cached_cnt = 0
+        s1_cached_latest = ""
+        if cached_s1 is None:
+            cached_s1 = runtime.alert_cache.get(CACHE_SOURCE_S1)
         s1_details = (
             dict(cached_s1.meta.get("details") or {})
             if cached_s1 is not None
@@ -1841,7 +2196,9 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                 item_updates["status_label"] = eff_status
             if note and not is_cloud:
                 item_updates["latest_note"] = note
-            existing_item = items_by_id.get(tid)
+            existing_item = _find_cached_item_for_action(
+                cached_s1, tid, instance_id=inst_id
+            )
             det_update_s1: dict[str, Any] | None = None
             if note and not is_cloud and existing_item is not None:
                 s1_cached_notes, s1_cached_cnt, s1_cached_latest = _merge_action_note_into_updates(
@@ -1862,23 +2219,56 @@ async def s1_action_endpoint(request: Request) -> JSONResponse:
                     det_update_s1 = det_copy
                 else:
                     det_update_s1 = {"notes": s1_cached_notes}
-            if existing_item is not None:
+            if existing_item is not None and (
+                eff_verdict is not None or eff_status is not None
+            ):
                 sub_key = (
                     "alertInfo"
-                    if (is_cloud or isinstance(existing_item.get("alertInfo"), dict))
+                    if (is_cloud or isinstance(existing_item.get("alertInfo"), Mapping))
                     else "threatInfo"
                 )
-                if isinstance(existing_item.get(sub_key), dict) and (
-                    eff_verdict is not None or eff_status is not None
-                ):
+                if isinstance(existing_item.get(sub_key), Mapping):
                     sub_copy = dict(existing_item[sub_key])
                     if eff_verdict is not None:
-                        sub_copy["analystVerdict"] = eff_verdict.upper() if is_cloud else eff_verdict
+                        sub_copy["analystVerdict"] = (
+                            eff_verdict.upper() if is_cloud else eff_verdict
+                        )
                     if eff_status is not None:
-                        sub_copy["incidentStatus"] = eff_status.upper() if is_cloud else eff_status
+                        sub_copy["incidentStatus"] = (
+                            eff_status.upper() if is_cloud else eff_status
+                        )
                     item_updates[sub_key] = sub_copy
+                if isinstance(existing_item.get("raw"), Mapping):
+                    raw_copy = dict(existing_item["raw"])
+                    if eff_verdict is not None:
+                        raw_copy["analystVerdict"] = (
+                            eff_verdict.upper() if is_cloud else eff_verdict
+                        )
+                        raw_copy["verdict"] = eff_verdict
+                    if eff_status is not None:
+                        raw_copy["incidentStatus"] = (
+                            eff_status.upper() if is_cloud else eff_status
+                        )
+                        raw_copy["status"] = eff_status
+                    raw_sub = raw_copy.get(sub_key)
+                    if isinstance(raw_sub, Mapping):
+                        raw_sub_copy = dict(raw_sub)
+                        if eff_verdict is not None:
+                            raw_sub_copy["analystVerdict"] = (
+                                eff_verdict.upper() if is_cloud else eff_verdict
+                            )
+                        if eff_status is not None:
+                            raw_sub_copy["incidentStatus"] = (
+                                eff_status.upper() if is_cloud else eff_status
+                            )
+                        raw_copy[sub_key] = raw_sub_copy
+                    item_updates["raw"] = raw_copy
             if item_updates and runtime.alert_cache.update_cached_item(
-                CACHE_SOURCE_S1, tid, item_updates=item_updates, detail=det_update_s1
+                CACHE_SOURCE_S1,
+                tid,
+                item_updates=item_updates,
+                detail=det_update_s1,
+                instance_id=inst_id,
             ):
                 cache_updated = True
         if cache_updated:
@@ -2316,18 +2706,43 @@ def _as_map(val: Any) -> dict[str, Any]:
     return dict(val) if isinstance(val, Mapping) else {}
 
 
+def _iso_epoch(raw: Any) -> float:
+    txt = str(raw or "").strip()
+    if not txt or txt in ("-", "—"):
+        return 0.0
+    try:
+        return datetime.fromisoformat(txt.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def _merge_rf_v3_detail_into_item(
-    base_item: Mapping[str, Any], detail_obj: Mapping[str, Any] | None
+    base_item: Mapping[str, Any],
+    detail_obj: Mapping[str, Any] | None,
+    *,
+    prefer_detail: bool = False,
 ) -> dict[str, Any]:
     merged = dict(base_item)
     if not isinstance(detail_obj, Mapping) or not detail_obj:
         return merged
     norm_det = dict(normalize_alert_v3(dict(detail_obj)))
+    base_ts = _iso_epoch(merged.get("status_date") or merged.get("triggered"))
+    det_ts = _iso_epoch(norm_det.get("status_date") or norm_det.get("triggered"))
+    detail_wins_state = bool(prefer_detail or det_ts > base_ts)
+    has_review = isinstance(detail_obj.get("review"), Mapping)
+
+    for field in ("assignee", "status", "review_status", "priority", "note", "status_date"):
+        val = norm_det.get(field)
+        cur_val = merged.get(field)
+        if detail_wins_state:
+            if field in ("assignee", "note") and has_review:
+                merged[field] = val if val not in (None, "-") else ""
+            elif val not in ("", None, "-", [], 0) or not cur_val:
+                merged[field] = val
+        elif cur_val in ("", None, "-", [], 0) and val not in ("", None, "-", [], 0):
+            merged[field] = val
+
     for field in (
-        "assignee",
-        "status",
-        "priority",
-        "note",
         "hits",
         "hits_count",
         "ai_insights",
@@ -2335,7 +2750,6 @@ def _merge_rf_v3_detail_into_item(
         "rule_name",
         "org_name",
         "portal_url",
-        "status_date",
         "title",
         "type",
         "triggered",
@@ -2343,13 +2757,28 @@ def _merge_rf_v3_detail_into_item(
         val = norm_det.get(field)
         if val not in ("", None, "-", [], 0) or not merged.get(field):
             merged[field] = val
+
     base_raw = _as_map(merged.get("raw"))
     det_raw = _as_map(norm_det.get("raw")) or dict(detail_obj)
-    base_raw.update(det_raw)
+    if detail_wins_state:
+        base_raw.update(det_raw)
+    else:
+        saved_rev = base_raw.get("review")
+        saved_log = base_raw.get("log")
+        base_raw.update(det_raw)
+        if isinstance(saved_rev, Mapping) and base_ts > det_ts:
+            base_raw["review"] = dict(saved_rev)
+        if isinstance(saved_log, Mapping) and base_ts > det_ts:
+            base_raw["log"] = dict(saved_log)
     merged["raw"] = base_raw
-    merged_notes = extract_item_notes(merged, source_kind="rf_alert", cached_detail=detail_obj)
+
+    det_notes_arg = detail_obj if detail_wins_state or not isinstance(merged.get("notes"), list) else None
+    notes_probe = dict(merged)
+    if detail_wins_state and has_review:
+        notes_probe.pop("notes", None)
+    merged_notes = extract_item_notes(notes_probe, source_kind="rf_alert", cached_detail=det_notes_arg)
     cnt, latest = summarize_notes(merged_notes)
-    if merged_notes:
+    if merged_notes or (detail_wins_state and has_review):
         merged["notes"] = merged_notes
         merged["notes_count"] = cnt
         merged["latest_note"] = latest
@@ -2358,7 +2787,10 @@ def _merge_rf_v3_detail_into_item(
 
 
 def _merge_rf_playbook_detail_into_item(
-    base_item: Mapping[str, Any], detail_obj: Mapping[str, Any] | None
+    base_item: Mapping[str, Any],
+    detail_obj: Mapping[str, Any] | None,
+    *,
+    prefer_detail: bool = False,
 ) -> dict[str, Any]:
     merged = dict(base_item)
     if not isinstance(detail_obj, Mapping) or not detail_obj:
@@ -2368,17 +2800,48 @@ def _merge_rf_playbook_detail_into_item(
         norm_det["category"] = merged["category"]
     if not detail_obj.get("title") and merged.get("title"):
         norm_det["title"] = merged["title"]
+
+    base_ts = _iso_epoch(merged.get("updated") or merged.get("created"))
+    det_ts = _iso_epoch(norm_det.get("updated") or norm_det.get("created"))
+    detail_wins_state = bool(prefer_detail or det_ts > base_ts)
+    has_panel_status = isinstance(detail_obj.get("panel_status"), Mapping)
+
     for state_k in ("status", "priority", "updated", "assignee"):
-        if merged.get(state_k) not in ("", None, "-"):
-            norm_det[state_k] = merged[state_k]
+        det_v = norm_det.get(state_k)
+        base_v = merged.get(state_k)
+        if detail_wins_state:
+            if det_v in ("", None, "-") and not (state_k == "assignee" and has_panel_status):
+                if base_v not in ("", None, "-"):
+                    norm_det[state_k] = base_v
+        elif base_v not in ("", None, "-"):
+            norm_det[state_k] = base_v
+    if norm_det.get("created") in ("", None, "-") and merged.get("created") not in ("", None, "-"):
+        norm_det["created"] = merged["created"]
+
     base_raw = _as_map(merged.get("raw"))
     det_raw = _as_map(norm_det.get("raw")) or dict(detail_obj)
-    base_raw.update(det_raw)
+    if detail_wins_state:
+        base_raw.update(det_raw)
+    else:
+        saved_pstat = base_raw.get("panel_status")
+        base_raw.update(det_raw)
+        if isinstance(saved_pstat, Mapping) and base_ts > det_ts:
+            base_raw["panel_status"] = dict(saved_pstat)
     merged.update(norm_det)
     merged["raw"] = base_raw
-    merged_notes = extract_item_notes(merged, source_kind="rf_playbook", cached_detail=detail_obj)
+
+    det_notes_arg = (
+        detail_obj
+        if detail_wins_state or "panel_log_v2" in detail_obj or not isinstance(merged.get("notes"), list)
+        else None
+    )
+    has_auth_logs = isinstance(detail_obj.get("panel_log_v2"), list) or isinstance(detail_obj.get("panel_log"), list)
+    notes_probe = dict(merged)
+    if detail_wins_state and has_auth_logs:
+        notes_probe.pop("notes", None)
+    merged_notes = extract_item_notes(notes_probe, source_kind="rf_playbook", cached_detail=det_notes_arg)
     cnt, latest = summarize_notes(merged_notes)
-    if merged_notes:
+    if merged_notes or (detail_wins_state and has_auth_logs):
         merged["notes"] = merged_notes
         merged["notes_count"] = cnt
         merged["latest_note"] = latest
@@ -3271,7 +3734,17 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
         return JSONResponse(redact_web_payload(dry_rf))
 
     def _run() -> tuple[dict[str, Any], int]:
-        inst_id = str(body.get("instance_id") or "").strip() or None
+        rf_cache_key = CACHE_SOURCE_RF_PLAYBOOK if alert_kind == "playbook" else CACHE_SOURCE_RF
+        try:
+            inst_id, rf_cache_entry = _resolve_action_instance_from_cache(
+                runtime,
+                cache_source=rf_cache_key,
+                target_ids=[alert_id],
+                event_key=str(body.get("event_key") or "").strip(),
+                explicit_instance_id=str(body.get("instance_id") or "").strip() or None,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         rf = runtime.get_personal_rf_client(instance_id=inst_id)
         if rf is None:
             return runtime.describe_missing_personal_credential_payload(
@@ -3320,17 +3793,19 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["priority"] = priority_val
                 if assignee_val is not None:
                     item_updates["assignee"] = assignee_val
+                pb_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
+                pb_dets = (
+                    pb_cache.meta.get("details")
+                    if pb_cache is not None
+                    and isinstance(pb_cache.meta, Mapping)
+                    and isinstance(pb_cache.meta.get("details"), Mapping)
+                    else None
+                )
+                existing_pb_det = pb_dets.get(alert_id) if isinstance(pb_dets, Mapping) else None
                 det_update_pb: dict[str, Any] | None = None
                 if note_val is not None:
-                    pb_cache = runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
-                    existing_pb = next(
-                        (
-                            it
-                            for it in (pb_cache.items if pb_cache else [])
-                            if isinstance(it, dict)
-                            and str(it.get("playbook_alert_id") or it.get("id") or "").strip() == alert_id
-                        ),
-                        None,
+                    existing_pb = _find_cached_item_for_action(
+                        pb_cache, alert_id, instance_id=inst_id
                     )
                     rf_cached_notes, rf_cached_cnt, rf_cached_latest = _merge_action_note_into_updates(
                         item_updates,
@@ -3341,14 +3816,6 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         source_kind="rf_playbook",
                         author_resolver=rf_author_resolver,
                     )
-                    pb_dets = (
-                        pb_cache.meta.get("details")
-                        if pb_cache is not None
-                        and isinstance(pb_cache.meta, Mapping)
-                        and isinstance(pb_cache.meta.get("details"), Mapping)
-                        else None
-                    )
-                    existing_pb_det = pb_dets.get(alert_id) if isinstance(pb_dets, Mapping) else None
                     if isinstance(existing_pb_det, Mapping):
                         det_copy = dict(existing_pb_det)
                         cur_logs = list(det_copy.get("panel_log_v2") or det_copy.get("panel_log") or [])
@@ -3365,12 +3832,33 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         det_update_pb = det_copy
                     else:
                         det_update_pb = {"notes": rf_cached_notes}
+                elif isinstance(existing_pb_det, Mapping) and (
+                    status_val is not None or priority_val is not None or assignee_val is not None
+                ):
+                    det_update_pb = dict(existing_pb_det)
+                if isinstance(det_update_pb, Mapping) and (
+                    status_val is not None or priority_val is not None or assignee_val is not None
+                ):
+                    pstat = (
+                        dict(det_update_pb.get("panel_status") or {})
+                        if isinstance(det_update_pb.get("panel_status"), Mapping)
+                        else {}
+                    )
+                    if status_val is not None:
+                        pstat["status"] = status_val
+                    if priority_val is not None:
+                        pstat["priority"] = priority_val
+                    if assignee_val is not None:
+                        pstat["assignee_name"] = assignee_val
+                        pstat["assignee"] = assignee_val
+                    det_update_pb["panel_status"] = pstat
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF_PLAYBOOK,
                         alert_id,
                         item_updates=item_updates,
                         detail=det_update_pb,
+                        instance_id=inst_id,
                     )
                     if cache_updated:
                         _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
@@ -3391,17 +3879,20 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                     item_updates["review_status"] = status_val
                 if assignee_val is not None:
                     item_updates["assignee"] = assignee_val
+                rf_cache = rf_cache_entry or runtime.alert_cache.get(CACHE_SOURCE_RF)
+                rf_dets = (
+                    rf_cache.meta.get("details")
+                    if rf_cache is not None
+                    and isinstance(rf_cache.meta, Mapping)
+                    and isinstance(rf_cache.meta.get("details"), Mapping)
+                    else None
+                )
+                existing_rf_det = rf_dets.get(alert_id) if isinstance(rf_dets, Mapping) else None
                 det_update_rf: dict[str, Any] | None = None
                 if note_val is not None:
                     item_updates["note"] = note_val
-                    rf_cache = runtime.alert_cache.get(CACHE_SOURCE_RF)
-                    existing_rf = next(
-                        (
-                            it
-                            for it in (rf_cache.items if rf_cache else [])
-                            if isinstance(it, dict) and str(it.get("id") or "").strip() == alert_id
-                        ),
-                        None,
+                    existing_rf = _find_cached_item_for_action(
+                        rf_cache, alert_id, instance_id=inst_id
                     )
                     rf_cached_notes, rf_cached_cnt, rf_cached_latest = _merge_action_note_into_updates(
                         item_updates,
@@ -3412,31 +3903,41 @@ async def rf_alerts_close_endpoint(request: Request) -> JSONResponse:
                         source_kind="rf_alert",
                         author_resolver=rf_author_resolver,
                     )
-                    rf_dets = (
-                        rf_cache.meta.get("details")
-                        if rf_cache is not None
-                        and isinstance(rf_cache.meta, Mapping)
-                        and isinstance(rf_cache.meta.get("details"), Mapping)
-                        else None
-                    )
-                    existing_rf_det = rf_dets.get(alert_id) if isinstance(rf_dets, Mapping) else None
                     if isinstance(existing_rf_det, Mapping):
                         det_copy = dict(existing_rf_det)
                         rev = dict(det_copy.get("review") or {}) if isinstance(det_copy.get("review"), Mapping) else {}
                         rev["note"] = note_val
-                        if assignee_val is not None:
-                            rev["assignee"] = assignee_val
                         det_copy["review"] = rev
                         det_copy["notes"] = rf_cached_notes
                         det_update_rf = det_copy
                     else:
                         det_update_rf = {"notes": rf_cached_notes}
+                elif isinstance(existing_rf_det, Mapping) and (
+                    status_val is not None or assignee_val is not None
+                ):
+                    det_update_rf = dict(existing_rf_det)
+                if isinstance(det_update_rf, Mapping) and (
+                    status_val is not None or assignee_val is not None
+                ):
+                    rev = (
+                        dict(det_update_rf.get("review") or {})
+                        if isinstance(det_update_rf.get("review"), Mapping)
+                        else {}
+                    )
+                    if status_val is not None:
+                        rev["statusInPortal"] = status_val
+                        rev["status_in_portal"] = status_val
+                        rev["status"] = status_val
+                    if assignee_val is not None:
+                        rev["assignee"] = assignee_val
+                    det_update_rf["review"] = rev
                 if item_updates:
                     cache_updated = runtime.alert_cache.update_cached_item(
                         CACHE_SOURCE_RF,
                         alert_id,
                         item_updates=item_updates,
                         detail=det_update_rf,
+                        instance_id=inst_id,
                     )
                     if cache_updated:
                         _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
@@ -3491,6 +3992,8 @@ def _resolve_queue_source_items(
     client_available: bool,
     refresh: bool,
     locked: bool,
+    cached_only: bool = False,
+    already_loaded: bool = False,
     limit: int,
     canon_tf: str,
     cache_tf: str,
@@ -3510,7 +4013,13 @@ def _resolve_queue_source_items(
             cur_entry, canon_tf, date_from=clean_from, date_to=clean_to
         )
     )
-    if (refresh or need_tf) and client_available and (refresh or not locked):
+    if (
+        (not cached_only)
+        and (not already_loaded)
+        and (refresh or need_tf)
+        and client_available
+        and (refresh or not locked)
+    ):
         if refresh or source_key not in pre_errors:
             runtime.ensure_source_loaded(
                 source_key,
@@ -3563,6 +4072,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
     verdict_filter = str(qp.get("verdict") or "").strip().lower()
     q_filter = str(qp.get("q") or "").strip().lower()
     refresh = str(qp.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+    cached_only = parse_strict_bool(qp.get("cached_only"), default=False)
     hydrate_notes = parse_strict_bool(qp.get("hydrate_notes"), default=False)
     raw_tf = str(qp.get("timeframe") or "").strip()
     raw_from = str(qp.get("date_from") or "").strip()
@@ -3576,11 +4086,36 @@ async def queue_endpoint(request: Request) -> JSONResponse:
         limit = 200
 
     def _run() -> dict[str, Any]:
-        q_aid, q_actor_label = _resolve_actor_labels(runtime, request)
-        q_alias_map = runtime.build_platform_user_alias_map(
-            analyst_id=q_aid,
-            display_name=q_actor_label,
-        )
+        sess_uid, _u_ok, _u_dek = get_request_user_context(request)
+        ident = runtime.get_analyst_identity()
+        q_aid = str(sess_uid or ident.get("analyst_id") or "").strip() or "soc_analyst"
+        alias_bundle: dict[str, Any] | None = None
+        if runtime.storage_error is None and callable(getattr(runtime.storage, "get_queue_alias_bundle", None)):
+            with contextlib.suppress(Exception):
+                prof_name = (
+                    str(getattr(runtime.storage.config, "profile_name", "default") or "default").strip()
+                    or "default"
+                )
+                alias_bundle = runtime.storage.get_queue_alias_bundle(profile_name=prof_name)
+        if alias_bundle is not None:
+            q_actor_label = q_aid
+            for prof in alias_bundle.get("user_profiles") or ():
+                if analyst_ids_match(str(prof.get("analyst_id") or ""), q_aid):
+                    disp = str(prof.get("display_name") or "").strip()
+                    if disp:
+                        q_actor_label = disp
+                    break
+            q_alias_map = runtime.build_platform_user_alias_map(
+                analyst_id=q_aid,
+                display_name=q_actor_label,
+                alias_bundle=alias_bundle,
+            )
+        else:
+            q_aid, q_actor_label = _resolve_actor_labels(runtime, request)
+            q_alias_map = runtime.build_platform_user_alias_map(
+                analyst_id=q_aid,
+                display_name=q_actor_label,
+            )
 
         def _q_author_resolver(
             label: str,
@@ -3602,6 +4137,17 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             "recorded_future": 0,
         }
         unified_rows: list[dict[str, Any]] = []
+        pending_norm: list[
+            tuple[
+                UniqueEvent,
+                dict[str, Any],
+                EventSourceKind,
+                str,
+                str | None,
+                list[str] | None,
+                Mapping[str, Any] | None,
+            ]
+        ] = []
 
         def _append_normalized(
             raw_item: dict[str, Any],
@@ -3617,204 +4163,234 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             except Exception as exc:
                 logger.debug("Skipping unnormalizable %s item: %s", source_kind, exc)
                 return
-            meta = ev.metadata if isinstance(ev.metadata, dict) else {}
-            agent_rt = _as_map(raw_item.get("agentRealtimeInfo"))
-            agent_det = _as_map(raw_item.get("agentDetectionInfo"))
-            threat_info = _as_map(raw_item.get("threatInfo"))
-            cloud_info = _as_map(raw_item.get("cloudAlertInfo"))
-            tenant = (
-                tenant_override
-                or str(raw_item.get("tenant") or raw_item.get("tenant_id") or "").strip()
-                or str(meta.get("site_name") or meta.get("site_id") or "").strip()
-                or ev.scope
-                or "default"
+            pending_norm.append(
+                (
+                    ev,
+                    raw_item,
+                    source_kind,
+                    source_group,
+                    tenant_override,
+                    image_keys,
+                    cached_detail,
+                )
             )
-            panels = runtime.event_ai_store.get_panels(ev.event_key)
-            short_note = ""
-            ai_verdict = str(raw_item.get("ai_verdict") or "").strip().lower() or "untriaged"
-            if panels:
-                latest_panel = panels[-1]
-                if latest_panel.answer_markdown:
-                    short_note = normalize_concise_ticket_note(latest_panel.answer_markdown)
-                    inferred = _infer_ai_verdict(latest_panel.answer_markdown)
-                    if inferred != "untriaged":
-                        ai_verdict = inferred
 
-            entities: list[str] = []
-            seen_ents: set[str] = set()
-            for candidate in (
-                raw_item.get("host"),
-                raw_item.get("computerName"),
-                agent_rt.get("agentComputerName"),
-                agent_det.get("agentComputerName"),
-                raw_item.get("src"),
-                raw_item.get("src_ip"),
-                raw_item.get("dest"),
-                raw_item.get("dest_ip"),
-                raw_item.get("user"),
-                meta.get("host"),
-                meta.get("hostname"),
-                meta.get("ip"),
-                meta.get("user"),
-                meta.get("risk_object"),
-            ):
-                s_val = str(candidate or "").strip()
-                if s_val and s_val not in ("—", "-") and s_val not in seen_ents:
-                    seen_ents.add(s_val)
-                    entities.append(s_val)
-            raw_ents = raw_item.get("entities")
-            if isinstance(raw_ents, list):
-                for e in raw_ents:
-                    s_val = (
-                        str(e.get("name") or e.get("value") or e.get("id") or "").strip()
-                        if isinstance(e, dict)
-                        else str(e or "").strip()
-                    )
-                    if s_val and s_val not in seen_ents:
+        def _finalize_normalized_rows() -> None:
+            if not pending_norm:
+                return
+            ev_keys = [item[0].event_key for item in pending_norm]
+            if callable(getattr(runtime.event_ai_store, "get_panels_map", None)):
+                panels_by_key = runtime.event_ai_store.get_panels_map(ev_keys)
+            else:
+                panels_by_key = {k: runtime.event_ai_store.get_panels(k) for k in set(ev_keys)}
+            for (
+                ev,
+                raw_item,
+                source_kind,
+                source_group,
+                tenant_override,
+                image_keys,
+                cached_detail,
+            ) in pending_norm:
+                meta = ev.metadata if isinstance(ev.metadata, dict) else {}
+                agent_rt = _as_map(raw_item.get("agentRealtimeInfo"))
+                agent_det = _as_map(raw_item.get("agentDetectionInfo"))
+                threat_info = _as_map(raw_item.get("threatInfo"))
+                cloud_info = _as_map(raw_item.get("cloudAlertInfo"))
+                tenant = (
+                    tenant_override
+                    or str(raw_item.get("tenant") or raw_item.get("tenant_id") or "").strip()
+                    or str(meta.get("site_name") or meta.get("site_id") or "").strip()
+                    or ev.scope
+                    or "default"
+                )
+                panels = panels_by_key.get(ev.event_key) or []
+                short_note = ""
+                ai_verdict = str(raw_item.get("ai_verdict") or "").strip().lower() or "untriaged"
+                if panels:
+                    latest_panel = panels[-1]
+                    if latest_panel.answer_markdown:
+                        short_note = normalize_concise_ticket_note(latest_panel.answer_markdown)
+                        inferred = _infer_ai_verdict(latest_panel.answer_markdown)
+                        if inferred != "untriaged":
+                            ai_verdict = inferred
+
+                entities: list[str] = []
+                seen_ents: set[str] = set()
+                for candidate in (
+                    raw_item.get("host"),
+                    raw_item.get("computerName"),
+                    agent_rt.get("agentComputerName"),
+                    agent_det.get("agentComputerName"),
+                    raw_item.get("src"),
+                    raw_item.get("src_ip"),
+                    raw_item.get("dest"),
+                    raw_item.get("dest_ip"),
+                    raw_item.get("user"),
+                    meta.get("host"),
+                    meta.get("hostname"),
+                    meta.get("ip"),
+                    meta.get("user"),
+                    meta.get("risk_object"),
+                ):
+                    s_val = str(candidate or "").strip()
+                    if s_val and s_val not in ("—", "-") and s_val not in seen_ents:
                         seen_ents.add(s_val)
                         entities.append(s_val)
+                raw_ents = raw_item.get("entities")
+                if isinstance(raw_ents, list):
+                    for e in raw_ents:
+                        s_val = (
+                            str(e.get("name") or e.get("value") or e.get("id") or "").strip()
+                            if isinstance(e, dict)
+                            else str(e or "").strip()
+                        )
+                        if s_val and s_val not in seen_ents:
+                            seen_ents.add(s_val)
+                            entities.append(s_val)
 
-            severity_val = (
-                str(
-                    ev.severity
-                    or raw_item.get("urgency")
-                    or raw_item.get("severity")
-                    or threat_info.get("severity")
-                    or cloud_info.get("severity")
+                severity_val = (
+                    str(
+                        ev.severity
+                        or raw_item.get("urgency")
+                        or raw_item.get("severity")
+                        or threat_info.get("severity")
+                        or cloud_info.get("severity")
+                        or "medium"
+                    )
+                    .strip()
+                    .lower()
                     or "medium"
                 )
-                .strip()
-                .lower()
-                or "medium"
-            )
-            status_val = (
-                str(
-                    ev.status
-                    or raw_item.get("status")
-                    or threat_info.get("incidentStatus")
-                    or cloud_info.get("incidentStatus")
+                status_val = (
+                    str(
+                        ev.status
+                        or raw_item.get("status")
+                        or threat_info.get("incidentStatus")
+                        or cloud_info.get("incidentStatus")
+                        or "Open"
+                    ).strip()
                     or "Open"
-                ).strip()
-                or "Open"
-            )
-            site_id_val = str(
-                raw_item.get("siteId")
-                or meta.get("site_id")
-                or agent_rt.get("siteId")
-                or agent_det.get("siteId")
-                or ""
-            ).strip()
-            raw_sname_val = str(
-                raw_item.get("siteName")
-                or meta.get("site_name")
-                or agent_rt.get("siteName")
-                or agent_det.get("siteName")
-                or ""
-            ).strip()
-            site_name_val = (
-                raw_sname_val
-                if raw_sname_val
-                and (not site_id_val or raw_sname_val.casefold() != site_id_val.casefold())
-                else ""
-            )
-            site_code_val = str(
-                raw_item.get("siteCode")
-                or meta.get("site_code")
-                or meta.get("siteCode")
-                or site_name_val
-                or tenant
-                or ""
-            ).strip()
-            raw_site_mapping = raw_item.get("_site_mapping")
-            meta_site_mapping = meta.get("site_mapping")
-            site_mapping_val = (
-                dict(raw_site_mapping)
-                if isinstance(raw_site_mapping, Mapping)
-                else (
-                    dict(meta_site_mapping)
-                    if isinstance(meta_site_mapping, Mapping)
-                    else None
                 )
-            )
-            platform_notes = extract_item_notes(
-                raw_item,
-                source_kind=source_kind,
-                cached_detail=cached_detail,
-                author_resolver=_q_author_resolver,
-            )
-            notes_count, latest_note = summarize_notes(platform_notes)
-            summary_fields = _build_queue_summary_fields(
-                source_kind,
-                raw_item,
-                meta,
-                author_resolver=_q_author_resolver,
-            )
-            if notes_count > 0:
-                summary_fields["notes_count"] = notes_count
-                summary_fields["latest_note"] = latest_note
-            raw_assignee = ""
-            if source_kind == "splunk_es":
-                raw_assignee = str(
-                    raw_item.get("owner") or summary_fields.get("owner") or ""
-                ).strip()
-            elif source_kind in ("s1_threat", "s1_cloud_alert"):
-                raw_assignee = str(
-                    raw_item.get("assignedTo")
-                    or raw_item.get("assignee")
-                    or threat_info.get("assignedTo")
-                    or summary_fields.get("assigned_to")
+                site_id_val = str(
+                    raw_item.get("siteId")
+                    or meta.get("site_id")
+                    or agent_rt.get("siteId")
+                    or agent_det.get("siteId")
                     or ""
                 ).strip()
-            else:
-                raw_assignee = str(
-                    raw_item.get("assignee") or summary_fields.get("assignee") or ""
+                raw_sname_val = str(
+                    raw_item.get("siteName")
+                    or meta.get("site_name")
+                    or agent_rt.get("siteName")
+                    or agent_det.get("siteName")
+                    or ""
                 ).strip()
-            if raw_assignee.casefold() in {"unassigned", "-", "—", "none"}:
+                site_name_val = (
+                    raw_sname_val
+                    if raw_sname_val
+                    and (not site_id_val or raw_sname_val.casefold() != site_id_val.casefold())
+                    else ""
+                )
+                site_code_val = str(
+                    raw_item.get("siteCode")
+                    or meta.get("site_code")
+                    or meta.get("siteCode")
+                    or site_name_val
+                    or tenant
+                    or ""
+                ).strip()
+                raw_site_mapping = raw_item.get("_site_mapping")
+                meta_site_mapping = meta.get("site_mapping")
+                site_mapping_val = (
+                    dict(raw_site_mapping)
+                    if isinstance(raw_site_mapping, Mapping)
+                    else (
+                        dict(meta_site_mapping)
+                        if isinstance(meta_site_mapping, Mapping)
+                        else None
+                    )
+                )
+                platform_notes = extract_item_notes(
+                    raw_item,
+                    source_kind=source_kind,
+                    cached_detail=cached_detail,
+                    author_resolver=_q_author_resolver,
+                )
+                notes_count, latest_note = summarize_notes(platform_notes)
+                summary_fields = _build_queue_summary_fields(
+                    source_kind,
+                    raw_item,
+                    meta,
+                    author_resolver=_q_author_resolver,
+                )
+                if notes_count > 0:
+                    summary_fields["notes_count"] = notes_count
+                    summary_fields["latest_note"] = latest_note
                 raw_assignee = ""
-            assignee_display = (
-                runtime.resolve_soclens_user_label(raw_assignee, alias_map=q_alias_map)
-                if raw_assignee
-                else ""
-            )
+                if source_kind == "splunk_es":
+                    raw_assignee = str(
+                        raw_item.get("owner") or summary_fields.get("owner") or ""
+                    ).strip()
+                elif source_kind in ("s1_threat", "s1_cloud_alert"):
+                    raw_assignee = str(
+                        raw_item.get("assignedTo")
+                        or raw_item.get("assignee")
+                        or threat_info.get("assignedTo")
+                        or summary_fields.get("assigned_to")
+                        or ""
+                    ).strip()
+                else:
+                    raw_assignee = str(
+                        raw_item.get("assignee") or summary_fields.get("assignee") or ""
+                    ).strip()
+                if raw_assignee.casefold() in {"unassigned", "-", "—", "none"}:
+                    raw_assignee = ""
+                assignee_display = (
+                    runtime.resolve_soclens_user_label(raw_assignee, alias_map=q_alias_map)
+                    if raw_assignee
+                    else ""
+                )
 
-            row = {
-                "event_key": ev.event_key,
-                "source_kind": ev.source_kind,
-                "source_group": source_group,
-                "native_id": ev.native_id,
-                "scope": ev.scope,
-                "tenant": tenant,
-                "site_id": site_id_val,
-                "site_name": site_name_val,
-                "site_code": site_code_val,
-                "site_mapping": site_mapping_val,
-                "title": ev.title or ev.native_id,
-                "rule": ev.title or raw_item.get("rule_name") or raw_item.get("rule") or ev.native_id,
-                "severity": severity_val,
-                "status": status_val,
-                "status_label": str(raw_item.get("status_label") or status_val or "Open"),
-                "platformStatus": str(raw_item.get("status_label") or status_val or "Open"),
-                "assignee": raw_assignee,
-                "assignee_display": assignee_display,
-                "timestamp": ev.timestamp,
-                "summary": ev.summary,
-                "entities": entities[:8],
-                "ai_verdict": ai_verdict,
-                "verdict": ai_verdict,
-                "short_note": short_note,
-                "notes": platform_notes,
-                "notes_count": notes_count,
-                "latest_note": latest_note,
-                "panel_count": len(panels),
-                "image_keys": list(image_keys or raw_item.get("image_keys") or []),
-                "summary_fields": summary_fields,
-                "detail_loaded": bool(raw_item.get("_detail_loaded")),
-                "instance_id": str(raw_item.get("_instance_id") or "").strip() or None,
-                "instance_label": str(raw_item.get("_instance_label") or "").strip() or None,
-                "metadata": dict(ev.metadata),
-                "raw": dict(raw_item),
-            }
-            unified_rows.append(row)
+                unified_rows.append(
+                    {
+                        "event_key": ev.event_key,
+                        "source_kind": ev.source_kind,
+                        "source_group": source_group,
+                        "native_id": ev.native_id,
+                        "scope": ev.scope,
+                        "tenant": tenant,
+                        "site_id": site_id_val,
+                        "site_name": site_name_val,
+                        "site_code": site_code_val,
+                        "site_mapping": site_mapping_val,
+                        "title": ev.title or ev.native_id,
+                        "rule": ev.title or raw_item.get("rule_name") or raw_item.get("rule") or ev.native_id,
+                        "severity": severity_val,
+                        "status": status_val,
+                        "status_label": str(raw_item.get("status_label") or status_val or "Open"),
+                        "platformStatus": str(raw_item.get("status_label") or status_val or "Open"),
+                        "assignee": raw_assignee,
+                        "assignee_display": assignee_display,
+                        "timestamp": ev.timestamp,
+                        "summary": ev.summary,
+                        "entities": entities[:8],
+                        "ai_verdict": ai_verdict,
+                        "verdict": ai_verdict,
+                        "short_note": short_note,
+                        "notes": platform_notes,
+                        "notes_count": notes_count,
+                        "latest_note": latest_note,
+                        "panel_count": len(panels),
+                        "image_keys": list(image_keys or raw_item.get("image_keys") or []),
+                        "summary_fields": summary_fields,
+                        "detail_loaded": bool(raw_item.get("_detail_loaded")),
+                        "instance_id": str(raw_item.get("_instance_id") or "").strip() or None,
+                        "instance_label": str(raw_item.get("_instance_label") or "").strip() or None,
+                        "metadata": dict(ev.metadata),
+                        "raw": dict(raw_item),
+                    }
+                )
 
         target_cache_keys: list[str] = []
         if "splunk_es" in selected_sources:
@@ -3826,17 +4402,88 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         if not refresh and target_cache_keys:
             runtime._sync_hydrate_from_storage(target_cache_keys, emit_sse=False)
-            if any(runtime.alert_cache.get(k) is None for k in target_cache_keys):
+            if (not cached_only) and any(runtime.alert_cache.get(k) is None for k in target_cache_keys):
                 runtime.wait_for_alert_preload(target_cache_keys, timeout=2.0)
 
         pre_errors = runtime.get_source_errors()
         locked = is_settings_locked()
         configured_map: dict[str, bool] = {}
 
+        beyond_req = is_uncacheable_beyond_30d(canon_tf, date_from=clean_from, date_to=clean_to)
+
+        def _need_client(keys: tuple[str, ...]) -> bool:
+            if refresh or hydrate_notes:
+                return True
+            for ck in keys:
+                cur_ent = runtime.alert_cache.get(ck)
+                if cur_ent is None:
+                    return True
+                if not cached_only and (
+                    beyond_req or not entry_covers_timeframe(cur_ent, canon_tf, date_from=clean_from, date_to=clean_to)
+                ):
+                    return True
+            return False
+
+        # Resolve upstream clients only when cache miss/expansion/refresh needs live access.
+        es_cli = runtime.get_splunk_es_client() if ("splunk_es" in selected_sources and _need_client((CACHE_SOURCE_ES,))) else None
+        s1_cli = runtime.get_s1_client() if ("sentinelone" in selected_sources and _need_client((CACHE_SOURCE_S1,))) else None
+        rf_cli = (
+            runtime.get_rf_client()
+            if ("recorded_future" in selected_sources and _need_client((CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK)))
+            else None
+        )
+        client_avail_by_cache = {
+            CACHE_SOURCE_ES: (es_cli is not None) if "splunk_es" in selected_sources else False,
+            CACHE_SOURCE_S1: (s1_cli is not None) if "sentinelone" in selected_sources else False,
+            CACHE_SOURCE_RF: (rf_cli is not None) if "recorded_future" in selected_sources else False,
+            CACHE_SOURCE_RF_PLAYBOOK: (rf_cli is not None) if "recorded_future" in selected_sources else False,
+        }
+        limit_by_cache = {
+            CACHE_SOURCE_ES: min(limit, 100),
+            CACHE_SOURCE_S1: limit,
+            CACHE_SOURCE_RF: min(limit, 100),
+            CACHE_SOURCE_RF_PLAYBOOK: min(limit, 100),
+        }
+        prewarmed_keys: set[str] = set()
+        if not cached_only and (refresh or not locked):
+            keys_to_warm: list[str] = []
+            for ck in target_cache_keys:
+                if not client_avail_by_cache.get(ck, False):
+                    continue
+                if not refresh and ck in pre_errors:
+                    continue
+                cur_ent = runtime.alert_cache.get(ck)
+                if refresh or beyond_req or cur_ent is None or not entry_covers_timeframe(
+                    cur_ent, canon_tf, date_from=clean_from, date_to=clean_to
+                ):
+                    keys_to_warm.append(ck)
+            if len(keys_to_warm) > 1:
+                with ThreadPoolExecutor(
+                    max_workers=len(keys_to_warm),
+                    thread_name_prefix="soclens-queue-warm",
+                ) as warm_pool:
+                    warm_futs = [
+                        warm_pool.submit(
+                            runtime.ensure_source_loaded,
+                            ck,
+                            force_refresh=bool(refresh),
+                            limit=limit_by_cache.get(ck, limit),
+                            timeframe=canon_tf,
+                            date_from=clean_from,
+                            date_to=clean_to,
+                        )
+                        for ck in keys_to_warm
+                    ]
+                    for wf in warm_futs:
+                        with contextlib.suppress(Exception):
+                            wf.result()
+                pre_errors = runtime.get_source_errors()
+                prewarmed_keys.update(keys_to_warm)
+
         # 1. Splunk ES
         if "splunk_es" in selected_sources:
-            es = runtime.get_splunk_es_client()
-            es_limit = min(limit, 100)
+            es = es_cli
+            es_limit = limit_by_cache[CACHE_SOURCE_ES]
             configured_map[CACHE_SOURCE_ES] = es is not None
             es_entry, es_items, es_meta, filter_es_ts = _resolve_queue_source_items(
                 runtime,
@@ -3844,6 +4491,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=es is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_ES in prewarmed_keys),
                 limit=es_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -3892,7 +4541,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         # 2. SentinelOne (Threats + Cloud Alerts)
         if "sentinelone" in selected_sources:
-            s1 = runtime.get_s1_client()
+            s1 = s1_cli
             configured_map[CACHE_SOURCE_S1] = s1 is not None
             s1_entry, s1_items, s1_meta, filter_s1_ts = _resolve_queue_source_items(
                 runtime,
@@ -3900,6 +4549,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=s1 is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_S1 in prewarmed_keys),
                 limit=limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -3944,24 +4595,24 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                         ts_val, canon_tf, date_from=clean_from, date_to=clean_to
                     ):
                         continue
-                ident = extract_s1_record_identifiers(item)
-                if ident.site_id and not ident.site_name and not ident.tenant_id:
-                    ukey = (ident.instance_id, ident.site_id)
+                s1_ident = extract_s1_record_identifiers(item)
+                if s1_ident.site_id and not s1_ident.site_name and not s1_ident.tenant_id:
+                    ukey = (s1_ident.instance_id, s1_ident.site_id)
                     ubucket = unmapped_buckets.get(ukey)
                     if ubucket is None:
                         ubucket = {
-                            "instance_id": ident.instance_id,
-                            "site_id": ident.site_id,
-                            "tenant_id": ident.tenant_id,
+                            "instance_id": s1_ident.instance_id,
+                            "site_id": s1_ident.site_id,
+                            "tenant_id": s1_ident.tenant_id,
                             "alert_count": 0,
                         }
                         unmapped_buckets[ukey] = ubucket
                     ubucket["alert_count"] += 1
                 ten = (
-                    ident.tenant_id
-                    or ident.site_name
-                    or ident.site_id
-                    or ident.account_name
+                    s1_ident.tenant_id
+                    or s1_ident.site_name
+                    or s1_ident.site_id
+                    or s1_ident.account_name
                     or None
                 )
                 tid = str(item.get("id") or "").strip()
@@ -3980,8 +4631,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         # 3. Recorded Future (Classic + Playbook)
         if "recorded_future" in selected_sources:
-            rf = runtime.get_rf_client()
-            rf_limit = min(limit, 100)
+            rf = rf_cli
+            rf_limit = limit_by_cache[CACHE_SOURCE_RF]
             for rf_key in (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK):
                 configured_map[rf_key] = rf is not None
 
@@ -3991,6 +4642,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=rf is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -3998,6 +4651,12 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 clean_to=clean_to,
                 pre_errors=pre_errors,
             )
+            if hydrate_notes and not locked and rf is not None:
+                runtime.hydrate_queue_notes(sources=[CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK])
+                rf_entry = runtime.alert_cache.get(CACHE_SOURCE_RF) or rf_entry
+                if rf_entry is not None:
+                    rf_items = [dict(x) for x in rf_entry.items]
+                    rf_meta = dict(rf_entry.meta or {})
             rf_details = rf_meta.get("details", {}) if isinstance(rf_meta, Mapping) else {}
             cache_ages[CACHE_SOURCE_RF] = (
                 rf_entry.age_label() if rf_entry is not None else "not cached"
@@ -4025,6 +4684,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=rf is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF_PLAYBOOK in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4033,7 +4694,6 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 pre_errors=pre_errors,
             )
             if hydrate_notes and not locked and rf is not None:
-                runtime.hydrate_queue_notes(sources=[CACHE_SOURCE_RF_PLAYBOOK])
                 pb_entry = runtime.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK) or pb_entry
                 if pb_entry is not None:
                     pb_items = [dict(x) for x in pb_entry.items]
@@ -4065,6 +4725,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     image_keys=item_imgs,
                 )
 
+        _finalize_normalized_rows()
         filtered: list[dict[str, Any]] = []
         for row in unified_rows:
             if tenant_filter and tenant_filter != "all" and tenant_filter not in str(row["tenant"]).lower():
@@ -4159,6 +4820,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     "cache_status": cache_status,
                     "source_errors": source_errors,
                     "sync_leases": active_leases,
+                    "live_refresh": runtime.get_live_refresh_status(),
                     "warnings": warnings,
                     "unmapped_s1_sites": unmapped_s1_sites,
                 }
@@ -4351,23 +5013,44 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     and eff_native_id
                 ):
                     try:
+                        prev_snap = [dict(matched_item)]
                         resp = rf.get_alert_v3(eff_native_id)
                         det_payload = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
                         if isinstance(det_payload, Mapping) and det_payload:
-                            matched_item = _merge_rf_v3_detail_into_item(matched_item, det_payload)
+                            matched_item = _merge_rf_v3_detail_into_item(
+                                matched_item, det_payload, prefer_detail=True
+                            )
+                            det_notes_rf = extract_item_notes(
+                                matched_item,
+                                source_kind="rf_alert",
+                                cached_detail=det_payload,
+                                author_resolver=det_author_resolver,
+                            )
+                            rf_cnt, rf_latest = summarize_notes(det_notes_rf)
+                            matched_item["notes"] = det_notes_rf
+                            matched_item["notes_count"] = rf_cnt
+                            matched_item["latest_note"] = rf_latest
+                            cached_det = dict(det_payload)
                             detail_source = "live"
                             detail_loaded = True
                             norm_v3 = normalize_alert_v3(dict(det_payload))
-                            updates = {
+                            updates: dict[str, Any] = {
                                 k: norm_v3[k]
                                 for k in (
-                                    "assignee", "status", "priority", "note", "notes", "notes_count",
-                                    "latest_note", "hits", "hits_count", "ai_insights",
-                                    "primary_entity", "rule_name", "org_name", "portal_url",
-                                    "status_date",
+                                    "status", "review_status", "priority", "hits", "hits_count",
+                                    "ai_insights", "primary_entity", "rule_name", "org_name",
+                                    "portal_url", "status_date",
                                 )
                                 if norm_v3.get(k) not in ("", None, "-", [], 0)
                             }
+                            if "assignee" in norm_v3:
+                                updates["assignee"] = norm_v3["assignee"]
+                            if "note" in norm_v3:
+                                updates["note"] = norm_v3["note"]
+                            updates["notes"] = det_notes_rf
+                            updates["notes_count"] = rf_cnt
+                            updates["latest_note"] = rf_latest
+                            updates["_detail_loaded"] = True
                             if isinstance(norm_v3.get("raw"), Mapping):
                                 updates["raw"] = dict(norm_v3["raw"])
                             runtime.alert_cache.update_cached_item(
@@ -4375,7 +5058,12 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                                 eff_native_id,
                                 item_updates=updates,
                                 detail=dict(det_payload),
+                                instance_id=_det_inst,
                             )
+                            runtime._sync_existing_unique_events_from_items(
+                                CACHE_SOURCE_RF, [matched_item], prev_items=prev_snap
+                            )
+                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
                             runtime.api_access.record_available("alerts_v3", credential_fp=core_fp)
                     except Exception as exc:
                         fetch_error = str(redact_web_payload(str(exc)))
@@ -4415,6 +5103,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     and eff_native_id
                 ):
                     try:
+                        prev_snap = [dict(matched_item)]
                         cat_hint = str(matched_item.get("category") or "domain_abuse").strip() or "domain_abuse"
                         pb_resp: Any = None
                         if callable(getattr(rf, "get_playbook_alert", None)) and cat_hint != "-":
@@ -4433,7 +5122,20 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             det_dict = dict(det_payload)
                             if not det_dict.get("category") and cat_hint and cat_hint != "-":
                                 det_dict["category"] = cat_hint
-                            matched_item = _merge_rf_playbook_detail_into_item(matched_item, det_dict)
+                            matched_item = _merge_rf_playbook_detail_into_item(
+                                matched_item, det_dict, prefer_detail=True
+                            )
+                            det_notes_pb = extract_item_notes(
+                                matched_item,
+                                source_kind="rf_playbook",
+                                cached_detail=det_dict,
+                                author_resolver=det_author_resolver,
+                            )
+                            pb_cnt, pb_latest = summarize_notes(det_notes_pb)
+                            matched_item["notes"] = det_notes_pb
+                            matched_item["notes_count"] = pb_cnt
+                            matched_item["latest_note"] = pb_latest
+                            cached_det = dict(det_dict)
                             detail_source = "live"
                             detail_loaded = True
                             pb_norm = normalize_playbook_alert(det_dict)
@@ -4442,12 +5144,23 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                                 for k, v in pb_norm.items()
                                 if v not in ("", None, "-", [], 0) or k == "raw"
                             }
+                            if "assignee" in pb_norm and isinstance(det_dict.get("panel_status"), Mapping):
+                                pb_updates["assignee"] = "" if pb_norm.get("assignee") in ("", None, "-") else pb_norm["assignee"]
+                            pb_updates["notes"] = det_notes_pb
+                            pb_updates["notes_count"] = pb_cnt
+                            pb_updates["latest_note"] = pb_latest
+                            pb_updates["_detail_loaded"] = True
                             runtime.alert_cache.update_cached_item(
                                 CACHE_SOURCE_RF_PLAYBOOK,
                                 eff_native_id,
                                 item_updates=pb_updates,
                                 detail=det_dict,
+                                instance_id=_det_inst,
                             )
+                            runtime._sync_existing_unique_events_from_items(
+                                CACHE_SOURCE_RF_PLAYBOOK, [matched_item], prev_items=prev_snap
+                            )
+                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
                             runtime.api_access.record_available("playbook_alerts", credential_fp=core_fp)
 
                             eff_cat = str(
@@ -4507,11 +5220,23 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     matched_item = _merge_rf_playbook_detail_into_item(matched_item, cached_det)
                     detail_source = "cache"
                     detail_loaded = True
-        elif matched_kind == "s1_threat":
-            if isinstance(cached_det, Mapping) and cached_det and not refresh:
+        elif matched_kind in ("s1_threat", "s1_cloud_alert"):
+            det_notes_len = len(cached_det.get("notes") or []) if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list) else None
+            try:
+                item_notes_cnt = int(matched_item.get("notes_count") or 0)
+            except (TypeError, ValueError):
+                item_notes_cnt = 0
+            s1_det_stale = bool(
+                isinstance(cached_det, Mapping)
+                and (
+                    cached_det.get("_stale")
+                    or (det_notes_len is not None and item_notes_cnt != det_notes_len)
+                )
+            )
+            if isinstance(cached_det, Mapping) and cached_det and not refresh and not s1_det_stale:
                 merged_notes = extract_item_notes(
                     matched_item,
-                    source_kind="s1_threat",
+                    source_kind=matched_kind,
                     cached_detail=cached_det,
                     author_resolver=det_author_resolver,
                 )
@@ -4529,44 +5254,116 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     else runtime.get_s1_client()
                 )
                 locked = is_settings_locked()
-                list_s1_notes = getattr(s1, "list_threat_notes", None) if s1 is not None else None
-                if s1 is not None and not locked and callable(list_s1_notes) and eff_native_id:
-                    try:
-                        raw_notes = list_s1_notes(eff_native_id, limit=50, max_pages=2)
-                        merged_notes = merge_normalized_notes(
-                            matched_item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="sentinelone",
-                            author_resolver=det_author_resolver,
-                        )
-                        cnt, latest = summarize_notes(merged_notes)
-                        matched_item["notes"] = merged_notes
-                        matched_item["notes_count"] = cnt
-                        matched_item["latest_note"] = latest
-                        if cnt > 0:
-                            matched_item["noteExists"] = True
+                list_s1_notes = (
+                    getattr(s1, "list_threat_notes", None)
+                    if (s1 is not None and matched_kind == "s1_threat")
+                    else None
+                )
+                if s1 is not None and not locked and eff_native_id:
+                    prev_snap = [dict(matched_item)]
+                    live_touched = False
+                    s1_item_updates: dict[str, Any] = {}
+                    # Refresh current threat / cloud-alert state first
+                    state_fn = (
+                        getattr(s1, "list_cloud_alerts", None)
+                        if matched_kind == "s1_cloud_alert"
+                        else getattr(s1, "list_threats", None)
+                    )
+                    if callable(state_fn):
+                        try:
+                            sig = inspect.signature(state_fn)
+                            if "ids" in sig.parameters:
+                                live_rows = state_fn(ids=[eff_native_id], limit=5)
+                                if isinstance(live_rows, Sequence) and live_rows:
+                                    raw_row = dict(live_rows[0])
+                                    norm_fn = getattr(s1, "normalize_alert", None)
+                                    fresh_s1 = (
+                                        norm_fn(raw_row, source_kind=matched_kind)
+                                        if callable(norm_fn)
+                                        else raw_row
+                                    )
+                                    prev_assigned = str(matched_item.get("assignedTo") or "").strip()
+                                    prev_notes = matched_item.get("notes")
+                                    matched_item.update(fresh_s1)
+                                    fresh_raw = fresh_s1.get("raw") if isinstance(fresh_s1.get("raw"), Mapping) else raw_row
+                                    for sub_k in ("threatInfo", "alertInfo"):
+                                        if isinstance(fresh_raw.get(sub_k), Mapping):
+                                            matched_item[sub_k] = dict(fresh_raw[sub_k])
+                                        elif isinstance(matched_item.get(sub_k), Mapping):
+                                            sub_copy = dict(matched_item[sub_k])
+                                            for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
+                                                if fk in fresh_s1 and fresh_s1.get(fk) not in (None, ""):
+                                                    sub_copy[fk] = fresh_s1[fk]
+                                            matched_item[sub_k] = sub_copy
+                                    if _det_inst:
+                                        matched_item["_instance_id"] = _det_inst
+                                    if not str(fresh_s1.get("assignedTo") or "").strip() and prev_assigned:
+                                        matched_item["assignedTo"] = prev_assigned
+                                    if not fresh_s1.get("notes") and isinstance(prev_notes, list):
+                                        matched_item["notes"] = prev_notes
+                                    s1_item_updates.update(matched_item)
+                                    live_touched = True
+                        except Exception as st_exc:
+                            logger.debug("S1 live state lookup skipped for %s: %s", eff_native_id, st_exc)
+
+                    new_det_s1: dict[str, Any] | None = None
+                    if callable(list_s1_notes):
+                        try:
+                            raw_notes = list_s1_notes(eff_native_id, limit=100, max_pages=3)
+                            merged_notes = merge_normalized_notes(
+                                raw_notes or [],
+                                [],
+                                default_source="sentinelone",
+                                author_resolver=det_author_resolver,
+                            )
+                            cnt, latest = summarize_notes(merged_notes)
+                            matched_item["notes"] = merged_notes
+                            matched_item["notes_count"] = cnt
+                            matched_item["latest_note"] = latest
+                            matched_item["noteExists"] = bool(cnt > 0)
+                            s1_item_updates["notes"] = merged_notes
+                            s1_item_updates["notes_count"] = cnt
+                            s1_item_updates["latest_note"] = latest
+                            s1_item_updates["noteExists"] = bool(cnt > 0)
+                            new_det_s1 = {"notes": merged_notes, "data": list(raw_notes or [])}
+                            cached_det = new_det_s1
+                            live_touched = True
+                        except Exception as exc:
+                            logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if live_touched:
                         detail_source = "live"
                         detail_loaded = True
                         runtime.alert_cache.update_cached_item(
                             CACHE_SOURCE_S1,
                             eff_native_id,
-                            item_updates={
-                                "notes": merged_notes,
-                                "notes_count": cnt,
-                                "latest_note": latest,
-                                **({"noteExists": True} if cnt > 0 else {}),
-                            },
-                            detail={"notes": merged_notes, "data": list(raw_notes or [])},
+                            item_updates=s1_item_updates or None,
+                            detail=new_det_s1,
+                            instance_id=_det_inst,
                         )
-                    except Exception as exc:
-                        logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                        runtime._sync_existing_unique_events_from_items(
+                            CACHE_SOURCE_S1, [matched_item], prev_items=prev_snap
+                        )
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_S1)
+                    else:
                         detail_source = "cache"
                         detail_loaded = True
                 else:
                     detail_source = "cache"
                     detail_loaded = True
         elif matched_kind == "splunk_es":
-            if isinstance(cached_det, Mapping) and cached_det and not refresh:
+            det_notes_len = len(cached_det.get("notes") or []) if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list) else None
+            try:
+                item_notes_cnt = int(matched_item.get("notes_count") or 0)
+            except (TypeError, ValueError):
+                item_notes_cnt = 0
+            es_det_stale = bool(
+                isinstance(cached_det, Mapping)
+                and (
+                    cached_det.get("_stale")
+                    or (det_notes_len is not None and item_notes_cnt != det_notes_len)
+                )
+            )
+            if isinstance(cached_det, Mapping) and cached_det and not refresh and not es_det_stale:
                 merged_notes = extract_item_notes(
                     matched_item,
                     source_kind="splunk_es",
@@ -4592,34 +5389,85 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     if es is not None
                     else None
                 )
-                if es is not None and not locked and callable(list_es_notes) and eff_native_id:
-                    try:
-                        res_notes = list_es_notes(eff_native_id)
-                        raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
-                        merged_notes = merge_normalized_notes(
-                            matched_item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="splunk_es",
-                            author_resolver=det_author_resolver,
-                        )
-                        cnt, latest = summarize_notes(merged_notes)
-                        matched_item["notes"] = merged_notes
-                        matched_item["notes_count"] = cnt
-                        matched_item["latest_note"] = latest
+                if es is not None and not locked and eff_native_id:
+                    prev_snap = [dict(matched_item)]
+                    live_touched = False
+                    es_item_updates: dict[str, Any] = {}
+                    is_inv = (
+                        str(matched_item.get("record_type") or "").strip().lower() == "investigation"
+                        or bool(matched_item.get("is_investigation"))
+                    )
+                    state_fn = (
+                        getattr(es, "list_investigations", None)
+                        if is_inv
+                        else getattr(es, "list_findings", None)
+                    )
+                    id_param = "ids" if is_inv else "finding_ids"
+                    if callable(state_fn):
+                        try:
+                            sig = inspect.signature(state_fn)
+                            if id_param in sig.parameters:
+                                kw_es: dict[str, Any] = {id_param: [eff_native_id], "limit": 5}
+                                if not is_inv and "earliest" in sig.parameters:
+                                    kw_es["earliest"] = "0"
+                                if not is_inv and "latest" in sig.parameters:
+                                    kw_es["latest"] = "now"
+                                live_es = state_fn(**kw_es)
+                                if isinstance(live_es, Sequence) and live_es:
+                                    fresh_es = dict(live_es[0])
+                                    prev_notes = matched_item.get("notes")
+                                    matched_item.update(fresh_es)
+                                    if _det_inst:
+                                        matched_item["_instance_id"] = _det_inst
+                                    if not fresh_es.get("notes") and isinstance(prev_notes, list):
+                                        matched_item["notes"] = prev_notes
+                                    es_item_updates.update(matched_item)
+                                    live_touched = True
+                        except Exception as es_st_exc:
+                            logger.debug("ES live state lookup skipped for %s: %s", eff_native_id, es_st_exc)
+
+                    new_det_es: dict[str, Any] | None = None
+                    if callable(list_es_notes):
+                        try:
+                            res_notes = list_es_notes(eff_native_id)
+                            raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
+                            merged_notes = merge_normalized_notes(
+                                raw_notes or [],
+                                [],
+                                default_source="splunk_es",
+                                author_resolver=det_author_resolver,
+                            )
+                            cnt, latest = summarize_notes(merged_notes)
+                            matched_item["notes"] = merged_notes
+                            matched_item["notes_count"] = cnt
+                            matched_item["latest_note"] = latest
+                            matched_item["has_notes"] = bool(cnt > 0)
+                            matched_item["note_count"] = cnt
+                            es_item_updates["notes"] = merged_notes
+                            es_item_updates["notes_count"] = cnt
+                            es_item_updates["latest_note"] = latest
+                            es_item_updates["has_notes"] = bool(cnt > 0)
+                            es_item_updates["note_count"] = cnt
+                            new_det_es = {"notes": merged_notes, "items": list(raw_notes or [])}
+                            cached_det = new_det_es
+                            live_touched = True
+                        except Exception as exc:
+                            logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if live_touched:
                         detail_source = "live"
                         detail_loaded = True
                         runtime.alert_cache.update_cached_item(
                             CACHE_SOURCE_ES,
                             eff_native_id,
-                            item_updates={
-                                "notes": merged_notes,
-                                "notes_count": cnt,
-                                "latest_note": latest,
-                            },
-                            detail={"notes": merged_notes, "items": list(raw_notes or [])},
+                            item_updates=es_item_updates or None,
+                            detail=new_det_es,
+                            instance_id=_det_inst,
                         )
-                    except Exception as exc:
-                        logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                        runtime._sync_existing_unique_events_from_items(
+                            CACHE_SOURCE_ES, [matched_item], prev_items=prev_snap
+                        )
+                        _publish_queue_cache_update(runtime, CACHE_SOURCE_ES)
+                    else:
                         detail_source = "cache"
                         detail_loaded = True
                 else:
@@ -4656,20 +5504,39 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
         )
 
         panels = runtime.event_ai_store.get_panels(eff_event_key)
-        panel_dicts = [
-            {
-                "run_id": p.run_id,
-                "mode": p.mode,
-                "provider": p.provider,
-                "model": p.model,
-                "question": p.question,
-                "answer_markdown": p.answer_markdown,
-                "tool_calls": list(p.tool_calls or []),
-                "timestamp": p.timestamp,
-                "status": p.status,
-            }
-            for p in panels
-        ]
+        panel_dicts = [p.to_dict() for p in panels]
+        chats: list[dict[str, Any]] = []
+        try:
+            if getattr(runtime, "storage_error", None) is None and callable(
+                getattr(runtime.storage, "list_queue_item_chats", None)
+            ):
+                chats = runtime.storage.list_queue_item_chats(eff_event_key)
+        except Exception:
+            chats = []
+        if not chats and panel_dicts:
+            seen_cids: dict[str, dict[str, Any]] = {}
+            for p_d in panel_dicts:
+                raw_cid = str(p_d.get("chat_id") or "").strip()
+                norm_cid = raw_cid or "default"
+                entry_chat = seen_cids.get(norm_cid)
+                if entry_chat is None:
+                    title_str = str(p_d.get("chat_title") or "").strip() or (
+                        "Main Triage Chat" if norm_cid == "default" else f"Chat {norm_cid[:8]}"
+                    )
+                    entry_chat = {
+                        "chat_id": norm_cid,
+                        "event_key": eff_event_key,
+                        "title": title_str,
+                        "created_by": str(p_d.get("analyst_id") or ""),
+                        "created_at": "",
+                        "updated_at": str(p_d.get("timestamp") or ""),
+                        "panel_count": 0,
+                    }
+                    seen_cids[norm_cid] = entry_chat
+                entry_chat["panel_count"] = int(entry_chat["panel_count"]) + 1
+                if str(p_d.get("timestamp") or "") > str(entry_chat["updated_at"] or ""):
+                    entry_chat["updated_at"] = str(p_d.get("timestamp") or "")
+            chats = list(seen_cids.values())
         short_note = ""
         ai_verdict = "untriaged"
         if panels and panels[-1].answer_markdown:
@@ -4699,6 +5566,12 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
             else ""
         )
 
+        det_state = build_cached_item_current_state(
+            matched_item,
+            source=matched_cache_key,
+            detail=cached_det if isinstance(cached_det, Mapping) else None,
+        )
+
         resp_payload = redact_web_payload(
             {
                 "ok": True,
@@ -4709,10 +5582,18 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                 "detail_source": detail_source,
                 "detail_loaded": detail_loaded,
                 "fetch_error": fetch_error,
+                "status": det_state.get("status", ""),
+                "status_label": det_state.get("status_label", ""),
+                "is_closed": bool(det_state.get("is_closed")),
+                "lifecycle_state": det_state.get("lifecycle_state", "open"),
+                "platform_verdict": det_state.get("verdict", ""),
+                "priority": det_state.get("priority", ""),
+                "updated_at": det_state.get("updated_at", ""),
                 "sections": sections,
                 "screenshots": screenshots,
                 "image_keys": image_keys,
                 "panels": panel_dicts,
+                "chats": chats,
                 "short_note": short_note,
                 "ai_verdict": ai_verdict,
                 "assignee": det_assignee,
@@ -4737,6 +5618,15 @@ def _resolve_target_for_queue_mutation(
     event_key = str(body.get("event_key") or "").strip()
     source_kind_in = str(body.get("source_kind") or "").strip()
     native_id_in = str(body.get("native_id") or body.get("id") or "").strip()
+    hint_cache_key = _cache_source_for_kind(source_kind_in) if source_kind_in else None
+    hydrate_sources = (
+        [hint_cache_key]
+        if hint_cache_key
+        else [CACHE_SOURCE_ES, CACHE_SOURCE_S1, CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK]
+    )
+    missing_sources = [s for s in hydrate_sources if runtime.alert_cache.get(s) is None]
+    if missing_sources:
+        runtime._sync_hydrate_from_storage(missing_sources, emit_sse=False)
     c_key, f_kind, matched_item, matched_ev, _entry = _find_queue_item(
         runtime,
         event_key=event_key,
@@ -4782,14 +5672,19 @@ def _publish_queue_cache_update(runtime: WebRuntimeState, cache_key: str | None)
     if not cache_key or runtime.shutdown_event.is_set():
         return
     ent = runtime.alert_cache.get(cache_key)
-    runtime.sse_bus.publish(
-        "cache_updated",
-        {
-            "source": cache_key,
-            "count": len(ent.items) if ent is not None else 0,
-            "timeframe": ent.timeframe if ent is not None else "last_24h",
-        },
-    )
+    payload: dict[str, Any] = {
+        "source": cache_key,
+        "count": len(ent.items) if ent is not None else 0,
+        "timeframe": ent.timeframe if ent is not None else "last_24h",
+    }
+    if ent is not None:
+        cov_tf = entry_covered_timeframe(ent)
+        cov_secs = entry_covered_seconds(ent)
+        if cov_tf:
+            payload["covered_timeframe"] = cov_tf
+        if cov_secs > 0:
+            payload["covered_seconds"] = cov_secs
+    runtime.sse_bus.publish("cache_updated", payload)
 
 
 async def queue_note_endpoint(request: Request) -> JSONResponse:
@@ -5090,6 +5985,7 @@ async def queue_note_endpoint(request: Request) -> JSONResponse:
                 eff_nid,
                 item_updates=item_updates,
                 detail=det_payload,
+                instance_id=inst_id,
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
@@ -5521,27 +6417,52 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
                     item_updates["note"] = clean_note
 
             assign_detail: dict[str, Any] | None = None
+            ent_cur = runtime.alert_cache.get(eff_c_key)
+            cur_det = (
+                ent_cur.meta.get("details", {}).get(eff_nid)
+                if ent_cur is not None
+                and isinstance(ent_cur.meta, Mapping)
+                and isinstance(ent_cur.meta.get("details"), Mapping)
+                else None
+            )
             if new_note_entry is not None:
-                ent_cur = runtime.alert_cache.get(eff_c_key)
-                cur_det = (
-                    ent_cur.meta.get("details", {}).get(eff_nid)
-                    if ent_cur is not None
-                    and isinstance(ent_cur.meta, Mapping)
-                    and isinstance(ent_cur.meta.get("details"), Mapping)
-                    else None
-                )
                 if isinstance(cur_det, Mapping):
                     det_copy = dict(cur_det)
                     det_copy["notes"] = merged_notes
                     assign_detail = det_copy
                 else:
                     assign_detail = {"notes": merged_notes}
+            elif isinstance(cur_det, Mapping):
+                assign_detail = dict(cur_det)
+            if isinstance(assign_detail, Mapping):
+                if eff_kind == "rf_alert":
+                    rev = (
+                        dict(assign_detail.get("review") or {})
+                        if isinstance(assign_detail.get("review"), Mapping)
+                        else {}
+                    )
+                    rev["assignee"] = assigned_to
+                    rev["statusInPortal"] = status_label
+                    rev["status_in_portal"] = status_label
+                    rev["status"] = status_label
+                    assign_detail["review"] = rev
+                elif eff_kind == "rf_playbook":
+                    pstat = (
+                        dict(assign_detail.get("panel_status") or {})
+                        if isinstance(assign_detail.get("panel_status"), Mapping)
+                        else {}
+                    )
+                    pstat["assignee_name"] = assigned_to
+                    pstat["assignee"] = assigned_to
+                    pstat["status"] = status_label
+                    assign_detail["panel_status"] = pstat
 
             runtime.alert_cache.update_cached_item(
                 eff_c_key,
                 eff_nid,
                 item_updates=item_updates,
                 detail=assign_detail,
+                instance_id=inst_cache,
             )
             _publish_queue_cache_update(runtime, eff_c_key)
 
@@ -5604,7 +6525,7 @@ async def queue_assign_self_endpoint(request: Request) -> JSONResponse:
 
 
 async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
-    """Hydrate platform notes for open items across cached queue sources."""
+    """Synchronize current state and platform notes across ALL cached queue alerts."""
     runtime: WebRuntimeState = request.app.state.runtime
     if is_settings_locked():
         return JSONResponse({"ok": False, "error": "Settings vault is locked."}, status_code=400)
@@ -5613,13 +6534,64 @@ async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
         body = await _parse_json_body(request)
     raw_sources = body.get("sources")
     src_list = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else None
+    raw_max = body.get("max_per_source")
+    max_per_source: int | None = None
+    if raw_max is not None:
+        try:
+            max_per_source = max(1, int(raw_max))
+        except (TypeError, ValueError):
+            max_per_source = None
+    sync_state = (
+        parse_strict_bool(body.get("sync_state"), default=True)
+        if "sync_state" in body
+        else True
+    )
 
     def _run() -> dict[str, Any]:
-        stats = runtime.hydrate_queue_notes(sources=src_list)
+        stats = runtime.hydrate_queue_notes(
+            sources=src_list,
+            max_per_source=max_per_source,
+            sync_state=sync_state,
+        )
         return {"ok": True, **stats}
 
     payload = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload)
+
+
+async def queue_live_refresh_endpoint(request: Request) -> JSONResponse:
+    """Trigger non-blocking newest-first, older-later progressive background refresh."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    if request.method.upper() == "GET":
+        return JSONResponse({"ok": True, **runtime.get_live_refresh_status()})
+    if is_settings_locked():
+        return JSONResponse(
+            {"ok": False, "error": "Settings vault is locked.", "active": False},
+            status_code=400,
+        )
+    body: dict[str, Any] = {}
+    with contextlib.suppress(ValueError):
+        body = await _parse_json_body(request)
+    raw_sources = body.get("sources")
+    src_list = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else None
+    raw_tf = str(body.get("timeframe") or "last_24h").strip() or "last_24h"
+    raw_from = str(body.get("date_from") or "").strip()
+    raw_to = str(body.get("date_to") or "").strip()
+    force_refresh = parse_strict_bool(body.get("force_refresh"), default=False)
+    try:
+        limit = max(1, min(int(body.get("limit") or 200), 500))
+    except (TypeError, ValueError):
+        limit = 200
+
+    status = runtime.start_progressive_queue_refresh(
+        sources=src_list,
+        timeframe=raw_tf,
+        date_from=raw_from,
+        date_to=raw_to,
+        force_refresh=force_refresh,
+        limit=limit,
+    )
+    return JSONResponse({"ok": True, **status})
 
 
 async def s1_site_mappings_endpoint(request: Request) -> JSONResponse:
@@ -5838,6 +6810,7 @@ WORKBENCH_ROUTES: list[Route] = [
     Route("/api/queue/note", queue_note_endpoint, methods=["POST"]),
     Route("/api/queue/assign-self", queue_assign_self_endpoint, methods=["POST"]),
     Route("/api/queue/notes/sync", queue_hydrate_notes_endpoint, methods=["POST"]),
+    Route("/api/queue/live-refresh", queue_live_refresh_endpoint, methods=["GET", "POST"]),
     Route("/api/research/sources", research_sources_endpoint, methods=["GET"]),
     Route("/api/research", research_run_endpoint, methods=["POST"]),
     Route("/api/research/run", research_run_endpoint, methods=["POST"]),

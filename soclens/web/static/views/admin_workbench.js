@@ -68,6 +68,7 @@
   // 4.2 Watchlists state
   const wlState = {
     configured: true,
+    error: "",
     lists: [],
     listTypes: [],
     availableCompanyTags: [],
@@ -267,7 +268,9 @@
       if (dashboardData && dashboardData.cluster_status) {
         clusterStatusData = dashboardData.cluster_status;
       }
-      renderBody();
+      if (activeSubtab === "dashboard") {
+        renderBody();
+      }
     } catch (err) {
       dashboardError = (err && err.message) ? err.message : String(err || "Unknown error");
       if (activeSubtab === "dashboard") {
@@ -297,6 +300,7 @@
 
   async function loadWatchlists(selectId) {
     if (!isTier2Enabled()) return;
+    wlState.error = "";
     try {
       const res = await API.apiFetch("/api/admin/watchlists");
       wlState.configured = res.configured !== false;
@@ -313,10 +317,12 @@
         await loadWatchlistDetail(wlState.selectedListId);
       } else {
         wlState.detail = null;
-        renderBody();
+        if (activeSubtab === "watchlists") renderBody();
       }
     } catch (err) {
-      if (shell) shell.showToast("Watchlists load failed: " + err.message);
+      wlState.error = (err && err.message) ? err.message : String(err || "Unknown error");
+      if (activeSubtab === "watchlists") renderBody();
+      if (shell) shell.showToast("Watchlists load failed: " + wlState.error);
     }
   }
 
@@ -335,8 +341,9 @@
       if (Array.isArray(res.available_company_tags) && res.available_company_tags.length) {
         wlState.availableCompanyTags = res.available_company_tags;
       }
-      renderBody();
+      if (activeSubtab === "watchlists") renderBody();
     } catch (err) {
+      if (activeSubtab === "watchlists") renderBody();
       if (shell) shell.showToast("Watchlist detail failed: " + err.message);
     }
   }
@@ -720,6 +727,20 @@
 
   async function loadAdminSettingsSubtab() {
     if (!isAdminEnabled()) return;
+    if (window.SOCLensSettingsRenderer && typeof window.SOCLensSettingsRenderer.mount === "function") {
+      const container = document.getElementById("adminBodyContainer");
+      if (
+        typeof window.SOCLensSettingsRenderer.isMounted === "function" &&
+        container &&
+        window.SOCLensSettingsRenderer.isMounted(container) &&
+        typeof window.SOCLensSettingsRenderer.refresh === "function"
+      ) {
+        await window.SOCLensSettingsRenderer.refresh();
+      } else if (activeSubtab === "admin_settings") {
+        renderBody();
+      }
+      return;
+    }
     adminSettingsState.loading = true;
     adminSettingsState.error = "";
     if (activeSubtab === "admin_settings") renderBody();
@@ -1634,6 +1655,13 @@
     }
 
     wrap.appendChild(topBar);
+
+    if (wlState.error) {
+      const errBanner = el("div", { className: "guardrail-s1-banner" });
+      errBanner.appendChild(el("strong", { style: { color: "var(--danger-bright)" } }, "Watchlists load failed: "));
+      errBanner.appendChild(el("span", null, wlState.error));
+      wrap.appendChild(errBanner);
+    }
 
     if (wlState.lastDryRun) {
       const drBox = el("div", { className: "dryrun-banner" });
@@ -4193,6 +4221,7 @@
 
     body.innerHTML = "";
     body.classList.toggle("admin-body-fill", isTier2Enabled() && (activeSubtab === "brands" || activeSubtab === "watchlists"));
+    body.classList.toggle("admin-body-settings", isAdminEnabled() && activeSubtab === "admin_settings");
 
     if (!isTier2Enabled()) {
       if (!adminAuthState.checked && !adminAuthState.loading) {
@@ -4480,7 +4509,9 @@
         wlState.showCreateDrawer = false;
         wlState.editingEntityId = "";
         brandState.showAdvanced = false;
-        renderBody();
+        if (activeSubtab === "watchlists" || activeSubtab === "brands") {
+          renderBody();
+        }
       }
     },
   });

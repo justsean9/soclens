@@ -222,7 +222,11 @@ async def ui_audit_ingest_endpoint(request: Request) -> JSONResponse:
     admin_enabled = bool(getattr(runtime, "admin_enabled", False))
 
     def _persist_batch() -> list[str]:
-        ids: list[str] = []
+        audit_store = getattr(runtime, "ai_audit_store", None)
+        if audit_store is None:
+            return []
+        entries_to_write: list[AuditEntry] = []
+        now_ts = _utc_now_iso()
         for ev in events_list:
             raw_type = _safe_str(ev.get("event_type") or "ui_click", 64).lower()
             ev_type: AuditEventType = (
@@ -272,21 +276,36 @@ async def ui_audit_ingest_endpoint(request: Request) -> JSONResponse:
                     "details": dict(extra_details),
                 }
             )
-            stored = record_ui_audit_entry(
-                runtime,
-                event_type=ev_type,
-                tool_name=tool_name,
-                reason=reason,
-                event_key=event_key,
-                run_id=run_id,
-                mode=mode,
-                allowed=allowed,
-                payload=payload if isinstance(payload, Mapping) else {},
-                provider="web_ui",
+            clean_payload = redact_sensitive_data(dict(payload) if isinstance(payload, Mapping) else {})
+            if not isinstance(clean_payload, dict):
+                clean_payload = {}
+            entries_to_write.append(
+                AuditEntry(
+                    entry_id=f"ui-{uuid.uuid4().hex[:14]}",
+                    timestamp=now_ts,
+                    run_id=run_id,
+                    event_key=event_key,
+                    provider="web_ui",
+                    mode=mode,
+                    event_type=ev_type,
+                    tool_name=tool_name,
+                    allowed=allowed,
+                    reason=reason,
+                    payload=clean_payload,
+                )
             )
-            if stored is not None:
-                ids.append(stored.entry_id)
-        return ids
+        if not entries_to_write:
+            return []
+        try:
+            append_many_fn = getattr(audit_store, "append_many", None)
+            if callable(append_many_fn):
+                stored_entries = append_many_fn(entries_to_write)
+            else:
+                stored_entries = [audit_store.append(e) for e in entries_to_write]
+            return [e.entry_id for e in stored_entries if e is not None]
+        except Exception as exc:
+            logger.debug("Failed to persist UI audit batch: %s", exc)
+            return []
 
     recorded_ids = await anyio.to_thread.run_sync(_persist_batch)
     return JSONResponse(

@@ -12,6 +12,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -39,6 +40,7 @@ from soclens.config import (
     get_local_llm_config,
     normalize_llm_model_name,
 )
+from soclens.copilot import is_transitional_copilot_text, needs_thinking_step_separator
 from soclens.knowledge_ai import extract_tenant_info
 from soclens.llm import SOC_PROMPT_TEMPLATES, LocalLLMClient, LocalLLMError
 
@@ -55,6 +57,7 @@ _MAX_LOCAL_DB_CONTEXT_CHARS: int = 6_000
 _MAX_TOOL_RESULT_LLM_CHARS: int = 12_000
 _IDENTICAL_RESULT_STUB_MIN_CHARS: int = 512
 _MAX_MALFORMED_JSON_RETRIES: int = 2
+_MAX_COPILOT_CONTINUATIONS: int = 2
 _MAX_SAME_TOOL_FAILURES: int = DEFAULT_MAX_SAME_TOOL_FAILURES
 
 _OPEN_TOOL_CALL_RE = re.compile(r"<tool_call\b[^>]*>", re.IGNORECASE)
@@ -62,6 +65,23 @@ _CLOSE_TOOL_CALL_RE = re.compile(r"</tool_call\b[^>]*>", re.IGNORECASE)
 _ANY_TOOL_CALL_TAG_RE = re.compile(r"</?tool_call\b[^>]*>", re.IGNORECASE)
 _OPEN_FENCE_RE = re.compile(r"```(?:json)?\s*", re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
+_FENCED_TOOL_JSON_RE = re.compile(
+    r"```(?:json)?\s*([\[{].*?[\]}])\s*```",
+    re.IGNORECASE | re.DOTALL,
+)
+_INCOMPLETE_SEARCH_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"now\s+(?:the\s+|for\s+|let(?:'s|\s+me)\s+|i(?:'ll|\s+will)\s+|we(?:'ll|\s+will)\s+|"
+    r"checking\b|searching\b|querying\b|looking\b|pulling\b|fetching\b|running\b|reviewing\b|inspecting\b|extracting\b|"
+    r"to\s+(?:check|search|query|inspect|pull|fetch)\b)"
+    r"|next(?:\s*,)?\s+(?:let(?:'s|\s+me)\s+|i(?:'ll|\s+will)\s+|checking\b|searching\b|querying\b|pulling\b)"
+    r"|moving\s+on\s+to\b"
+    r"|let(?:'s|\s+me)\s+(?:now\s+)?(?:search|query|check|inspect|look\s+up|pull|fetch|extract)\b"
+    r"|(?:searching|querying|checking|fetching|pulling)\s+(?:the\s+|for\s+)?"
+    r"(?:splunk|notables?|risk\s+events?|sentinelone|recorded\s+future|logs?|alerts?|events?|extraction|iocs?|hosts?)\b"
+    r")",
+    re.IGNORECASE,
+)
 _UNTRUSTED_CLOSE_RE = re.compile(
     r"</\s*untrusted_event_context(?:\s*/?>)?",
     re.IGNORECASE,
@@ -343,11 +363,94 @@ def _scan_and_extract_tag_blocks(
     return _ANY_TOOL_CALL_TAG_RE.sub("", stripped).strip()
 
 
+def _extract_fenced_tool_calls(
+    content: str,
+    *,
+    turn_idx: int,
+    allowed_tool_names: AbstractSet[str],
+    parsed_calls: list[dict[str, Any]],
+) -> str:
+    """Recover untagged ```json tool calls matching permitted tool names cleanly."""
+    if not content or not allowed_tool_names or "{" not in content:
+        return content
+
+    consumed_spans: list[tuple[int, int]] = []
+    for match in _FENCED_TOOL_JSON_RE.finditer(content):
+        try:
+            payload = json.loads(match.group(1))
+        except ValueError:
+            continue
+        items = payload if isinstance(payload, list) else [payload]
+        if not items or not all(isinstance(it, Mapping) for it in items):
+            continue
+        candidate_calls: list[dict[str, Any]] = []
+        valid_block = True
+        for item in items:
+            name = str(item.get("name") or item.get("tool") or "").strip()
+            if not name or name not in allowed_tool_names:
+                valid_block = False
+                break
+            if "arguments" in item:
+                raw_args = item.get("arguments")
+            elif "args" in item:
+                raw_args = item.get("args")
+            else:
+                raw_args = {}
+            if raw_args is None:
+                args: dict[str, Any] = {}
+            elif isinstance(raw_args, Mapping):
+                args = dict(raw_args)
+            else:
+                valid_block = False
+                break
+            candidate_calls.append(
+                {
+                    "id": f"tag_{turn_idx}_{len(parsed_calls) + len(candidate_calls) + 1}",
+                    "name": name,
+                    "arguments": args,
+                    "source": "tag",
+                }
+            )
+        if valid_block and candidate_calls:
+            parsed_calls.extend(candidate_calls)
+            consumed_spans.append((match.start(), match.end()))
+
+    if not consumed_spans:
+        return content
+    parts: list[str] = []
+    last = 0
+    for s_start, s_end in consumed_spans:
+        if s_start > last:
+            parts.append(content[last:s_start])
+        last = s_end
+    if last < len(content):
+        parts.append(content[last:])
+    return "".join(parts).strip()
+
+
+def _looks_like_incomplete_copilot_response(content: str) -> bool:
+    """Detect mid-step Copilot search/narration prose emitted before executing further searches."""
+    if is_transitional_copilot_text(content):
+        return True
+    stripped = (content or "").strip()
+    if not stripped or len(stripped) > 1800:
+        return False
+    without_fences = _FENCED_TOOL_JSON_RE.sub("", stripped)
+    for raw_line in without_fences.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if _INCOMPLETE_SEARCH_LINE_RE.search(line):
+            return True
+    return False
+
+
 def _extract_tool_calls(
     content: str,
     native_tool_calls: Any,
     *,
     turn_idx: int,
+    allowed_tool_names: AbstractSet[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], str]:
     """Parse native tool_calls and <tool_call> tags from an assistant response."""
     parsed_calls: list[dict[str, Any]] = []
@@ -405,6 +508,13 @@ def _extract_tool_calls(
             parsed_calls=parsed_calls,
             parse_errors=parse_errors,
         )
+        if not parsed_calls and not parse_errors and allowed_tool_names:
+            clean_content = _extract_fenced_tool_calls(
+                clean_content,
+                turn_idx=turn_idx,
+                allowed_tool_names=allowed_tool_names,
+                parsed_calls=parsed_calls,
+            )
 
     return parsed_calls, parse_errors, clean_content
 
@@ -425,6 +535,9 @@ class InvestigationResult:
     status: Literal["completed", "cancelled", "error"]
     error: str = ""
     timestamp: str = ""
+    conversation_id: str | None = None
+    conversation_token: str | None = None
+    watermark: str | None = None
     matched_findings: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -786,6 +899,76 @@ def _str_or_none(value: Any) -> str | None:
     return None
 
 
+class _TagStripStreamFilter:
+    """Strip ``<tool_call>...</tool_call>`` blocks out of streamed UI deltas cleanly."""
+
+    _OPEN_PREFIX = "<tool_call"
+    _CLOSE_TAG = "</tool_call>"
+
+    def __init__(self, callback: Callable[[str], None] | None) -> None:
+        self._callback = callback
+        self._in_tool = False
+        self._buf = ""
+
+    def _emit(self, text: str) -> None:
+        if text and self._callback is not None:
+            self._callback(text)
+
+    def feed(self, chunk: str) -> None:
+        if not chunk:
+            return
+        if not self._in_tool and not self._buf and "<" not in chunk:
+            self._emit(chunk)
+            return
+        data = self._buf + chunk
+        self._buf = ""
+        i = 0
+        n = len(data)
+        vis_parts: list[str] = []
+        while i < n:
+            lt_idx = data.find("<", i)
+            if lt_idx == -1:
+                if not self._in_tool:
+                    vis_parts.append(data[i:])
+                break
+            if lt_idx > i and not self._in_tool:
+                vis_parts.append(data[i:lt_idx])
+            rem = data[lt_idx:]
+            rem_low = rem.lower()
+            if self._in_tool:
+                if rem_low.startswith(self._CLOSE_TAG):
+                    self._in_tool = False
+                    i = lt_idx + len(self._CLOSE_TAG)
+                    continue
+                if len(rem) < len(self._CLOSE_TAG) and self._CLOSE_TAG.startswith(rem_low):
+                    self._buf = rem
+                    break
+                i = lt_idx + 1
+                continue
+            if rem_low.startswith(self._OPEN_PREFIX):
+                gt_idx = rem.find(">")
+                if gt_idx == -1:
+                    self._buf = rem
+                    break
+                self._in_tool = True
+                i = lt_idx + gt_idx + 1
+                continue
+            if len(rem) < len(self._OPEN_PREFIX) and self._OPEN_PREFIX.startswith(rem_low):
+                self._buf = rem
+                break
+            vis_parts.append("<")
+            i = lt_idx + 1
+        self._emit("".join(vis_parts))
+
+    def flush(self) -> None:
+        if self._buf:
+            rem = self._buf
+            self._buf = ""
+            if not self._in_tool:
+                self._emit(rem)
+        self._in_tool = False
+
+
 class _ThinkingSecretRedactor:
     """Streaming secret redactor for LLM thinking deltas (catches split-chunk secrets)."""
 
@@ -816,6 +999,7 @@ class _ThinkingSecretRedactor:
     def __init__(self, callback: Callable[[str], None] | None) -> None:
         self._callback = callback
         self._buf = ""
+        self._last_raw_chunk = ""
         self.saw_turn_input = False
 
     def reset_turn_seen(self) -> None:
@@ -976,7 +1160,12 @@ class _ThinkingSecretRedactor:
         self.saw_turn_input = True
         if self._callback is None:
             return
-        buf = self._buf + text
+        if needs_thinking_step_separator(self._last_raw_chunk, text):
+            fed_text = "\n" + text
+        else:
+            fed_text = text
+        self._last_raw_chunk = text
+        buf = self._buf + fed_text
         split_idx = self._safe_split_index(buf)
         if split_idx <= 0:
             self._buf = buf
@@ -1093,6 +1282,18 @@ class SocAgentOrchestrator:
                 )
             return self._fallback_learning_manager
         return None
+
+    def stop_run(self, run_id: str) -> bool:
+        """Signal a specific active orchestrator run to stop cleanly."""
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return False
+        with self._active_runs_lock:
+            ev = self._active_run_stops.get(clean_run)
+        if ev is not None:
+            ev.set()
+            return True
+        return False
 
     def halt_all_active_runs(self) -> int:
         """Signal all currently active orchestrator runs to stop immediately."""
@@ -1722,8 +1923,11 @@ class SocAgentOrchestrator:
                 base
                 + f"{next_num}. To invoke a permitted read-only tool, emit one or more blocks using exact JSON:\n"
                 '<tool_call>{"name": "<tool_name>", "arguments": {<json_args>}}</tool_call>\n'
-                f"{next_num + 1}. When you have sufficient evidence, respond with your final markdown report "
-                "without any <tool_call> tags.\n\n"
+                f"{next_num + 1}. CRITICAL EXECUTION RULE: NEVER pause or end a turn with interim status "
+                "narration (such as 'Now checking notables...') or write a preliminary ticket close note "
+                "while additional searches remain; emit <tool_call>...</tool_call> in that turn instead.\n"
+                f"{next_num + 2}. Only when ALL required searches have finished and you have sufficient evidence, "
+                "respond with your final markdown report without any <tool_call> tags.\n\n"
                 f"Permitted Read-Only Tools:\n{tool_catalog}"
                 + know_suffix
             )
@@ -1805,7 +2009,10 @@ class SocAgentOrchestrator:
                 base
                 + "7. To invoke a permitted read-only tool, emit one or more blocks using exact JSON:\n"
                 '<tool_call>{"name": "<tool_name>", "arguments": {<json_args>}}</tool_call>\n'
-                "8. When you have sufficient evidence (or when no tool call is needed), respond directly "
+                "8. CRITICAL EXECUTION RULE: NEVER stop a turn with interim narration (such as "
+                "'Now checking notables...') or draft a final close note while searches remain; "
+                "emit <tool_call>...</tool_call> immediately instead.\n"
+                "9. When you have sufficient evidence (or when no tool call is needed), respond directly "
                 "without any <tool_call> tags.\n\n"
                 f"Permitted Read-Only Tools:\n{tool_catalog}"
                 + know_suffix
@@ -1975,6 +2182,17 @@ class SocAgentOrchestrator:
                         or old.ms_security_poll_interval != 2.0
                         else None
                     ),
+                    ms_tenant_id=old.ms_tenant_id or None,
+                    ms_client_id=old.ms_client_id or None,
+                    ms_client_secret=old.ms_client_secret or None,
+                    ms_client_cert_path=old.ms_client_cert_path or None,
+                    ms_account=old.ms_account or None,
+                    ms_oauth_scope=old.ms_oauth_scope or None,
+                    ms_authority_host=old.ms_authority_host or None,
+                    ms_d2e_url=old.ms_d2e_url or None,
+                    ms_environment_id=old.ms_environment_id or None,
+                    ms_agent_schema=old.ms_agent_schema or None,
+                    ms_directline_user_id=old.ms_directline_user_id or None,
                     agent_presets=old.agent_presets,
                 )
                 preserved_session = None if client._owns_session else client.session
@@ -2195,15 +2413,20 @@ class SocAgentOrchestrator:
         stop_event: threading.Event | None = None,
         auto_triggered: bool = False,
         model: str | None = None,
+        run_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
         system_prompt_override: str | None = None,
+        conversation_id: str | None = None,
+        conversation_token: str | None = None,
+        watermark: str | None = None,
     ) -> InvestigationResult:
         """Run a bounded, policy-gated read-only SOC investigation."""
-        run_id = uuid.uuid4().hex
+        run_id = str(run_id or "").strip() or uuid.uuid4().hex
         ts = _now_utc_iso()
         raw_model = model
         norm_model = normalize_llm_model_name(model)
@@ -2375,7 +2598,11 @@ class SocAgentOrchestrator:
             thinking_callback=thinking_callback,
             supplied_client=None,
             prompt_builder=_build_prompts,
-            pass_initial_conversation_id=False,
+            pass_initial_conversation_id=bool(_str_or_none(conversation_id)),
+            initial_conversation_id=_str_or_none(conversation_id),
+            initial_conversation_token=_str_or_none(conversation_token),
+            initial_watermark=_str_or_none(watermark),
+            status_callback=status_callback,
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2392,6 +2619,9 @@ class SocAgentOrchestrator:
             status=outcome.status,
             error=outcome.error,
             timestamp=outcome.timestamp,
+            conversation_id=outcome.conversation_id,
+            conversation_token=outcome.conversation_token,
+            watermark=outcome.watermark,
             matched_findings=outcome.matched_findings,
         )
 
@@ -2409,14 +2639,19 @@ class SocAgentOrchestrator:
         system_prompt_override: str | None = None,
         enable_tools: bool = True,
         stop_event: threading.Event | None = None,
+        run_id: str | None = None,
         stream_callback: Callable[[str], None] | None = None,
         thinking_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
+        conversation_id: str | None = None,
+        conversation_token: str | None = None,
+        watermark: str | None = None,
     ) -> ChatTurnResult:
         """Run a freeform chat turn with optional read-only SOC tool orchestration."""
-        run_id = uuid.uuid4().hex
+        run_id = str(run_id or "").strip() or uuid.uuid4().hex
         ts = _now_utc_iso()
         raw_model = model
         norm_model = normalize_llm_model_name(model)
@@ -2568,6 +2803,10 @@ class SocAgentOrchestrator:
             supplied_client=client,
             prompt_builder=_build_prompts,
             pass_initial_conversation_id=True,
+            initial_conversation_id=_str_or_none(conversation_id),
+            initial_conversation_token=_str_or_none(conversation_token),
+            initial_watermark=_str_or_none(watermark),
+            status_callback=status_callback,
             tool_event_callback=tool_event_callback,
             max_tool_steps_override=max_tool_steps_override,
         )
@@ -2608,12 +2847,26 @@ class SocAgentOrchestrator:
             tuple[str, list[dict[str, Any]], dict[str, Any]],
         ],
         pass_initial_conversation_id: bool = False,
+        initial_conversation_id: str | None = None,
+        initial_conversation_token: str | None = None,
+        initial_watermark: str | None = None,
+        status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         _raw_model: str | None = None,
         model_fallback_reason: str | None = None,
     ) -> _AgentLoopOutcome:
         """Execute a bounded, policy-gated read-only LLM + tool loop."""
+        def _emit_status(phase_text: str) -> None:
+            if status_callback is None or not phase_text:
+                return
+            try:
+                safe_phase = str(redact_sensitive_data(str(phase_text))).strip()
+                if safe_phase:
+                    status_callback(safe_phase)
+            except Exception:
+                pass
+
         def _emit_tool_event(ev: dict[str, Any]) -> None:
             if tool_event_callback is None:
                 return
@@ -2752,9 +3005,26 @@ class SocAgentOrchestrator:
             is_copilot = (provider_name in COPILOT_LLM_PROVIDERS) or (
                 isinstance(raw_is_copilot, bool) and raw_is_copilot
             )
-            latest_conv_id = _str_or_none(getattr(client, "conversation_id", None))
-            latest_conv_token = _str_or_none(getattr(client, "conversation_token", None))
-            latest_watermark = _str_or_none(getattr(client, "watermark", None))
+            eff_init_cid = _str_or_none(initial_conversation_id)
+            eff_init_tok = _str_or_none(initial_conversation_token)
+            eff_init_wm = _str_or_none(initial_watermark)
+            if isinstance(client, LocalLLMClient):
+                existing_tr = getattr(client, "_copilot_transport", None)
+                if eff_init_cid is not None:
+                    client._initial_conversation_id = eff_init_cid
+                    if existing_tr is not None:
+                        existing_tr.conversation_id = eff_init_cid
+                if eff_init_tok is not None:
+                    client._initial_conversation_token = eff_init_tok
+                    if existing_tr is not None and hasattr(existing_tr, "conversation_token"):
+                        existing_tr.conversation_token = eff_init_tok
+                if eff_init_wm is not None:
+                    client._initial_watermark = eff_init_wm
+                    if existing_tr is not None and hasattr(existing_tr, "watermark"):
+                        existing_tr.watermark = eff_init_wm
+            latest_conv_id = eff_init_cid or _str_or_none(getattr(client, "conversation_id", None))
+            latest_conv_token = eff_init_tok or _str_or_none(getattr(client, "conversation_token", None))
+            latest_watermark = eff_init_wm or _str_or_none(getattr(client, "watermark", None))
             latest_done = True
 
             policy = self._policy_store.load()
@@ -2834,6 +3104,7 @@ class SocAgentOrchestrator:
             same_tool_blocked_counts: dict[str, int] = {}
             seen_large_results: dict[str, str] = {}
             malformed_json_turns = 0
+            copilot_continuations = 0
             synthesis_requested = False
             ask_only_followup_done = False
 
@@ -2876,27 +3147,44 @@ class SocAgentOrchestrator:
                     max_turns = max(max_turns, effective_max_steps + 4)
 
                 tools_param: list[dict[str, Any]] | None = None
+                allowed_tool_names: set[str] = set()
                 if (
                     mode == "full_investigation"
-                    and not is_copilot
                     and not synthesis_requested
                     and executed_steps < effective_max_steps
                 ):
                     permitted_now = self._permitted_tools(policy)
-                    schemas = self._registry.openai_schemas(
-                        allowed_names={spec.name for spec in permitted_now}
-                    )
-                    if schemas:
-                        tools_param = schemas
+                    allowed_tool_names = {spec.name for spec in permitted_now}
+                    if not is_copilot:
+                        schemas = self._registry.openai_schemas(allowed_names=allowed_tool_names)
+                        if schemas:
+                            tools_param = schemas
 
+                stream_filter = (
+                    _TagStripStreamFilter(stream_callback)
+                    if (is_copilot and stream_callback is not None)
+                    else None
+                )
                 chat_kwargs: dict[str, Any] = {
                     "model": norm_model,
-                    "stream_callback": stream_callback,
+                    "stream_callback": (
+                        stream_filter.feed if stream_filter is not None else stream_callback
+                    ),
                 }
                 if thinking_redactor is not None:
                     thinking_redactor.reset_turn_seen()
                     if _client_accepts_kwarg(client, "thinking_callback"):
                         chat_kwargs["thinking_callback"] = thinking_redactor.feed
+                if status_callback is not None and _client_accepts_kwarg(client, "status_callback"):
+                    chat_kwargs["status_callback"] = _emit_status
+                if synthesis_requested:
+                    _emit_status("Synthesizing final response…")
+                elif is_copilot:
+                    _emit_status(f"Waiting on {provider_name} ({resolved_model or 'Copilot'})…")
+                else:
+                    _emit_status(
+                        f"Waiting on {provider_name} ({resolved_model or 'default'}) turn {turn_idx}…"
+                    )
                 if is_copilot:
                     if turn_idx == 1:
                         chat_kwargs["system_prompt"] = sys_prompt
@@ -2950,6 +3238,8 @@ class SocAgentOrchestrator:
                 finally:
                     if thinking_redactor is not None:
                         thinking_redactor.flush()
+                    if stream_filter is not None:
+                        stream_filter.flush()
 
                 if thinking_redactor is not None and not thinking_redactor.saw_turn_input:
                     raw_resp_thinking = (
@@ -3036,7 +3326,39 @@ class SocAgentOrchestrator:
                     raw_content,
                     native_tcs,
                     turn_idx=turn_idx,
+                    allowed_tool_names=allowed_tool_names if mode == "full_investigation" else None,
                 )
+
+                def _continue_copilot_turn(reason_code: str, prompt_text: str, intermediate_text: str) -> None:
+                    nonlocal copilot_continuations, copilot_turn_messages
+                    copilot_continuations += 1
+                    if intermediate_text:
+                        _emit_thinking(f"Copilot intermediate step: {intermediate_text}")
+                    _emit_status("Copilot paused mid-step — continuing investigation…")
+                    self._audit(
+                        run_id=run_id,
+                        event_key=event_key,
+                        provider=provider_name,
+                        mode=mode,
+                        event_type="decision",
+                        allowed=True,
+                        reason=f"Auto-continuing Copilot turn ({reason_code}).",
+                        payload={
+                            "turn": turn_idx,
+                            "continuation": copilot_continuations,
+                            "reason_code": reason_code,
+                        },
+                    )
+                    if raw_content.strip():
+                        messages.append({"role": "assistant", "content": raw_content})
+                    cont_msg = {"role": "user", "content": prompt_text}
+                    messages.append(cont_msg)
+                    copilot_turn_messages = [cont_msg]
+
+                saw_turn_thinking = bool(resp.get("thinking")) or (
+                    thinking_redactor is not None and thinking_redactor.saw_turn_input
+                ) or bool(resp.get("thinking_only"))
+                resp_incomplete = (resp.get("done") is False) or bool(resp.get("transitional_only"))
 
                 # --- Mode: ask_only ---
                 if mode == "ask_only":
@@ -3116,7 +3438,26 @@ class SocAgentOrchestrator:
                         return _outcome(status="cancelled", answer_markdown="Investigation cancelled.")
 
                     sanitized_ask_text = _ANY_TOOL_CALL_TAG_RE.sub("", clean_content).strip()
-                    final_text = sanitized_ask_text or (
+                    if (
+                        is_copilot
+                        and not sanitized_ask_text
+                        and (saw_turn_thinking or resp_incomplete)
+                        and copilot_continuations < _MAX_COPILOT_CONTINUATIONS
+                        and turn_idx < max_turns
+                    ):
+                        _continue_copilot_turn(
+                            "ask_only_thinking_only",
+                            "[System Continue] Your previous message only emitted reasoning/status updates. "
+                            "Provide the final answer strictly using the supplied context (no <tool_call> tags).",
+                            "",
+                        )
+                        continue
+                    fallback_think = (
+                        resp["thinking"].strip()
+                        if is_copilot and isinstance(resp.get("thinking"), str)
+                        else ""
+                    )
+                    final_text = sanitized_ask_text or fallback_think or (
                         "External tools are disabled in ask_only mode; no additional context available."
                     )
                     self._record_takeaway_safe(
@@ -3264,6 +3605,52 @@ class SocAgentOrchestrator:
                     final_answer_text = (
                         clean_content or _ANY_TOOL_CALL_TAG_RE.sub("", raw_content).strip()
                     )
+                    if (
+                        is_copilot
+                        and copilot_continuations < _MAX_COPILOT_CONTINUATIONS
+                        and turn_idx < max_turns
+                    ):
+                        if not final_answer_text.strip() and (saw_turn_thinking or resp_incomplete):
+                            _continue_copilot_turn(
+                                "thinking_only_or_empty",
+                                (
+                                    "[System Continue] Your previous message only emitted thinking/status "
+                                    "updates without completing the investigation. If you still need to run "
+                                    "searches (such as Splunk notables/risk events, SPL, SentinelOne, or "
+                                    "Recorded Future), emit exact <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> "
+                                    "blocks now; otherwise provide your complete verified final assessment."
+                                ),
+                                "",
+                            )
+                            continue
+                        if (
+                            mode == "full_investigation"
+                            and not synthesis_requested
+                            and executed_steps < effective_max_steps
+                            and (
+                                resp_incomplete
+                                or _looks_like_incomplete_copilot_response(final_answer_text)
+                            )
+                        ):
+                            _continue_copilot_turn(
+                                "incomplete_narration",
+                                (
+                                    "[System Continue] You stopped after narrating an investigation step without "
+                                    "completing your remaining searches or emitting <tool_call> tags. Do NOT stop "
+                                    "with a draft close note yet. Emit exact <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> "
+                                    "blocks for the searches you still need (e.g. notables, risk events, SPL, S1, or RF), "
+                                    "or confirm all checks are complete and provide the full final markdown assessment."
+                                ),
+                                final_answer_text,
+                            )
+                            continue
+                    if (
+                        is_copilot
+                        and not final_answer_text.strip()
+                        and isinstance(resp.get("thinking"), str)
+                        and resp["thinking"].strip()
+                    ):
+                        final_answer_text = resp["thinking"].strip()
                     self._record_takeaway_safe(
                         event_key=event_key,
                         mode=mode,
@@ -3530,6 +3917,9 @@ class SocAgentOrchestrator:
                         )
                         break
 
+                    _emit_status(
+                        f"Executing read-only tool: {tool_name} (step {executed_steps + 1}/{effective_max_steps})…"
+                    )
                     _emit_tool_event(
                         {
                             "kind": "tool_start",
@@ -3815,6 +4205,19 @@ class SocAgentOrchestrator:
                                 ),
                             }
                         )
+                elif is_copilot and copilot_turn_messages and executed_steps < effective_max_steps:
+                    copilot_turn_messages.append(
+                        {
+                            "role": "tool",
+                            "name": "orchestrator_guidance",
+                            "content": (
+                                "[Next Step Rule] Review the tool outputs above. If more searches or corroboration "
+                                "(such as Splunk notables/risk events, indexes/SPL, SentinelOne, or Recorded Future) "
+                                "are needed, respond ONLY with <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> now. "
+                                "Do NOT pause with status narration or write a preliminary ticket close note while searches remain."
+                            ),
+                        }
+                    )
 
             # Fallback if loop reached max_turns without a final non-tool answer
             if self._is_cancelled(eff_stop, client):

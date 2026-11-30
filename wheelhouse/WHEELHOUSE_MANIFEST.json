@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "created_at": "2026-11-28T22:32:58Z",
+  "created_at": "2026-11-30T16:54:07Z",
   "package_name": "soclens",
   "python_versions": [
     "3.12",
@@ -74,6 +74,10 @@
       "version": "3.0.4"
     },
     {
+      "name": "msal",
+      "version": "1.39.0"
+    },
+    {
       "name": "packaging",
       "version": "26.4"
     },
@@ -84,6 +88,10 @@
     {
       "name": "pycparser",
       "version": "3.12"
+    },
+    {
+      "name": "pyjwt",
+      "version": "2.15.1"
     },
     {
       "name": "pymysql",
@@ -160,8 +168,8 @@
       "version": "0.48.0"
     }
   ],
-  "wheel_count": 78,
-  "total_bytes": 33054395,
+  "wheel_count": 80,
+  "total_bytes": 33219884,
   "wheels": [
     {
       "filename": "anyio-4.16.0-py3-none-any.whl",
@@ -556,6 +564,14 @@
       "size": 14501
     },
     {
+      "filename": "msal-1.39.0-py3-none-any.whl",
+      "package": "msal",
+      "version": "1.39.0",
+      "role": "runtime",
+      "sha256": "2d2577886906cd7293850dffa2da29119966c213bfc6ec0cecf8bf7621e1ca77",
+      "size": 131629
+    },
+    {
       "filename": "packaging-26.4-py3-none-any.whl",
       "package": "packaging",
       "version": "26.4",
@@ -578,6 +594,14 @@
       "role": "runtime",
       "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
       "size": 62600
+    },
+    {
+      "filename": "pyjwt-2.15.1-py3-none-any.whl",
+      "package": "pyjwt",
+      "version": "2.15.1",
+      "role": "runtime",
+      "sha256": "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193",
+      "size": 33860
     },
     {
       "filename": "pymysql-1.2.4-py3-none-any.whl",

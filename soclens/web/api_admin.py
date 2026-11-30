@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
@@ -335,7 +335,10 @@ async def admin_dashboard_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"ok": True, "verify_ssl": resolved})
         if action == "check_splunk":
             def _check_sp() -> dict[str, Any]:
-                cfg = get_splunk_config(required=False)
+                cfg = get_splunk_config(
+                    verify_ssl=runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True),
+                    required=False,
+                )
                 if not cfg.has_auth:
                     return {"ok": False, "error": "Splunk is not configured."}
                 ok = SplunkValidator(
@@ -428,7 +431,12 @@ async def admin_dashboard_endpoint(request: Request) -> JSONResponse:
             if cache_entry is not None:
                 cache_ages[src_name] = cache_entry.age_label()
         try:
-            audit_count = len(runtime.ai_audit_store.query(limit=500))
+            count_fn = getattr(runtime.ai_audit_store, "count", None)
+            audit_count = (
+                int(count_fn(limit=500))
+                if callable(count_fn)
+                else len(runtime.ai_audit_store.query(limit=500))
+            )
         except Exception:
             audit_count = 0
         return redact_web_payload(
@@ -1093,14 +1101,21 @@ def _validate_brand_overrides(raw_ovr: dict[str, Any]) -> str | None:
     return None
 
 
-def _load_brand_extractor_config(overrides_path: Path) -> tuple[dict[str, Any], ExtractorConfig | None]:
+def _load_brand_extractor_config(
+    overrides_path: Path,
+    *,
+    verify_ssl: bool | str | None = None,
+) -> tuple[dict[str, Any], ExtractorConfig | None]:
     if not overrides_path.is_file():
         return {}, None
     overrides = load_domain_overrides(overrides_path)
     if not overrides:
         return {}, None
     try:
-        return overrides, ExtractorConfig.from_overrides(overrides)
+        cfg = ExtractorConfig.from_overrides(overrides)
+        if verify_ssl is False or (isinstance(verify_ssl, str) and verify_ssl):
+            cfg = replace(cfg, verify_ssl=verify_ssl)
+        return overrides, cfg
     except (TypeError, ValueError) as exc:
         logger.warning("Ignoring invalid brand logo overrides in %s: %s", overrides_path, exc)
         return {}, None
@@ -1676,7 +1691,10 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
         source_list_id = str(body.get("source_list_id") or "").strip() or None
 
         def _start_watch() -> tuple[dict[str, Any], int]:
-            _, ext_cfg = _load_brand_extractor_config(overrides_path)
+            _, ext_cfg = _load_brand_extractor_config(
+                overrides_path,
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+            )
             try:
                 res = runtime.start_brand_watch(
                     list_id,
@@ -1718,7 +1736,10 @@ async def admin_brand_logos_endpoint(request: Request) -> JSONResponse:
                     "Recorded Future", service="recorded_future"
                 ), 400
             return {"ok": False, "error": "Recorded Future token is not configured."}, 400
-        _, ext_cfg = _load_brand_extractor_config(overrides_path)
+        _, ext_cfg = _load_brand_extractor_config(
+            overrides_path,
+            verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+        )
         source_list_id = str(body.get("source_list_id") or "").strip()
         effective_domains = list(domains)
         try:
@@ -2218,7 +2239,10 @@ async def admin_splunk_bundle_endpoint(request: Request) -> JSONResponse:
             )
             if dry_run:
                 return {"ok": True, "dry_run": True, "searches": redact_web_payload(searches)}, 200
-            cfg = get_splunk_config(required=False)
+            cfg = get_splunk_config(
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True),
+                required=False,
+            )
             if not cfg.has_auth:
                 return {"ok": False, "error": "Splunk credentials are not configured."}, 400
             validator = SplunkValidator(
@@ -2613,10 +2637,80 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
             "live_activity": [],
         }
     now = time.time()
-    try:
-        raw_peers = runtime.storage.list_active_sync_peers()
-    except Exception:
-        raw_peers = []
+    snap_fn = getattr(runtime.storage, "get_cluster_status_snapshot", None)
+    cluster_snap: dict[str, Any] | None = None
+    if callable(snap_fn):
+        try:
+            cluster_snap = snap_fn()
+        except Exception:
+            cluster_snap = None
+
+    if cluster_snap is not None:
+        raw_peers = list(cluster_snap.get("peers") or [])
+        all_leases = list(cluster_snap.get("all_leases") or [])
+        active_leases = [
+            lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_refresh"
+            and lease.get("status") == "running"
+            and float(lease.get("expires_at") or 0.0) > now
+        ]
+        fast_active_leases = [
+            lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_15m_poll"
+            and lease.get("status") == "running"
+            and float(lease.get("expires_at") or 0.0) > now
+        ]
+        snaps_map = dict(cluster_snap.get("alert_snapshots") or {})
+        refresh_by_src = {
+            str(lease.get("source") or ""): lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_refresh" and lease.get("source")
+        }
+        fast_by_src = {
+            str(lease.get("source") or ""): lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_15m_poll" and lease.get("source")
+        }
+        raw_live = list(cluster_snap.get("live_states") or [])
+    else:
+        try:
+            raw_peers = runtime.storage.list_active_sync_peers()
+        except Exception:
+            raw_peers = []
+        try:
+            active_leases = runtime.storage.list_active_sync_leases(scope="alert_refresh")
+        except Exception:
+            active_leases = []
+        try:
+            fast_active_leases = runtime.storage.list_active_sync_leases(scope="alert_15m_poll")
+        except Exception:
+            fast_active_leases = []
+        try:
+            wm = runtime.storage.get_live_sync_watermark()
+            snaps_map = wm.get("alert_snapshots") or {}
+            fast_leases_map = wm.get("fast_poll_leases") or {}
+        except Exception:
+            snaps_map = {}
+            fast_leases_map = {}
+        fast_by_src = {}
+        for lease in fast_leases_map.values():
+            if isinstance(lease, dict) and lease.get("source"):
+                fast_by_src[str(lease["source"])] = lease
+        if not fast_by_src:
+            try:
+                for lease in runtime.storage.list_sync_leases(scope="alert_15m_poll"):
+                    if lease.get("source"):
+                        fast_by_src[str(lease["source"])] = lease
+            except Exception:
+                pass
+        refresh_by_src = {}
+        try:
+            raw_live = runtime.storage.list_live_chat_states()
+        except Exception:
+            raw_live = []
+
     peers = [
         {
             "instance_id": str(p.get("instance_id") or ""),
@@ -2629,37 +2723,7 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
         }
         for p in raw_peers
     ]
-
-    try:
-        active_leases = runtime.storage.list_active_sync_leases(scope="alert_refresh")
-    except Exception:
-        active_leases = []
     active_by_src = {str(lease.get("source") or ""): lease for lease in active_leases}
-
-    try:
-        fast_active_leases = runtime.storage.list_active_sync_leases(scope="alert_15m_poll")
-    except Exception:
-        fast_active_leases = []
-
-    try:
-        wm = runtime.storage.get_live_sync_watermark()
-        snaps_map = wm.get("alert_snapshots") or {}
-        fast_leases_map = wm.get("fast_poll_leases") or {}
-    except Exception:
-        snaps_map = {}
-        fast_leases_map = {}
-
-    fast_by_src: dict[str, dict[str, Any]] = {}
-    for lease in fast_leases_map.values():
-        if isinstance(lease, dict) and lease.get("source"):
-            fast_by_src[str(lease["source"])] = lease
-    if not fast_by_src:
-        try:
-            for lease in runtime.storage.list_sync_leases(scope="alert_15m_poll"):
-                if lease.get("source"):
-                    fast_by_src[str(lease["source"])] = lease
-        except Exception:
-            pass
 
     sources_info: list[dict[str, Any]] = []
     for src_name in ALL_CACHE_SOURCES:
@@ -2675,10 +2739,13 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
         active_lease = active_by_src.get(src_name)
         last_lease = None
         if active_lease is None:
-            try:
-                last_lease = runtime.storage.get_sync_lease(f"alert_refresh:{src_name}")
-            except Exception:
-                last_lease = None
+            if cluster_snap is not None:
+                last_lease = refresh_by_src.get(src_name)
+            else:
+                try:
+                    last_lease = runtime.storage.get_sync_lease(f"alert_refresh:{src_name}")
+                except Exception:
+                    last_lease = None
 
         next_owner = ""
         if peers and interval > 0:
@@ -2730,10 +2797,6 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
             }
         )
 
-    try:
-        raw_live = runtime.storage.list_live_chat_states()
-    except Exception:
-        raw_live = []
     live_activity = [
         {
             "actor_id": str(st.get("actor_id") or ""),
@@ -3270,13 +3333,29 @@ _CONTROLLED_AI_SETTING_KEYS: tuple[str, ...] = (
     "rf_llm_timeout_seconds",
     "rf_llm_max_tokens",
     "rf_llm_temperature",
+    "rf_llm_verify_ssl",
     "llm_visible_providers",
+    "ms_copilot_auth_mode",
     "ms_copilot_tenant_id",
     "ms_copilot_client_id",
     "ms_copilot_client_secret",
+    "ms_copilot_client_cert_path",
+    "ms_copilot_account",
+    "ms_copilot_oauth_scope",
+    "ms_copilot_authority_host",
+    "ms_copilot_bearer_token",
+    "ms_copilot_graph_base_url",
+    "ms_copilot_web_grounding",
+    "ms_copilot_d2e_url",
+    "ms_copilot_environment_id",
+    "ms_copilot_agent_schema",
     "ms_copilot_directline_url",
     "ms_copilot_token_endpoint",
     "ms_copilot_directline_secret",
+    "ms_copilot_directline_user_id",
+    "ms_copilot_agents_json",
+    "ms_security_copilot_workspace",
+    "ms_security_copilot_poll_interval",
     "ms_security_copilot_endpoint",
 )
 
@@ -3679,9 +3758,29 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
         if active_profile:
             known_profs = set(list_profiles()) | set(runtime.storage.list_controlled_profiles()) | {"default"}
             if active_profile in known_profs:
+                prev_prof = str(
+                    getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                    or "default"
+                ).strip()
                 try:
                     set_active_profile(active_profile, create=True)
                     runtime.rebind_storage_from_settings()
+                    cur_prof = str(
+                        getattr(getattr(runtime.storage, "config", None), "profile_name", "default")
+                        or "default"
+                    ).strip()
+                    if cur_prof != prev_prof:
+                        runtime.sse_bus.publish(
+                            "settings_updated",
+                            {
+                                "kind": "profile_switched",
+                                "previous_profile": prev_prof,
+                                "profile_name": cur_prof,
+                                "active_profile": cur_prof,
+                                "mock_isolation_active": runtime.is_mock_isolation_active(),
+                                "is_db_isolated": runtime.is_mock_db_isolated(),
+                            },
+                        )
                 except Exception:
                     pass
 

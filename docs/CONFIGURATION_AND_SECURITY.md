@@ -111,8 +111,10 @@ When running behind a TLS-inspecting corporate proxy (such as Broadcom/Symantec 
 export HTTPS_PROXY="http://proxy.corp.local:8080"
 export HTTP_PROXY="http://proxy.corp.local:8080"
 export RF_CA_BUNDLE="/etc/ssl/certs/corp-proxy-ca.pem"   # Recommended
-# Or bypass certificate verification temporarily:
+# Or bypass certificate verification temporarily across all connections (RF, Splunk, S1, AI/LLM, OSINT, Secret Stores, Logos):
 export RF_VERIFY_SSL="false"                            # or CLI flag: soclens -k web
+# Optional per-AI override when not using -k / SOCLENS_INSECURE_SSL:
+export RF_LLM_VERIFY_SSL="false"                        # or "true" / CA bundle path
 ```
 
 SOCLens automatically appends ProxySG-safe trailing slashes on Recorded Future domain/URL lookups (`/v2/domain/{id}/`, etc.) so `.com`/`.exe`/`.sh` suffixes are not misclassified as executable downloads (`HTTP 403`), and distinguishes proxy HTML `403` blocks from upstream API entitlement denials.

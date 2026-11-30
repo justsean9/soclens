@@ -142,8 +142,12 @@ _SENSITIVE_KEY_EXACT: frozenset[str] = frozenset(
         "splunk_password",
         "ms_bearer_token",
         "ms_copilot_bearer_token",
+        "ms_copilot_client_secret",
+        "ms_client_secret",
         "ms_directline_secret",
         "ms_copilot_directline_secret",
+        "code_verifier",
+        "device_code",
         "sig",
         "session_token",
         "db_dsn",
@@ -5058,8 +5062,7 @@ class AuditLogStore:
             self._full_llm_path = self._derive_full_llm_path(new_path)
             self._has_explicit_path = True
 
-    def append(self, entry: AuditEntry) -> AuditEntry:
-        """Redact sensitive values in ``entry`` and persist to storage and/or JSONL."""
+    def _sanitize_entry(self, entry: AuditEntry) -> AuditEntry:
         entry_id = entry.entry_id.strip() if isinstance(entry.entry_id, str) else ""
         if not entry_id:
             entry_id = uuid.uuid4().hex[:16]
@@ -5074,45 +5077,78 @@ class AuditLogStore:
             dict(redacted_payload_obj) if isinstance(redacted_payload_obj, Mapping) else {}
         )
 
-        redacted_reason = str(redact_sensitive_data(entry.reason or ""))
-        redacted_event_key = str(redact_sensitive_data(entry.event_key or ""))
-        redacted_provider = str(redact_sensitive_data(entry.provider or ""))
-        redacted_tool_name = str(redact_sensitive_data(entry.tool_name or ""))
-
         stor = self._storage
         raw_analyst = entry.analyst_id or (stor.config.analyst_id if stor is not None else "")
         raw_ws = entry.workstation_id or (stor.config.workstation_id if stor is not None else "")
-        redacted_analyst = str(redact_sensitive_data(raw_analyst or ""))
-        redacted_ws = str(redact_sensitive_data(raw_ws or ""))
 
-        sanitized = AuditEntry(
+        return AuditEntry(
             entry_id=entry_id,
             timestamp=timestamp,
             run_id=str(entry.run_id or ""),
-            event_key=redacted_event_key,
-            provider=redacted_provider,
+            event_key=str(redact_sensitive_data(entry.event_key or "")),
+            provider=str(redact_sensitive_data(entry.provider or "")),
             mode=str(entry.mode or ""),
             event_type=entry.event_type,
-            tool_name=redacted_tool_name,
+            tool_name=str(redact_sensitive_data(entry.tool_name or "")),
             allowed=entry.allowed,
-            reason=redacted_reason,
+            reason=str(redact_sensitive_data(entry.reason or "")),
             payload=redacted_payload,
-            analyst_id=redacted_analyst,
-            workstation_id=redacted_ws,
+            analyst_id=str(redact_sensitive_data(raw_analyst or "")),
+            workstation_id=str(redact_sensitive_data(raw_ws or "")),
         )
 
+    def _write_entries_jsonl(self, entries: tuple[AuditEntry, ...] | list[AuditEntry]) -> None:
+        if not entries:
+            return
+        payload = "".join(
+            json.dumps(e.to_dict(), ensure_ascii=False, default=str) + "\n" for e in entries
+        )
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+
+    def append(self, entry: AuditEntry) -> AuditEntry:
+        """Redact sensitive values in ``entry`` and persist to storage and/or JSONL."""
+        sanitized = self._sanitize_entry(entry)
+        stor = self._storage
         if stor is not None:
             sanitized = stor.append_audit_entry(sanitized)
             if not self._has_explicit_path:
                 return sanitized
 
-        line = json.dumps(sanitized.to_dict(), ensure_ascii=False, default=str) + "\n"
-        with self._lock:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as fh:
-                fh.write(line)
-                fh.flush()
+        self._write_entries_jsonl([sanitized])
         return sanitized
+
+    def append_many(self, entries: tuple[AuditEntry, ...] | list[AuditEntry]) -> list[AuditEntry]:
+        """Redact sensitive values in ``entries`` and persist in a single batch."""
+        if not entries:
+            return []
+        sanitized_list = [self._sanitize_entry(e) for e in entries]
+        stor = self._storage
+        if stor is not None:
+            batch_fn = getattr(stor, "append_audit_entries", None)
+            if callable(batch_fn):
+                sanitized_list = list(batch_fn(sanitized_list))
+            else:
+                sanitized_list = [stor.append_audit_entry(e) for e in sanitized_list]
+            if not self._has_explicit_path:
+                return sanitized_list
+
+        self._write_entries_jsonl(sanitized_list)
+        return sanitized_list
+
+    def count(self, *, limit: int = 500) -> int:
+        """Return bounded count of stored audit entries."""
+        if limit <= 0:
+            return 0
+        stor = self._storage
+        if stor is not None:
+            cnt_fn = getattr(stor, "count_audit_entries", None)
+            if callable(cnt_fn):
+                return int(cnt_fn(limit=limit))
+        return len(self.query(limit=limit))
 
     def append_full_llm(self, entry: AuditEntry) -> AuditEntry:
         """Redact sensitive values and write an uncapped OCSF LLM audit entry to local disk."""

@@ -174,8 +174,13 @@ async def auth_session_endpoint(request: Request) -> JSONResponse:
 
 async def status_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
-    payload = await anyio.to_thread.run_sync(runtime.get_status_payload)
     sess_uid, user_unlocked, _dek = get_request_user_context(request)
+    payload = await anyio.to_thread.run_sync(
+        lambda: runtime.get_status_payload(
+            request_analyst_id=sess_uid or None,
+            user_unlocked_override=user_unlocked,
+        )
+    )
     payload["admin_enabled"] = is_request_admin(request)
     payload["tier2_enabled"] = is_request_tier2(request)
     payload["user_unlocked"] = user_unlocked

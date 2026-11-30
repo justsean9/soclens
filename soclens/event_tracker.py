@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -1457,6 +1458,7 @@ class EventAIStore:
         chat_id: str = "",
         chat_title: str = "",
         analyst_id: str = "",
+        profile_name: str | None = None,
     ) -> EventAIPanelEntry:
         """Attach an ``InvestigationResult`` panel to ``event`` and persist atomically."""
         sanitized_event = self._sanitize_event(event)
@@ -1480,17 +1482,29 @@ class EventAIStore:
         )
         stor = self._storage
         if stor is not None:
-            stor.add_event_panel(
-                sanitized_event.event_key,
-                entry.to_dict(),
-                event_dict=sanitized_event.to_dict(),
-            )
-            with self._lock:
-                self._events[sanitized_event.event_key] = sanitized_event
-                panel_list = self._panels.setdefault(sanitized_event.event_key, [])
-                panel_list.append(entry)
-                if self._has_explicit_path:
-                    self._save_locked()
+            active_prof = str(getattr(getattr(stor, "config", None), "profile_name", "default") or "default").strip() or "default"
+            target_prof = str(profile_name or "").strip() or active_prof
+            add_fn = stor.add_event_panel
+            if "profile_name" in inspect.signature(add_fn).parameters:
+                add_fn(
+                    sanitized_event.event_key,
+                    entry.to_dict(),
+                    event_dict=sanitized_event.to_dict(),
+                    profile_name=target_prof,
+                )
+            else:
+                add_fn(
+                    sanitized_event.event_key,
+                    entry.to_dict(),
+                    event_dict=sanitized_event.to_dict(),
+                )
+            if target_prof == active_prof:
+                with self._lock:
+                    self._events[sanitized_event.event_key] = sanitized_event
+                    panel_list = self._panels.setdefault(sanitized_event.event_key, [])
+                    panel_list.append(entry)
+                    if self._has_explicit_path:
+                        self._save_locked()
             return entry
         with self._lock:
             self._reload_if_needed_locked()
@@ -1499,6 +1513,42 @@ class EventAIStore:
             panel_list.append(entry)
             self._save_locked()
         return entry
+
+    def get_panels_map(
+        self,
+        event_keys: Sequence[str],
+        *,
+        chat_id: str | None = None,
+    ) -> dict[str, list[EventAIPanelEntry]]:
+        """Batch-return persisted AI panels keyed by ``event_key``."""
+        clean_keys = list(dict.fromkeys(str(k or "").strip() for k in event_keys if str(k or "").strip()))
+        out: dict[str, list[EventAIPanelEntry]] = {k: [] for k in clean_keys}
+        if not clean_keys:
+            return out
+        stor = self._storage
+        if stor is not None:
+            raw_map = stor.get_event_panels_map(clean_keys, chat_id=chat_id)
+            for key, raw_panels in raw_map.items():
+                parsed_list: list[EventAIPanelEntry] = []
+                for p_raw in raw_panels:
+                    if isinstance(p_raw, Mapping):
+                        parsed = EventAIPanelEntry.from_dict(p_raw)
+                        if parsed is not None:
+                            parsed_list.append(parsed)
+                out[key] = parsed_list
+            return out
+        clean_cid = str(chat_id or "").strip() if chat_id is not None else None
+        with self._lock:
+            self._reload_if_needed_locked()
+            for key in clean_keys:
+                panels = list(self._panels.get(key, []))
+                if clean_cid is not None:
+                    if clean_cid in ("", "default"):
+                        panels = [p for p in panels if str(p.chat_id or "") in ("", "default")]
+                    else:
+                        panels = [p for p in panels if p.chat_id == clean_cid]
+                out[key] = panels
+        return out
 
     def get_panels(
         self,

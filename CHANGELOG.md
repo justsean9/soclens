@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-11-30
+
+### Changed
+- **Temporarily Disabled CI Swift CodeQL & macOS `.dmg` Release Builds (`.github/workflows/codeql.yml`, `.github/workflows/release.yml`, `scripts/build_release_bundles.py`)**:
+  - Removed `swift` / `macos-latest` from the CodeQL matrix and `macosx_arm64` `.dmg` packaging from `release.yml` so PRs and releases complete on `ubuntu-latest` and `windows-latest` without `macos-latest` runner queue failures or delays.
+  - macOS Apple Silicon remains supported via the `soclens-v3.0.3-offline-macosx_arm64.zip` offline wheelhouse bundle and local `scripts/build_device_apps.py` builds.
+
+### Fixed
+- **1080p UI Scaling, Scaled-DPI Responsiveness & Settings Dropdown Expansion (#30)**:
+  - Fixed collapsible API key and provider sections (`.settings-dropdown`) collapsing inside flex scroll containers (`#settingsContentScroll`), ensuring full vertical expansion across `1920x1080`, `1536x864` (125% DPI), `1440x900`, `1280x720` (150% DPI), and `1024x768`.
+  - Added responsive `@media` rules so topbar navigation tabs, inspector tabs, split panes, filter bars, and Admin Workbench tables fit cleanly without horizontal clipping or vertical crowding on 1080p and scaled screens.
+  - Fixed User Settings <-> Admin Settings state sync (`activeCat` fallback and stale DOM cleanup) and Watchlists error/subtab render guards in `soclens.web.static`.
+- **Global Insecure SSL Propagation Across All Connectors & AI (`soclens.config`, `soclens.llm`, `soclens.web`)**:
+  - Propagated `-k` / `--insecure` (`SOCLENS_INSECURE_SSL`) and `rf_llm_verify_ssl` consistently across Recorded Future, Splunk/ES, SentinelOne, OSINT feeds, secret managers, brand logo sync, and AI/LLM HTTP clients.
+
+## [3.0.2] - 2026-11-30
+
+### Performance
+- **Eliminated Remote PostgreSQL RTT Stalls & Lock Contention (`soclens.storage`)**:
+  - Released `StorageManager._lock` around non-SQLite database transactions so concurrent UI reads (PAM unlock, `/api/status`, chat presence, dashboard) no longer stall behind background writes on high-latency WAN/Tailscale links.
+  - Replaced per-row N+1 loops with batched multi-row `ON CONFLICT` upserts across `upsert_alerts_snapshot`, `upsert_ioc_sighting`, `append_audit_entries`, `push_admin_controlled_settings`, and `upsert_live_chat_state`.
+  - Consolidated multi-session readers (status, user profile bundle, cluster status, fast-poll peer lookup), skipped redundant snapshot rewrites when delta refreshes return zero updates while still advancing sync lease timestamps, and avoided blocking unlock modal close on a redundant `/api/status` fetch.
+- **Eliminated Queue DB Stalls & N+1 Lookups (`soclens.web`, `soclens.storage`)**:
+  - Added batched `event_ai_panels_map` lookup, single-session `get_queue_alias_bundle`, metadata-first snapshot version checks, idle-aware pre-ping on remote DB connections, and skipped redundant 800-row `alerts_history` scans when SentinelOne sites already resolve.
+  - Parallelized multi-source queue loads and background notes hydration.
+
+### Added
+- **Progressive Live-Load Event Queue (`POST`/`GET /api/queue/live-refresh`, `GET /api/queue?cached_only=1`)**:
+  - Queue refreshes now return cached events immediately and run progressive reverse-chronological loading in the background: streaming newest alerts first (`delta` / `last_24h` across sources in parallel) before backfilling older time windows, coalescing `covered_ranges`, and pushing live SSE updates into the Web UI as batches land.
+
 ## [3.0.1] - 2026-11-29
 
 ### Security & Release Engineering
