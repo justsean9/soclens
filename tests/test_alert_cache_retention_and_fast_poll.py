@@ -764,3 +764,190 @@ def test_compute_delta_changes_detects_new_and_updated() -> None:
     assert compute_delta_changes(a, [{"id": "1", "status": "Resolved", "updated": now - 10}]) == (0, 1)
     assert compute_delta_changes(a, [{"id": "2", "status": "New", "updated": now - 5}]) == (1, 0)
     assert CACHE_SOURCE_RF and timedelta(days=30).total_seconds() == MAX_ALERT_CACHE_SECONDS
+
+
+def test_preload_delta_unchanged_skips_redundant_snapshot_rewrite(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Delta 24h refresh with 0 changes should advance lease timestamp without rewriting snapshot."""
+
+    class _NoChangeES:
+        def query_findings_hybrid(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"items": [], "total": 0, "offset": 0, "limit": 100}
+
+    app = create_app(
+        workspace_dir=tmp_path,
+        bootstrap_token="tok-delta-noop",
+        dry_run=True,
+        session_state={"splunk_es_client": _NoChangeES(), "preload_alerts": False},
+    )
+    rt = app.state.runtime
+    try:
+        prev_ts = time.time() - 400.0
+        rt.alert_cache.put(
+            CACHE_SOURCE_ES,
+            [{"id": "es-existing", "rule_name": "Existing", "_time": _iso_ago(600)}],
+            timeframe="last_24h",
+            fetched_at=prev_ts,
+            meta={"covered_seconds": 86400.0, "covered_timeframe": "last_24h", "last_24h_refreshed_at": prev_ts},
+        )
+        upsert_calls = 0
+        orig_upsert = rt.storage.upsert_alerts_snapshot
+
+        def _counting_upsert(*args: Any, **kwargs: Any) -> int:
+            nonlocal upsert_calls
+            upsert_calls += 1
+            return orig_upsert(*args, **kwargs)
+
+        monkeypatch.setattr(rt.storage, "upsert_alerts_snapshot", _counting_upsert)
+        st = rt._run_with_distributed_lease(
+            CACHE_SOURCE_ES, force_refresh=True, timeframe="last_24h", delta_only=True
+        )
+        assert st == "done"
+        assert upsert_calls == 0
+        lease = rt.storage.get_sync_lease(f"alert_refresh:{CACHE_SOURCE_ES}")
+        assert lease is not None
+        assert float(lease["last_fetched_at"]) > prev_ts
+    finally:
+        rt.cleanup()
+
+
+def test_progressive_time_slices_newest_first_then_older_and_merge(
+    tmp_path: Path,
+) -> None:
+    """Progressive slicer puts newest 24h first then older milestones, and merges older chunks cleanly."""
+    app = create_app(
+        workspace_dir=tmp_path,
+        bootstrap_token="tok-prog-slices",
+        dry_run=True,
+        session_state={"preload_alerts": False},
+    )
+    rt = app.state.runtime
+    try:
+        now = time.time()
+        cold_slices = rt._build_progressive_time_slices(
+            "last_14d", force_refresh=True, existing_entry=None, now=now
+        )
+        assert cold_slices
+        assert cold_slices[0][1] == "last_24h"
+        assert [s[0] for s in cold_slices[1:]] == ["last 3d", "last 7d", "last 14d"]
+        assert all(s[1] == "custom" for s in cold_slices[1:])
+
+        # Seed fresh 24h snapshot, then merge a bounded 5d..23h custom older chunk
+        rt._store_merged_snapshot_items(
+            CACHE_SOURCE_ES,
+            [{"id": "es-new", "rule_name": "Newest", "_time": _iso_ago(1200)}],
+            canon_tf="last_24h",
+            cache_tf="last_24h",
+            poll_kind="24h",
+        )
+        fresh_entry = rt.alert_cache.get(CACHE_SOURCE_ES)
+        assert fresh_entry is not None
+        expand_slices = rt._build_progressive_time_slices(
+            "last_14d", force_refresh=False, existing_entry=fresh_entry
+        )
+        assert all(s[1] == "custom" for s in expand_slices)
+
+        five_days_iso = _iso_ago(5 * 86400.0)
+        one_day_iso = _iso_ago(23 * 3600.0)
+        stored_items, stored_tf, written = rt._store_merged_snapshot_items(
+            CACHE_SOURCE_ES,
+            [{"id": "es-old-5d", "rule_name": "Older 5d", "_time": _iso_ago(4 * 86400.0)}],
+            canon_tf="custom",
+            cache_tf=f"custom:{five_days_iso}:{one_day_iso}",
+            date_from=five_days_iso,
+            date_to=one_day_iso,
+            poll_kind="full",
+        )
+        assert written is True
+        ids = {it["id"] for it in stored_items}
+        assert {"es-new", "es-old-5d"}.issubset(ids)
+        merged_entry = rt.alert_cache.get(CACHE_SOURCE_ES)
+        assert merged_entry is not None
+        assert entry_covered_seconds(merged_entry) >= 4.5 * 86400.0
+        assert entry_covered_timeframe(merged_entry) in ("last_7d", "last_14d")
+        assert stored_tf == entry_covered_timeframe(merged_entry)
+    finally:
+        rt.cleanup()
+
+
+def test_queue_cached_only_and_live_refresh_endpoint(tmp_path: Path) -> None:
+    """GET /api/queue?cached_only=1 returns immediately and POST /api/queue/live-refresh streams newest then older."""
+    seen_queries: list[tuple[str, str]] = []
+
+    class _ProgressiveES:
+        def query_findings_hybrid(
+            self, *, earliest: str = "-24h", latest: str = "now", **_kwargs: Any
+        ) -> dict[str, Any]:
+            seen_queries.append((str(earliest), str(latest)))
+            if str(earliest) == "-24h":
+                return {
+                    "items": [{"id": "es-recent-1", "rule_name": "Recent Alert", "_time": _iso_ago(300)}],
+                    "total": 1,
+                }
+            return {
+                "items": [{"id": "es-older-1", "rule_name": "Older 5d Alert", "_time": _iso_ago(5 * 86400.0)}],
+                "total": 1,
+            }
+
+    app = create_app(
+        workspace_dir=tmp_path,
+        bootstrap_token="tok-live-refresh",
+        dry_run=True,
+        session_state={"splunk_es_client": _ProgressiveES(), "preload_alerts": False},
+    )
+    rt = app.state.runtime
+    hdrs = _auth_headers(app, "tok-live-refresh")
+    try:
+        # Cached-only response returns instantly with 0 live API calls even when cache is empty
+        r_cached = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/queue",
+                query_string="sources=splunk_es&timeframe=last_14d&cached_only=1",
+                headers=hdrs,
+            )
+        )
+        assert r_cached.status == 200
+        assert seen_queries == []
+        assert "live_refresh" in r_cached.json()
+
+        # Trigger non-blocking progressive live refresh
+        r_start = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/live-refresh",
+                headers=hdrs,
+                json_body={"sources": ["splunk_es"], "timeframe": "last_14d", "force_refresh": True},
+            )
+        )
+        assert r_start.status == 200
+        assert r_start.json()["ok"] is True
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            r_st = asyncio.run(_call_asgi(app, "GET", "/api/queue/live-refresh", headers=hdrs))
+            if not r_st.json().get("active"):
+                break
+            time.sleep(0.05)
+
+        assert seen_queries, "Expected progressive live refresh queries to run"
+        assert seen_queries[0] == ("-24h", "now")
+        assert len(seen_queries) >= 2
+
+        r_after = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/queue",
+                query_string="sources=splunk_es&timeframe=last_14d&cached_only=1",
+                headers=hdrs,
+            )
+        )
+        assert r_after.status == 200
+        nids = {it["native_id"] for it in r_after.json()["items"]}
+        assert {"es-recent-1", "es-older-1"}.issubset(nids)
+    finally:
+        rt.cleanup()

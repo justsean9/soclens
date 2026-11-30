@@ -18,6 +18,7 @@ import uuid
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -692,12 +693,17 @@ def _poll_live_sync_step(
     last_sched = float(watch_state.get("last_schedule_mono") or 0.0)
     if (now_mono - last_sched) >= 5.0:
         watch_state["last_schedule_mono"] = now_mono
+        peers: list[dict[str, Any]] = []
         try:
-            rt._maybe_trigger_fast_poll_refresh(snap)
+            peers = rt.storage.list_active_sync_peers()
+        except Exception:
+            peers = []
+        try:
+            rt._maybe_trigger_fast_poll_refresh(snap, peers=peers)
         except Exception:
             pass
         try:
-            rt._maybe_trigger_round_robin_refresh(snap)
+            rt._maybe_trigger_round_robin_refresh(snap, peers=peers)
         except Exception:
             pass
 
@@ -847,6 +853,19 @@ class WebRuntimeState:
         self._preload_errors: dict[str, dict[str, Any]] = {}
         self._preload_threads: dict[str, threading.Thread] = {}
         self._preload_done_events: dict[str, threading.Event] = {}
+        self._live_refresh_lock = threading.Lock()
+        self._live_refresh_gen: int = 0
+        self._live_refresh_state: dict[str, Any] = {
+            "active": False,
+            "job_id": 0,
+            "timeframe": "last_24h",
+            "stage": "idle",
+            "stage_label": "",
+            "total_sources": 0,
+            "completed_sources": 0,
+            "recent_ready_sources": 0,
+            "sources": {},
+        }
         self._fast_poll_inflight: set[str] = set()
         self._fast_poll_threads: dict[str, threading.Thread] = {}
         self._fast_poll_backoff: dict[str, tuple[int, float]] = {}
@@ -2821,15 +2840,33 @@ class WebRuntimeState:
                     existing_tf = entry_covered_timeframe(prev_entry)
                     return [dict(x) for x in prev_entry.items], existing_tf, False
 
+            req_start, req_end = (
+                compute_timeframe_bounds(
+                    "custom",
+                    date_from=date_from,
+                    date_to=date_to,
+                    now_utc=datetime.fromtimestamp(now, tz=UTC),
+                )
+                if canon_tf == "custom"
+                else (None, None)
+            )
+            custom_span_secs = (
+                max(0.0, now - req_start.timestamp() + 120.0)
+                if req_start is not None
+                else 0.0
+            )
             if prev_entry is not None:
                 keep_secs = min(
                     MAX_ALERT_CACHE_SECONDS,
-                    max(prev_cov_secs, float(req_secs or FAST_POLL_WINDOW_SECONDS)),
+                    max(prev_cov_secs, float(req_secs or FAST_POLL_WINDOW_SECONDS), custom_span_secs),
                 )
             elif poll_kind == "15m":
                 keep_secs = float(req_secs or FAST_POLL_WINDOW_SECONDS)
             else:
-                keep_secs = float(req_secs or 86400.0)
+                keep_secs = min(
+                    MAX_ALERT_CACHE_SECONDS,
+                    max(float(req_secs or 86400.0), custom_span_secs),
+                )
 
             stored_items = merge_delta_items(
                 prev_entry.items if prev_entry is not None else [],
@@ -2845,6 +2882,32 @@ class WebRuntimeState:
             if eff_cov_secs <= 0 and canon_tf != "custom":
                 eff_cov_secs = float(req_secs or FAST_POLL_WINDOW_SECONDS)
 
+            merged_meta = self._merge_meta_dicts(prev_meta, meta)
+            merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
+            if canon_tf == "custom" and req_start is not None:
+                start_ep = max(now - MAX_ALERT_CACHE_SECONDS, req_start.timestamp())
+                end_ep = min(now, req_end.timestamp()) if req_end is not None else now
+                seed_ranges = prev_meta.get("covered_ranges")
+                if not seed_ranges and prev_cov_secs > 0:
+                    prev_anchor = (
+                        min(now, prev_entry.fetched_at)
+                        if (prev_entry is not None and prev_entry.fetched_at > 0)
+                        else now
+                    )
+                    seed_ranges = [
+                        [max(now - MAX_ALERT_CACHE_SECONDS, prev_anchor - prev_cov_secs), prev_anchor]
+                    ]
+                coalesced = merge_covered_range(seed_ranges, start_ep, end_ep, now=now)
+                merged_meta["covered_ranges"] = coalesced
+                for rs, re in coalesced:
+                    if re >= (now - 600.0):
+                        eff_cov_secs = min(
+                            MAX_ALERT_CACHE_SECONDS,
+                            max(eff_cov_secs, now - rs),
+                        )
+                        merged_meta["covered_since"] = rs
+                        break
+
             if prev_entry is not None and str(prev_entry.timeframe or "").startswith("custom:") and eff_cov_secs <= 0:
                 stored_tf = str(prev_entry.timeframe)
             elif eff_cov_secs > 0:
@@ -2852,34 +2915,20 @@ class WebRuntimeState:
             else:
                 stored_tf = cache_tf
 
-            merged_meta = self._merge_meta_dicts(prev_meta, meta)
-            merged_meta["max_cache_days"] = MAX_ALERT_CACHE_DAYS
-            if canon_tf == "custom":
-                req_start, req_end = compute_timeframe_bounds(
-                    "custom",
-                    date_from=date_from,
-                    date_to=date_to,
-                    now_utc=datetime.fromtimestamp(now, tz=UTC),
-                )
-                if req_start is not None:
-                    start_ep = max(now - MAX_ALERT_CACHE_SECONDS, req_start.timestamp())
-                    end_ep = min(now, req_end.timestamp()) if req_end is not None else now
-                    merged_meta["covered_ranges"] = merge_covered_range(
-                        prev_meta.get("covered_ranges"), start_ep, end_ep, now=now
-                    )
             if eff_cov_secs > 0:
                 merged_meta["covered_seconds"] = eff_cov_secs
                 merged_meta["covered_timeframe"] = stored_tf
-                prev_since = prev_meta.get("covered_since")
-                if prev_since is not None:
-                    try:
-                        merged_meta["covered_since"] = max(
-                            float(prev_since), now - keep_secs
-                        )
-                    except (TypeError, ValueError):
+                if canon_tf != "custom" or "covered_since" not in merged_meta:
+                    prev_since = prev_meta.get("covered_since")
+                    if prev_since is not None:
+                        try:
+                            merged_meta["covered_since"] = max(
+                                float(prev_since), now - keep_secs
+                            )
+                        except (TypeError, ValueError):
+                            merged_meta["covered_since"] = now - eff_cov_secs
+                    else:
                         merged_meta["covered_since"] = now - eff_cov_secs
-                else:
-                    merged_meta["covered_since"] = now - eff_cov_secs
             if prev_entry is not None and prev_entry.items:
                 self._carry_forward_cached_enrichments(prev_entry.items, stored_items, source=source)
 
@@ -3498,6 +3547,7 @@ class WebRuntimeState:
             delta_base_entry=delta_base_entry,
             poll_kind="24h" if (canon_tf == "last_24h" and delta_base_entry is None) else ("delta" if delta_base_entry is not None else "full"),
             truncated=truncated,
+            skip_if_unchanged=(delta_base_entry is not None),
         )
 
         self._clear_source_error(source)
@@ -3524,7 +3574,7 @@ class WebRuntimeState:
             cov_tf,
             delta_base_entry is not None,
         )
-        if not self.shutdown_event.is_set():
+        if _written and not self.shutdown_event.is_set():
             self.sse_bus.publish(
                 "cache_updated",
                 {
@@ -3536,7 +3586,7 @@ class WebRuntimeState:
                     "poll": "24h" if canon_tf == "last_24h" else "full",
                 },
             )
-        if source == CACHE_SOURCE_ES:
+        if _written and source == CACHE_SOURCE_ES:
             try:
                 refresh_res = self.s1_site_resolver.refresh_cached_s1_items(
                     es_items=stored_items,
@@ -3738,7 +3788,12 @@ class WebRuntimeState:
             th.start()
         return True
 
-    def _maybe_trigger_fast_poll_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+    def _maybe_trigger_fast_poll_refresh(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        peers: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[str]:
         """Elect one connected peer via round-robin to poll last 15m events safely."""
         if (
             self.shutdown_event.is_set()
@@ -3749,10 +3804,11 @@ class WebRuntimeState:
             return []
         if _get_session_override_obj(self.session_state, "preload_alerts") is False:
             return []
-        try:
-            peers = self.storage.list_active_sync_peers()
-        except Exception:
-            return []
+        if peers is None:
+            try:
+                peers = self.storage.list_active_sync_peers()
+            except Exception:
+                return []
         if not peers:
             return []
 
@@ -3824,7 +3880,12 @@ class WebRuntimeState:
                 triggered.append(src)
         return triggered
 
-    def _maybe_trigger_round_robin_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+    def _maybe_trigger_round_robin_refresh(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        peers: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[str]:
         """Elect one connected peer per source via round-robin to refresh the last 24h."""
         if (
             self.shutdown_event.is_set()
@@ -3835,10 +3896,11 @@ class WebRuntimeState:
             return []
         if _get_session_override_obj(self.session_state, "preload_alerts") is False:
             return []
-        try:
-            peers = self.storage.list_active_sync_peers()
-        except Exception:
-            return []
+        if peers is None:
+            try:
+                peers = self.storage.list_active_sync_peers()
+            except Exception:
+                return []
         if not peers:
             return []
 
@@ -4189,7 +4251,7 @@ class WebRuntimeState:
                 err_obj = self.get_source_errors().get(source)
                 lease_last_ts = (
                     time.time()
-                    if status == "done" and is_uncacheable_beyond_30d(canon_tf, date_from=clean_from, date_to=clean_to)
+                    if status == "done"
                     else (
                         float((fetched_entry.meta or {}).get("last_24h_refreshed_at") or fetched_entry.fetched_at)
                         if fetched_entry is not None
@@ -4397,6 +4459,353 @@ class WebRuntimeState:
             if wait_ev is not None:
                 wait_ev.set()
         return self.get_source_errors().get(source)
+
+    @staticmethod
+    def _expand_api_sources_to_cache_keys(sources: Sequence[str] | None = None) -> list[str]:
+        if not sources:
+            return list(_PRELOAD_SOURCES_DEFAULT)
+        mapping = {
+            "splunk_es": (CACHE_SOURCE_ES,),
+            "splunk": (CACHE_SOURCE_ES,),
+            "es": (CACHE_SOURCE_ES,),
+            CACHE_SOURCE_ES: (CACHE_SOURCE_ES,),
+            "sentinelone": (CACHE_SOURCE_S1,),
+            "s1": (CACHE_SOURCE_S1,),
+            CACHE_SOURCE_S1: (CACHE_SOURCE_S1,),
+            "recorded_future": (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK),
+            "rf": (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK),
+            "rf_alert": (CACHE_SOURCE_RF,),
+            "rf_playbook": (CACHE_SOURCE_RF_PLAYBOOK,),
+            CACHE_SOURCE_RF: (CACHE_SOURCE_RF,),
+            CACHE_SOURCE_RF_PLAYBOOK: (CACHE_SOURCE_RF_PLAYBOOK,),
+        }
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in sources:
+            key = str(raw or "").strip().lower()
+            for cache_key in mapping.get(key, ()):
+                if cache_key not in seen:
+                    seen.add(cache_key)
+                    out.append(cache_key)
+        return out or list(_PRELOAD_SOURCES_DEFAULT)
+
+    @staticmethod
+    def _build_progressive_time_slices(
+        canon_tf: str,
+        *,
+        date_from: str = "",
+        date_to: str = "",
+        force_refresh: bool = False,
+        existing_entry: Any = None,
+        now: float | None = None,
+    ) -> list[tuple[str, str, str, str, bool]]:
+        """Build newest-first, then reverse-chronological older slices for progressive live load.
+
+        Returns tuples ``(stage_label, slice_tf, slice_from, slice_to, delta_only)``.
+        """
+        ref_now = time.time() if now is None else float(now)
+        beyond_30d = is_uncacheable_beyond_30d(
+            canon_tf, date_from=date_from, date_to=date_to, now=ref_now
+        )
+        req_secs = timeframe_window_seconds(canon_tf)
+
+        def _fmt_ep(ep: float) -> str:
+            return datetime.fromtimestamp(ep, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def _covers_window(win_tf: str, win_from: str = "", win_to: str = "") -> bool:
+            if existing_entry is None:
+                return False
+            return entry_covers_timeframe(
+                existing_entry, win_tf, date_from=win_from, date_to=win_to, now=ref_now
+            )
+
+        slices: list[tuple[str, str, str, str, bool]] = []
+
+        # Case A: Custom bounded range
+        if canon_tf == "custom":
+            req_start, req_end = compute_timeframe_bounds(
+                "custom",
+                date_from=date_from,
+                date_to=date_to,
+                now_utc=datetime.fromtimestamp(ref_now, tz=UTC),
+            )
+            if req_start is None:
+                return [("custom", "custom", date_from, date_to, False)]
+            end_ep = min(ref_now, req_end.timestamp()) if req_end is not None else ref_now
+            start_ep = req_start.timestamp()
+            span = max(1.0, end_ep - start_ep)
+            if span <= 86400.0 * 2.0 or beyond_30d:
+                return [("custom", "custom", date_from, date_to, False)]
+            # Split wide custom window into newest 24h chunk first, then progressive older steps.
+            cur_end = end_ep
+            step_secs = [86400.0, 2 * 86400.0, 4 * 86400.0, 7 * 86400.0, 16 * 86400.0]
+            for s_secs in step_secs:
+                if cur_end <= start_ep + 1.0:
+                    break
+                cur_start = max(start_ep, cur_end - s_secs)
+                sf = _fmt_ep(cur_start)
+                st = _fmt_ep(cur_end)
+                if force_refresh or not _covers_window("custom", sf, st):
+                    lbl = "newest" if cur_end == end_ep else f"backfill {max(1, int(round((end_ep - cur_start) / 86400.0)))}d"
+                    slices.append((lbl, "custom", sf, st, False))
+                cur_end = cur_start
+            if cur_end > start_ep + 1.0:
+                sf = _fmt_ep(start_ep)
+                st = _fmt_ep(cur_end)
+                if force_refresh or not _covers_window("custom", sf, st):
+                    slices.append(("backfill range", "custom", sf, st, False))
+            return slices
+
+        # Case B: Relative window <= 24h (last_5m .. last_24h)
+        if not beyond_30d and req_secs is not None and req_secs <= 86400.0:
+            has_recent = (
+                existing_entry is not None
+                and entry_covered_seconds(existing_entry) >= 86400.0
+                and getattr(existing_entry, "fetched_at", 0.0) > 0
+                and (ref_now - float(existing_entry.fetched_at)) < 43200.0
+            )
+            if force_refresh:
+                slices.append(
+                    ("newest", canon_tf, "", "", bool(has_recent and canon_tf == "last_24h"))
+                )
+            elif not _covers_window(canon_tf):
+                slices.append(("newest", canon_tf, "", "", False))
+            return slices
+
+        # Case C: Multi-day (>24h) up to 30d or beyond (>30d / any)
+        # Step 1: Always make sure the newest 24h (or delta if fresh) loads FIRST!
+        has_24h_fresh = (
+            existing_entry is not None
+            and entry_covered_seconds(existing_entry) >= 86400.0
+            and getattr(existing_entry, "fetched_at", 0.0) > 0
+            and (ref_now - float(existing_entry.fetched_at)) < 43200.0
+        )
+        if force_refresh:
+            slices.append(("newest 24h", "last_24h", "", "", bool(has_24h_fresh)))
+        elif not _covers_window("last_24h") or (
+            existing_entry is not None and existing_entry.age_seconds(now=ref_now) >= 45.0
+        ):
+            slices.append(("newest 24h", "last_24h", "", "", bool(has_24h_fresh)))
+
+        # Step 2: Walk backward through 30d cacheable milestones (3d, 7d, 14d, 30d)
+        target_cache_secs = (
+            MAX_ALERT_CACHE_SECONDS
+            if beyond_30d or req_secs is None
+            else min(MAX_ALERT_CACHE_SECONDS, float(req_secs))
+        )
+        checkpoints = (86400.0, 3 * 86400.0, 7 * 86400.0, 14 * 86400.0, MAX_ALERT_CACHE_SECONDS)
+        prev_offset = 86400.0
+        for cp in checkpoints[1:]:
+            if prev_offset >= target_cache_secs - 1.0:
+                break
+            upper_offset = min(target_cache_secs, cp)
+            chunk_start_ep = ref_now - upper_offset
+            chunk_end_ep = ref_now - prev_offset + 60.0
+            sf = _fmt_ep(chunk_start_ep)
+            st = _fmt_ep(chunk_end_ep)
+            if force_refresh or not _covers_window("custom", sf, st):
+                days_lbl = max(1, int(round(upper_offset / 86400.0)))
+                slices.append((f"last {days_lbl}d", "custom", sf, st, False))
+            prev_offset = upper_offset
+
+        # Step 3: If requested window goes >30d (60d / 90d / any), backfill transient window after 30d cache
+        if beyond_30d:
+            slices.append((f"{canon_tf}", canon_tf, date_from, date_to, False))
+
+        return slices
+
+    def get_live_refresh_status(self) -> dict[str, Any]:
+        """Return a thread-safe snapshot of progressive queue live-refresh state."""
+        with self._live_refresh_lock:
+            snap = dict(self._live_refresh_state)
+            snap["sources"] = {k: dict(v) for k, v in (self._live_refresh_state.get("sources") or {}).items()}
+            return snap
+
+    def _publish_live_refresh_progress(self) -> None:
+        if self.shutdown_event.is_set() or self._cleaned_up:
+            return
+        self.sse_bus.publish("live_refresh_progress", self.get_live_refresh_status())
+
+    def start_progressive_queue_refresh(
+        self,
+        *,
+        sources: Sequence[str] | None = None,
+        timeframe: str = "last_24h",
+        date_from: str = "",
+        date_to: str = "",
+        force_refresh: bool = False,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Run newest-first, older-later progressive background refresh across queue sources."""
+        if self.shutdown_event.is_set() or self._cleaned_up or is_settings_locked():
+            return self.get_live_refresh_status()
+
+        canon_tf, cache_tf, clean_from, clean_to = resolve_queue_timeframe(
+            timeframe, date_from=date_from, date_to=date_to
+        )
+        target_cache_keys = self._expand_api_sources_to_cache_keys(sources)
+        if not target_cache_keys:
+            return self.get_live_refresh_status()
+
+        with self._live_refresh_lock:
+            self._live_refresh_gen += 1
+            job_id = self._live_refresh_gen
+            src_states = {
+                ck: {
+                    "source": ck,
+                    "status": "pending",
+                    "stage": "newest",
+                    "slices_done": 0,
+                    "slices_total": 0,
+                    "error": "",
+                }
+                for ck in target_cache_keys
+            }
+            self._live_refresh_state = {
+                "active": True,
+                "job_id": job_id,
+                "timeframe": cache_tf,
+                "stage": "newest",
+                "stage_label": "Loading newest alerts first…",
+                "total_sources": len(target_cache_keys),
+                "completed_sources": 0,
+                "recent_ready_sources": 0,
+                "sources": src_states,
+            }
+        self._publish_live_refresh_progress()
+        rt_ref = weakref.ref(self)
+
+        def _is_stale_job(rt: WebRuntimeState) -> bool:
+            if rt.shutdown_event.is_set() or rt._cleaned_up:
+                return True
+            with rt._live_refresh_lock:
+                return rt._live_refresh_gen != job_id
+
+        def _run_source_progressive(rt: WebRuntimeState, cache_key: str) -> None:
+            try:
+                rt._sync_hydrate_from_storage([cache_key], emit_sse=False)
+                existing_entry = rt.alert_cache.get(cache_key)
+                slices = rt._build_progressive_time_slices(
+                    canon_tf,
+                    date_from=clean_from,
+                    date_to=clean_to,
+                    force_refresh=force_refresh,
+                    existing_entry=existing_entry,
+                )
+                with rt._live_refresh_lock:
+                    if rt._live_refresh_gen != job_id:
+                        return
+                    st = rt._live_refresh_state["sources"].setdefault(cache_key, {})
+                    st["slices_total"] = len(slices)
+                    st["status"] = "running" if slices else "done"
+                    if not slices:
+                        rt._live_refresh_state["recent_ready_sources"] += 1
+                        rt._live_refresh_state["completed_sources"] += 1
+
+                if not slices:
+                    rt._publish_live_refresh_progress()
+                    return
+
+                rt._publish_live_refresh_progress()
+                recent_marked = False
+                for idx, (lbl, s_tf, s_from, s_to, s_delta) in enumerate(slices):
+                    if _is_stale_job(rt):
+                        return
+                    if (
+                        not force_refresh
+                        and is_uncacheable_beyond_30d(s_tf, date_from=s_from, date_to=s_to)
+                        and rt.get_transient_live_items(cache_key, cache_tf, max_age_seconds=120.0) is not None
+                    ):
+                        with rt._live_refresh_lock:
+                            if rt._live_refresh_gen != job_id:
+                                return
+                            rt._live_refresh_state["sources"][cache_key]["slices_done"] = idx + 1
+                        continue
+                    with rt._live_refresh_lock:
+                        if rt._live_refresh_gen != job_id:
+                            return
+                        st = rt._live_refresh_state["sources"][cache_key]
+                        st["stage"] = lbl
+                        if idx > 0:
+                            rt._live_refresh_state["stage"] = "backfill"
+                            rt._live_refresh_state["stage_label"] = f"Live loading older alerts ({lbl})…"
+                    rt._publish_live_refresh_progress()
+
+                    src_limit = max(limit, 500) if s_tf == "custom" else limit
+                    status = rt._run_with_distributed_lease(
+                        cache_key,
+                        limit=src_limit,
+                        force_refresh=True if (force_refresh or s_tf == "custom" or s_delta) else False,
+                        timeframe=s_tf,
+                        date_from=s_from,
+                        date_to=s_to,
+                        wait_timeout=2.0,
+                        delta_only=s_delta,
+                    )
+                    with rt._live_refresh_lock:
+                        if rt._live_refresh_gen != job_id:
+                            return
+                        st = rt._live_refresh_state["sources"][cache_key]
+                        st["slices_done"] = idx + 1
+                        if status in ("error", "denied"):
+                            err_obj = rt.get_source_errors().get(cache_key) or {}
+                            st["error"] = str(err_obj.get("message") or status)
+                        if not recent_marked:
+                            recent_marked = True
+                            rt._live_refresh_state["recent_ready_sources"] += 1
+                    rt._publish_live_refresh_progress()
+                    if status in ("unconfigured", "denied", "unavailable", "cancelled"):
+                        break
+
+                with rt._live_refresh_lock:
+                    if rt._live_refresh_gen != job_id:
+                        return
+                    st = rt._live_refresh_state["sources"][cache_key]
+                    if st.get("status") != "error":
+                        st["status"] = "done"
+                    rt._live_refresh_state["completed_sources"] += 1
+                    if not recent_marked:
+                        rt._live_refresh_state["recent_ready_sources"] += 1
+                rt._publish_live_refresh_progress()
+            except Exception as exc:
+                logger.warning("Progressive refresh %s failed: %s", cache_key, exc)
+                with rt._live_refresh_lock:
+                    if rt._live_refresh_gen == job_id:
+                        st = rt._live_refresh_state["sources"].setdefault(cache_key, {})
+                        st["status"] = "error"
+                        st["error"] = str(exc)
+                        rt._live_refresh_state["completed_sources"] += 1
+                rt._publish_live_refresh_progress()
+
+        def _coordinator() -> None:
+            rt = rt_ref()
+            if rt is None or _is_stale_job(rt):
+                return
+            try:
+                with ThreadPoolExecutor(
+                    max_workers=min(4, max(1, len(target_cache_keys))),
+                    thread_name_prefix="soclens-live-refresh",
+                ) as pool:
+                    futs = [pool.submit(_run_source_progressive, rt, ck) for ck in target_cache_keys]
+                    for fut in futs:
+                        with contextlib.suppress(Exception):
+                            fut.result()
+            finally:
+                rt2 = rt_ref()
+                if rt2 is not None:
+                    with rt2._live_refresh_lock:
+                        if rt2._live_refresh_gen == job_id:
+                            rt2._live_refresh_state["active"] = False
+                            rt2._live_refresh_state["stage"] = "done"
+                            rt2._live_refresh_state["stage_label"] = ""
+                    rt2._publish_live_refresh_progress()
+
+        threading.Thread(
+            target=_coordinator,
+            name=f"soclens-live-refresh-coord-{job_id}",
+            daemon=True,
+        ).start()
+        return self.get_live_refresh_status()
 
     def is_ai_killed(self) -> bool:
         """Return True when the AI kill switch is engaged."""
@@ -4900,6 +5309,7 @@ class WebRuntimeState:
         *,
         analyst_id: str | None = None,
         display_name: str | None = None,
+        alias_bundle: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
         """Build a case-insensitive map from Splunk ES, S1, and RF user identifiers to SOCLens display names."""
         exact_map: dict[str, str] = {}
@@ -4924,41 +5334,57 @@ class WebRuntimeState:
                             fuzzy_owners.setdefault(var, set()).add(clean_lbl)
 
         if self.storage_error is None:
-            with contextlib.suppress(Exception):
-                for p in self.storage.list_user_profiles():
-                    aid = str(p.get("analyst_id") or "").strip()
-                    disp = str(p.get("display_name") or "").strip()
-                    lbl = disp or aid
-                    _register(
+            prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
+            bundle: Mapping[str, Any] | None = alias_bundle
+            if bundle is None and callable(getattr(self.storage, "get_queue_alias_bundle", None)):
+                with contextlib.suppress(Exception):
+                    bundle = self.storage.get_queue_alias_bundle(profile_name=prof_name)
+            if isinstance(bundle, Mapping):
+                profiles = bundle.get("user_profiles") or ()
+                rf_maps = bundle.get("rf_user_mappings") or ()
+                cred_unames_rows = bundle.get("user_credential_usernames") or ()
+            else:
+                profiles = []
+                rf_maps = []
+                cred_unames_rows = []
+                with contextlib.suppress(Exception):
+                    profiles = self.storage.list_user_profiles()
+                with contextlib.suppress(Exception):
+                    rf_maps = self.storage.list_rf_user_mappings()
+                with contextlib.suppress(Exception):
+                    cred_unames_rows = self.storage.list_user_credential_usernames(profile_name=prof_name)
+
+            for p in profiles:
+                aid = str(p.get("analyst_id") or "").strip()
+                disp = str(p.get("display_name") or "").strip()
+                lbl = disp or aid
+                _register(
+                    aid,
+                    lbl,
+                    (
                         aid,
-                        lbl,
-                        (
-                            aid,
-                            disp,
-                            str(p.get("splunk_es_user") or "").strip(),
-                            str(p.get("rf_user") or "").strip(),
-                        ),
-                    )
-            with contextlib.suppress(Exception):
-                for m in self.storage.list_rf_user_mappings():
-                    aid = str(m.get("analyst_id") or "").strip()
-                    lbl = label_by_aid.get(aid.casefold()) or aid
-                    _register(
-                        aid,
-                        lbl,
-                        (
-                            str(m.get("rf_user_id") or "").strip(),
-                            str(m.get("rf_username") or "").strip(),
-                            str(m.get("rf_email") or "").strip(),
-                            str(m.get("rf_display_name") or "").strip(),
-                        ),
-                    )
-            with contextlib.suppress(Exception):
-                prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
-                for row in self.storage.list_user_credential_usernames(profile_name=prof_name):
-                    aid = str(row.get("analyst_id") or "").strip()
-                    lbl = label_by_aid.get(aid.casefold()) or aid
-                    _register(aid, lbl, (str(row.get("username") or "").strip(),))
+                        disp,
+                        str(p.get("splunk_es_user") or "").strip(),
+                        str(p.get("rf_user") or "").strip(),
+                    ),
+                )
+            for m in rf_maps:
+                aid = str(m.get("analyst_id") or "").strip()
+                lbl = label_by_aid.get(aid.casefold()) or aid
+                _register(
+                    aid,
+                    lbl,
+                    (
+                        str(m.get("rf_user_id") or "").strip(),
+                        str(m.get("rf_username") or "").strip(),
+                        str(m.get("rf_email") or "").strip(),
+                        str(m.get("rf_display_name") or "").strip(),
+                    ),
+                )
+            for row in cred_unames_rows:
+                aid = str(row.get("analyst_id") or "").strip()
+                lbl = label_by_aid.get(aid.casefold()) or aid
+                _register(aid, lbl, (str(row.get("username") or "").strip(),))
 
         with self._user_cred_lock:
             active_aid = str(analyst_id or self._active_user_analyst_id or "").strip()
@@ -5129,180 +5555,213 @@ class WebRuntimeState:
             }.get(key, {key})
             return bool(allowed & aliases)
 
-        # 1. SentinelOne threat notes
-        if _want(CACHE_SOURCE_S1):
+        def _hyd_s1() -> tuple[int, int]:
+            c_cnt = 0
+            u_cnt = 0
             s1_entry = self.alert_cache.get(CACHE_SOURCE_S1)
             s1_clients = {cid: cli for cid, _lbl, cli in self.get_s1_clients(scope="global")}
-            if s1_entry is not None and s1_clients:
-                details = dict(s1_entry.meta.get("details") or {}) if isinstance(s1_entry.meta, Mapping) else {}
-                new_items = [dict(x) for x in s1_entry.items]
-                changed = False
-                per_cnt = 0
-                for item in new_items:
-                    if per_cnt >= max_per_source or str(item.get("recordType") or "") == "cloud_alert":
-                        continue
-                    raw_s1_ti = item.get("threatInfo")
-                    tinfo: Mapping[Any, Any] = raw_s1_ti if isinstance(raw_s1_ti, Mapping) else {}
-                    st = str(item.get("incidentStatus") or tinfo.get("incidentStatus") or "").strip().lower()
-                    if st in {"resolved", "closed"}:
-                        continue
-                    tid = str(item.get("id") or "").strip()
-                    if not tid or tid in details:
-                        continue
-                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    s1_cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
-                    fn = getattr(s1_cli, "list_threat_notes", None) if s1_cli is not None else None
-                    if not callable(fn):
-                        continue
-                    per_cnt += 1
-                    checked += 1
-                    try:
-                        raw_notes = fn(tid, limit=50, max_pages=2)
-                        merged = merge_normalized_notes(
-                            item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="sentinelone",
-                            author_resolver=author_resolver,
-                        )
-                        item["notes"] = merged
-                        cnt, latest = summarize_notes(merged)
-                        item["notes_count"] = cnt
-                        item["latest_note"] = latest
-                        if cnt > 0:
-                            item["noteExists"] = True
-                        details[tid] = {"notes": merged, "data": list(raw_notes or [])}
-                        changed = True
-                        if merged:
-                            updated += 1
-                    except Exception:
-                        break
-                if changed:
-                    new_meta = dict(s1_entry.meta or {})
-                    new_meta["details"] = details
-                    self.alert_cache.put(
-                        CACHE_SOURCE_S1,
-                        new_items,
-                        timeframe=s1_entry.timeframe,
-                        meta=new_meta,
-                        fetched_at=s1_entry.fetched_at,
+            if s1_entry is None or not s1_clients:
+                return 0, 0
+            details = dict(s1_entry.meta.get("details") or {}) if isinstance(s1_entry.meta, Mapping) else {}
+            new_items = [dict(x) for x in s1_entry.items]
+            changed = False
+            per_cnt = 0
+            for item in new_items:
+                if per_cnt >= max_per_source or str(item.get("recordType") or "") == "cloud_alert":
+                    continue
+                raw_s1_ti = item.get("threatInfo")
+                tinfo: Mapping[Any, Any] = raw_s1_ti if isinstance(raw_s1_ti, Mapping) else {}
+                st = str(item.get("incidentStatus") or tinfo.get("incidentStatus") or "").strip().lower()
+                if st in {"resolved", "closed"}:
+                    continue
+                tid = str(item.get("id") or "").strip()
+                if not tid or tid in details:
+                    continue
+                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                s1_cli = s1_clients.get(inst) or next(iter(s1_clients.values()), None)
+                fn = getattr(s1_cli, "list_threat_notes", None) if s1_cli is not None else None
+                if not callable(fn):
+                    continue
+                per_cnt += 1
+                c_cnt += 1
+                try:
+                    raw_notes = fn(tid, limit=50, max_pages=2)
+                    merged = merge_normalized_notes(
+                        item.get("notes") or [],
+                        raw_notes or [],
+                        default_source="sentinelone",
+                        author_resolver=author_resolver,
                     )
+                    item["notes"] = merged
+                    cnt, latest = summarize_notes(merged)
+                    item["notes_count"] = cnt
+                    item["latest_note"] = latest
+                    if cnt > 0:
+                        item["noteExists"] = True
+                    details[tid] = {"notes": merged, "data": list(raw_notes or [])}
+                    changed = True
+                    if merged:
+                        u_cnt += 1
+                except Exception:
+                    break
+            if changed:
+                new_meta = dict(s1_entry.meta or {})
+                new_meta["details"] = details
+                self.alert_cache.put(
+                    CACHE_SOURCE_S1,
+                    new_items,
+                    timeframe=s1_entry.timeframe,
+                    meta=new_meta,
+                    fetched_at=s1_entry.fetched_at,
+                )
+            return c_cnt, u_cnt
 
-        # 2. Splunk ES MC v2 / SPL notes
-        if _want(CACHE_SOURCE_ES):
+        def _hyd_es() -> tuple[int, int]:
+            c_cnt = 0
+            u_cnt = 0
             es_entry = self.alert_cache.get(CACHE_SOURCE_ES)
             es_clients = {cid: cli for cid, _lbl, cli in self.get_splunk_es_clients(scope="global")}
-            if es_entry is not None and es_clients:
-                details = dict(es_entry.meta.get("details") or {}) if isinstance(es_entry.meta, Mapping) else {}
-                new_items = [dict(x) for x in es_entry.items]
-                changed = False
-                per_cnt = 0
-                for item in new_items:
-                    if per_cnt >= max_per_source:
-                        continue
-                    st_lbl = str(item.get("status_label") or item.get("status") or "").strip().lower()
-                    if st_lbl in {"resolved", "closed", "4", "5"}:
-                        continue
-                    eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
-                    if not eid or eid in details:
-                        continue
-                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    es_cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
-                    fn = (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None)) if es_cli is not None else None
-                    if not callable(fn):
-                        continue
-                    per_cnt += 1
-                    checked += 1
-                    try:
-                        res = fn(eid)
-                        raw_notes = res.get("items") if isinstance(res, Mapping) else []
+            if es_entry is None or not es_clients:
+                return 0, 0
+            details = dict(es_entry.meta.get("details") or {}) if isinstance(es_entry.meta, Mapping) else {}
+            new_items = [dict(x) for x in es_entry.items]
+            changed = False
+            per_cnt = 0
+            for item in new_items:
+                if per_cnt >= max_per_source:
+                    continue
+                st_lbl = str(item.get("status_label") or item.get("status") or "").strip().lower()
+                if st_lbl in {"resolved", "closed", "4", "5"}:
+                    continue
+                eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
+                if not eid or eid in details:
+                    continue
+                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                es_cli = es_clients.get(inst) or next(iter(es_clients.values()), None)
+                fn = (getattr(es_cli, "list_notes_hybrid", None) or getattr(es_cli, "list_notes", None)) if es_cli is not None else None
+                if not callable(fn):
+                    continue
+                per_cnt += 1
+                c_cnt += 1
+                try:
+                    res = fn(eid)
+                    raw_notes = res.get("items") if isinstance(res, Mapping) else []
+                    merged = merge_normalized_notes(
+                        item.get("notes") or [],
+                        raw_notes or [],
+                        default_source="splunk_es",
+                        author_resolver=author_resolver,
+                    )
+                    item["notes"] = merged
+                    cnt, latest = summarize_notes(merged)
+                    item["notes_count"] = cnt
+                    item["latest_note"] = latest
+                    details[eid] = {"notes": merged, "items": list(raw_notes or [])}
+                    changed = True
+                    if merged:
+                        u_cnt += 1
+                except Exception:
+                    break
+            if changed:
+                new_meta = dict(es_entry.meta or {})
+                new_meta["details"] = details
+                self.alert_cache.put(
+                    CACHE_SOURCE_ES,
+                    new_items,
+                    timeframe=es_entry.timeframe,
+                    meta=new_meta,
+                    fetched_at=es_entry.fetched_at,
+                )
+            return c_cnt, u_cnt
+
+        def _hyd_pb() -> tuple[int, int]:
+            c_cnt = 0
+            u_cnt = 0
+            pb_entry = self.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
+            rf_clients = {cid: cli for cid, _lbl, cli in self.get_rf_clients(scope="global")}
+            if pb_entry is None or not rf_clients:
+                return 0, 0
+            from soclens.rf_formatters import normalize_playbook_alert
+
+            details = dict(pb_entry.meta.get("details") or {}) if isinstance(pb_entry.meta, Mapping) else {}
+            new_items = [dict(x) for x in pb_entry.items]
+            changed = False
+            per_cnt = 0
+            for item in new_items:
+                if per_cnt >= max_per_source:
+                    continue
+                st_low = str(item.get("status") or "").strip().lower()
+                if st_low in {"resolved", "dismissed", "closed", "done"}:
+                    continue
+                pid = str(item.get("id") or item.get("playbook_alert_id") or "").strip()
+                cat = str(item.get("category") or "").strip()
+                if not pid or pid in details or not cat:
+                    continue
+                inst = str(item.get("_instance_id") or "primary").strip() or "primary"
+                rf_cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
+                fn = getattr(rf_cli, "get_playbook_alert", None) if rf_cli is not None else None
+                if not callable(fn):
+                    continue
+                per_cnt += 1
+                c_cnt += 1
+                try:
+                    resp = fn(cat, pid)
+                    det = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
+                    if isinstance(det, Mapping) and det:
+                        details[pid] = dict(det)
+                        norm_pb = normalize_playbook_alert(dict(det))
                         merged = merge_normalized_notes(
                             item.get("notes") or [],
-                            raw_notes or [],
-                            default_source="splunk_es",
+                            norm_pb.get("notes") or [],
+                            default_source="rf_playbook",
                             author_resolver=author_resolver,
                         )
                         item["notes"] = merged
                         cnt, latest = summarize_notes(merged)
                         item["notes_count"] = cnt
                         item["latest_note"] = latest
-                        details[eid] = {"notes": merged, "items": list(raw_notes or [])}
+                        if isinstance(det, Mapping):
+                            item["raw"] = dict(det)
                         changed = True
                         if merged:
-                            updated += 1
-                    except Exception:
-                        break
-                if changed:
-                    new_meta = dict(es_entry.meta or {})
-                    new_meta["details"] = details
-                    self.alert_cache.put(
-                        CACHE_SOURCE_ES,
-                        new_items,
-                        timeframe=es_entry.timeframe,
-                        meta=new_meta,
-                        fetched_at=es_entry.fetched_at,
-                    )
+                            u_cnt += 1
+                except Exception:
+                    break
+            if changed:
+                new_meta = dict(pb_entry.meta or {})
+                new_meta["details"] = details
+                self.alert_cache.put(
+                    CACHE_SOURCE_RF_PLAYBOOK,
+                    new_items,
+                    timeframe=pb_entry.timeframe,
+                    meta=new_meta,
+                    fetched_at=pb_entry.fetched_at,
+                )
+            return c_cnt, u_cnt
 
-        # 3. RF Playbook Alert details & log_entry notes
+        tasks: list[Callable[[], tuple[int, int]]] = []
+        if _want(CACHE_SOURCE_S1):
+            tasks.append(_hyd_s1)
+        if _want(CACHE_SOURCE_ES):
+            tasks.append(_hyd_es)
         if _want(CACHE_SOURCE_RF_PLAYBOOK):
-            pb_entry = self.alert_cache.get(CACHE_SOURCE_RF_PLAYBOOK)
-            rf_clients = {cid: cli for cid, _lbl, cli in self.get_rf_clients(scope="global")}
-            if pb_entry is not None and rf_clients:
-                from soclens.rf_formatters import normalize_playbook_alert
+            tasks.append(_hyd_pb)
 
-                details = dict(pb_entry.meta.get("details") or {}) if isinstance(pb_entry.meta, Mapping) else {}
-                new_items = [dict(x) for x in pb_entry.items]
-                changed = False
-                per_cnt = 0
-                for item in new_items:
-                    if per_cnt >= max_per_source:
-                        continue
-                    st_low = str(item.get("status") or "").strip().lower()
-                    if st_low in {"resolved", "dismissed", "closed", "done"}:
-                        continue
-                    pid = str(item.get("id") or item.get("playbook_alert_id") or "").strip()
-                    cat = str(item.get("category") or "").strip()
-                    if not pid or pid in details or not cat:
-                        continue
-                    inst = str(item.get("_instance_id") or "primary").strip() or "primary"
-                    rf_cli = rf_clients.get(inst) or next(iter(rf_clients.values()), None)
-                    fn = getattr(rf_cli, "get_playbook_alert", None) if rf_cli is not None else None
-                    if not callable(fn):
-                        continue
-                    per_cnt += 1
-                    checked += 1
-                    try:
-                        resp = fn(cat, pid)
-                        det = resp.get("data") if isinstance(resp, Mapping) and isinstance(resp.get("data"), Mapping) else resp
-                        if isinstance(det, Mapping) and det:
-                            details[pid] = dict(det)
-                            norm_pb = normalize_playbook_alert(dict(det))
-                            merged = merge_normalized_notes(
-                                item.get("notes") or [],
-                                norm_pb.get("notes") or [],
-                                default_source="rf_playbook",
-                                author_resolver=author_resolver,
-                            )
-                            item["notes"] = merged
-                            cnt, latest = summarize_notes(merged)
-                            item["notes_count"] = cnt
-                            item["latest_note"] = latest
-                            if isinstance(det, Mapping):
-                                item["raw"] = dict(det)
-                            changed = True
-                            if merged:
-                                updated += 1
-                    except Exception:
-                        break
-                if changed:
-                    new_meta = dict(pb_entry.meta or {})
-                    new_meta["details"] = details
-                    self.alert_cache.put(
-                        CACHE_SOURCE_RF_PLAYBOOK,
-                        new_items,
-                        timeframe=pb_entry.timeframe,
-                        meta=new_meta,
-                        fetched_at=pb_entry.fetched_at,
-                    )
+        if len(tasks) == 1:
+            c_cnt, u_cnt = tasks[0]()
+            checked += c_cnt
+            updated += u_cnt
+        elif tasks:
+            with ThreadPoolExecutor(
+                max_workers=len(tasks),
+                thread_name_prefix="soclens-hydrate-notes",
+            ) as pool:
+                futs = [pool.submit(fn) for fn in tasks]
+                for fut in as_completed(futs):
+                    with contextlib.suppress(Exception):
+                        c_cnt, u_cnt = fut.result()
+                        checked += c_cnt
+                        updated += u_cnt
 
         return {"checked": checked, "updated": updated}
 
@@ -5652,6 +6111,16 @@ class WebRuntimeState:
             auto_splunk_learning_enabled = False
             auto_s1_learning_enabled = False
             env_tenant_fields = []
+        from soclens.storage import normalize_ui_branding
+        from soclens.timezone import describe_timezone_for_web
+
+        tz_info = describe_timezone_for_web()
+        id_info = self.get_analyst_identity()
+        runtime_uid = self.get_active_user_analyst_id()
+        runtime_unlocked = bool(runtime_uid)
+        lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
+        prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
+
         pending_knowledge_count = 0
         knowledge_overview: dict[str, Any] = {
             "total_entries": 0,
@@ -5663,7 +6132,17 @@ class WebRuntimeState:
             "mapped_pct": 100.0,
             "discovered_tenants_count": 0,
         }
+        branding: dict[str, Any] = normalize_ui_branding(None)
+        any_user_pw = False
+        known_profiles: list[dict[str, Any]] = []
+        user_cred_db_count = 0
+
         if self.storage_error is None:
+            meta_fn = getattr(self.storage, "get_runtime_status_metadata", None)
+            meta_snap: dict[str, Any] | None = None
+            if callable(meta_fn):
+                with contextlib.suppress(Exception):
+                    meta_snap = meta_fn(lookup_uid, profile_name=prof_name)
             try:
                 all_k = self.learning_manager.list_entries(limit=1000)
                 pending_knowledge_count = sum(1 for e in all_k if e.status == "pending")
@@ -5673,7 +6152,12 @@ class WebRuntimeState:
                 un_k = max(0, len(all_k) - tm_k - gl_k)
                 tot_k = len(all_k)
                 mapped_pct = round(((tm_k + gl_k) / tot_k) * 100.0, 1) if tot_k > 0 else 100.0
-                tenants_cnt = len(self.storage.list_discovered_tenants(limit=500)) if hasattr(self.storage, "list_discovered_tenants") else 0
+                if meta_snap is not None:
+                    tenants_cnt = int(meta_snap.get("discovered_tenants_count") or 0)
+                elif hasattr(self.storage, "list_discovered_tenants"):
+                    tenants_cnt = len(self.storage.list_discovered_tenants(limit=500))
+                else:
+                    tenants_cnt = 0
                 knowledge_overview = {
                     "total_entries": tot_k,
                     "active_entries": active_k,
@@ -5686,47 +6170,38 @@ class WebRuntimeState:
                 }
             except Exception:
                 pending_knowledge_count = 0
-        from soclens.storage import normalize_ui_branding
-        from soclens.timezone import describe_timezone_for_web
 
-        tz_info = describe_timezone_for_web()
-        id_info = self.get_analyst_identity()
-        branding: dict[str, Any]
-        if self.storage_error is None:
-            try:
-                branding = self.storage.get_ui_branding()
-            except Exception:
-                branding = normalize_ui_branding(None)
-        else:
-            branding = normalize_ui_branding(None)
-        runtime_uid = self.get_active_user_analyst_id()
-        runtime_unlocked = bool(runtime_uid)
-        any_user_pw = False
-        known_profiles: list[dict[str, Any]] = []
-        user_cred_db_count = 0
-        if self.storage_error is None:
-            with contextlib.suppress(Exception):
-                any_user_pw = self.storage.has_user_profile()
-                known_profiles = [
-                    {
-                        "analyst_id": str(p.get("analyst_id") or ""),
-                        "display_name": str(p.get("display_name") or ""),
-                        "password_configured": bool(p.get("password_configured")),
-                    }
-                    for p in self.storage.list_user_profiles()
-                    if p.get("analyst_id")
-                ]
-                lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
-                if lookup_uid:
-                    user_cred_db_count = sum(
-                        1
-                        for c in self.storage.get_user_credentials(
-                            lookup_uid,
-                            profile_name=self.storage.config.profile_name,
-                            dek=None,
+            if meta_snap is not None:
+                raw_branding = meta_snap.get("branding")
+                if isinstance(raw_branding, dict):
+                    branding = raw_branding
+                any_user_pw = bool(meta_snap.get("any_user_password_configured"))
+                known_profiles = list(meta_snap.get("known_user_profiles") or [])
+                user_cred_db_count = int(meta_snap.get("user_cred_db_count") or 0)
+            else:
+                with contextlib.suppress(Exception):
+                    branding = self.storage.get_ui_branding()
+                with contextlib.suppress(Exception):
+                    any_user_pw = self.storage.has_user_profile()
+                    known_profiles = [
+                        {
+                            "analyst_id": str(p.get("analyst_id") or ""),
+                            "display_name": str(p.get("display_name") or ""),
+                            "password_configured": bool(p.get("password_configured")),
+                        }
+                        for p in self.storage.list_user_profiles()
+                        if p.get("analyst_id")
+                    ]
+                    if lookup_uid:
+                        user_cred_db_count = sum(
+                            1
+                            for c in self.storage.get_user_credentials(
+                                lookup_uid,
+                                profile_name=prof_name,
+                                dek=None,
+                            )
+                            if c.get("cred_configured")
                         )
-                        if c.get("cred_configured")
-                    )
         personal_active = self.get_personal_credentials_summary()
         return {
             "ok": True,
@@ -5914,6 +6389,7 @@ class WebRuntimeState:
         analyst_id: str | None,
         *,
         persist: bool = True,
+        broadcast_status: bool = True,
     ) -> dict[str, Any]:
         """Apply, optionally persist, and broadcast the instance analyst identity."""
         from soclens.settings import save_profile_settings, set_session_overrides
@@ -5944,7 +6420,8 @@ class WebRuntimeState:
 
         info = self.get_analyst_identity()
         if not self.shutdown_event.is_set():
-            self.sse_bus.publish("status", self.get_status_payload())
+            if broadcast_status:
+                self.sse_bus.publish("status", self.get_status_payload())
             self.sse_bus.publish("broadcast", {"kind": "identity_updated", **info})
         return {**info, "persisted": persisted}
 
@@ -6029,6 +6506,9 @@ class WebRuntimeState:
         self.shutdown_event.set()
         self._brand_watch_stop_event.set()
         self._live_sync_stop_event.set()
+        with self._live_refresh_lock:
+            self._live_refresh_gen += 1
+            self._live_refresh_state["active"] = False
         if self.storage_error is None:
             try:
                 self.storage.remove_sync_peer_heartbeat(self._instance_id)

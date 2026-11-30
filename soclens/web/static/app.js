@@ -1406,19 +1406,19 @@
       try {
         window.sessionStorage && window.sessionStorage.removeItem("soclens_user_unlock_dismissed");
       } catch (_err) {}
-      let st = null;
-      try {
-        st = await API.apiFetch("/api/status");
-        applyStatusPayload(st);
-      } catch (_err) {
-        applyStatusPayload({
-          user_unlocked: true,
-          user_analyst_id: aid,
-          runtime_user_unlocked: true,
-          runtime_user_analyst_id: aid,
-          personal_credentials_active: profRes && profRes.personal_credentials_active ? profRes.personal_credentials_active : undefined,
-        });
-      }
+      const quickStatus = {
+        user_unlocked: Boolean(profRes && profRes.user_unlocked !== undefined ? profRes.user_unlocked : true),
+        user_analyst_id: (profRes && profRes.analyst_id) || aid,
+        runtime_user_unlocked: Boolean(profRes && profRes.runtime_user_unlocked !== undefined ? profRes.runtime_user_unlocked : true),
+        runtime_user_analyst_id: (profRes && profRes.runtime_user_analyst_id) || aid,
+        analyst_id: (profRes && profRes.analyst_id) || aid,
+        known_user_profiles: Array.isArray(profRes && profRes.known_user_profiles) ? profRes.known_user_profiles : undefined,
+        any_user_password_configured: (profRes && typeof profRes.any_user_password_configured === "boolean") ? profRes.any_user_password_configured : undefined,
+        personal_credentials_active: (profRes && profRes.personal_credentials_active) ? profRes.personal_credentials_active : undefined,
+      };
+      applyStatusPayload(quickStatus);
+      const st = quickStatus;
+      API.apiFetch("/api/status").then(applyStatusPayload).catch(function () {});
       try {
         window.dispatchEvent(new CustomEvent("soclens:user_unlocked", { detail: { analyst_id: aid, profile: profRes, status: st } }));
       } catch (_err) {}

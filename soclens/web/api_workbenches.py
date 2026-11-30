@@ -8,6 +8,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, unquote
@@ -33,6 +34,7 @@ from soclens.client import RecordedFutureClient, RecordedFutureError
 from soclens.config import get_s1_tier_config, record_api_error
 from soclens.event_tracker import (
     EventSourceKind,
+    UniqueEvent,
     infer_s1_source_kind,
     normalize_unique_event,
 )
@@ -46,6 +48,7 @@ from soclens.filters import (
     build_playbook_date_range,
     timestamp_matches_timeframe,
 )
+from soclens.identity import analyst_ids_match
 from soclens.llm import infer_ai_verdict, normalize_concise_ticket_note
 from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.osint import OSINT_SOURCE_CATALOG
@@ -3491,6 +3494,8 @@ def _resolve_queue_source_items(
     client_available: bool,
     refresh: bool,
     locked: bool,
+    cached_only: bool = False,
+    already_loaded: bool = False,
     limit: int,
     canon_tf: str,
     cache_tf: str,
@@ -3510,7 +3515,13 @@ def _resolve_queue_source_items(
             cur_entry, canon_tf, date_from=clean_from, date_to=clean_to
         )
     )
-    if (refresh or need_tf) and client_available and (refresh or not locked):
+    if (
+        (not cached_only)
+        and (not already_loaded)
+        and (refresh or need_tf)
+        and client_available
+        and (refresh or not locked)
+    ):
         if refresh or source_key not in pre_errors:
             runtime.ensure_source_loaded(
                 source_key,
@@ -3563,6 +3574,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
     verdict_filter = str(qp.get("verdict") or "").strip().lower()
     q_filter = str(qp.get("q") or "").strip().lower()
     refresh = str(qp.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+    cached_only = parse_strict_bool(qp.get("cached_only"), default=False)
     hydrate_notes = parse_strict_bool(qp.get("hydrate_notes"), default=False)
     raw_tf = str(qp.get("timeframe") or "").strip()
     raw_from = str(qp.get("date_from") or "").strip()
@@ -3576,11 +3588,36 @@ async def queue_endpoint(request: Request) -> JSONResponse:
         limit = 200
 
     def _run() -> dict[str, Any]:
-        q_aid, q_actor_label = _resolve_actor_labels(runtime, request)
-        q_alias_map = runtime.build_platform_user_alias_map(
-            analyst_id=q_aid,
-            display_name=q_actor_label,
-        )
+        sess_uid, _u_ok, _u_dek = get_request_user_context(request)
+        ident = runtime.get_analyst_identity()
+        q_aid = str(sess_uid or ident.get("analyst_id") or "").strip() or "soc_analyst"
+        alias_bundle: dict[str, Any] | None = None
+        if runtime.storage_error is None and callable(getattr(runtime.storage, "get_queue_alias_bundle", None)):
+            with contextlib.suppress(Exception):
+                prof_name = (
+                    str(getattr(runtime.storage.config, "profile_name", "default") or "default").strip()
+                    or "default"
+                )
+                alias_bundle = runtime.storage.get_queue_alias_bundle(profile_name=prof_name)
+        if alias_bundle is not None:
+            q_actor_label = q_aid
+            for prof in alias_bundle.get("user_profiles") or ():
+                if analyst_ids_match(str(prof.get("analyst_id") or ""), q_aid):
+                    disp = str(prof.get("display_name") or "").strip()
+                    if disp:
+                        q_actor_label = disp
+                    break
+            q_alias_map = runtime.build_platform_user_alias_map(
+                analyst_id=q_aid,
+                display_name=q_actor_label,
+                alias_bundle=alias_bundle,
+            )
+        else:
+            q_aid, q_actor_label = _resolve_actor_labels(runtime, request)
+            q_alias_map = runtime.build_platform_user_alias_map(
+                analyst_id=q_aid,
+                display_name=q_actor_label,
+            )
 
         def _q_author_resolver(
             label: str,
@@ -3602,6 +3639,17 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             "recorded_future": 0,
         }
         unified_rows: list[dict[str, Any]] = []
+        pending_norm: list[
+            tuple[
+                UniqueEvent,
+                dict[str, Any],
+                EventSourceKind,
+                str,
+                str | None,
+                list[str] | None,
+                Mapping[str, Any] | None,
+            ]
+        ] = []
 
         def _append_normalized(
             raw_item: dict[str, Any],
@@ -3617,204 +3665,234 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             except Exception as exc:
                 logger.debug("Skipping unnormalizable %s item: %s", source_kind, exc)
                 return
-            meta = ev.metadata if isinstance(ev.metadata, dict) else {}
-            agent_rt = _as_map(raw_item.get("agentRealtimeInfo"))
-            agent_det = _as_map(raw_item.get("agentDetectionInfo"))
-            threat_info = _as_map(raw_item.get("threatInfo"))
-            cloud_info = _as_map(raw_item.get("cloudAlertInfo"))
-            tenant = (
-                tenant_override
-                or str(raw_item.get("tenant") or raw_item.get("tenant_id") or "").strip()
-                or str(meta.get("site_name") or meta.get("site_id") or "").strip()
-                or ev.scope
-                or "default"
+            pending_norm.append(
+                (
+                    ev,
+                    raw_item,
+                    source_kind,
+                    source_group,
+                    tenant_override,
+                    image_keys,
+                    cached_detail,
+                )
             )
-            panels = runtime.event_ai_store.get_panels(ev.event_key)
-            short_note = ""
-            ai_verdict = str(raw_item.get("ai_verdict") or "").strip().lower() or "untriaged"
-            if panels:
-                latest_panel = panels[-1]
-                if latest_panel.answer_markdown:
-                    short_note = normalize_concise_ticket_note(latest_panel.answer_markdown)
-                    inferred = _infer_ai_verdict(latest_panel.answer_markdown)
-                    if inferred != "untriaged":
-                        ai_verdict = inferred
 
-            entities: list[str] = []
-            seen_ents: set[str] = set()
-            for candidate in (
-                raw_item.get("host"),
-                raw_item.get("computerName"),
-                agent_rt.get("agentComputerName"),
-                agent_det.get("agentComputerName"),
-                raw_item.get("src"),
-                raw_item.get("src_ip"),
-                raw_item.get("dest"),
-                raw_item.get("dest_ip"),
-                raw_item.get("user"),
-                meta.get("host"),
-                meta.get("hostname"),
-                meta.get("ip"),
-                meta.get("user"),
-                meta.get("risk_object"),
-            ):
-                s_val = str(candidate or "").strip()
-                if s_val and s_val not in ("—", "-") and s_val not in seen_ents:
-                    seen_ents.add(s_val)
-                    entities.append(s_val)
-            raw_ents = raw_item.get("entities")
-            if isinstance(raw_ents, list):
-                for e in raw_ents:
-                    s_val = (
-                        str(e.get("name") or e.get("value") or e.get("id") or "").strip()
-                        if isinstance(e, dict)
-                        else str(e or "").strip()
-                    )
-                    if s_val and s_val not in seen_ents:
+        def _finalize_normalized_rows() -> None:
+            if not pending_norm:
+                return
+            ev_keys = [item[0].event_key for item in pending_norm]
+            if callable(getattr(runtime.event_ai_store, "get_panels_map", None)):
+                panels_by_key = runtime.event_ai_store.get_panels_map(ev_keys)
+            else:
+                panels_by_key = {k: runtime.event_ai_store.get_panels(k) for k in set(ev_keys)}
+            for (
+                ev,
+                raw_item,
+                source_kind,
+                source_group,
+                tenant_override,
+                image_keys,
+                cached_detail,
+            ) in pending_norm:
+                meta = ev.metadata if isinstance(ev.metadata, dict) else {}
+                agent_rt = _as_map(raw_item.get("agentRealtimeInfo"))
+                agent_det = _as_map(raw_item.get("agentDetectionInfo"))
+                threat_info = _as_map(raw_item.get("threatInfo"))
+                cloud_info = _as_map(raw_item.get("cloudAlertInfo"))
+                tenant = (
+                    tenant_override
+                    or str(raw_item.get("tenant") or raw_item.get("tenant_id") or "").strip()
+                    or str(meta.get("site_name") or meta.get("site_id") or "").strip()
+                    or ev.scope
+                    or "default"
+                )
+                panels = panels_by_key.get(ev.event_key) or []
+                short_note = ""
+                ai_verdict = str(raw_item.get("ai_verdict") or "").strip().lower() or "untriaged"
+                if panels:
+                    latest_panel = panels[-1]
+                    if latest_panel.answer_markdown:
+                        short_note = normalize_concise_ticket_note(latest_panel.answer_markdown)
+                        inferred = _infer_ai_verdict(latest_panel.answer_markdown)
+                        if inferred != "untriaged":
+                            ai_verdict = inferred
+
+                entities: list[str] = []
+                seen_ents: set[str] = set()
+                for candidate in (
+                    raw_item.get("host"),
+                    raw_item.get("computerName"),
+                    agent_rt.get("agentComputerName"),
+                    agent_det.get("agentComputerName"),
+                    raw_item.get("src"),
+                    raw_item.get("src_ip"),
+                    raw_item.get("dest"),
+                    raw_item.get("dest_ip"),
+                    raw_item.get("user"),
+                    meta.get("host"),
+                    meta.get("hostname"),
+                    meta.get("ip"),
+                    meta.get("user"),
+                    meta.get("risk_object"),
+                ):
+                    s_val = str(candidate or "").strip()
+                    if s_val and s_val not in ("—", "-") and s_val not in seen_ents:
                         seen_ents.add(s_val)
                         entities.append(s_val)
+                raw_ents = raw_item.get("entities")
+                if isinstance(raw_ents, list):
+                    for e in raw_ents:
+                        s_val = (
+                            str(e.get("name") or e.get("value") or e.get("id") or "").strip()
+                            if isinstance(e, dict)
+                            else str(e or "").strip()
+                        )
+                        if s_val and s_val not in seen_ents:
+                            seen_ents.add(s_val)
+                            entities.append(s_val)
 
-            severity_val = (
-                str(
-                    ev.severity
-                    or raw_item.get("urgency")
-                    or raw_item.get("severity")
-                    or threat_info.get("severity")
-                    or cloud_info.get("severity")
+                severity_val = (
+                    str(
+                        ev.severity
+                        or raw_item.get("urgency")
+                        or raw_item.get("severity")
+                        or threat_info.get("severity")
+                        or cloud_info.get("severity")
+                        or "medium"
+                    )
+                    .strip()
+                    .lower()
                     or "medium"
                 )
-                .strip()
-                .lower()
-                or "medium"
-            )
-            status_val = (
-                str(
-                    ev.status
-                    or raw_item.get("status")
-                    or threat_info.get("incidentStatus")
-                    or cloud_info.get("incidentStatus")
+                status_val = (
+                    str(
+                        ev.status
+                        or raw_item.get("status")
+                        or threat_info.get("incidentStatus")
+                        or cloud_info.get("incidentStatus")
+                        or "Open"
+                    ).strip()
                     or "Open"
-                ).strip()
-                or "Open"
-            )
-            site_id_val = str(
-                raw_item.get("siteId")
-                or meta.get("site_id")
-                or agent_rt.get("siteId")
-                or agent_det.get("siteId")
-                or ""
-            ).strip()
-            raw_sname_val = str(
-                raw_item.get("siteName")
-                or meta.get("site_name")
-                or agent_rt.get("siteName")
-                or agent_det.get("siteName")
-                or ""
-            ).strip()
-            site_name_val = (
-                raw_sname_val
-                if raw_sname_val
-                and (not site_id_val or raw_sname_val.casefold() != site_id_val.casefold())
-                else ""
-            )
-            site_code_val = str(
-                raw_item.get("siteCode")
-                or meta.get("site_code")
-                or meta.get("siteCode")
-                or site_name_val
-                or tenant
-                or ""
-            ).strip()
-            raw_site_mapping = raw_item.get("_site_mapping")
-            meta_site_mapping = meta.get("site_mapping")
-            site_mapping_val = (
-                dict(raw_site_mapping)
-                if isinstance(raw_site_mapping, Mapping)
-                else (
-                    dict(meta_site_mapping)
-                    if isinstance(meta_site_mapping, Mapping)
-                    else None
                 )
-            )
-            platform_notes = extract_item_notes(
-                raw_item,
-                source_kind=source_kind,
-                cached_detail=cached_detail,
-                author_resolver=_q_author_resolver,
-            )
-            notes_count, latest_note = summarize_notes(platform_notes)
-            summary_fields = _build_queue_summary_fields(
-                source_kind,
-                raw_item,
-                meta,
-                author_resolver=_q_author_resolver,
-            )
-            if notes_count > 0:
-                summary_fields["notes_count"] = notes_count
-                summary_fields["latest_note"] = latest_note
-            raw_assignee = ""
-            if source_kind == "splunk_es":
-                raw_assignee = str(
-                    raw_item.get("owner") or summary_fields.get("owner") or ""
-                ).strip()
-            elif source_kind in ("s1_threat", "s1_cloud_alert"):
-                raw_assignee = str(
-                    raw_item.get("assignedTo")
-                    or raw_item.get("assignee")
-                    or threat_info.get("assignedTo")
-                    or summary_fields.get("assigned_to")
+                site_id_val = str(
+                    raw_item.get("siteId")
+                    or meta.get("site_id")
+                    or agent_rt.get("siteId")
+                    or agent_det.get("siteId")
                     or ""
                 ).strip()
-            else:
-                raw_assignee = str(
-                    raw_item.get("assignee") or summary_fields.get("assignee") or ""
+                raw_sname_val = str(
+                    raw_item.get("siteName")
+                    or meta.get("site_name")
+                    or agent_rt.get("siteName")
+                    or agent_det.get("siteName")
+                    or ""
                 ).strip()
-            if raw_assignee.casefold() in {"unassigned", "-", "—", "none"}:
+                site_name_val = (
+                    raw_sname_val
+                    if raw_sname_val
+                    and (not site_id_val or raw_sname_val.casefold() != site_id_val.casefold())
+                    else ""
+                )
+                site_code_val = str(
+                    raw_item.get("siteCode")
+                    or meta.get("site_code")
+                    or meta.get("siteCode")
+                    or site_name_val
+                    or tenant
+                    or ""
+                ).strip()
+                raw_site_mapping = raw_item.get("_site_mapping")
+                meta_site_mapping = meta.get("site_mapping")
+                site_mapping_val = (
+                    dict(raw_site_mapping)
+                    if isinstance(raw_site_mapping, Mapping)
+                    else (
+                        dict(meta_site_mapping)
+                        if isinstance(meta_site_mapping, Mapping)
+                        else None
+                    )
+                )
+                platform_notes = extract_item_notes(
+                    raw_item,
+                    source_kind=source_kind,
+                    cached_detail=cached_detail,
+                    author_resolver=_q_author_resolver,
+                )
+                notes_count, latest_note = summarize_notes(platform_notes)
+                summary_fields = _build_queue_summary_fields(
+                    source_kind,
+                    raw_item,
+                    meta,
+                    author_resolver=_q_author_resolver,
+                )
+                if notes_count > 0:
+                    summary_fields["notes_count"] = notes_count
+                    summary_fields["latest_note"] = latest_note
                 raw_assignee = ""
-            assignee_display = (
-                runtime.resolve_soclens_user_label(raw_assignee, alias_map=q_alias_map)
-                if raw_assignee
-                else ""
-            )
+                if source_kind == "splunk_es":
+                    raw_assignee = str(
+                        raw_item.get("owner") or summary_fields.get("owner") or ""
+                    ).strip()
+                elif source_kind in ("s1_threat", "s1_cloud_alert"):
+                    raw_assignee = str(
+                        raw_item.get("assignedTo")
+                        or raw_item.get("assignee")
+                        or threat_info.get("assignedTo")
+                        or summary_fields.get("assigned_to")
+                        or ""
+                    ).strip()
+                else:
+                    raw_assignee = str(
+                        raw_item.get("assignee") or summary_fields.get("assignee") or ""
+                    ).strip()
+                if raw_assignee.casefold() in {"unassigned", "-", "—", "none"}:
+                    raw_assignee = ""
+                assignee_display = (
+                    runtime.resolve_soclens_user_label(raw_assignee, alias_map=q_alias_map)
+                    if raw_assignee
+                    else ""
+                )
 
-            row = {
-                "event_key": ev.event_key,
-                "source_kind": ev.source_kind,
-                "source_group": source_group,
-                "native_id": ev.native_id,
-                "scope": ev.scope,
-                "tenant": tenant,
-                "site_id": site_id_val,
-                "site_name": site_name_val,
-                "site_code": site_code_val,
-                "site_mapping": site_mapping_val,
-                "title": ev.title or ev.native_id,
-                "rule": ev.title or raw_item.get("rule_name") or raw_item.get("rule") or ev.native_id,
-                "severity": severity_val,
-                "status": status_val,
-                "status_label": str(raw_item.get("status_label") or status_val or "Open"),
-                "platformStatus": str(raw_item.get("status_label") or status_val or "Open"),
-                "assignee": raw_assignee,
-                "assignee_display": assignee_display,
-                "timestamp": ev.timestamp,
-                "summary": ev.summary,
-                "entities": entities[:8],
-                "ai_verdict": ai_verdict,
-                "verdict": ai_verdict,
-                "short_note": short_note,
-                "notes": platform_notes,
-                "notes_count": notes_count,
-                "latest_note": latest_note,
-                "panel_count": len(panels),
-                "image_keys": list(image_keys or raw_item.get("image_keys") or []),
-                "summary_fields": summary_fields,
-                "detail_loaded": bool(raw_item.get("_detail_loaded")),
-                "instance_id": str(raw_item.get("_instance_id") or "").strip() or None,
-                "instance_label": str(raw_item.get("_instance_label") or "").strip() or None,
-                "metadata": dict(ev.metadata),
-                "raw": dict(raw_item),
-            }
-            unified_rows.append(row)
+                unified_rows.append(
+                    {
+                        "event_key": ev.event_key,
+                        "source_kind": ev.source_kind,
+                        "source_group": source_group,
+                        "native_id": ev.native_id,
+                        "scope": ev.scope,
+                        "tenant": tenant,
+                        "site_id": site_id_val,
+                        "site_name": site_name_val,
+                        "site_code": site_code_val,
+                        "site_mapping": site_mapping_val,
+                        "title": ev.title or ev.native_id,
+                        "rule": ev.title or raw_item.get("rule_name") or raw_item.get("rule") or ev.native_id,
+                        "severity": severity_val,
+                        "status": status_val,
+                        "status_label": str(raw_item.get("status_label") or status_val or "Open"),
+                        "platformStatus": str(raw_item.get("status_label") or status_val or "Open"),
+                        "assignee": raw_assignee,
+                        "assignee_display": assignee_display,
+                        "timestamp": ev.timestamp,
+                        "summary": ev.summary,
+                        "entities": entities[:8],
+                        "ai_verdict": ai_verdict,
+                        "verdict": ai_verdict,
+                        "short_note": short_note,
+                        "notes": platform_notes,
+                        "notes_count": notes_count,
+                        "latest_note": latest_note,
+                        "panel_count": len(panels),
+                        "image_keys": list(image_keys or raw_item.get("image_keys") or []),
+                        "summary_fields": summary_fields,
+                        "detail_loaded": bool(raw_item.get("_detail_loaded")),
+                        "instance_id": str(raw_item.get("_instance_id") or "").strip() or None,
+                        "instance_label": str(raw_item.get("_instance_label") or "").strip() or None,
+                        "metadata": dict(ev.metadata),
+                        "raw": dict(raw_item),
+                    }
+                )
 
         target_cache_keys: list[str] = []
         if "splunk_es" in selected_sources:
@@ -3826,17 +3904,88 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         if not refresh and target_cache_keys:
             runtime._sync_hydrate_from_storage(target_cache_keys, emit_sse=False)
-            if any(runtime.alert_cache.get(k) is None for k in target_cache_keys):
+            if (not cached_only) and any(runtime.alert_cache.get(k) is None for k in target_cache_keys):
                 runtime.wait_for_alert_preload(target_cache_keys, timeout=2.0)
 
         pre_errors = runtime.get_source_errors()
         locked = is_settings_locked()
         configured_map: dict[str, bool] = {}
 
+        beyond_req = is_uncacheable_beyond_30d(canon_tf, date_from=clean_from, date_to=clean_to)
+
+        def _need_client(keys: tuple[str, ...]) -> bool:
+            if refresh or hydrate_notes:
+                return True
+            for ck in keys:
+                cur_ent = runtime.alert_cache.get(ck)
+                if cur_ent is None:
+                    return True
+                if not cached_only and (
+                    beyond_req or not entry_covers_timeframe(cur_ent, canon_tf, date_from=clean_from, date_to=clean_to)
+                ):
+                    return True
+            return False
+
+        # Resolve upstream clients only when cache miss/expansion/refresh needs live access.
+        es_cli = runtime.get_splunk_es_client() if ("splunk_es" in selected_sources and _need_client((CACHE_SOURCE_ES,))) else None
+        s1_cli = runtime.get_s1_client() if ("sentinelone" in selected_sources and _need_client((CACHE_SOURCE_S1,))) else None
+        rf_cli = (
+            runtime.get_rf_client()
+            if ("recorded_future" in selected_sources and _need_client((CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK)))
+            else None
+        )
+        client_avail_by_cache = {
+            CACHE_SOURCE_ES: (es_cli is not None) if "splunk_es" in selected_sources else False,
+            CACHE_SOURCE_S1: (s1_cli is not None) if "sentinelone" in selected_sources else False,
+            CACHE_SOURCE_RF: (rf_cli is not None) if "recorded_future" in selected_sources else False,
+            CACHE_SOURCE_RF_PLAYBOOK: (rf_cli is not None) if "recorded_future" in selected_sources else False,
+        }
+        limit_by_cache = {
+            CACHE_SOURCE_ES: min(limit, 100),
+            CACHE_SOURCE_S1: limit,
+            CACHE_SOURCE_RF: min(limit, 100),
+            CACHE_SOURCE_RF_PLAYBOOK: min(limit, 100),
+        }
+        prewarmed_keys: set[str] = set()
+        if not cached_only and (refresh or not locked):
+            keys_to_warm: list[str] = []
+            for ck in target_cache_keys:
+                if not client_avail_by_cache.get(ck, False):
+                    continue
+                if not refresh and ck in pre_errors:
+                    continue
+                cur_ent = runtime.alert_cache.get(ck)
+                if refresh or beyond_req or cur_ent is None or not entry_covers_timeframe(
+                    cur_ent, canon_tf, date_from=clean_from, date_to=clean_to
+                ):
+                    keys_to_warm.append(ck)
+            if len(keys_to_warm) > 1:
+                with ThreadPoolExecutor(
+                    max_workers=len(keys_to_warm),
+                    thread_name_prefix="soclens-queue-warm",
+                ) as warm_pool:
+                    warm_futs = [
+                        warm_pool.submit(
+                            runtime.ensure_source_loaded,
+                            ck,
+                            force_refresh=bool(refresh),
+                            limit=limit_by_cache.get(ck, limit),
+                            timeframe=canon_tf,
+                            date_from=clean_from,
+                            date_to=clean_to,
+                        )
+                        for ck in keys_to_warm
+                    ]
+                    for wf in warm_futs:
+                        with contextlib.suppress(Exception):
+                            wf.result()
+                pre_errors = runtime.get_source_errors()
+                prewarmed_keys.update(keys_to_warm)
+
         # 1. Splunk ES
         if "splunk_es" in selected_sources:
-            es = runtime.get_splunk_es_client()
-            es_limit = min(limit, 100)
+            es = es_cli
+            es_limit = limit_by_cache[CACHE_SOURCE_ES]
             configured_map[CACHE_SOURCE_ES] = es is not None
             es_entry, es_items, es_meta, filter_es_ts = _resolve_queue_source_items(
                 runtime,
@@ -3844,6 +3993,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=es is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_ES in prewarmed_keys),
                 limit=es_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -3892,7 +4043,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         # 2. SentinelOne (Threats + Cloud Alerts)
         if "sentinelone" in selected_sources:
-            s1 = runtime.get_s1_client()
+            s1 = s1_cli
             configured_map[CACHE_SOURCE_S1] = s1 is not None
             s1_entry, s1_items, s1_meta, filter_s1_ts = _resolve_queue_source_items(
                 runtime,
@@ -3900,6 +4051,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=s1 is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_S1 in prewarmed_keys),
                 limit=limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -3944,24 +4097,24 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                         ts_val, canon_tf, date_from=clean_from, date_to=clean_to
                     ):
                         continue
-                ident = extract_s1_record_identifiers(item)
-                if ident.site_id and not ident.site_name and not ident.tenant_id:
-                    ukey = (ident.instance_id, ident.site_id)
+                s1_ident = extract_s1_record_identifiers(item)
+                if s1_ident.site_id and not s1_ident.site_name and not s1_ident.tenant_id:
+                    ukey = (s1_ident.instance_id, s1_ident.site_id)
                     ubucket = unmapped_buckets.get(ukey)
                     if ubucket is None:
                         ubucket = {
-                            "instance_id": ident.instance_id,
-                            "site_id": ident.site_id,
-                            "tenant_id": ident.tenant_id,
+                            "instance_id": s1_ident.instance_id,
+                            "site_id": s1_ident.site_id,
+                            "tenant_id": s1_ident.tenant_id,
                             "alert_count": 0,
                         }
                         unmapped_buckets[ukey] = ubucket
                     ubucket["alert_count"] += 1
                 ten = (
-                    ident.tenant_id
-                    or ident.site_name
-                    or ident.site_id
-                    or ident.account_name
+                    s1_ident.tenant_id
+                    or s1_ident.site_name
+                    or s1_ident.site_id
+                    or s1_ident.account_name
                     or None
                 )
                 tid = str(item.get("id") or "").strip()
@@ -3980,8 +4133,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         # 3. Recorded Future (Classic + Playbook)
         if "recorded_future" in selected_sources:
-            rf = runtime.get_rf_client()
-            rf_limit = min(limit, 100)
+            rf = rf_cli
+            rf_limit = limit_by_cache[CACHE_SOURCE_RF]
             for rf_key in (CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK):
                 configured_map[rf_key] = rf is not None
 
@@ -3991,6 +4144,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=rf is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4025,6 +4180,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 client_available=rf is not None,
                 refresh=refresh,
                 locked=locked,
+                cached_only=cached_only,
+                already_loaded=(CACHE_SOURCE_RF_PLAYBOOK in prewarmed_keys),
                 limit=rf_limit,
                 canon_tf=canon_tf,
                 cache_tf=cache_tf,
@@ -4065,6 +4222,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     image_keys=item_imgs,
                 )
 
+        _finalize_normalized_rows()
         filtered: list[dict[str, Any]] = []
         for row in unified_rows:
             if tenant_filter and tenant_filter != "all" and tenant_filter not in str(row["tenant"]).lower():
@@ -4159,6 +4317,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     "cache_status": cache_status,
                     "source_errors": source_errors,
                     "sync_leases": active_leases,
+                    "live_refresh": runtime.get_live_refresh_status(),
                     "warnings": warnings,
                     "unmapped_s1_sites": unmapped_s1_sites,
                 }
@@ -5622,6 +5781,41 @@ async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+async def queue_live_refresh_endpoint(request: Request) -> JSONResponse:
+    """Trigger non-blocking newest-first, older-later progressive background refresh."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    if request.method.upper() == "GET":
+        return JSONResponse({"ok": True, **runtime.get_live_refresh_status()})
+    if is_settings_locked():
+        return JSONResponse(
+            {"ok": False, "error": "Settings vault is locked.", "active": False},
+            status_code=400,
+        )
+    body: dict[str, Any] = {}
+    with contextlib.suppress(ValueError):
+        body = await _parse_json_body(request)
+    raw_sources = body.get("sources")
+    src_list = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else None
+    raw_tf = str(body.get("timeframe") or "last_24h").strip() or "last_24h"
+    raw_from = str(body.get("date_from") or "").strip()
+    raw_to = str(body.get("date_to") or "").strip()
+    force_refresh = parse_strict_bool(body.get("force_refresh"), default=False)
+    try:
+        limit = max(1, min(int(body.get("limit") or 200), 500))
+    except (TypeError, ValueError):
+        limit = 200
+
+    status = runtime.start_progressive_queue_refresh(
+        sources=src_list,
+        timeframe=raw_tf,
+        date_from=raw_from,
+        date_to=raw_to,
+        force_refresh=force_refresh,
+        limit=limit,
+    )
+    return JSONResponse({"ok": True, **status})
+
+
 async def s1_site_mappings_endpoint(request: Request) -> JSONResponse:
     """List, upsert/pin, or delete SentinelOne site_id -> site_name / tenant_id mappings."""
     runtime: WebRuntimeState = request.app.state.runtime
@@ -5838,6 +6032,7 @@ WORKBENCH_ROUTES: list[Route] = [
     Route("/api/queue/note", queue_note_endpoint, methods=["POST"]),
     Route("/api/queue/assign-self", queue_assign_self_endpoint, methods=["POST"]),
     Route("/api/queue/notes/sync", queue_hydrate_notes_endpoint, methods=["POST"]),
+    Route("/api/queue/live-refresh", queue_live_refresh_endpoint, methods=["GET", "POST"]),
     Route("/api/research/sources", research_sources_endpoint, methods=["GET"]),
     Route("/api/research", research_run_endpoint, methods=["POST"]),
     Route("/api/research/run", research_run_endpoint, methods=["POST"]),

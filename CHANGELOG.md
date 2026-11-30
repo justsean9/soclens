@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-11-30
+
+### Performance
+- **Eliminated Remote PostgreSQL RTT Stalls & Lock Contention (`soclens.storage`)**:
+  - Released `StorageManager._lock` around non-SQLite database transactions so concurrent UI reads (PAM unlock, `/api/status`, chat presence, dashboard) no longer stall behind background writes on high-latency WAN/Tailscale links.
+  - Replaced per-row N+1 loops with batched multi-row `ON CONFLICT` upserts across `upsert_alerts_snapshot`, `upsert_ioc_sighting`, `append_audit_entries`, `push_admin_controlled_settings`, and `upsert_live_chat_state`.
+  - Consolidated multi-session readers (status, user profile bundle, cluster status, fast-poll peer lookup), skipped redundant snapshot rewrites when delta refreshes return zero updates while still advancing sync lease timestamps, and avoided blocking unlock modal close on a redundant `/api/status` fetch.
+- **Eliminated Queue DB Stalls & N+1 Lookups (`soclens.web`, `soclens.storage`)**:
+  - Added batched `event_ai_panels_map` lookup, single-session `get_queue_alias_bundle`, metadata-first snapshot version checks, idle-aware pre-ping on remote DB connections, and skipped redundant 800-row `alerts_history` scans when SentinelOne sites already resolve.
+  - Parallelized multi-source queue loads and background notes hydration.
+
+### Added
+- **Progressive Live-Load Event Queue (`POST`/`GET /api/queue/live-refresh`, `GET /api/queue?cached_only=1`)**:
+  - Queue refreshes now return cached events immediately and run progressive reverse-chronological loading in the background: streaming newest alerts first (`delta` / `last_24h` across sources in parallel) before backfilling older time windows, coalescing `covered_ranges`, and pushing live SSE updates into the Web UI as batches land.
+
 ## [3.0.1] - 2026-11-29
 
 ### Security & Release Engineering

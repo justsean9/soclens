@@ -2773,6 +2773,7 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
                         runtime.storage.get_freeform_thread,
                         viewer_id=viewer_id,
                         enforce_access=True,
+                        include_messages=False,
                     )
                     t = runtime.storage.get_freeform_thread(scope_id, **get_kw)
                 except PermissionError as exc:
@@ -2822,6 +2823,7 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
                     runtime.storage.get_freeform_thread,
                     viewer_id=actor_id,
                     enforce_access=True,
+                    include_messages=False,
                 )
                 thread = runtime.storage.get_freeform_thread(scope_id, **get_kw)
             except PermissionError as exc:

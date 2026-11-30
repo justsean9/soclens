@@ -719,13 +719,57 @@ class AlertCacheStore:
         if stor is None:
             return []
         target_sources = tuple(sources) if sources is not None else ALL_CACHE_SOURCES
-        loaded: list[str] = []
-        for source in target_sources:
+        list_versions_fn = getattr(stor, "list_alert_snapshot_versions", None)
+        get_multi_fn = getattr(stor, "get_alerts_snapshots", None)
+        stale_sources: list[str] = list(target_sources)
+        if callable(list_versions_fn):
             try:
-                snap = stor.get_alerts_snapshot(source)
+                versions = list_versions_fn(target_sources)
+                if isinstance(versions, Mapping):
+                    need_fetch: list[str] = []
+                    with self._lock:
+                        for src in target_sources:
+                            ver = versions.get(src)
+                            if not isinstance(ver, Mapping):
+                                continue
+                            db_fetched = float(ver.get("fetched_at") or 0.0)
+                            db_tf = str(ver.get("timeframe") or "last_24h").strip() or "last_24h"
+                            existing = self._entries.get(src)
+                            if (
+                                existing is None
+                                or db_fetched > (existing.fetched_at + 1e-6)
+                                or (db_tf != existing.timeframe and db_fetched >= existing.fetched_at)
+                            ):
+                                need_fetch.append(src)
+                    stale_sources = need_fetch
+                    if not stale_sources:
+                        return []
             except Exception as exc:
-                logger.debug("Skipping unreadable storage alert snapshot %s: %s", source, exc)
-                continue
+                logger.debug("Snapshot version check fell back to full read: %s", exc)
+
+        snaps_by_source: dict[str, dict[str, Any]] = {}
+        if callable(get_multi_fn):
+            try:
+                fetched_map = get_multi_fn(stale_sources)
+                if isinstance(fetched_map, Mapping):
+                    snaps_by_source = {
+                        str(k): dict(v)
+                        for k, v in fetched_map.items()
+                        if isinstance(v, Mapping)
+                    }
+            except Exception as exc:
+                logger.debug("Batch snapshot read fell back to per-source reads: %s", exc)
+                snaps_by_source = {}
+
+        loaded: list[str] = []
+        for source in stale_sources:
+            snap = snaps_by_source.get(source)
+            if snap is None and not snaps_by_source:
+                try:
+                    snap = stor.get_alerts_snapshot(source)
+                except Exception as exc:
+                    logger.debug("Skipping unreadable storage alert snapshot %s: %s", source, exc)
+                    continue
             if not isinstance(snap, Mapping):
                 continue
             entry = AlertCacheEntry.from_payload(snap, fallback_source=source)

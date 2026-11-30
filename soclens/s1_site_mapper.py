@@ -1068,22 +1068,22 @@ class S1SiteResolver:
         eff_persist = bool(persist and not isolated)
         db_by_inst_site, db_by_site = self._load_db_mappings()
         hist_s1, hist_sites_meta, hist_es = self._gather_cached_and_historical_records(
-            include_history=not isolated
+            include_history=False
         )
-        if isolated:
-            hist_es = []
 
         combined_s1_records: list[Mapping[str, Any]] = [*raw_items, *hist_s1]
         combined_sites: list[Mapping[str, Any]] = [*(sites or ()), *hist_sites_meta]
         combined_es: list[Mapping[str, Any]] = [*(es_items or ()), *hist_es]
 
-        # Live API enrichment only if needed
-        if allow_live_api:
-            prelim_s1_idx = build_s1_self_index(combined_s1_records, sites=combined_sites)
-            prelim_es_idx = build_es_correlation_index(combined_es, tenant_cfg=eff_tenant_cfg)
-            need_s1_live: list[S1RecordIdentifiers] = []
-            need_es_hosts: list[str] = []
-
+        def _scan_missing(
+            s1_pool: Sequence[Mapping[str, Any]],
+            site_pool: Sequence[Mapping[str, Any]],
+            es_pool: Sequence[Mapping[str, Any]],
+        ) -> tuple[list[S1RecordIdentifiers], list[str]]:
+            prelim_s1_idx = build_s1_self_index(s1_pool, sites=site_pool)
+            prelim_es_idx = build_es_correlation_index(es_pool, tenant_cfg=eff_tenant_cfg)
+            miss_s1: list[S1RecordIdentifiers] = []
+            miss_hosts: list[str] = []
             for rec in raw_items:
                 ident = extract_s1_record_identifiers(rec)
                 db_row = (
@@ -1111,9 +1111,29 @@ class S1SiteResolver:
                     or (ident.short_host and ident.short_host in prelim_es_idx["by_short_host"])
                 )
                 if not has_sname:
-                    need_s1_live.append(ident)
+                    miss_s1.append(ident)
                 if not has_tenant and (ident.fqdn or ident.short_host):
-                    need_es_hosts.append(ident.fqdn or ident.short_host)
+                    miss_hosts.append(ident.fqdn or ident.short_host)
+            return miss_s1, miss_hosts
+
+        need_s1_live, need_es_hosts = _scan_missing(
+            combined_s1_records, combined_sites, combined_es
+        )
+        # Only fetch up to 800 historical rows from DB when local cache + DB site mappings leave gaps.
+        if (not isolated) and (need_s1_live or need_es_hosts):
+            full_s1, full_sites_meta, full_es = self._gather_cached_and_historical_records(
+                include_history=True
+            )
+            combined_s1_records = [*raw_items, *full_s1]
+            combined_sites = [*(sites or ()), *full_sites_meta]
+            combined_es = [*(es_items or ()), *full_es]
+            if allow_live_api:
+                need_s1_live, need_es_hosts = _scan_missing(
+                    combined_s1_records, combined_sites, combined_es
+                )
+
+        # Live API enrichment only if needed
+        if allow_live_api:
 
             if need_s1_live and callable(self._s1_clients_fn):
                 s1_clients = dict((cid, cli) for cid, _lbl, cli in self._s1_clients_fn())

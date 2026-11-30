@@ -428,7 +428,12 @@ async def admin_dashboard_endpoint(request: Request) -> JSONResponse:
             if cache_entry is not None:
                 cache_ages[src_name] = cache_entry.age_label()
         try:
-            audit_count = len(runtime.ai_audit_store.query(limit=500))
+            count_fn = getattr(runtime.ai_audit_store, "count", None)
+            audit_count = (
+                int(count_fn(limit=500))
+                if callable(count_fn)
+                else len(runtime.ai_audit_store.query(limit=500))
+            )
         except Exception:
             audit_count = 0
         return redact_web_payload(
@@ -2613,10 +2618,80 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
             "live_activity": [],
         }
     now = time.time()
-    try:
-        raw_peers = runtime.storage.list_active_sync_peers()
-    except Exception:
-        raw_peers = []
+    snap_fn = getattr(runtime.storage, "get_cluster_status_snapshot", None)
+    cluster_snap: dict[str, Any] | None = None
+    if callable(snap_fn):
+        try:
+            cluster_snap = snap_fn()
+        except Exception:
+            cluster_snap = None
+
+    if cluster_snap is not None:
+        raw_peers = list(cluster_snap.get("peers") or [])
+        all_leases = list(cluster_snap.get("all_leases") or [])
+        active_leases = [
+            lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_refresh"
+            and lease.get("status") == "running"
+            and float(lease.get("expires_at") or 0.0) > now
+        ]
+        fast_active_leases = [
+            lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_15m_poll"
+            and lease.get("status") == "running"
+            and float(lease.get("expires_at") or 0.0) > now
+        ]
+        snaps_map = dict(cluster_snap.get("alert_snapshots") or {})
+        refresh_by_src = {
+            str(lease.get("source") or ""): lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_refresh" and lease.get("source")
+        }
+        fast_by_src = {
+            str(lease.get("source") or ""): lease
+            for lease in all_leases
+            if lease.get("scope") == "alert_15m_poll" and lease.get("source")
+        }
+        raw_live = list(cluster_snap.get("live_states") or [])
+    else:
+        try:
+            raw_peers = runtime.storage.list_active_sync_peers()
+        except Exception:
+            raw_peers = []
+        try:
+            active_leases = runtime.storage.list_active_sync_leases(scope="alert_refresh")
+        except Exception:
+            active_leases = []
+        try:
+            fast_active_leases = runtime.storage.list_active_sync_leases(scope="alert_15m_poll")
+        except Exception:
+            fast_active_leases = []
+        try:
+            wm = runtime.storage.get_live_sync_watermark()
+            snaps_map = wm.get("alert_snapshots") or {}
+            fast_leases_map = wm.get("fast_poll_leases") or {}
+        except Exception:
+            snaps_map = {}
+            fast_leases_map = {}
+        fast_by_src = {}
+        for lease in fast_leases_map.values():
+            if isinstance(lease, dict) and lease.get("source"):
+                fast_by_src[str(lease["source"])] = lease
+        if not fast_by_src:
+            try:
+                for lease in runtime.storage.list_sync_leases(scope="alert_15m_poll"):
+                    if lease.get("source"):
+                        fast_by_src[str(lease["source"])] = lease
+            except Exception:
+                pass
+        refresh_by_src = {}
+        try:
+            raw_live = runtime.storage.list_live_chat_states()
+        except Exception:
+            raw_live = []
+
     peers = [
         {
             "instance_id": str(p.get("instance_id") or ""),
@@ -2629,37 +2704,7 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
         }
         for p in raw_peers
     ]
-
-    try:
-        active_leases = runtime.storage.list_active_sync_leases(scope="alert_refresh")
-    except Exception:
-        active_leases = []
     active_by_src = {str(lease.get("source") or ""): lease for lease in active_leases}
-
-    try:
-        fast_active_leases = runtime.storage.list_active_sync_leases(scope="alert_15m_poll")
-    except Exception:
-        fast_active_leases = []
-
-    try:
-        wm = runtime.storage.get_live_sync_watermark()
-        snaps_map = wm.get("alert_snapshots") or {}
-        fast_leases_map = wm.get("fast_poll_leases") or {}
-    except Exception:
-        snaps_map = {}
-        fast_leases_map = {}
-
-    fast_by_src: dict[str, dict[str, Any]] = {}
-    for lease in fast_leases_map.values():
-        if isinstance(lease, dict) and lease.get("source"):
-            fast_by_src[str(lease["source"])] = lease
-    if not fast_by_src:
-        try:
-            for lease in runtime.storage.list_sync_leases(scope="alert_15m_poll"):
-                if lease.get("source"):
-                    fast_by_src[str(lease["source"])] = lease
-        except Exception:
-            pass
 
     sources_info: list[dict[str, Any]] = []
     for src_name in ALL_CACHE_SOURCES:
@@ -2675,10 +2720,13 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
         active_lease = active_by_src.get(src_name)
         last_lease = None
         if active_lease is None:
-            try:
-                last_lease = runtime.storage.get_sync_lease(f"alert_refresh:{src_name}")
-            except Exception:
-                last_lease = None
+            if cluster_snap is not None:
+                last_lease = refresh_by_src.get(src_name)
+            else:
+                try:
+                    last_lease = runtime.storage.get_sync_lease(f"alert_refresh:{src_name}")
+                except Exception:
+                    last_lease = None
 
         next_owner = ""
         if peers and interval > 0:
@@ -2730,10 +2778,6 @@ def _collect_cluster_status(runtime: WebRuntimeState) -> dict[str, Any]:
             }
         )
 
-    try:
-        raw_live = runtime.storage.list_live_chat_states()
-    except Exception:
-        raw_live = []
     live_activity = [
         {
             "actor_id": str(st.get("actor_id") or ""),
