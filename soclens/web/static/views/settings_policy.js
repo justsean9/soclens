@@ -113,6 +113,7 @@
     "rf_llm_provider",
     "rf_llm_model",
     "llm_visible_providers",
+    "rf_llm_verify_ssl",
   ];
 
   const AI_PROVIDER_DROPDOWNS = [

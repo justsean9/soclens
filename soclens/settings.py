@@ -547,6 +547,14 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         description="Optional API key for OpenAI-compatible local LLM endpoints.",
     ),
     SettingSpec(
+        key="rf_llm_verify_ssl",
+        category="ai",
+        label="AI / LLM SSL Verification",
+        env_vars=("RF_LLM_VERIFY_SSL", "SOCLENS_LLM_VERIFY_SSL"),
+        value_type="ssl_verify",
+        description="true, false, CA bundle path, or leave blank to inherit global RF/Web SSL setting.",
+    ),
+    SettingSpec(
         key="gemini_api_key",
         category="ai",
         label="Google Gemini API Key",

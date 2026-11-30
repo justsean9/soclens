@@ -605,6 +605,12 @@ def parse_ssl_verify(
     return os.path.expanduser(cleaned)
 
 
+def is_global_insecure_ssl() -> bool:
+    """Return True when ``SOCLENS_INSECURE_SSL`` enables global insecure SSL mode."""
+    raw = _clean_optional_str(os.environ.get("SOCLENS_INSECURE_SSL"))
+    return raw is not None and raw.lower() in _TRUTHY_VALUES
+
+
 def has_rf_ssl_env_override() -> bool:
     """Return True if any Recorded Future / web SSL environment override is set."""
     for env_name in ("RF_VERIFY_SSL", "RF_INSECURE_SSL", "SOCLENS_INSECURE_SSL", "RF_CA_BUNDLE"):
@@ -639,12 +645,13 @@ def get_rf_verify_ssl(
     2. Explicit ``ca_bundle`` path
     3. ``explicit`` bool/path string
     4. ``insecure is False`` -> ``True``
-    5. Active session override (``rf_verify_ssl`` / ``rf_ca_bundle``)
-    6. ``RF_VERIFY_SSL`` environment variable
-    7. ``RF_INSECURE_SSL`` / ``SOCLENS_INSECURE_SSL`` environment variable
-    8. ``RF_CA_BUNDLE`` environment variable
-    9. Saved ``rf_verify_ssl`` / ``rf_ca_bundle`` in per-user settings
-    10. Default ``True`` (``requests`` still honors ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE``)
+    5. ``SOCLENS_INSECURE_SSL`` global process insecure flag (from ``-k`` / ``--insecure``)
+    6. Active session override (``rf_verify_ssl`` / ``rf_ca_bundle``)
+    7. ``RF_VERIFY_SSL`` environment variable
+    8. ``RF_INSECURE_SSL`` / ``SOCLENS_INSECURE_SSL`` (falsy override) environment variable
+    9. ``RF_CA_BUNDLE`` environment variable
+    10. Saved ``rf_verify_ssl`` / ``rf_ca_bundle`` in per-user settings
+    11. Default ``True`` (``requests`` still honors ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE``)
     """
     if insecure is True:
         return False
@@ -659,6 +666,9 @@ def get_rf_verify_ssl(
 
     if insecure is False:
         return True
+
+    if is_global_insecure_ssl():
+        return False
 
     has_sess_verify, sess_verify = get_session_override("rf_verify_ssl")
     has_sess_ca, sess_ca = get_session_override("rf_ca_bundle")
@@ -885,11 +895,12 @@ def get_osint_config(
         except ValueError:
             resolved_timeout = 8.0
 
-    resolved_verify = (
-        parse_ssl_verify(verify_ssl, default=True)
-        if verify_ssl is not None
-        else get_rf_verify_ssl()
-    )
+    if verify_ssl is not None:
+        resolved_verify: bool | str = parse_ssl_verify(verify_ssl, default=True)
+    elif is_global_insecure_ssl():
+        resolved_verify = False
+    else:
+        resolved_verify = get_rf_verify_ssl()
 
     return OSINTConfig(
         enabled=resolved_enabled,
@@ -927,7 +938,7 @@ def get_ignored_hashes() -> str | None:
     return get_effective_setting("rf_ignored_hashes")
 
 
-def _parse_verify_ssl(raw_value: bool | str | None) -> bool | str:
+def _parse_verify_ssl(raw_value: bool | str | Path | None) -> bool | str:
     """Normalize SPLUNK_VERIFY_SSL into bool or CA bundle path string."""
     return parse_ssl_verify(raw_value, default=False)
 
@@ -938,7 +949,7 @@ def get_splunk_config(
     username: str | None = None,
     password: str | None = None,
     app: str | None = None,
-    verify_ssl: bool | str | None = None,
+    verify_ssl: bool | str | Path | None = None,
     required: bool = False,
 ) -> SplunkConfig:
     """Load Splunk configuration from explicit args, environment, or saved user settings.
@@ -975,10 +986,12 @@ def get_splunk_config(
         if app is not None
         else get_effective_setting("splunk_app")
     ) or "SplunkEnterpriseSecuritySuite"
-    raw_verify: bool | str | None = (
-        verify_ssl if verify_ssl is not None else get_effective_setting("splunk_verify_ssl")
-    )
-    resolved_verify = _parse_verify_ssl(raw_verify)
+    if verify_ssl is not None:
+        resolved_verify = _parse_verify_ssl(verify_ssl)
+    elif is_global_insecure_ssl():
+        resolved_verify = False
+    else:
+        resolved_verify = _parse_verify_ssl(get_effective_setting("splunk_verify_ssl"))
 
     config = SplunkConfig(
         host=normalized_host,
@@ -1034,6 +1047,8 @@ def get_sentinelone_config(
 
     if verify_ssl is not None:
         resolved_verify: bool | str = parse_ssl_verify(verify_ssl, default=True)
+    elif is_global_insecure_ssl():
+        resolved_verify = False
     else:
         configured_verify = get_effective_setting("s1_verify_ssl")
         if configured_verify is not None:
@@ -1212,11 +1227,16 @@ def get_sentinelone_instances(
             raw_url = f"https://{raw_url}"
         normalized_url = raw_url.rstrip("/")
 
-        raw_verify = verify_ssl if verify_ssl is not None else _clean_optional_str(item.get("verify_ssl"))
-        if raw_verify is not None:
-            resolved_verify: bool | str = parse_ssl_verify(raw_verify, default=True)
+        if verify_ssl is not None:
+            resolved_verify: bool | str = parse_ssl_verify(verify_ssl, default=True)
+        elif is_global_insecure_ssl():
+            resolved_verify = False
         else:
-            resolved_verify = primary_cfg.verify_ssl
+            raw_item_verify = _clean_optional_str(item.get("verify_ssl"))
+            if raw_item_verify is not None:
+                resolved_verify = parse_ssl_verify(raw_item_verify, default=True)
+            else:
+                resolved_verify = primary_cfg.verify_ssl
 
         resolved_timeout = 30.0
         raw_timeout = _clean_optional_str(item.get("timeout"))
@@ -1256,12 +1276,13 @@ def get_sentinelone_instances(
 def get_splunk_instances(
     *,
     app: str | None = None,
+    verify_ssl: bool | str | Path | None = None,
     include_disabled: bool = False,
     include_unauthenticated: bool = False,
 ) -> list[SplunkInstance]:
     """Return all configured Splunk / Splunk ES instances (primary + additional)."""
     instances: list[SplunkInstance] = []
-    primary_cfg = get_splunk_config(app=app, required=False)
+    primary_cfg = get_splunk_config(app=app, verify_ssl=verify_ssl, required=False)
     if primary_cfg.has_auth or (include_unauthenticated and primary_cfg.host):
         instances.append(
             SplunkInstance(
@@ -1287,7 +1308,12 @@ def get_splunk_instances(
         if not raw_host.lower().startswith(("http://", "https://")):
             raw_host = f"https://{raw_host}"
         resolved_app = _clean_optional_str(app) or _clean_optional_str(item.get("app")) or "SplunkEnterpriseSecuritySuite"
-        resolved_verify = _parse_verify_ssl(_clean_optional_str(item.get("verify_ssl")))
+        if verify_ssl is not None:
+            resolved_verify = _parse_verify_ssl(verify_ssl)
+        elif is_global_insecure_ssl():
+            resolved_verify = False
+        else:
+            resolved_verify = _parse_verify_ssl(_clean_optional_str(item.get("verify_ssl")))
         cfg = SplunkConfig(
             host=raw_host.rstrip("/"),
             token=tok,
@@ -1628,10 +1654,16 @@ def get_local_llm_config(
     )
     resolved_timeout = _parse_positive_float(raw_timeout, default=120.0, name="RF_LLM_TIMEOUT")
 
-    raw_verify: bool | str | Path | None = (
-        verify_ssl if verify_ssl is not None else os.environ.get("RF_LLM_VERIFY_SSL")
-    )
-    resolved_verify = parse_ssl_verify(raw_verify, default=True)
+    if verify_ssl is not None:
+        resolved_verify: bool | str = parse_ssl_verify(verify_ssl, default=True)
+    elif is_global_insecure_ssl():
+        resolved_verify = False
+    else:
+        configured_verify = get_effective_setting("rf_llm_verify_ssl")
+        if configured_verify is not None:
+            resolved_verify = parse_ssl_verify(configured_verify, default=True)
+        else:
+            resolved_verify = get_rf_verify_ssl()
 
     raw_temp: float | str | None = (
         temperature if temperature is not None else os.environ.get("RF_LLM_TEMPERATURE")
@@ -1801,6 +1833,8 @@ def get_secret_store_config(
 
     if verify_ssl is not None:
         resolved_verify: bool | str = parse_ssl_verify(verify_ssl, default=True)
+    elif is_global_insecure_ssl():
+        resolved_verify = False
     else:
         configured_verify = get_effective_setting("secret_store_verify_ssl")
         if configured_verify is not None:
@@ -1938,6 +1972,7 @@ def hydrate_secrets_from_store(
     *,
     force: bool = False,
     overwrite_existing: bool = False,
+    verify_ssl: bool | str | Path | None = None,
     stop_event: threading.Event | None = None,
 ) -> dict[str, str]:
     """Pull mapped secrets into process-local session overrides without writing to disk.
@@ -1945,7 +1980,7 @@ def hydrate_secrets_from_store(
     Preserves environment variable precedence when ``overwrite_existing=False``.
     Returns ``{setting_key: masked_secret_value}``.
     """
-    cfg = get_secret_store_config()
+    cfg = get_secret_store_config(verify_ssl=verify_ssl)
     if not cfg.is_enabled or not cfg.secret_map:
         return {}
     if stop_event is not None and stop_event.is_set():

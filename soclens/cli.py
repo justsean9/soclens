@@ -46,6 +46,7 @@ from soclens.config import (
     get_splunk_es_tenant_settings,
     get_workspace_dir,
     hydrate_secrets_from_store,
+    suppress_insecure_ssl_warnings,
 )
 from soclens.llm import SOC_PROMPT_TEMPLATES, LocalLLMClient, LocalLLMError
 from soclens.logos.brand_sync import (
@@ -10115,12 +10116,21 @@ def main() -> None:
     clean_ca_bundle = (
         raw_ca_bundle.strip() if isinstance(raw_ca_bundle, str) and raw_ca_bundle.strip() else None
     )
-    if bool(getattr(args, "insecure", False)) and clean_ca_bundle is not None:
+    use_insecure_ssl = bool(getattr(args, "insecure", False))
+    if use_insecure_ssl and clean_ca_bundle is not None:
         _emit_cli_error(
             ValueError("Cannot specify both --insecure and --ca-bundle."),
             use_json=use_json,
         )
         sys.exit(1)
+
+    prev_insecure_env = os.environ.get("SOCLENS_INSECURE_SSL")
+    prev_ca_bundle_env = os.environ.get("RF_CA_BUNDLE")
+    if use_insecure_ssl:
+        os.environ["SOCLENS_INSECURE_SSL"] = "1"
+        suppress_insecure_ssl_warnings()
+    elif clean_ca_bundle is not None:
+        os.environ["RF_CA_BUNDLE"] = clean_ca_bundle
 
     configure_logging(enable_console=True)
 
@@ -10226,6 +10236,17 @@ def main() -> None:
     ) as exc:
         _emit_cli_error(exc, use_json=use_json)
         sys.exit(1)
+    finally:
+        if use_insecure_ssl:
+            if prev_insecure_env is None:
+                os.environ.pop("SOCLENS_INSECURE_SSL", None)
+            else:
+                os.environ["SOCLENS_INSECURE_SSL"] = prev_insecure_env
+        if clean_ca_bundle is not None:
+            if prev_ca_bundle_env is None:
+                os.environ.pop("RF_CA_BUNDLE", None)
+            else:
+                os.environ["RF_CA_BUNDLE"] = prev_ca_bundle_env
 
 
 if __name__ == "__main__":

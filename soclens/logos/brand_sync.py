@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -487,9 +487,11 @@ def _resolve_extractor_config(
     client: RecordedFutureClient,
     extractor_config: ExtractorConfig | None,
 ) -> ExtractorConfig | None:
-    if extractor_config is not None:
-        return extractor_config
     client_verify = getattr(client, "verify_ssl", None)
+    if extractor_config is not None:
+        if client_verify is False and getattr(extractor_config, "verify_ssl", True) is not False:
+            return replace(extractor_config, verify_ssl=False)
+        return extractor_config
     if isinstance(client_verify, (bool, str)):
         if client_verify is not True:
             return ExtractorConfig(verify_ssl=client_verify)

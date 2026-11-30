@@ -31,6 +31,7 @@ from soclens.config import (
     get_local_llm_config,
     normalize_llm_model_name,
     parse_copilot_agent_presets,
+    parse_ssl_verify,
     suppress_insecure_ssl_warnings,
 )
 from soclens.copilot import (
@@ -857,6 +858,18 @@ class LocalLLMClient:
         self._initial_conversation_id = None
         if self._copilot_transport is not None:
             self._copilot_transport.reset_conversation()
+
+    def set_verify_ssl(self, verify_ssl: bool | str) -> bool | str:
+        """Update SSL verification mode for both standard LLM and Copilot transports."""
+        target: bool | str = parse_ssl_verify(verify_ssl, default=True)
+        self.config = replace(self.config, verify_ssl=target)
+        if hasattr(self.session, "verify"):
+            self.session.verify = target
+        if self._copilot_transport is not None:
+            self._copilot_transport.config = self.config
+        if target is False:
+            suppress_insecure_ssl_warnings()
+        return target
 
     def _get_copilot_transport(
         self,

@@ -20,6 +20,7 @@ from soclens.config import (
     get_database_config,
     get_effective_setting,
     get_local_llm_config,
+    get_osint_config,
     get_rf_base_url,
     get_rf_token_instances,
     get_secret_store_config,
@@ -100,6 +101,7 @@ _AI_CACHE_INVALIDATION_KEYS: frozenset[str] = frozenset(
         "rf_llm_model",
         "rf_llm_base_url",
         "rf_llm_api_key",
+        "rf_llm_verify_ssl",
         "gemini_api_key",
         "llm_visible_providers",
         "ms_copilot_auth_mode",
@@ -600,7 +602,9 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
                         set_active_timezone(tz_v)
                     else:
                         reset_active_timezone()
-                runtime.reload_clients()
+                runtime.reload_clients(
+                    reset_ssl_override=any(k in ("rf_verify_ssl", "rf_ca_bundle") for k in cleaned_sess)
+                )
             snap = _build_sanitized_settings_snapshot(runtime)
             snap["message"] = "Session overrides updated in process memory."
             return snap, 200
@@ -732,7 +736,9 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
             if getattr(getattr(runtime, "storage", None), "config", None) is not None:
                 runtime.storage.config.analyst_id = id_info["analyst_id"]
             runtime.sse_bus.publish("broadcast", {"kind": "identity_updated", **id_info})
-        runtime.reload_clients()
+        runtime.reload_clients(
+            reset_ssl_override=any(k in ("rf_verify_ssl", "rf_ca_bundle") for k in to_save)
+        )
         snap = _build_sanitized_settings_snapshot(runtime, profile=target_profile)
         snap["message"] = "Settings saved."
         return snap, 200
@@ -927,7 +933,7 @@ async def activate_profile_endpoint(request: Request) -> JSONResponse:
                 )
                 runtime.set_active_user_session(sess_uid, creds)
             else:
-                runtime.reload_clients()
+                runtime.reload_clients(reset_ssl_override=True)
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=is_admin), 200
@@ -956,7 +962,7 @@ async def delete_profile_endpoint(request: Request) -> JSONResponse:
         try:
             delete_profile(profile)
             runtime.rebind_storage_from_settings()
-            runtime.reload_clients()
+            runtime.reload_clients(reset_ssl_override=True)
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=True), 200
@@ -983,7 +989,7 @@ async def clear_profile_endpoint(request: Request) -> JSONResponse:
         try:
             clear_profile_settings(profile=profile)
             runtime.rebind_storage_from_settings()
-            runtime.reload_clients()
+            runtime.reload_clients(reset_ssl_override=True)
         except Exception as exc:
             return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
         return _build_sanitized_settings_snapshot(runtime, is_admin=True), 200
@@ -1009,7 +1015,11 @@ async def hydrate_secrets_endpoint(request: Request) -> JSONResponse:
 
     def _run() -> tuple[dict[str, Any], int]:
         try:
-            hydrated = hydrate_secrets_from_store(force=force, overwrite_existing=overwrite)
+            hydrated = hydrate_secrets_from_store(
+                force=force,
+                overwrite_existing=overwrite,
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+            )
             runtime.rebind_storage_from_settings()
             _clear_denials_for_setting_keys(runtime, list(hydrated.keys()))
             runtime.clear_service_denials(status_codes={401})
@@ -1049,7 +1059,8 @@ async def test_connections_endpoint(request: Request) -> JSONResponse:
             results["recorded_future"] = {"ok": False, "error": str(redact_web_payload(str(exc)))}
 
         try:
-            cfg = get_splunk_config(required=False)
+            splunk_verify = runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True)
+            cfg = get_splunk_config(verify_ssl=splunk_verify, required=False)
             if not cfg.has_auth:
                 results["splunk"] = {"ok": False, "error": "Splunk credentials not configured."}
             else:
@@ -1072,7 +1083,8 @@ async def test_connections_endpoint(request: Request) -> JSONResponse:
             results["splunk"] = {"ok": False, "error": str(redact_web_payload(str(exc)))}
 
         try:
-            s1_cfg = get_sentinelone_config(required=False)
+            runtime_verify = runtime._resolve_runtime_verify_ssl_override()
+            s1_cfg = get_sentinelone_config(verify_ssl=runtime_verify, required=False)
             if not s1_cfg.has_auth:
                 results["sentinelone"] = {"ok": False, "error": "SentinelOne credentials not configured."}
             else:
@@ -1089,7 +1101,7 @@ async def test_connections_endpoint(request: Request) -> JSONResponse:
             results["sentinelone"] = {"ok": False, "error": str(redact_web_payload(str(exc)))}
 
         try:
-            llm_cfg = get_local_llm_config()
+            llm_cfg = get_local_llm_config(verify_ssl=runtime._resolve_runtime_verify_ssl_override())
             llm = LocalLLMClient(llm_cfg)
             results["ai"] = dict(redact_web_payload(llm.check_connection()))
         except (ConfigurationError, Exception) as exc:
@@ -1101,7 +1113,10 @@ async def test_connections_endpoint(request: Request) -> JSONResponse:
             results["database"] = {"ok": False, "error": str(redact_web_payload(str(exc)))}
 
         try:
-            osint = runtime.get_osint_client() or OSINTClient()
+            osint_verify = runtime._resolve_runtime_verify_ssl_override()
+            osint = runtime.get_osint_client() or OSINTClient(
+                config=get_osint_config(verify_ssl=osint_verify) if osint_verify is not None else None
+            )
             results["osint"] = {"ok": True, "enabled": bool(osint)}
         except Exception as exc:
             results["osint"] = {"ok": False, "error": str(redact_web_payload(str(exc)))}
@@ -1220,7 +1235,10 @@ async def settings_health_endpoint(request: Request) -> JSONResponse:
 
         # 2. Splunk Core
         t0 = time.perf_counter()
-        sp_cfg = get_splunk_config(required=False)
+        sp_cfg = get_splunk_config(
+            verify_ssl=runtime._resolve_runtime_verify_ssl_override(force_insecure_only=True),
+            required=False,
+        )
         sp_instances = get_splunk_instances()
         sp_configured = bool(sp_cfg.has_auth) or bool(sp_instances) or runtime.splunk_client is not None
         sp_count = len(sp_instances) if sp_instances else (1 if sp_configured else 0)
@@ -1390,7 +1408,10 @@ async def settings_health_endpoint(request: Request) -> JSONResponse:
 
         # 4. SentinelOne
         t0 = time.perf_counter()
-        s1_cfg = get_sentinelone_config(required=False)
+        s1_cfg = get_sentinelone_config(
+            verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
+            required=False,
+        )
         s1_instances = get_sentinelone_instances()
         s1_configured = bool(s1_cfg.has_auth) or bool(s1_instances) or runtime.s1_client is not None
         s1_count = len(s1_instances) if s1_instances else (1 if s1_configured else 0)
@@ -1513,7 +1534,7 @@ async def settings_health_endpoint(request: Request) -> JSONResponse:
 
         # 6. LLM Provider
         t0 = time.perf_counter()
-        llm_cfg = get_local_llm_config()
+        llm_cfg = get_local_llm_config(verify_ssl=runtime._resolve_runtime_verify_ssl_override())
         eff_model = (
             normalize_llm_model_name(llm_cfg.model)
             or (DEFAULT_GEMINI_MODEL if llm_cfg.provider == "gemini" else "")
@@ -2508,6 +2529,7 @@ async def user_hydrate_secrets_endpoint(request: Request) -> JSONResponse:
     def _run() -> tuple[dict[str, Any], int]:
         try:
             cfg = get_secret_store_config(
+                verify_ssl=runtime._resolve_runtime_verify_ssl_override(),
                 tss_username=str(body.get("tss_username")) if body.get("tss_username") is not None else None,
                 tss_password=str(body.get("tss_password")) if body.get("tss_password") is not None else None,
                 tss_domain=str(body.get("tss_domain")) if body.get("tss_domain") is not None else None,

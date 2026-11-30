@@ -19,6 +19,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -60,10 +61,13 @@ from soclens.api_access import (
 from soclens.client import RecordedFutureClient, RecordedFutureError
 from soclens.config import (
     ConfigurationError,
+    OSINTConfig,
     SentinelOneConfig,
+    SplunkConfig,
     _normalize_llm_provider,
     get_database_config,
     get_local_llm_config,
+    get_osint_config,
     get_rf_base_url,
     get_rf_sandbox_token,
     get_rf_token,
@@ -73,6 +77,7 @@ from soclens.config import (
     get_sentinelone_instances,
     get_splunk_config,
     get_splunk_instances,
+    is_global_insecure_ssl,
     normalize_llm_model_name,
     suppress_insecure_ssl_warnings,
 )
@@ -1380,10 +1385,27 @@ class WebRuntimeState:
         """Return the isolated workspace layout profile key for the Web UI."""
         return f"{self.storage.config.profile_name}::web"
 
+    def _resolve_runtime_verify_ssl_override(
+        self,
+        *,
+        force_insecure_only: bool = False,
+    ) -> bool | str | None:
+        """Return active runtime SSL override, or ``None`` to preserve config precedence."""
+        override = self._verify_ssl_override
+        if override is not None:
+            if force_insecure_only and override is not False:
+                return None
+            return override
+        if is_global_insecure_ssl():
+            return False
+        return None
+
     def get_effective_verify_ssl(self) -> bool | str:
         """Return the active SSL verification mode."""
         if self._verify_ssl_override is not None:
             return self._verify_ssl_override
+        if is_global_insecure_ssl():
+            return False
         if self.rf_client is not None:
             cv = getattr(self.rf_client, "verify_ssl", None)
             if isinstance(cv, (bool, str)):
@@ -1391,15 +1413,61 @@ class WebRuntimeState:
         return get_rf_verify_ssl()
 
     def set_insecure_ssl(self, insecure: bool) -> bool | str:
-        """Toggle session SSL verification mode."""
+        """Toggle session SSL verification mode across all integrations."""
         target: bool | str = False if insecure else True
-        if self.rf_client is not None:
-            set_fn = getattr(self.rf_client, "set_verify_ssl", None)
-            if callable(set_fn):
-                set_fn(target)
-        if target is False:
-            suppress_insecure_ssl_warnings()
-        self._verify_ssl_override = target
+        with self._lock:
+            self._verify_ssl_override = target
+            if target is False:
+                suppress_insecure_ssl_warnings()
+
+            rf = self.rf_client
+            if rf is not None:
+                set_fn = getattr(rf, "set_verify_ssl", None)
+                if callable(set_fn):
+                    set_fn(target)
+                elif hasattr(rf, "verify_ssl"):
+                    rf.verify_ssl = target
+                    rf_sess = getattr(rf, "session", None)
+                    if rf_sess is not None and hasattr(rf_sess, "verify"):
+                        rf_sess.verify = target
+
+            s1 = self.s1_client
+            if s1 is not None:
+                if hasattr(s1, "verify_ssl"):
+                    s1.verify_ssl = target
+                if isinstance(getattr(s1, "config", None), SentinelOneConfig):
+                    s1.config = replace(s1.config, verify_ssl=target)
+                s1_sess = getattr(s1, "session", None)
+                if s1_sess is not None and hasattr(s1_sess, "verify"):
+                    s1_sess.verify = target
+
+            for sp in (self.splunk_client, self.splunk_es_client):
+                if sp is None:
+                    continue
+                inner = getattr(sp, "client", None)
+                target_sp: Any = inner if inner is not None else sp
+                if hasattr(target_sp, "verify_ssl"):
+                    target_sp.verify_ssl = target
+                sp_cfg = getattr(target_sp, "config", None)
+                if isinstance(sp_cfg, SplunkConfig):
+                    target_sp.config = replace(sp_cfg, verify_ssl=target)
+                sp_sess = getattr(target_sp, "session", None)
+                if sp_sess is not None and hasattr(sp_sess, "verify"):
+                    sp_sess.verify = target
+
+            osint_cli = self.osint_client
+            if osint_cli is not None:
+                osint_cfg = getattr(osint_cli, "config", None)
+                if isinstance(osint_cfg, OSINTConfig):
+                    osint_cli.config = replace(osint_cfg, verify_ssl=target)
+
+            llm = self.llm_client
+            if llm is not None:
+                llm_set_fn = getattr(llm, "set_verify_ssl", None)
+                if callable(llm_set_fn):
+                    llm_set_fn(target)
+
+        self.clear_ai_models_cache()
         self.sse_bus.publish("status", self.get_status_payload())
         return target
 
@@ -1692,7 +1760,7 @@ class WebRuntimeState:
 
         s1_active = self.s1_client is not None
         if not s1_active:
-            verify_ssl = self.get_effective_verify_ssl()
+            verify_ssl = self._resolve_runtime_verify_ssl_override()
             for s1_inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
                 if self.mock_api_manager.is_url_targeting_s1_mock(s1_inst.config.console_url) or bool(
                     self._get_user_secret("sentinelone", s1_inst.instance_id, "api_token")
@@ -2124,7 +2192,7 @@ class WebRuntimeState:
             clients.append(
                 ("primary", "Primary SentinelOne", self._attach_wire_hook(self.s1_client, service="sentinelone"))
             )
-        verify_ssl = self.get_effective_verify_ssl()
+        verify_ssl = self._resolve_runtime_verify_ssl_override()
         mock_isolated = self.is_mock_isolation_active()
         for inst in get_sentinelone_instances(verify_ssl=verify_ssl, include_unauthenticated=True):
             if inst.is_primary and self.s1_client is not None:
@@ -2200,6 +2268,9 @@ class WebRuntimeState:
         inst_kw: dict[str, Any] = {"include_unauthenticated": True}
         if app_override is not None:
             inst_kw["app"] = app_override
+        verify_override = self._resolve_runtime_verify_ssl_override(force_insecure_only=True)
+        if verify_override is not None:
+            inst_kw["verify_ssl"] = verify_override
         for inst in get_splunk_instances(**inst_kw):
             if inst.is_primary and injected_client is not None:
                 continue
@@ -2299,12 +2370,16 @@ class WebRuntimeState:
     def get_osint_client(self) -> OSINTClient | None:
         if self.osint_client is not None:
             return self.osint_client
+        runtime_verify = self._resolve_runtime_verify_ssl_override()
+        if runtime_verify is not None:
+            return OSINTClient(config=get_osint_config(verify_ssl=runtime_verify))
         return OSINTClient()
 
     def get_llm_client(self) -> LocalLLMClient:
         if self.llm_client is not None:
             return self._attach_wire_hook(self.llm_client, service="ai")
-        cfg = get_local_llm_config()
+        runtime_verify = self._resolve_runtime_verify_ssl_override()
+        cfg = get_local_llm_config(verify_ssl=runtime_verify)
         return self._attach_wire_hook(LocalLLMClient(cfg), service="ai")
 
     def _seed_api_access_from_error_log(self) -> int:
@@ -2485,6 +2560,9 @@ class WebRuntimeState:
         }
         if _accepts_kwarg(probe_fn, "providers"):
             probe_kwargs["providers"] = [norm_provider] if norm_provider else None
+        runtime_verify = self._resolve_runtime_verify_ssl_override()
+        if runtime_verify is not None and _accepts_kwarg(probe_fn, "verify_ssl"):
+            probe_kwargs["verify_ssl"] = runtime_verify
         raw_results = probe_fn(**probe_kwargs)
         checked_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         entries: dict[str, dict[str, Any]] = {}
@@ -5938,7 +6016,7 @@ class WebRuntimeState:
         self.sse_bus.publish("status", self.get_status_payload())
         return self.dry_run
 
-    def reload_clients(self) -> dict[str, Any]:
+    def reload_clients(self, *, reset_ssl_override: bool = False) -> dict[str, Any]:
         """Clear non-injected client references and cached schemas after settings/profile changes."""
         with self._lock:
             for slot in (
@@ -5960,7 +6038,8 @@ class WebRuntimeState:
                         except Exception:
                             pass
                 setattr(self, slot, None)
-            self._verify_ssl_override = None
+            if reset_ssl_override:
+                self._verify_ssl_override = None
         with self._es_closing_schema_lock:
             self._es_closing_schema_cache.clear()
         self.clear_ai_models_cache()
