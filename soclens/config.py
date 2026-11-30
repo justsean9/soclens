@@ -7,9 +7,11 @@ import logging
 import math
 import os
 import re
+import socket
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +20,8 @@ from urllib.parse import urlsplit
 
 import requests
 import urllib3
+import urllib3.connection
+from requests.adapters import HTTPAdapter
 from requests.utils import should_bypass_proxies
 
 from soclens.settings import (
@@ -852,8 +856,275 @@ def get_saved_proxies_for_url(url: str) -> dict[str, str]:
     return result
 
 
+_HTTP_CANCEL_TLS = threading.local()
+
+
+def _register_http_abort_target(
+    *,
+    conn: Any = None,
+    sock: Any = None,
+    resp: Any = None,
+) -> None:
+    reg = getattr(_HTTP_CANCEL_TLS, "register", None)
+    if callable(reg):
+        reg(conn=conn, sock=sock, resp=resp)
+
+
+def _extract_response_socket(resp: Any) -> socket.socket | None:
+    raw = getattr(resp, "raw", None)
+    if raw is None:
+        return None
+    for attr in ("_connection", "connection"):
+        conn = getattr(raw, attr, None)
+        sock = getattr(conn, "sock", None) if conn is not None else None
+        if isinstance(sock, socket.socket):
+            return sock
+    try:
+        fp_sock = raw._fp.fp.raw._sock
+        if isinstance(fp_sock, socket.socket):
+            return fp_sock
+    except Exception:
+        pass
+    return None
+
+
+def _abort_socket_safely(sock: Any) -> None:
+    if not isinstance(sock, socket.socket):
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+class _AbortableHTTPConnection(urllib3.connection.HTTPConnection):
+    """``urllib3`` HTTP connection that registers active sockets for cancellation."""
+
+    def _new_conn(self) -> socket.socket:
+        sock = super()._new_conn()
+        _register_http_abort_target(conn=self, sock=sock)
+        return sock
+
+    def connect(self) -> None:
+        _register_http_abort_target(conn=self)
+        super().connect()
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+        super().request(method, url, body=body, headers=headers, **kwargs)
+
+    def getresponse(self) -> Any:
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+        return super().getresponse()
+
+
+class _AbortableHTTPSConnection(urllib3.connection.HTTPSConnection):
+    """``urllib3`` HTTPS connection that registers active sockets for cancellation."""
+
+    def _new_conn(self) -> socket.socket:
+        sock = super()._new_conn()
+        _register_http_abort_target(conn=self, sock=sock)
+        return sock
+
+    def connect(self) -> None:
+        _register_http_abort_target(conn=self)
+        super().connect()
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+        super().request(method, url, body=body, headers=headers, **kwargs)
+
+    def getresponse(self) -> Any:
+        _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
+        return super().getresponse()
+
+
+class _AbortableHTTPConnectionPool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _AbortableHTTPConnection
+
+
+class _AbortableHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _AbortableHTTPSConnection
+
+
+class AbortableHTTPAdapter(HTTPAdapter):
+    """``HTTPAdapter`` mounting abortable HTTP/HTTPS connection pools."""
+
+    @staticmethod
+    def _patch_pool_manager(manager: Any) -> None:
+        pool_map = getattr(manager, "pool_classes_by_scheme", None)
+        if isinstance(pool_map, dict):
+            pool_map["http"] = _AbortableHTTPConnectionPool
+            pool_map["https"] = _AbortableHTTPSConnectionPool
+
+    def init_poolmanager(
+        self,
+        connections: int,
+        maxsize: int,
+        block: bool = False,
+        **pool_kwargs: Any,
+    ) -> Any:
+        res = super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+        self._patch_pool_manager(self.poolmanager)
+        return res
+
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if not str(proxy or "").lower().startswith("socks"):
+            self._patch_pool_manager(manager)
+        return manager
+
+
+class HTTPCancelScope:
+    """Tracks sockets/connections/responses opened by one thread for immediate abort."""
+
+    def __init__(self, stop_event: threading.Event) -> None:
+        self.stop_event = stop_event
+        self.done_event = threading.Event()
+        self._lock = threading.Lock()
+        self._aborted = False
+        self._conns: list[Any] = []
+        self._socks: list[socket.socket] = []
+        self._responses: list[Any] = []
+
+    def register(self, *, conn: Any = None, sock: Any = None, resp: Any = None) -> None:
+        with self._lock:
+            if conn is not None and conn not in self._conns:
+                self._conns.append(conn)
+            if isinstance(sock, socket.socket) and sock not in self._socks:
+                self._socks.append(sock)
+            if resp is not None and resp not in self._responses:
+                self._responses.append(resp)
+            aborted = self._aborted
+        if aborted:
+            self._abort_single(conn=conn, sock=sock, resp=resp)
+
+    @staticmethod
+    def _abort_single(*, conn: Any = None, sock: Any = None, resp: Any = None) -> None:
+        if sock is not None:
+            _abort_socket_safely(sock)
+        if resp is not None:
+            _abort_socket_safely(_extract_response_socket(resp))
+            close_resp = getattr(resp, "close", None)
+            if callable(close_resp):
+                try:
+                    close_resp()
+                except Exception:
+                    pass
+        if conn is not None:
+            _abort_socket_safely(getattr(conn, "sock", None))
+            close_conn = getattr(conn, "close", None)
+            if callable(close_conn):
+                try:
+                    close_conn()
+                except Exception:
+                    pass
+
+    def abort(self) -> None:
+        with self._lock:
+            self._aborted = True
+            socks = list(self._socks)
+            conns = list(self._conns)
+            responses = list(self._responses)
+        for s in socks:
+            self._abort_single(sock=s)
+        for resp in responses:
+            self._abort_single(resp=resp)
+        for conn in conns:
+            self._abort_single(conn=conn)
+
+    def close(self) -> None:
+        self.done_event.set()
+        with self._lock:
+            self._conns.clear()
+            self._socks.clear()
+            self._responses.clear()
+
+
+@contextmanager
+def cancellable_http_call(
+    stop_event: threading.Event | None,
+    *,
+    response: requests.Response | None = None,
+) -> Iterator[HTTPCancelScope | None]:
+    """Abort active sockets/responses immediately when ``stop_event`` becomes set."""
+    if stop_event is None:
+        yield None
+        return
+
+    scope = HTTPCancelScope(stop_event)
+    if response is not None:
+        scope.register(resp=response)
+    if stop_event.is_set():
+        scope.abort()
+        yield scope
+        return
+
+    prev_reg = getattr(_HTTP_CANCEL_TLS, "register", None)
+    _HTTP_CANCEL_TLS.register = scope.register
+
+    def _watch() -> None:
+        while not scope.done_event.wait(0.03):
+            if stop_event.is_set():
+                scope.abort()
+                break
+
+    watcher = threading.Thread(target=_watch, name="soclens-http-abort", daemon=True)
+    watcher.start()
+    try:
+        yield scope
+    finally:
+        scope.close()
+        _HTTP_CANCEL_TLS.register = prev_reg
+        watcher.join(timeout=0.5)
+
+
+def iter_cancellable_lines(
+    response: requests.Response,
+    stop_event: threading.Event | None,
+) -> Iterator[str | bytes | None]:
+    """Yield lines from ``response.iter_lines(decode_unicode=True)`` until EOF or abort."""
+    with cancellable_http_call(stop_event, response=response):
+        try:
+            for raw_line in response.iter_lines(decode_unicode=True):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                yield raw_line
+        except (requests.RequestException, urllib3.exceptions.HTTPError, OSError, ValueError):
+            if stop_event is not None and stop_event.is_set():
+                return
+            raise
+
+
 class ConfiguredSession(requests.Session):
     """``requests.Session`` subclass honoring per-user saved/session proxy settings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        adapter_https = AbortableHTTPAdapter()
+        adapter_http = AbortableHTTPAdapter()
+        self.mount("https://", adapter_https)
+        self.mount("http://", adapter_http)
 
     def merge_environment_settings(
         self,

@@ -2729,5 +2729,220 @@ def test_multiprofile_web_ai_isolation_session_identity_and_queue_detail_full_pa
         rt.cleanup()
 
 
+def test_sse_nonblocking_poll_sync_throttle_batch_runs_and_copilot_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify SSE status offload, watermark diff throttling, batch /api/ai/runs, and instant Copilot D2E stop."""
+    import http.server
+
+    from soclens.config import get_local_llm_config
+    from soclens.llm import LocalLLMClient
+    from soclens.storage import DatabaseConfig
+    from soclens.web.state import _poll_live_sync_step
+
+    d2e_stream_entered = threading.Event()
+    release_d2e = threading.Event()
+
+    class _SlowD2EServer(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(length)
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/d2e/conversations":
+                body = b'{"conversation":{"id":"d2e-web-1"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("x-ms-conversationid", "d2e-web-1")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/d2e/conversations/d2e-web-1":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = (
+                    b'event: activity\n'
+                    b'data: {"type":"message","text":"Querying Defender logs...","entities":[{"type":"streaminfo","streamType":"informative"}]}\n\n'
+                )
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.flush()
+                d2e_stream_entered.set()
+                release_d2e.wait(timeout=15.0)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowD2EServer)
+    d2e_url = f"http://127.0.0.1:{srv.server_address[1]}/d2e/conversations?api-version=2022-03-01-preview"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    ws = tmp_path / "ws_perf_stop"
+    ws.mkdir()
+    st = StorageManager(DatabaseConfig(sqlite_path=ws / "perf.db", analyst_id="alice"))
+    st.ensure_schema()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="perf-tok",
+        session_state={"storage": st, "preload_alerts": False},
+    )
+    rt = app.state.runtime
+    hdrs = _auth_headers(app, token="perf-tok")
+    try:
+        # 1. SSE /api/events/stream must offload get_status_payload() off the asyncio event loop
+        orig_get_status = rt.get_status_payload
+
+        def _slow_status(*a: Any, **kw: Any) -> dict[str, Any]:
+            time.sleep(0.25)
+            return orig_get_status(*a, **kw)
+
+        monkeypatch.setattr(rt, "get_status_payload", _slow_status)
+
+        async def _check_concurrent_session() -> tuple[ASGIResponse, ASGIResponse]:
+            t_sse = asyncio.create_task(_call_asgi(app, "GET", "/api/events/stream", query_string="once=1", headers=hdrs))
+            await asyncio.sleep(0.03)
+            t0 = time.monotonic()
+            sess_res = await _call_asgi(app, "GET", "/api/auth/session", headers=hdrs)
+            sess_elapsed = time.monotonic() - t0
+            assert sess_elapsed < 0.15, f"/api/auth/session blocked on event loop: {sess_elapsed:.3f}s"
+            sse_res = await t_sse
+            return sse_res, sess_res
+
+        sse_res, sess_res = asyncio.run(_check_concurrent_session())
+        assert sse_res.status == 200 and sess_res.status == 200
+        monkeypatch.setattr(rt, "get_status_payload", orig_get_status)
+
+        # 2. _poll_live_sync_step does not spam ai_run_updated when only updated_at bumps
+        async def _check_live_sync() -> list[str]:
+            sub = rt.sse_bus.subscribe()
+            try:
+                watch_state: dict[str, Any] = {}
+                rt.storage.upsert_ai_run(
+                    run_id="run-sync-1",
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    status="running",
+                    phase="Working",
+                )
+                rt.register_active_ai_run(
+                    "run-sync-1",
+                    stop_event=threading.Event(),
+                    done_event=threading.Event(),
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                )
+                _poll_live_sync_step(weakref.ref(rt), watch_state)
+                rt.storage.upsert_ai_run(
+                    run_id="run-sync-1",
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    status="running",
+                    phase="Working",
+                    partial_content="More text",
+                )
+                rt.storage.upsert_live_chat_state(
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    actor_id="alice",
+                    client_id="c1",
+                    kind="stream",
+                    payload={"run_id": "run-sync-1", "status": "running", "content": "More text"},
+                )
+                _poll_live_sync_step(weakref.ref(rt), watch_state)
+                await asyncio.sleep(0.02)
+                emitted_events: list[str] = []
+                while not sub.queue.empty():
+                    emitted_events.append(sub.queue.get_nowait()[0])
+                return emitted_events
+            finally:
+                rt.unregister_active_ai_run("run-sync-1")
+                rt.sse_bus.unsubscribe(sub)
+
+        emitted_events = asyncio.run(_check_live_sync())
+        assert "ai_run_updated" not in emitted_events
+        assert "chat_live_state" not in emitted_events
+
+        # 3. ai_runs_list_endpoint avoids N+1 get_freeform_thread calls
+        th = asyncio.run(
+            _call_asgi(app, "POST", "/api/ai/threads", headers=hdrs, json_body={"title": "Batch Check"})
+        ).json()["thread"]
+        for idx in range(5):
+            st.upsert_ai_run(run_id=f"run-batch-{idx}", scope_type="freeform", scope_id=th["id"], actor_id="alice", status="completed")
+
+        thread_get_calls = 0
+        orig_get_thread = st.get_freeform_thread
+
+        def _counting_get_thread(*a: Any, **kw: Any) -> Any:
+            nonlocal thread_get_calls
+            thread_get_calls += 1
+            return orig_get_thread(*a, **kw)
+
+        monkeypatch.setattr(st, "get_freeform_thread", _counting_get_thread)
+        listed = asyncio.run(_call_asgi(app, "GET", "/api/ai/runs", query_string="scope_type=freeform", headers=hdrs))
+        assert listed.status == 200
+        assert len(listed.json()["runs"]) >= 5
+        assert thread_get_calls == 0
+        monkeypatch.setattr(st, "get_freeform_thread", orig_get_thread)
+
+        # 4. End-to-end Copilot D2E /api/ai/chat/stream + POST /stop transitions to cancelled immediately
+        cfg = get_local_llm_config(
+            provider="copilot_studio",
+            ms_d2e_url=d2e_url,
+            ms_auth_mode="token",
+            ms_bearer_token="tok-d2e",
+            timeout=15.0,
+        )
+        rt.ai_orchestrator._llm_client_factory = lambda: LocalLLMClient(cfg, max_retries=0)
+        stream_holder: dict[str, Any] = {}
+
+        def _run_chat() -> None:
+            stream_holder["res"] = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/chat/stream",
+                    headers=hdrs,
+                    json_body={"prompt": "Hunt Defender notables", "thread_id": th["id"], "enable_tools": False},
+                )
+            )
+
+        th_chat = threading.Thread(target=_run_chat, daemon=True)
+        th_chat.start()
+        assert d2e_stream_entered.wait(timeout=3.0)
+
+        active_runs = asyncio.run(
+            _call_asgi(app, "GET", "/api/ai/runs", query_string="active_only=1", headers=hdrs)
+        ).json()["runs"]
+        run_id = next(r["run_id"] for r in active_runs if r["scope_id"] == th["id"])
+
+        t_stop = time.monotonic()
+        stop_res = asyncio.run(_call_asgi(app, "POST", f"/api/ai/runs/{run_id}/stop", headers=hdrs))
+        assert stop_res.status == 200
+        th_chat.join(timeout=2.5)
+        assert not th_chat.is_alive(), "Copilot D2E chat thread hung instead of aborting on stop!"
+        assert (time.monotonic() - t_stop) < 2.0
+
+        detail = asyncio.run(_call_asgi(app, "GET", f"/api/ai/runs/{run_id}", headers=hdrs)).json()["run"]
+        assert detail["is_active"] is False
+        assert detail["status"] == "cancelled"
+    finally:
+        release_d2e.set()
+        rt.cleanup()
+        srv.shutdown()
+        srv.server_close()
+
+
+
 
 

@@ -3347,6 +3347,7 @@ const qRuns = [
   },
 ];
 const stoppedRunIds = [];
+let aiRunsFetchCount = 0;
 const threadsDb = [
   { id: "t-1", title: "Thread One", owner_id: "alice", is_shared: false, messages: [{ id: "m1", role: "user", content: "Investigate host" }] },
   { id: "t-2", title: "Thread Two", owner_id: "alice", is_shared: false, messages: [{ id: "m2", role: "user", content: "Other hunt" }] },
@@ -3375,6 +3376,7 @@ const apiStub = {
       return { ok: true, status: "cancelling", run_id: rid };
     }
     if (path.startsWith("/api/ai/runs")) {
+      aiRunsFetchCount += 1;
       if (path.includes("scope_type=freeform")) return { ok: true, runs: ffRuns };
       if (path.includes("scope_type=queue")) return { ok: true, runs: qRuns };
       return { ok: true, runs: ffRuns.concat(qRuns) };
@@ -3582,12 +3584,21 @@ const shellApi = {
     throw new Error("Expected Queue Stop button click to stop run-q-reconn, got: " + JSON.stringify(stoppedRunIds));
   }
 
-  // 3. Background completion via SSE ai_run_updated (real flat backend payload) triggers DONE badge when tab isn't focused
+  // 3. Background completion via SSE ai_run_updated updates in-memory without /api/ai/runs fetch storms
   elements.queueChatTabsBar.querySelectorAll(".q-chat-tab")[0].click(); // switch to Main Triage Chat
   await new Promise((r) => setTimeout(r, 20));
+  const fetchesBeforeEvents = aiRunsFetchCount;
+  ff.onStreamEvent("ai_run_updated", Object.assign({}, ffRuns[0], { status: "running", is_active: true, phase: "In-memory phase bump", step_count: 4 }));
+  ff.onStreamEvent("ai_run_updated", Object.assign({}, ffRuns[0], { status: "cancelled", is_active: false, phase: "Stopped by analyst" }));
   qRuns[0] = Object.assign({}, qRuns[0], { is_active: false, status: "completed", phase: "Completed" });
   qc.onStreamEvent("ai_run_updated", qRuns[0]);
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 35));
+  if (aiRunsFetchCount !== fetchesBeforeEvents) {
+    throw new Error("Expected zero /api/ai/runs HTTP refetches on ai_run_updated SSE events, got delta=" + (aiRunsFetchCount - fetchesBeforeEvents));
+  }
+  if (!elements.ffActiveRunBanner.classList.contains("sl-hidden")) {
+    throw new Error("Expected #ffActiveRunBanner hidden after cancelled SSE ai_run_updated");
+  }
   if (!collectText(elements.queueChatTabsBar).includes("DONE")) {
     throw new Error("Expected DONE badge on backgrounded Queue tab after completion, got: " + collectText(elements.queueChatTabsBar));
   }

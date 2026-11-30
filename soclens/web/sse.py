@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import anyio
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
@@ -169,7 +170,7 @@ def create_events_stream_response(
     once = once_param in ("1", "true", "yes")
 
     async def _event_generator() -> AsyncIterator[str]:
-        initial_status = runtime.get_status_payload()
+        initial_status = await anyio.to_thread.run_sync(runtime.get_status_payload)
         if once or runtime.shutdown_event.is_set():
             yield format_sse("status", initial_status, event_id=f"status-{int(time.time() * 1000)}")
             return

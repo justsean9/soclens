@@ -1901,15 +1901,71 @@
     }
   }
 
+  let aiRunsRefreshInFlight = null;
+  let aiRunsRefreshTimer = null;
+
+  function applyAiRunStreamEvent(ev) {
+    const raw = (ev && ev.run && typeof ev.run === "object") ? ev.run : ev;
+    if (!raw || typeof raw !== "object") {
+      scheduleRefreshActiveAiRuns();
+      return;
+    }
+    const rProf = raw.profile_name ? String(raw.profile_name).trim() : "";
+    if (rProf && shellState.profileName && rProf !== shellState.profileName) return;
+    const rid = String(raw.run_id || "").trim();
+    if (!rid) {
+      scheduleRefreshActiveAiRuns();
+      return;
+    }
+    const isActive = raw.action !== "deleted" && (
+      typeof raw.is_active === "boolean"
+        ? raw.is_active
+        : (raw.status === "running" || raw.status === "queued" || raw.status === "cancelling")
+    );
+    const prevList = Array.isArray(shellState.aiRuns) ? shellState.aiRuns : [];
+    const existing = prevList.find(function (x) { return x && String(x.run_id || "") === rid; }) || null;
+    const nextList = prevList.filter(function (x) { return x && String(x.run_id || "") !== rid; });
+    let needHydrateTitle = false;
+    if (isActive) {
+      const merged = Object.assign({}, existing || {}, raw, { is_active: true });
+      if (!merged.scope_title) needHydrateTitle = true;
+      nextList.unshift(merged);
+    }
+    shellState.aiRuns = nextList;
+    renderTopbarActiveAi();
+    if (needHydrateTitle) {
+      scheduleRefreshActiveAiRuns();
+    }
+  }
+
+  function scheduleRefreshActiveAiRuns() {
+    if (aiRunsRefreshTimer !== null) return;
+    aiRunsRefreshTimer = setTimeout(function () {
+      aiRunsRefreshTimer = null;
+      refreshActiveAiRuns();
+    }, 300);
+    if (aiRunsRefreshTimer && typeof aiRunsRefreshTimer.unref === "function") {
+      aiRunsRefreshTimer.unref();
+    }
+  }
+
   async function refreshActiveAiRuns() {
+    if (aiRunsRefreshInFlight) return aiRunsRefreshInFlight;
+    aiRunsRefreshInFlight = (async function () {
+      try {
+        const res = await API.apiFetch("/api/ai/runs?active_only=1");
+        if (res && res.ok && Array.isArray(res.runs)) {
+          shellState.aiRuns = res.runs;
+          renderTopbarActiveAi();
+        }
+      } catch (_err) {}
+      return shellState.aiRuns;
+    })();
     try {
-      const res = await API.apiFetch("/api/ai/runs?active_only=1");
-      if (res && res.ok && Array.isArray(res.runs)) {
-        shellState.aiRuns = res.runs;
-        renderTopbarActiveAi();
-      }
-    } catch (_err) {}
-    return shellState.aiRuns;
+      return await aiRunsRefreshInFlight;
+    } finally {
+      aiRunsRefreshInFlight = null;
+    }
   }
 
   window.SOCLensViews = {
@@ -2177,7 +2233,7 @@
       notifyViews("chat_live_state", ev);
     });
     API.onStreamEvent("ai_run_updated", function (ev) {
-      refreshActiveAiRuns();
+      applyAiRunStreamEvent(ev);
       notifyViews("ai_run_updated", ev);
     });
     refreshActiveAiRuns();

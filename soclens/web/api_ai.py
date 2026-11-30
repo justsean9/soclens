@@ -467,7 +467,7 @@ class _LiveAIRunTracker:
             do_live = bool(self.live_scope_id) and (
                 force_live or (now_mono - self.last_live_flush_mono) >= 0.25
             )
-            do_run = force_run or (now_mono - self.last_run_flush_mono) >= 1.0
+            do_run = force_run or (now_mono - self.last_run_flush_mono) >= 2.0
             if not do_live and not do_run:
                 return
             if do_live:
@@ -587,13 +587,18 @@ class _LiveAIRunTracker:
                 if (now_m - last_cancel_check) >= 1.5 and not self.stop_event.is_set():
                     last_cancel_check = now_m
                     try:
-                        get_fn = getattr(
-                            getattr(self.runtime, "storage", None), "get_ai_run", None
-                        )
-                        if callable(get_fn) and getattr(self.runtime, "storage_error", None) is None:
-                            row = get_fn(self.run_id)
-                            if row and str(row.get("status") or "") == "cancelling":
-                                self.stop_event.set()
+                        storage = getattr(self.runtime, "storage", None)
+                        if storage is not None and getattr(self.runtime, "storage_error", None) is None:
+                            status_fn = getattr(storage, "get_ai_run_status", None)
+                            if callable(status_fn):
+                                if status_fn(self.run_id) == "cancelling":
+                                    self.stop_event.set()
+                            else:
+                                get_fn = getattr(storage, "get_ai_run", None)
+                                if callable(get_fn):
+                                    row = get_fn(self.run_id)
+                                    if row and str(row.get("status") or "") == "cancelling":
+                                        self.stop_event.set()
                     except Exception:
                         pass
                 if (now_m - last_hb_emit) >= 6.0 and not self.stop_event.is_set():
@@ -607,17 +612,18 @@ class _LiveAIRunTracker:
                             self.phase = f"{base_clean} ({elapsed_s}s elapsed)…"
                         cur_phase = self.phase
                         cur_tool = self.active_tool
-                    self.push_sse(
-                        "phase",
-                        {
-                            "run_id": self.run_id,
-                            "phase": cur_phase,
-                            "active_tool": cur_tool,
-                            "elapsed_seconds": elapsed_s,
-                            "session_id": self.safe_session_id,
-                        },
-                    )
-                    self.flush_state(force_live=True, force_run=True, publish_run_event=True)
+                    if idle_s >= 5.0:
+                        self.push_sse(
+                            "phase",
+                            {
+                                "run_id": self.run_id,
+                                "phase": cur_phase,
+                                "active_tool": cur_tool,
+                                "elapsed_seconds": elapsed_s,
+                                "session_id": self.safe_session_id,
+                            },
+                        )
+                        self.flush_state(force_live=True, force_run=True, publish_run_event=True)
 
         t = threading.Thread(target=_hb_loop, name=f"soclens-ai-hb-{self.run_id[:8]}", daemon=True)
         self._hb_thread = t
@@ -4216,9 +4222,18 @@ async def ai_runs_list_endpoint(request: Request) -> JSONResponse:
         limit = max(1, min(int(request.query_params.get("limit") or 100), 500))
     except ValueError:
         limit = 100
+    include_details = str(request.query_params.get("include_details") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     viewer_id, _ = _active_analyst(runtime, request)
 
     def _run() -> dict[str, Any]:
+        list_kw = _filter_supported_kwargs(
+            runtime.storage.list_ai_runs,
+            include_details=include_details,
+        )
         rows = runtime.storage.list_ai_runs(
             scope_type=scope_type,
             scope_id=scope_id,
@@ -4227,11 +4242,16 @@ async def ai_runs_list_endpoint(request: Request) -> JSONResponse:
             active_only=active_only,
             include_recent_seconds=None if active_only else recent_s,
             limit=limit,
+            **list_kw,
         )
+        resolve_fn = getattr(runtime.storage, "resolve_ai_run_scopes", None)
+        if callable(resolve_fn) and rows:
+            scope_res = resolve_fn(rows, viewer_id=viewer_id)
+        else:
+            scope_res = [_check_run_access_and_title(runtime, row, viewer_id) for row in rows]
         out: list[dict[str, Any]] = []
         active_cnt = 0
-        for row in rows:
-            allowed, title = _check_run_access_and_title(runtime, row, viewer_id)
+        for row, (allowed, title) in zip(rows, scope_res, strict=False):
             if not allowed:
                 continue
             item = dict(row)

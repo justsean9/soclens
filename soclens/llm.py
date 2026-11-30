@@ -15,13 +15,14 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
-from requests.adapters import HTTPAdapter
+import urllib3
 
 from soclens.agent_audit import redact_sensitive_data
 from soclens.config import (
     COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
     SUPPORTED_LLM_PROVIDERS,
+    AbortableHTTPAdapter,
     ConfigurationError,
     ConfiguredSession,
     CopilotAgentPreset,
@@ -29,7 +30,9 @@ from soclens.config import (
     PivotPayload,
     _clean_optional_str,
     _normalize_llm_provider,
+    cancellable_http_call,
     get_local_llm_config,
+    iter_cancellable_lines,
     normalize_llm_model_name,
     parse_copilot_agent_presets,
     parse_ssl_verify,
@@ -870,7 +873,7 @@ class LocalLLMClient:
             self.session = session
         else:
             self.session = ConfiguredSession()
-            adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+            adapter = AbortableHTTPAdapter(pool_connections=4, pool_maxsize=8)
             self.session.mount("http://", adapter)
             self.session.mount("https://", adapter)
 
@@ -1143,16 +1146,18 @@ class LocalLLMClient:
         for attempt in range(self.max_retries + 1):
             self._check_cancelled(url)
             try:
-                response = self.session.request(
-                    method=method,
-                    url=url,
-                    headers=headers,
-                    json=json_payload,
-                    timeout=eff_timeout,
-                    verify=self.config.verify_ssl,
-                    stream=stream,
-                )
-            except (requests.ConnectionError, requests.Timeout) as exc:
+                with cancellable_http_call(self._stop_event):
+                    response = self.session.request(
+                        method=method,
+                        url=url,
+                        headers=headers,
+                        json=json_payload,
+                        timeout=eff_timeout,
+                        verify=self.config.verify_ssl,
+                        stream=stream,
+                    )
+            except (requests.ConnectionError, requests.Timeout, OSError) as exc:
+                self._check_cancelled(url)
                 last_exc = exc
                 if attempt < self.max_retries:
                     logger.warning(
@@ -1175,7 +1180,8 @@ class LocalLLMClient:
                     provider=self.config.provider,
                     endpoint=url,
                 ) from exc
-            except requests.RequestException as exc:
+            except (requests.RequestException, urllib3.exceptions.HTTPError) as exc:
+                self._check_cancelled(url)
                 logger.error(
                     "Local LLM HTTP request error (%s %s): %s",
                     self.config.provider,
@@ -1976,19 +1982,23 @@ class LocalLLMClient:
         response = self._request("POST", url, json_payload=payload, stream=streaming)
         try:
             if streaming:
-                return self._consume_stream(
+                res = self._consume_stream(
                     response,
                     selected_model=selected_model,
                     url=url,
                     stream_callback=stream_callback,
                     thinking_callback=thinking_callback,
                 )
-            return self._consume_non_stream(
+                self._check_cancelled(url)
+                return res
+            res = self._consume_non_stream(
                 response,
                 selected_model=selected_model,
                 url=url,
                 thinking_callback=thinking_callback,
             )
+            self._check_cancelled(url)
+            return res
         finally:
             response.close()
 
@@ -2140,7 +2150,7 @@ class LocalLLMClient:
                 if stream_callback is not None:
                     stream_callback(vis_delta)
 
-        for raw_line in response.iter_lines(decode_unicode=True):
+        for raw_line in iter_cancellable_lines(response, self._stop_event):
             if self._stop_event.is_set():
                 done = False
                 break

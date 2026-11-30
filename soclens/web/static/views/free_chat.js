@@ -147,9 +147,26 @@
           syncFfRunTimer();
           return;
         }
-        renderActiveRunBanner();
-        renderBackgroundRunsBar();
-        renderSidebar();
+        const timerEl = document.getElementById("ffActiveRunTimer");
+        if (timerEl) {
+          const startedAttr = Number(timerEl.getAttribute("data-run-started") || 0);
+          if (startedAttr > 0) {
+            timerEl.textContent = formatRunElapsed(startedAttr);
+          }
+        } else {
+          renderActiveRunBanner();
+        }
+        const bgBar = document.getElementById("ffBackgroundRunsBar");
+        if (bgBar && typeof bgBar.querySelectorAll === "function") {
+          const chips = bgBar.querySelectorAll(".ff-bg-run-chip[data-run-started]");
+          for (const chip of chips) {
+            const cStarted = Number(chip.getAttribute("data-run-started") || 0);
+            const cTitle = chip.getAttribute("data-thread-title") || "Thread";
+            if (cStarted > 0) {
+              chip.textContent = "⏳ " + cTitle + " (" + formatRunElapsed(cStarted) + ") →";
+            }
+          }
+        }
       }, 1000);
       if (ffRunTimerId && typeof ffRunTimerId.unref === "function") {
         ffRunTimerId.unref();
@@ -215,6 +232,8 @@
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "ff-bg-run-chip";
+      chip.setAttribute("data-run-started", String(pair.info.startedAt || 0));
+      chip.setAttribute("data-thread-title", pair.thread.title || "Thread");
       chip.title = "Active AI Hunt (" + (pair.info.phase || "Running") + ") — click to switch";
       chip.textContent = "⏳ " + (pair.thread.title || "Thread") + " (" + formatRunElapsed(pair.info.startedAt) + ") →";
       chip.addEventListener("click", function () {
@@ -244,7 +263,9 @@
     const lbl = document.createElement("strong");
     lbl.textContent = info.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
     const timer = document.createElement("span");
+    timer.id = "ffActiveRunTimer";
     timer.className = "ai-active-run-timer";
+    timer.setAttribute("data-run-started", String(info.startedAt || 0));
     timer.textContent = formatRunElapsed(info.startedAt);
     const provMod = document.createElement("span");
     provMod.className = "readonly-badge";
@@ -285,6 +306,18 @@
 
     banner.appendChild(left);
     banner.appendChild(right);
+  }
+
+  let ffRunsRefreshTimer = null;
+  function scheduleLoadFreeformAiRuns() {
+    if (ffRunsRefreshTimer !== null) return;
+    ffRunsRefreshTimer = setTimeout(function () {
+      ffRunsRefreshTimer = null;
+      loadFreeformAiRuns();
+    }, 300);
+    if (ffRunsRefreshTimer && typeof ffRunsRefreshTimer.unref === "function") {
+      ffRunsRefreshTimer.unref();
+    }
   }
 
   async function loadFreeformAiRuns() {
@@ -3992,13 +4025,34 @@
         if (data && data.scope_type === "freeform" && data.scope_id) {
           const nextStates = Array.isArray(data.states) ? data.states : [];
           liveStatesByThread.set(data.scope_id, nextStates);
+          const myCid = getTabClientId();
+          const hasLocalStream = activeStreamsByThread.has(data.scope_id);
+          const onlyOwnActiveStream = Boolean(
+            hasLocalStream &&
+            myCid &&
+            nextStates.length > 0 &&
+            nextStates.every(function (s) {
+              return (
+                s &&
+                s.kind === "stream" &&
+                s.client_id === myCid &&
+                s.payload &&
+                s.payload.status === "running"
+              );
+            })
+          );
+          if (onlyOwnActiveStream) {
+            if (data.scope_id === activeThreadId) {
+              renderLivePresenceBar();
+            }
+            return;
+          }
           renderSidebar();
           renderBackgroundRunsBar();
           if (data.scope_id === activeThreadId) {
             renderLivePresenceBar();
             renderActiveRunBanner();
             syncStreamingControlsForActiveThread();
-            const myCid = getTabClientId();
             const hasRemoteStream = nextStates.some(function (s) {
               return s && s.kind === "stream" && (!activeStreamsByThread.has(activeThreadId) || !myCid || s.client_id !== myCid) && s.payload && s.payload.status === "running";
             });
@@ -4012,26 +4066,68 @@
         const rProf = r && r.profile_name ? String(r.profile_name).trim() : evProf;
         if (rProf && rProf !== currentProfileName()) return;
         if (!r || !r.scope_type || r.scope_type === "freeform") {
-          const rActive = r && (typeof r.is_active === "boolean"
-            ? r.is_active
-            : (r.status === "running" || r.status === "queued" || r.status === "cancelling"));
-          if (r && r.scope_id && !rActive && (r.status === "completed" || r.status === "cancelled" || r.status === "stopped" || r.status === "error" || r.action === "deleted")) {
-            const ffLive = liveStatesByThread.get(String(r.scope_id));
-            if (Array.isArray(ffLive) && ffLive.length > 0) {
-              liveStatesByThread.set(String(r.scope_id), ffLive.filter(function (s) {
+          const tid = r && r.scope_id ? String(r.scope_id).trim() : "";
+          if (!tid) {
+            scheduleLoadFreeformAiRuns();
+            return;
+          }
+          if (r.action === "deleted") {
+            aiRunsByThread.delete(tid);
+            completedUnreadThreads.delete(tid);
+            const ffLiveDel = liveStatesByThread.get(tid);
+            if (Array.isArray(ffLiveDel) && ffLiveDel.length > 0) {
+              liveStatesByThread.set(tid, ffLiveDel.filter(function (s) {
                 if (!s || s.kind !== "stream") return true;
                 const sRunId = (s.payload && s.payload.run_id) ? String(s.payload.run_id) : "";
                 return Boolean(r.run_id && sRunId && sRunId !== String(r.run_id));
               }));
             }
-            if (r.scope_id !== activeThreadId && r.status === "completed") {
-              completedUnreadThreads.add(String(r.scope_id));
+            syncFfRunTimer();
+            renderSidebar();
+            renderBackgroundRunsBar();
+            renderActiveRunBanner();
+            syncStreamingControlsForActiveThread();
+            return;
+          }
+          const rActive = typeof r.is_active === "boolean"
+            ? r.is_active
+            : (r.status === "running" || r.status === "queued" || r.status === "cancelling");
+          const prev = aiRunsByThread.get(tid);
+          const wasActive = Boolean(prev && (prev.is_active || prev.status === "running" || prev.status === "queued" || prev.status === "cancelling"));
+          const merged = Object.assign({}, prev || {}, r, { is_active: rActive });
+          aiRunsByThread.set(tid, merged);
+          if (rActive) {
+            completedUnreadThreads.delete(tid);
+            const localEntry = activeStreamsByThread.get(tid);
+            if (localEntry && (!r.run_id || localEntry.runId === r.run_id)) {
+              if (r.phase) localEntry.phase = r.phase;
+              if (r.active_tool !== undefined) localEntry.activeTool = r.active_tool || "";
+              if (r.status) localEntry.status = r.status;
             }
-            if (r.scope_id === activeThreadId && !activeStreamsByThread.has(activeThreadId)) {
+            if (!activeStreamsByThread.has(tid) && !liveStatesByThread.has(tid)) {
+              refreshLivePresenceForThread(tid);
+            }
+          } else {
+            const ffLive = liveStatesByThread.get(tid);
+            if (Array.isArray(ffLive) && ffLive.length > 0) {
+              liveStatesByThread.set(tid, ffLive.filter(function (s) {
+                if (!s || s.kind !== "stream") return true;
+                const sRunId = (s.payload && s.payload.run_id) ? String(s.payload.run_id) : "";
+                return Boolean(r.run_id && sRunId && sRunId !== String(r.run_id));
+              }));
+            }
+            if (wasActive && tid !== activeThreadId && r.status === "completed") {
+              completedUnreadThreads.add(tid);
+            }
+            if (tid === activeThreadId && !activeStreamsByThread.has(activeThreadId)) {
               syncActiveThreadLive(activeThreadId);
             }
           }
-          loadFreeformAiRuns();
+          syncFfRunTimer();
+          renderSidebar();
+          renderBackgroundRunsBar();
+          renderActiveRunBanner();
+          syncStreamingControlsForActiveThread();
         }
       } else if (eventType === "freeform_thread_updated") {
         if (evProf && evProf !== currentProfileName()) return;

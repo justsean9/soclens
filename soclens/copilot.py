@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
 import jwt
 import msal  # type: ignore[import-untyped]
 import requests
+import urllib3
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 
@@ -46,8 +47,10 @@ from soclens.config import (
     ConfiguredSession,
     LocalLLMConfig,
     build_copilot_d2e_url,
+    cancellable_http_call,
     get_clean_subprocess_env,
     is_copilot_d2e_url,
+    iter_cancellable_lines,
 )
 from soclens.settings import get_settings_path
 from soclens.settings_crypto import (
@@ -2532,17 +2535,19 @@ class _BaseCopilotTransport:
         for attempt in range(self.max_retries + 1):
             self._check_cancelled(url)
             try:
-                response = self.session.request(
-                    method=method,
-                    url=url,
-                    headers=headers,
-                    json=json_payload,
-                    params=params,
-                    timeout=eff_timeout,
-                    verify=self.config.verify_ssl,
-                    stream=stream,
-                )
-            except (requests.ConnectionError, requests.Timeout) as exc:
+                with cancellable_http_call(self._stop_event):
+                    response = self.session.request(
+                        method=method,
+                        url=url,
+                        headers=headers,
+                        json=json_payload,
+                        params=params,
+                        timeout=eff_timeout,
+                        verify=self.config.verify_ssl,
+                        stream=stream,
+                    )
+            except (requests.ConnectionError, requests.Timeout, OSError) as exc:
+                self._check_cancelled(url)
                 last_exc = exc
                 if attempt < self.max_retries:
                     self._wait_or_cancel(self.backoff_base * (2**attempt), url)
@@ -2552,7 +2557,8 @@ class _BaseCopilotTransport:
                     provider=self.provider_name,
                     endpoint=url,
                 ) from exc
-            except requests.RequestException as exc:
+            except (requests.RequestException, urllib3.exceptions.HTTPError) as exc:
+                self._check_cancelled(url)
                 raise self._make_error(
                     f"{self.provider_name} HTTP error ({url}): {exc}",
                     provider=self.provider_name,
@@ -2565,9 +2571,15 @@ class _BaseCopilotTransport:
                 continue
 
             if response.status_code >= 400:
-                detail = _extract_http_error(response)
+                try:
+                    with cancellable_http_call(self._stop_event, response=response):
+                        detail = _extract_http_error(response)
+                except Exception:
+                    self._check_cancelled(url)
+                    detail = f"HTTP {response.status_code}"
                 status = response.status_code
                 response.close()
+                self._check_cancelled(url)
                 hint = ""
                 if status == 401:
                     hint = " (Token expired or invalid — refresh your Copilot token.)"
@@ -2603,26 +2615,34 @@ class _BaseCopilotTransport:
         timeout: float | None = None,
     ) -> requests.Response:
         """Issue request and retry once with ``force_refresh=True`` on HTTP 401 for Entra MSAL modes."""
+        self._check_cancelled(url)
         try:
+            with cancellable_http_call(self._stop_event):
+                req_headers = headers_fn(False)
+            self._check_cancelled(url)
             return self._request(
                 method,
                 url,
-                headers=headers_fn(False),
+                headers=req_headers,
                 json_payload=json_payload,
                 stream=stream,
                 timeout=timeout,
             )
         except Exception as exc:
+            self._check_cancelled(url)
             if (
                 auth_active
                 and getattr(exc, "status_code", None) == 401
                 and token_resolver.auth_mode
                 in ("entra_interactive", "entra_device_code", "entra_client_credentials")
             ):
+                with cancellable_http_call(self._stop_event):
+                    retry_headers = headers_fn(True)
+                self._check_cancelled(url)
                 return self._request(
                     method,
                     url,
-                    headers=headers_fn(True),
+                    headers=retry_headers,
                     json_payload=json_payload,
                     stream=stream,
                     timeout=timeout,
@@ -2813,7 +2833,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
                 stream=True,
             )
             try:
-                return self._consume_sse(
+                out = self._consume_sse(
                     resp,
                     conv_id=conv_id,
                     url=url,
@@ -2822,6 +2842,8 @@ class M365CopilotTransport(_BaseCopilotTransport):
                     status_callback=status_callback,
                     model_label=model_label,
                 )
+                self._check_cancelled(url)
+                return out
             finally:
                 resp.close()
 
@@ -2884,7 +2906,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
         think_splitter = _StreamThinkSplitter()
         sse_event_name = ""
 
-        for raw_line in response.iter_lines(decode_unicode=True):
+        for raw_line in iter_cancellable_lines(response, self._stop_event):
             if self._stop_event.is_set():
                 done = False
                 break
@@ -2965,6 +2987,8 @@ class M365CopilotTransport(_BaseCopilotTransport):
                     if vis_delta:
                         vis_chunks.append(vis_delta)
 
+        if self._stop_event.is_set():
+            done = False
         flushed_vis = self._flush_think_filter(
             splitter=think_splitter,
             stream_callback=stream_callback,
@@ -4034,7 +4058,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                                     done = False
             return conv_id, final_messages, raw_events, done, oauth_cards, informative_notes
 
-        for raw_line in response.iter_lines(decode_unicode=True):
+        for raw_line in iter_cancellable_lines(response, self._stop_event):
             if self._stop_event.is_set():
                 done = False
                 break
@@ -4160,6 +4184,8 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     if stream_callback is not None and not streamed_chunks:
                         stream_callback(vis_txt)
 
+        if self._stop_event.is_set():
+            done = False
         flushed_vis = self._flush_think_filter(
             splitter=think_splitter,
             stream_callback=stream_callback if not final_messages else None,
@@ -4236,6 +4262,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         finally:
             resp.close()
 
+        self._check_cancelled(self._start_url)
         if not conv_id:
             raise self._make_error(
                 "Copilot Studio Direct-to-Engine did not return a conversation ID "
@@ -4256,8 +4283,11 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         status_callback: Callable[[str], None] | None = None,
     ) -> tuple[str | None, list[str], list[dict[str, Any]], bool, list[str]]:
         url = self._turn_url(conv_id)
+        self._check_cancelled(url)
         self._emit_callback(status_callback, "Authenticating Copilot Studio OAuth SSO card…")
-        ms_token = self._acquire_token_for_oauth_card(self.token_resolver, card, url)
+        with cancellable_http_call(self._stop_event):
+            ms_token = self._acquire_token_for_oauth_card(self.token_resolver, card, url)
+        self._check_cancelled(url)
         conn_name = str(card.get("connection_name") or "").strip()
         ex_id = str(card.get("token_exchange_id") or "").strip()
         ex_uri = str(card.get("token_exchange_uri") or "").strip()
@@ -4359,12 +4389,15 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
         finally:
             resp.close()
 
+        self._check_cancelled(url)
+
         if parsed_conv_id:
             conv_id = parsed_conv_id
             self.conversation_id = conv_id
 
         if pending_cards and not messages:
             for card in pending_cards[:1]:
+                self._check_cancelled(url)
                 reply_cid, reply_msgs, reply_raw, reply_done, card_notes = self._dispatch_d2e_card_reply(
                     card,
                     conv_id=conv_id,
@@ -4372,6 +4405,7 @@ class CopilotStudioD2ETransport(_BaseCopilotTransport):
                     thinking_callback=thinking_callback,
                     status_callback=status_callback,
                 )
+                self._check_cancelled(url)
                 if reply_cid:
                     conv_id = reply_cid
                     self.conversation_id = conv_id

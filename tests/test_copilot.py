@@ -1877,4 +1877,264 @@ def test_d2e_informative_notes_never_promoted_to_final_content() -> None:
     assert "lookup_notables" in res.get("thinking", "")
 
 
+def test_copilot_and_shared_session_abort_immediately_on_stop_event_real_sockets() -> None:
+    """Real blocking HTTP/SSE sockets for D2E, M365, DirectLine, and shared ConfiguredSession abort on stop_event."""
+    import http.server
+    from concurrent.futures import ThreadPoolExecutor
+
+    d2e_sse_entered = threading.Event()
+    m365_sse_entered = threading.Event()
+    preheader_entered = threading.Event()
+    dl_posted = threading.Event()
+    dl_poll_entered = threading.Event()
+    release_all = threading.Event()
+
+    class _HangingCopilotHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(length)
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/d2e/conversations":
+                body = b'{"conversation":{"id":"d2e-hang-1"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("x-ms-conversationid", "d2e-hang-1")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/d2e/conversations/d2e-hang-1":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = (
+                    b'event: activity\n'
+                    b'data: {"type":"message","text":"Checking telemetry...","entities":[{"type":"streaminfo","streamType":"informative"}]}\n\n'
+                )
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.flush()
+                d2e_sse_entered.set()
+                release_all.wait(timeout=15.0)
+                return
+            if path_only == "/d2e-pre/conversations":
+                body = b'{"conversation":{"id":"d2e-pre-1"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("x-ms-conversationid", "d2e-pre-1")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/d2e-pre/conversations/d2e-pre-1":
+                preheader_entered.set()
+                release_all.wait(timeout=15.0)
+                return
+            if path_only == "/beta/copilot/conversations":
+                body = b'{"id":"m365-hang-1"}'
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/beta/copilot/conversations/m365-hang-1/chatOverStream":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = b'data: {"type":"typing","text":"Searching workspace..."}\n\n'
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.flush()
+                m365_sse_entered.set()
+                release_all.wait(timeout=15.0)
+                return
+            if path_only == "/dl/tokens/generate":
+                body = b'{"token":"dl-t","conversationId":"dl-hang-1"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/dl/conversations":
+                body = b'{"conversationId":"dl-hang-1","token":"dl-t"}'
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/dl/conversations/dl-hang-1/activities":
+                dl_posted.set()
+                body = b'{"id":"act-dl-1"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/v1/chat/completions":
+                self.send_response(200)
+                ok_json = b'{"choices":[{"message":{"content":"Shared fast reply ok"}}],"model":"gpt-test"}'
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok_json)))
+                self.end_headers()
+                time.sleep(0.25)
+                self.wfile.write(ok_json)
+                self.wfile.flush()
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/dl/conversations/dl-hang-1/activities":
+                if not dl_posted.is_set():
+                    body = b'{"activities":[],"watermark":"0"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    return
+                dl_poll_entered.set()
+                release_all.wait(timeout=15.0)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HangingCopilotHandler)
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        # 1. Copilot Studio D2E SSE body hang aborts immediately
+        stop_d2e_sse = threading.Event()
+        d2e_cfg = get_local_llm_config(
+            provider="copilot_studio",
+            ms_d2e_url=f"{base}/d2e/conversations?api-version=2022-03-01-preview",
+            ms_auth_mode="token",
+            ms_bearer_token="tok-d2e",
+            timeout=15.0,
+        )
+        client_sse = LocalLLMClient(d2e_cfg, stop_event=stop_d2e_sse, max_retries=0)
+        try:
+            def _cancel_d2e_sse() -> None:
+                if d2e_sse_entered.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    stop_d2e_sse.set()
+
+            threading.Thread(target=_cancel_d2e_sse, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(LocalLLMError, match="cancelled"):
+                client_sse.chat([{"role": "user", "content": "Hang SSE"}], stream_callback=lambda _t: None)
+            assert (time.monotonic() - t0) < 1.5
+        finally:
+            client_sse.close()
+
+        # 2. Copilot Studio D2E pre-header hang aborts immediately (no response headers received yet)
+        stop_d2e_pre = threading.Event()
+        pre_cfg = get_local_llm_config(
+            provider="copilot_studio",
+            ms_d2e_url=f"{base}/d2e-pre/conversations?api-version=2022-03-01-preview",
+            ms_auth_mode="token",
+            ms_bearer_token="tok-pre",
+            timeout=15.0,
+        )
+        client_pre = LocalLLMClient(pre_cfg, stop_event=stop_d2e_pre, max_retries=0)
+        try:
+            def _cancel_pre() -> None:
+                if preheader_entered.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    stop_d2e_pre.set()
+
+            threading.Thread(target=_cancel_pre, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(LocalLLMError, match="cancelled"):
+                client_pre.chat([{"role": "user", "content": "Hang preheader"}])
+            assert (time.monotonic() - t0) < 1.5
+        finally:
+            client_pre.close()
+
+        # 3. M365 Copilot SSE hang aborts immediately
+        stop_m365 = threading.Event()
+        m365_cfg = get_local_llm_config(
+            provider="m365_copilot",
+            ms_graph_base_url=f"{base}/beta",
+            ms_auth_mode="token",
+            ms_bearer_token="tok-m365",
+            timeout=15.0,
+        )
+        client_m365 = LocalLLMClient(m365_cfg, stop_event=stop_m365, max_retries=0)
+        try:
+            def _cancel_m365() -> None:
+                if m365_sse_entered.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    stop_m365.set()
+
+            threading.Thread(target=_cancel_m365, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(LocalLLMError, match="cancelled"):
+                client_m365.chat([{"role": "user", "content": "Hang M365"}], stream_callback=lambda _t: None)
+            assert (time.monotonic() - t0) < 1.5
+        finally:
+            client_m365.close()
+
+        # 4. DirectLine GET /activities pre-header hang aborts immediately + shared session isolation
+        stop_dl = threading.Event()
+        dl_cfg = get_local_llm_config(
+            provider="copilot_directline",
+            ms_directline_url=f"{base}/dl",
+            ms_directline_secret="sec-dl",
+            timeout=15.0,
+        )
+        client_dl = LocalLLMClient(dl_cfg, stop_event=stop_dl, max_retries=0)
+        openai_cfg = get_local_llm_config(
+            provider="openai",
+            base_url=f"{base}/v1",
+            model="gpt-test",
+            timeout=15.0,
+        )
+        client_ok = LocalLLMClient(openai_cfg, session=client_dl.session, stop_event=threading.Event(), max_retries=0)
+        try:
+            def _cancel_dl() -> None:
+                if dl_poll_entered.wait(timeout=3.0):
+                    time.sleep(0.05)
+                    stop_dl.set()
+
+            threading.Thread(target=_cancel_dl, daemon=True).start()
+            t0 = time.monotonic()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_dl = pool.submit(client_dl.chat, [{"role": "user", "content": "Hang DL"}])
+                fut_ok = pool.submit(client_ok.chat, [{"role": "user", "content": "Fast OpenAI"}])
+                with pytest.raises(LocalLLMError, match="cancelled"):
+                    fut_dl.result(timeout=2.0)
+                assert (time.monotonic() - t0) < 1.5
+                ok_res = fut_ok.result(timeout=2.0)
+                assert ok_res["content"] == "Shared fast reply ok"
+        finally:
+            client_ok.close()
+            client_dl.close()
+    finally:
+        release_all.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+
 

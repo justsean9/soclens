@@ -1460,6 +1460,9 @@ class StorageManager:
         self._config = config if config is not None else DatabaseConfig()
         self._lock = threading.RLock()
         self._write_lock = threading.RLock()
+        self._wal_ckpt_lock = threading.Lock()
+        self._last_wal_ckpt_at: float = 0.0
+        self._wal_ckpt_interval_seconds: float = 10.0
         self._engine: Engine | None = None
         self._dialect: str = self._config.effective_dialect()
         self._session_factory: sessionmaker[Session] | None = None
@@ -1488,8 +1491,28 @@ class StorageManager:
                 )
             return self._engine
 
+    def checkpoint_wal(self, *, force: bool = False) -> bool:
+        """Run a non-blocking passive SQLite WAL checkpoint, throttled unless ``force=True``."""
+        with self._lock:
+            engine = self._engine
+            is_sqlite = self._dialect == "sqlite"
+        if engine is None or not is_sqlite:
+            return False
+        now_mono = time.monotonic()
+        with self._wal_ckpt_lock:
+            if not force and (now_mono - self._last_wal_ckpt_at) < self._wal_ckpt_interval_seconds:
+                return False
+            self._last_wal_ckpt_at = now_mono
+        try:
+            with engine.connect() as ckpt_conn:
+                ckpt_conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
+            return True
+        except SQLAlchemyError:
+            return False
+
     def dispose(self) -> None:
         """Dispose the SQLAlchemy connection pool safely."""
+        self.checkpoint_wal(force=True)
         with self._lock:
             if self._engine is not None:
                 try:
@@ -1552,12 +1575,26 @@ class StorageManager:
                 raise
             finally:
                 sess.close()
-            if committed and is_sqlite:
-                try:
-                    with engine.connect() as ckpt_conn:
-                        ckpt_conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
-                except SQLAlchemyError:
-                    pass
+            if committed and is_sqlite and immediate:
+                self.checkpoint_wal(force=False)
+
+    def _run_read_op(self, fn: Callable[[Session], _T]) -> _T:
+        """Execute a read-only session with short SQLite busy retry resilience."""
+        self.get_engine()
+        if self._dialect != "sqlite":
+            with self.session(immediate=False) as sess:
+                return fn(sess)
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            try:
+                with self.session(immediate=False) as sess:
+                    return fn(sess)
+            except OperationalError as exc:
+                if _is_retryable_sqlite_exc(exc) and attempt < max_attempts - 1:
+                    time.sleep(0.01 * (attempt + 1) + random.uniform(0.0, 0.015))
+                    continue
+                raise
+        raise RuntimeError("Unreachable read transaction loop exit")
 
     def _run_write_tx(self, fn: Callable[[Session], _T]) -> _T:
         """Execute a write transaction (serialized with ``BEGIN IMMEDIATE`` + retry on SQLite)."""
@@ -7990,12 +8027,16 @@ class StorageManager:
         if sub_id is not None:
             stmt = stmt.where(chat_live_states_table.c.sub_id == str(sub_id).strip())
         stmt = stmt.order_by(chat_live_states_table.c.updated_at.asc())
-        with self.session() as sess:
-            rows = sess.execute(stmt).mappings().all()
+        rows = self._run_read_op(lambda sess: list(sess.execute(stmt).mappings().all()))
         return [self._row_to_live_state(r) for r in rows]
 
     @staticmethod
-    def _row_to_ai_run(row: Mapping[Any, Any]) -> dict[str, Any]:
+    def _row_to_ai_run(
+        row: Mapping[Any, Any],
+        *,
+        include_details: bool = True,
+        preview_chars: int = 1200,
+    ) -> dict[str, Any]:
         try:
             thinking = json.loads(str(row.get("thinking_json") or "[]"))
             if not isinstance(thinking, list):
@@ -8009,6 +8050,7 @@ class StorageManager:
         except ValueError:
             tool_calls = []
         status = str(row.get("status") or "running")
+        is_active = status in ("queued", "running", "cancelling")
         started_at = float(row.get("started_at") or 0.0)
         completed_at = float(row.get("completed_at") or 0.0)
         now = time.time()
@@ -8017,6 +8059,23 @@ class StorageManager:
             if completed_at > 0 and started_at > 0
             else (max(0.0, now - started_at) if started_at > 0 else 0.0)
         )
+        step_count = len(thinking) + len(tool_calls)
+        partial_raw = str(row.get("partial_content") or "")
+        if include_details:
+            thinking_out = thinking
+            tools_out = tool_calls
+            partial_out = partial_raw
+        else:
+            thinking_out = []
+            tools_out = []
+            if is_active:
+                partial_out = (
+                    partial_raw[-preview_chars:]
+                    if preview_chars > 0 and len(partial_raw) > preview_chars
+                    else partial_raw
+                )
+            else:
+                partial_out = ""
         return {
             "run_id": str(row.get("run_id") or ""),
             "profile_name": str(row.get("profile_name") or "default"),
@@ -8030,13 +8089,13 @@ class StorageManager:
             "mode": str(row.get("mode") or "ask_only"),
             "question": str(row.get("question") or ""),
             "status": status,
-            "is_active": status in ("queued", "running", "cancelling"),
+            "is_active": is_active,
             "phase": str(row.get("phase") or ""),
             "active_tool": str(row.get("active_tool") or ""),
-            "thinking_steps": thinking,
-            "tool_calls": tool_calls,
-            "step_count": len(thinking) + len(tool_calls),
-            "partial_content": str(row.get("partial_content") or ""),
+            "thinking_steps": thinking_out,
+            "tool_calls": tools_out,
+            "step_count": step_count,
+            "partial_content": partial_out,
             "error": str(row.get("error") or ""),
             "started_at": started_at,
             "updated_at": float(row.get("updated_at") or 0.0),
@@ -8223,9 +8282,27 @@ class StorageManager:
             stmt = stmt.where(
                 ai_runs_table.c.profile_name == self._effective_profile(profile_name)
             )
-        with self.session() as sess:
-            row = sess.execute(stmt).mappings().first()
+        row = self._run_read_op(lambda sess: sess.execute(stmt).mappings().first())
         return self._row_to_ai_run(row) if row is not None else None
+
+    def get_ai_run_status(
+        self,
+        run_id: str,
+        *,
+        profile_name: str | None = None,
+    ) -> str:
+        """Return only the status column for ``run_id`` (avoids parsing large JSON payloads)."""
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return ""
+        self._ensure_ready()
+        stmt = select(ai_runs_table.c.status).where(ai_runs_table.c.run_id == clean_run)
+        if profile_name != "*":
+            stmt = stmt.where(
+                ai_runs_table.c.profile_name == self._effective_profile(profile_name)
+            )
+        val = self._run_read_op(lambda sess: sess.execute(stmt).scalar_one_or_none())
+        return str(val or "").strip().lower()
 
     def list_ai_runs(
         self,
@@ -8237,12 +8314,36 @@ class StorageManager:
         active_only: bool = False,
         include_recent_seconds: float | None = 300.0,
         limit: int = 100,
+        include_details: bool = True,
     ) -> _PyList[dict[str, Any]]:
         """List active and optionally recently finished AI runs."""
         self._ensure_ready()
         clean_prof = (self._config.profile_name or "").strip() or "default"
         now = time.time()
-        stmt = select(ai_runs_table).where(ai_runs_table.c.profile_name == clean_prof)
+        if include_details:
+            stmt = select(ai_runs_table)
+        else:
+            stmt = select(
+                ai_runs_table.c.run_id,
+                ai_runs_table.c.profile_name,
+                ai_runs_table.c.scope_type,
+                ai_runs_table.c.scope_id,
+                ai_runs_table.c.sub_id,
+                ai_runs_table.c.actor_id,
+                ai_runs_table.c.client_id,
+                ai_runs_table.c.provider,
+                ai_runs_table.c.model,
+                ai_runs_table.c.mode,
+                ai_runs_table.c.question,
+                ai_runs_table.c.status,
+                ai_runs_table.c.phase,
+                ai_runs_table.c.active_tool,
+                ai_runs_table.c.error,
+                ai_runs_table.c.started_at,
+                ai_runs_table.c.updated_at,
+                ai_runs_table.c.completed_at,
+            )
+        stmt = stmt.where(ai_runs_table.c.profile_name == clean_prof)
         if scope_type is not None:
             stmt = stmt.where(ai_runs_table.c.scope_type == str(scope_type).strip().lower())
         if scope_id is not None:
@@ -8264,9 +8365,185 @@ class StorageManager:
         stmt = stmt.order_by(ai_runs_table.c.started_at.desc(), ai_runs_table.c.updated_at.desc()).limit(
             max(1, min(int(limit), 500))
         )
-        with self.session() as sess:
-            rows = sess.execute(stmt).mappings().all()
-        return [self._row_to_ai_run(r) for r in rows]
+
+        def _read(sess: Session) -> _PyList[dict[str, Any]]:
+            rows = [dict(r) for r in sess.execute(stmt).mappings().all()]
+            if not include_details and rows:
+                active_ids = [
+                    str(r["run_id"])
+                    for r in rows
+                    if str(r.get("status") or "") in ("queued", "running", "cancelling")
+                    and str(r.get("run_id") or "")
+                ]
+                if active_ids:
+                    det_rows = (
+                        sess.execute(
+                            select(
+                                ai_runs_table.c.run_id,
+                                ai_runs_table.c.thinking_json,
+                                ai_runs_table.c.tool_calls_json,
+                                ai_runs_table.c.partial_content,
+                            ).where(ai_runs_table.c.run_id.in_(active_ids))
+                        )
+                        .mappings()
+                        .all()
+                    )
+                    by_id = {str(dr["run_id"]): dr for dr in det_rows}
+                    for r in rows:
+                        dr = by_id.get(str(r.get("run_id") or ""))
+                        if dr is not None:
+                            r["thinking_json"] = dr["thinking_json"]
+                            r["tool_calls_json"] = dr["tool_calls_json"]
+                            r["partial_content"] = dr["partial_content"]
+            return [self._row_to_ai_run(r, include_details=include_details) for r in rows]
+
+        return self._run_read_op(_read)
+
+    def resolve_ai_run_scopes(
+        self,
+        runs: Sequence[Mapping[str, Any]],
+        *,
+        viewer_id: str | None = None,
+        profile_name: str | None = None,
+    ) -> _PyList[tuple[bool, str]]:
+        """Batch-resolve ``(allowed, scope_title)`` for ``runs`` in a single read session."""
+        if not runs:
+            return []
+        self._ensure_ready()
+        clean_prof = self._effective_profile(profile_name)
+        eff_viewer = (
+            str(viewer_id).strip()[:128]
+            if viewer_id is not None and str(viewer_id).strip()
+            else str(self._config.analyst_id or "").strip()[:128]
+        )
+        norm_viewer = eff_viewer.lower()
+        freeform_ids = sorted(
+            {
+                str(r.get("scope_id") or "").strip()
+                for r in runs
+                if str(r.get("scope_type") or "freeform") == "freeform"
+                and str(r.get("scope_id") or "").strip()
+            }
+        )
+        queue_keys = sorted(
+            {
+                str(r.get("scope_id") or "").strip()
+                for r in runs
+                if str(r.get("scope_type") or "freeform") != "freeform"
+                and str(r.get("scope_id") or "").strip()
+            }
+        )
+        thread_rows_by_id: dict[str, Mapping[Any, Any]] = {}
+        queue_titles: dict[tuple[str, str], str] = {}
+        panel_titles: dict[tuple[str, str], str] = {}
+
+        def _read(sess: Session) -> None:
+            if freeform_ids:
+                for row in (
+                    sess.execute(
+                        select(
+                            freeform_threads_table.c.id,
+                            freeform_threads_table.c.owner_id,
+                            freeform_threads_table.c.is_shared,
+                            freeform_threads_table.c.shared_with_json,
+                            freeform_threads_table.c.title,
+                        ).where(
+                            and_(
+                                freeform_threads_table.c.profile_name == clean_prof,
+                                freeform_threads_table.c.id.in_(freeform_ids),
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                ):
+                    thread_rows_by_id[str(row["id"])] = row
+            if queue_keys:
+                for row in (
+                    sess.execute(
+                        select(
+                            queue_item_chats_table.c.event_key,
+                            queue_item_chats_table.c.chat_id,
+                            queue_item_chats_table.c.title,
+                        ).where(
+                            and_(
+                                queue_item_chats_table.c.profile_name == clean_prof,
+                                queue_item_chats_table.c.event_key.in_(queue_keys),
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                ):
+                    ek = str(row["event_key"] or "")
+                    cid = str(row["chat_id"] or "") or "default"
+                    title = str(row.get("title") or "").strip()
+                    if title:
+                        queue_titles[(ek, cid)] = title
+                missing_eks = sorted(
+                    {
+                        str(r.get("scope_id") or "").strip()
+                        for r in runs
+                        if str(r.get("scope_type") or "freeform") != "freeform"
+                        and str(r.get("scope_id") or "").strip()
+                        and (
+                            str(r.get("scope_id") or "").strip(),
+                            str(r.get("sub_id") or "default") or "default",
+                        )
+                        not in queue_titles
+                    }
+                )
+                if missing_eks:
+                    for row in (
+                        sess.execute(
+                            select(
+                                event_ai_panels_table.c.event_key,
+                                event_ai_panels_table.c.chat_id,
+                                event_ai_panels_table.c.chat_title,
+                            ).where(
+                                and_(
+                                    event_ai_panels_table.c.profile_name == clean_prof,
+                                    event_ai_panels_table.c.event_key.in_(missing_eks),
+                                )
+                            )
+                        )
+                        .mappings()
+                        .all()
+                    ):
+                        ek = str(row["event_key"] or "")
+                        cid = str(row.get("chat_id") or "").strip() or "default"
+                        ctitle = str(row.get("chat_title") or "").strip()
+                        if ctitle and (ek, cid) not in panel_titles:
+                            panel_titles[(ek, cid)] = ctitle
+
+        self._run_read_op(_read)
+        out: list[tuple[bool, str]] = []
+        for r in runs:
+            scope_type = str(r.get("scope_type") or "freeform")
+            scope_id = str(r.get("scope_id") or "").strip()
+            sub_id = str(r.get("sub_id") or "default") or "default"
+            if scope_type == "freeform":
+                t_row = thread_rows_by_id.get(scope_id) if scope_id else None
+                if t_row is not None:
+                    if not self._thread_visible_to(t_row, eff_viewer):
+                        out.append((False, ""))
+                    else:
+                        out.append((True, str(t_row.get("title") or "AI Threat Hunt")))
+                    continue
+                owner = str(r.get("actor_id") or "").strip().lower()
+                if owner and norm_viewer and owner != norm_viewer:
+                    out.append((False, ""))
+                else:
+                    out.append((True, scope_id or "Free-Form Chat"))
+                continue
+            default_title = "Main Triage Chat" if sub_id == "default" else f"Chat {sub_id[:8]}"
+            title = (
+                queue_titles.get((scope_id, sub_id))
+                or panel_titles.get((scope_id, sub_id))
+                or default_title
+            )
+            out.append((True, title))
+        return out
 
     def delete_ai_runs_for_scope(
         self,
@@ -8349,7 +8626,7 @@ class StorageManager:
         norm_viewer = eff_viewer.lower()
         now = time.time()
 
-        with self.session() as sess:
+        def _read(sess: Session) -> dict[str, Any]:
             t_stmt = select(
                 freeform_threads_table.c.id,
                 freeform_threads_table.c.updated_at,
@@ -8500,65 +8777,66 @@ class StorageManager:
                 .mappings()
                 .all()
             )
+            return {
+                "threads": {
+                    str(r["id"]): (
+                        str(r["updated_at"] or ""),
+                        bool(r.get("is_shared")),
+                        str(r.get("title") or ""),
+                        msg_counts.get(str(r["id"]), 0),
+                    )
+                    for r in t_rows
+                },
+                "queue_chats": {
+                    f"{str(r['event_key'] or '')}::{str(r['chat_id'])}": (
+                        str(r["event_key"] or ""),
+                        str(r["chat_id"] or ""),
+                        str(r["title"] or ""),
+                        str(r["updated_at"] or ""),
+                    )
+                    for r in qc_rows
+                },
+                "panels": {
+                    str(ev_key): (int(cnt or 0), float(max_cr or 0.0))
+                    for ev_key, cnt, max_cr in panel_rows
+                },
+                "live_states": {
+                    str(r["live_key"]): self._row_to_live_state(r) for r in live_rows
+                },
+                "alert_snapshots": {
+                    str(r["source"]): (
+                        str(r.get("timeframe") or "last_24h"),
+                        float(r.get("fetched_at") or 0.0),
+                        float(r.get("updated_at") or 0.0),
+                    )
+                    for r in snap_rows
+                },
+                "sync_leases": {
+                    str(r["lease_key"]): self._row_to_sync_lease(r) for r in lease_rows
+                },
+                "fast_poll_leases": {
+                    str(r["lease_key"]): self._row_to_sync_lease(r) for r in fast_poll_rows
+                },
+                "ui_branding": (
+                    (float(branding_row[0] or 0.0), str(branding_row[1] or ""))
+                    if branding_row is not None
+                    else None
+                ),
+                "ai_runs": {
+                    str(r["run_id"]): (
+                        str(r["scope_type"] or ""),
+                        str(r["scope_id"] or ""),
+                        str(r["sub_id"] or ""),
+                        str(r["status"] or ""),
+                        str(r["phase"] or ""),
+                        str(r["active_tool"] or ""),
+                        float(r["updated_at"] or 0.0),
+                    )
+                    for r in ai_run_rows
+                },
+            }
 
-        return {
-            "threads": {
-                str(r["id"]): (
-                    str(r["updated_at"] or ""),
-                    bool(r.get("is_shared")),
-                    str(r.get("title") or ""),
-                    msg_counts.get(str(r["id"]), 0),
-                )
-                for r in t_rows
-            },
-            "queue_chats": {
-                f"{str(r['event_key'] or '')}::{str(r['chat_id'])}": (
-                    str(r["event_key"] or ""),
-                    str(r["chat_id"] or ""),
-                    str(r["title"] or ""),
-                    str(r["updated_at"] or ""),
-                )
-                for r in qc_rows
-            },
-            "panels": {
-                str(ev_key): (int(cnt or 0), float(max_cr or 0.0))
-                for ev_key, cnt, max_cr in panel_rows
-            },
-            "live_states": {
-                str(r["live_key"]): self._row_to_live_state(r) for r in live_rows
-            },
-            "alert_snapshots": {
-                str(r["source"]): (
-                    str(r.get("timeframe") or "last_24h"),
-                    float(r.get("fetched_at") or 0.0),
-                    float(r.get("updated_at") or 0.0),
-                )
-                for r in snap_rows
-            },
-            "sync_leases": {
-                str(r["lease_key"]): self._row_to_sync_lease(r) for r in lease_rows
-            },
-            "fast_poll_leases": {
-                str(r["lease_key"]): self._row_to_sync_lease(r) for r in fast_poll_rows
-            },
-            "ui_branding": (
-                (float(branding_row[0] or 0.0), str(branding_row[1] or ""))
-                if branding_row is not None
-                else None
-            ),
-            "ai_runs": {
-                str(r["run_id"]): (
-                    str(r["scope_type"] or ""),
-                    str(r["scope_id"] or ""),
-                    str(r["sub_id"] or ""),
-                    str(r["status"] or ""),
-                    str(r["phase"] or ""),
-                    str(r["active_tool"] or ""),
-                    float(r["updated_at"] or 0.0),
-                )
-                for r in ai_run_rows
-            },
-        }
+        return self._run_read_op(_read)
 
     def get_runtime_status_metadata(
         self,
@@ -8570,7 +8848,7 @@ class StorageManager:
         self._ensure_ready()
         prof = (profile_name or self._config.profile_name).strip() or "default"
         clean_id = normalize_analyst_id(analyst_id or "")
-        with self.session() as sess:
+        def _read(sess: Session) -> dict[str, Any]:
             branding_row = sess.execute(
                 select(
                     ui_branding_table.c.branding_json,
@@ -8605,6 +8883,18 @@ class StorageManager:
                 ).scalar_one()
                 or 0
             )
+            return {
+                "branding_row": branding_row,
+                "profile_rows": profile_rows,
+                "cred_count": cred_count,
+                "tenants_cnt": tenants_cnt,
+            }
+
+        meta = self._run_read_op(_read)
+        branding_row = meta["branding_row"]
+        profile_rows = meta["profile_rows"]
+        cred_count = meta["cred_count"]
+        tenants_cnt = meta["tenants_cnt"]
         known_profiles = [
             {
                 "analyst_id": str(r[0]),

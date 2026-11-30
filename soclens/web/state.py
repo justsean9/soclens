@@ -626,6 +626,15 @@ def _poll_live_sync_step(
         if prev_snap.get("ui_branding") != snap.get("ui_branding"):
             rt.sse_bus.publish("status", rt.get_status_payload())
 
+        def _is_local_run_state(st: Mapping[str, Any]) -> bool:
+            if str(st.get("kind") or "") != "stream":
+                return False
+            pl = st.get("payload")
+            if not isinstance(pl, Mapping):
+                return False
+            rid = str(pl.get("run_id") or "").strip()
+            return bool(rid and rt.is_local_active_run_id(rid))
+
         prev_live = prev_snap.get("live_states", {})
         cur_live = snap.get("live_states", {})
         dirty_scopes: set[tuple[str, str, str]] = set()
@@ -636,6 +645,8 @@ def _poll_live_sync_step(
                 or old.get("updated_at") != st.get("updated_at")
                 or old.get("payload") != st.get("payload")
             ):
+                if _is_local_run_state(st):
+                    continue
                 dirty_scopes.add(
                     (
                         str(st.get("scope_type") or ""),
@@ -645,6 +656,8 @@ def _poll_live_sync_step(
                 )
         for lk, old in prev_live.items():
             if lk not in cur_live:
+                if _is_local_run_state(old):
+                    continue
                 dirty_scopes.add(
                     (
                         str(old.get("scope_type") or ""),
@@ -694,14 +707,26 @@ def _poll_live_sync_step(
                 {"leases": list(cur_leases.values()), "source": "db_sync"},
             )
 
+        def _run_sig_key(sig: Any) -> Any:
+            if isinstance(sig, (list, tuple)) and len(sig) >= 6:
+                return tuple(sig[:6])
+            return sig
+
         prev_runs = prev_snap.get("ai_runs", {})
         cur_runs = snap.get("ai_runs", {})
         changed_runs: list[tuple[str, Any]] = []
         for r_id, r_sig in cur_runs.items():
-            if prev_runs.get(r_id) != r_sig:
-                changed_runs.append((r_id, r_sig))
-            if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 4 and str(r_sig[3]) == "cancelling":
+            is_cancelling = (
+                isinstance(r_sig, (list, tuple))
+                and len(r_sig) >= 4
+                and str(r_sig[3]) == "cancelling"
+            )
+            if is_cancelling:
                 rt.stop_active_ai_run(str(r_id))
+            if _run_sig_key(prev_runs.get(r_id)) != _run_sig_key(r_sig):
+                if rt.is_local_active_run_id(str(r_id)) and not is_cancelling:
+                    continue
+                changed_runs.append((r_id, r_sig))
         for r_id, r_sig in prev_runs.items():
             if r_id not in cur_runs:
                 changed_runs.append((r_id, r_sig))
@@ -715,6 +740,8 @@ def _poll_live_sync_step(
                         "scope_id": str(r_sig[1]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 2 else "",
                         "sub_id": str(r_sig[2]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 3 else "",
                         "status": str(r_sig[3]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 4 else "",
+                        "phase": str(r_sig[4]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 5 else "",
+                        "active_tool": str(r_sig[5]) if isinstance(r_sig, (list, tuple)) and len(r_sig) >= 6 else "",
                         "is_active": (
                             isinstance(r_sig, (list, tuple))
                             and len(r_sig) >= 4
@@ -760,7 +787,10 @@ def _poll_live_sync_step(
         except Exception:
             pass
 
-    return False, (0.45 if snap.get("live_states") else 0.9)
+    has_remote_live = any(
+        not _is_local_run_state(st) for st in snap.get("live_states", {}).values()
+    )
+    return False, (0.65 if has_remote_live else 1.0)
 
 
 _INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
@@ -7947,6 +7977,14 @@ class WebRuntimeState:
     def unregister_active_ai_run(self, run_id: str) -> None:
         with self._active_ai_runs_lock:
             self._active_ai_runs.pop(str(run_id or ""), None)
+
+    def is_local_active_run_id(self, run_id: str) -> bool:
+        """Return True if ``run_id`` is actively tracked in this runtime instance."""
+        clean_run = str(run_id or "").strip()
+        if not clean_run:
+            return False
+        with self._active_ai_runs_lock:
+            return clean_run in self._active_ai_runs
 
     def stop_active_ai_run(self, run_id: str) -> bool:
         clean_run = str(run_id or "").strip()
