@@ -442,6 +442,12 @@ jobs:
 
   slsa-provenance:
     needs: [prepare, publish-release]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.prepare.result == 'success' &&
+        needs.publish-release.result == 'success'
+      }}
     permissions:
       actions: read
       contents: write
