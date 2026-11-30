@@ -1952,7 +1952,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
             assert start_res.status == 200, start_res.text
             start_j = start_res.json()
             flow_id = start_j["flow_id"]
-            assert "login.microsoftonline.com" in start_j["auth_url"]
+            assert urllib.parse.urlsplit(start_j["auth_url"]).netloc == "login.microsoftonline.com"
             nonce_box["nonce"] = (
                 urllib.parse.parse_qs(urllib.parse.urlsplit(start_j["auth_url"]).query).get("nonce") or [None]
             )[0]
