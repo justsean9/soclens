@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from soclens.agent_audit import AuditEntry, AuditLogStore
 from soclens.agent_orchestrator import InvestigationResult
@@ -798,3 +798,199 @@ def test_external_db_engines_set_bounded_connect_timeouts(
     my_res = test_db_connection(my_cfg)
     assert my_res["ok"] is True
     assert int(drivers["mysql"].connect_calls[-1]["connect_timeout"]) == 8
+
+
+def test_storage_postgres_writes_do_not_block_concurrent_reads(
+    isolated_db_ws: Path,
+) -> None:
+    """Verify non-sqlite dialects do not serialize all reads/writes behind _write_lock."""
+    db_path = isolated_db_ws / "conc.db"
+    stor = StorageManager(DatabaseConfig(sqlite_path=db_path))
+    stor.ensure_schema()
+    stor.create_or_update_user_profile("alice", password="valid-password-123")
+
+    # Simulate external Postgres dialect after schema setup (testing Python lock topology only)
+    stor._dialect = "postgres"
+    entered = threading.Event()
+    release = threading.Event()
+    writer_err: list[BaseException] = []
+
+    def _slow_writer() -> None:
+        try:
+            def _tx(sess: object) -> None:
+                entered.set()
+                release.wait(timeout=5.0)
+
+            stor._run_write_tx(_tx)  # type: ignore[arg-type]
+        except BaseException as exc:
+            writer_err.append(exc)
+
+    th = threading.Thread(target=_slow_writer, daemon=True)
+    th.start()
+    try:
+        assert entered.wait(timeout=2.0)
+        t0 = time.monotonic()
+        assert stor.has_user_profile("alice") is True
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+    finally:
+        release.set()
+        th.join(timeout=3.0)
+        stor._dialect = "sqlite"
+        stor.dispose()
+    assert not writer_err
+
+
+def test_bulk_alert_snapshot_audit_batch_and_consolidated_readers(
+    isolated_db_ws: Path,
+) -> None:
+    """Verify bulk ON CONFLICT upserts, bounded SQL counts, FTS search, and single-session bundles."""
+    cache_dir = isolated_db_ws / ".soclens_cache"
+    stor = StorageManager(DatabaseConfig(sqlite_path=cache_dir / "bulk.db"))
+    stor.ensure_schema()
+    engine = stor.get_engine()
+
+    sql_statements: list[str] = []
+
+    def _count_sql(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        _params: object,
+        _ctx: object,
+        _executemany: bool,
+    ) -> None:
+        sql_statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _count_sql)
+    try:
+        fixed_ts = time.time() - 60.0
+        alerts = [
+            {
+                "id": f"es-{i}",
+                "title": f"Notable {i} host 10.0.{i // 20}.{(i % 20) + 1} CVE-2026-10{i:02d}",
+                "severity": "high",
+                "status": "New",
+                "triggered": fixed_ts - i,
+            }
+            for i in range(50)
+        ]
+        # Include an intentional duplicate id to prove Python dedupe prevents ON CONFLICT cardinality failure
+        alerts.append({**alerts[0], "title": "Notable 0 updated host 10.0.0.1 CVE-2026-1000"})
+
+        sql_statements.clear()
+        written = stor.upsert_alerts_snapshot(
+            "es_notables_24h",
+            alerts,
+            timeframe="last_24h",
+            meta={"details": {"es-0": {"note": "check"}}},
+            fetched_at=fixed_ts,
+        )
+        assert written == 51
+        assert len(sql_statements) <= 12
+
+        # Repeated same fetched_at preserves IOC count; FTS picks up updated title
+        stor.upsert_alerts_snapshot("es_notables_24h", alerts, fetched_at=fixed_ts)
+        s_same = stor.lookup_ioc_sightings("10.0.0.1")
+        assert s_same and s_same[0]["sighting_count"] == 1
+        assert stor.search_alerts_history("Notable 0 updated", source="es_notables_24h")
+
+        # Newer fetched_at increments sighting count
+        stor.upsert_alerts_snapshot("es_notables_24h", alerts, fetched_at=fixed_ts + 30.0)
+        s_newer = stor.lookup_ioc_sightings("10.0.0.1")
+        assert s_newer and s_newer[0]["sighting_count"] == 2
+
+        # Batch audit inserts + bounded count
+        sql_statements.clear()
+        batch_entries = [
+            AuditEntry(
+                entry_id=f"batch-{i // 2}" if i < 4 else f"batch-{i}",
+                timestamp=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                run_id="",
+                event_key="",
+                provider="web_ui",
+                mode="analyst",
+                event_type="ui_click",
+                tool_name="btnTest",
+                allowed=True,
+                reason=f"Click {i}",
+            )
+            for i in range(20)
+        ]
+        stor.append_audit_entries(batch_entries)
+        assert len(sql_statements) <= 4
+        assert stor.count_audit_entries(limit=10) == 10
+        assert stor.count_audit_entries(limit=500) == 18
+
+        # Bulk controlled settings push
+        sql_statements.clear()
+        stor.push_admin_controlled_settings(
+            {f"setting_{i}": f"val-{i}" for i in range(15)},
+            updated_by="admin",
+            category="ai_control",
+        )
+        # 1 bulk upsert + 1 get_admin_controlled_settings read (+ BEGIN/COMMIT overhead)
+        assert len(sql_statements) <= 6
+
+        # Consolidated metadata & profile bundle helpers
+        stor.create_or_update_user_profile("sean", password="user-secret-pw-123", display_name="Sean")
+        _, dek = stor.verify_and_unlock_user("sean", "user-secret-pw-123") or (None, None)
+        assert dek is not None
+        stor.set_user_credential(
+            "sean",
+            profile_name="default",
+            service="sentinelone",
+            instance_id="primary",
+            secrets_dict={"api_token": "s1-secret-tok"},
+            dek=dek,
+        )
+        stor.set_user_credential(
+            "sean",
+            profile_name="prod",
+            service="splunk",
+            instance_id="primary",
+            username="sean",
+            secrets_dict={"token": "sp-secret-tok"},
+            dek=dek,
+        )
+        stor.upsert_rf_user_mapping(
+            "sean",
+            rf_user_id="uhash:1",
+            rf_email="sean@example.com",
+            source="manual",
+            locked=True,
+        )
+
+        meta_snap = stor.get_runtime_status_metadata("sean", profile_name="default")
+        assert meta_snap["any_user_password_configured"] is True
+        assert meta_snap["user_cred_db_count"] == 1
+        assert [p["analyst_id"] for p in meta_snap["known_user_profiles"]] == ["sean"]
+
+        bundle = stor.get_user_profile_bundle("sean", profile_name="default")
+        assert bundle["profile"] is not None
+        assert bundle["profile"]["analyst_id"] == "sean"
+        assert len(bundle["raw_creds"]) == 1
+        assert len(bundle["other_profiles_with_credentials"]) == 1
+        assert bundle["rf_user_mapping"] is not None
+
+        # include_messages=False skips querying/loading thread messages
+        t = stor.create_freeform_thread(title="Presence Check", owner_id="sean")
+        stor.append_freeform_message(t["id"], role="user", content="hello")
+        light_t = stor.get_freeform_thread(t["id"], viewer_id="sean", include_messages=False)
+        assert light_t is not None
+        assert light_t["messages"] == []
+
+        # get_cluster_status_snapshot consolidates leases, snapshots, and live states
+        stor.upsert_live_chat_state(
+            scope_type="freeform",
+            scope_id=t["id"],
+            actor_id="sean",
+            client_id="tab-1",
+            kind="typing",
+        )
+        cl_snap = stor.get_cluster_status_snapshot()
+        assert "es_notables_24h" in cl_snap["alert_snapshots"]
+        assert len(cl_snap["live_states"]) == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", _count_sql)
+        stor.dispose()

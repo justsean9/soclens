@@ -764,3 +764,49 @@ def test_compute_delta_changes_detects_new_and_updated() -> None:
     assert compute_delta_changes(a, [{"id": "1", "status": "Resolved", "updated": now - 10}]) == (0, 1)
     assert compute_delta_changes(a, [{"id": "2", "status": "New", "updated": now - 5}]) == (1, 0)
     assert CACHE_SOURCE_RF and timedelta(days=30).total_seconds() == MAX_ALERT_CACHE_SECONDS
+
+
+def test_preload_delta_unchanged_skips_redundant_snapshot_rewrite(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Delta 24h refresh with 0 changes should advance lease timestamp without rewriting snapshot."""
+
+    class _NoChangeES:
+        def query_findings_hybrid(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"items": [], "total": 0, "offset": 0, "limit": 100}
+
+    app = create_app(
+        workspace_dir=tmp_path,
+        bootstrap_token="tok-delta-noop",
+        dry_run=True,
+        session_state={"splunk_es_client": _NoChangeES(), "preload_alerts": False},
+    )
+    rt = app.state.runtime
+    try:
+        prev_ts = time.time() - 400.0
+        rt.alert_cache.put(
+            CACHE_SOURCE_ES,
+            [{"id": "es-existing", "rule_name": "Existing", "_time": _iso_ago(600)}],
+            timeframe="last_24h",
+            fetched_at=prev_ts,
+            meta={"covered_seconds": 86400.0, "covered_timeframe": "last_24h", "last_24h_refreshed_at": prev_ts},
+        )
+        upsert_calls = 0
+        orig_upsert = rt.storage.upsert_alerts_snapshot
+
+        def _counting_upsert(*args: Any, **kwargs: Any) -> int:
+            nonlocal upsert_calls
+            upsert_calls += 1
+            return orig_upsert(*args, **kwargs)
+
+        monkeypatch.setattr(rt.storage, "upsert_alerts_snapshot", _counting_upsert)
+        st = rt._run_with_distributed_lease(
+            CACHE_SOURCE_ES, force_refresh=True, timeframe="last_24h", delta_only=True
+        )
+        assert st == "done"
+        assert upsert_calls == 0
+        lease = rt.storage.get_sync_lease(f"alert_refresh:{CACHE_SOURCE_ES}")
+        assert lease is not None
+        assert float(lease["last_fetched_at"]) > prev_ts
+    finally:
+        rt.cleanup()

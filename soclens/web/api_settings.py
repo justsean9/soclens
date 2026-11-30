@@ -1908,29 +1908,51 @@ def _build_user_profile_and_creds_payload(
     other_profiles_with_credentials: list[dict[str, Any]] = []
     if runtime.storage_error is None:
         try:
-            any_user_pw = runtime.storage.has_user_profile()
-            known_user_profiles = [
-                {
-                    "analyst_id": str(p.get("analyst_id") or ""),
-                    "display_name": str(p.get("display_name") or ""),
-                    "password_configured": bool(p.get("password_configured")),
-                    "splunk_es_user": str(p.get("splunk_es_user") or ""),
-                    "rf_user": str(p.get("rf_user") or ""),
-                }
-                for p in runtime.storage.list_user_profiles()
-                if p.get("analyst_id")
-            ]
-            if analyst_id:
-                profile = runtime.storage.get_user_profile(analyst_id)
-                rf_user_mapping = runtime.storage.get_rf_user_mapping(analyst_id, instance_id="primary")
-                raw_creds = runtime.storage.get_user_credentials(
-                    analyst_id, profile_name=active_prof_name, dek=None
-                )
-                other_profiles_with_credentials = [
-                    p
-                    for p in runtime.storage.list_user_credential_profiles(analyst_id)
-                    if str(p.get("profile_name") or "") != active_prof_name
+            bundle_fn = getattr(runtime.storage, "get_user_profile_bundle", None)
+            if callable(bundle_fn):
+                bundle = bundle_fn(analyst_id, profile_name=active_prof_name)
+                any_user_pw = bool(bundle.get("any_user_password_configured"))
+                known_user_profiles = [
+                    {
+                        "analyst_id": str(p.get("analyst_id") or ""),
+                        "display_name": str(p.get("display_name") or ""),
+                        "password_configured": bool(p.get("password_configured")),
+                        "splunk_es_user": str(p.get("splunk_es_user") or ""),
+                        "rf_user": str(p.get("rf_user") or ""),
+                    }
+                    for p in (bundle.get("known_user_profiles") or [])
+                    if p.get("analyst_id")
                 ]
+                profile = bundle.get("profile")
+                rf_user_mapping = bundle.get("rf_user_mapping")
+                raw_creds = list(bundle.get("raw_creds") or [])
+                other_profiles_with_credentials = list(
+                    bundle.get("other_profiles_with_credentials") or []
+                )
+            else:
+                any_user_pw = runtime.storage.has_user_profile()
+                known_user_profiles = [
+                    {
+                        "analyst_id": str(p.get("analyst_id") or ""),
+                        "display_name": str(p.get("display_name") or ""),
+                        "password_configured": bool(p.get("password_configured")),
+                        "splunk_es_user": str(p.get("splunk_es_user") or ""),
+                        "rf_user": str(p.get("rf_user") or ""),
+                    }
+                    for p in runtime.storage.list_user_profiles()
+                    if p.get("analyst_id")
+                ]
+                if analyst_id:
+                    profile = runtime.storage.get_user_profile(analyst_id)
+                    rf_user_mapping = runtime.storage.get_rf_user_mapping(analyst_id, instance_id="primary")
+                    raw_creds = runtime.storage.get_user_credentials(
+                        analyst_id, profile_name=active_prof_name, dek=None
+                    )
+                    other_profiles_with_credentials = [
+                        p
+                        for p in runtime.storage.list_user_credential_profiles(analyst_id)
+                        if str(p.get("profile_name") or "") != active_prof_name
+                    ]
         except Exception:
             pass
 
@@ -2299,7 +2321,9 @@ async def user_auth_unlock_endpoint(request: Request) -> JSONResponse:
             dek=dek,
         )
         try:
-            runtime.set_analyst_identity(prof["analyst_id"], persist=True)
+            runtime.set_analyst_identity(
+                prof["analyst_id"], persist=True, broadcast_status=False
+            )
         except Exception:
             pass
         return {"prof": prof, "dek": dek, "creds": creds}, 200
@@ -2320,6 +2344,7 @@ async def user_auth_unlock_endpoint(request: Request) -> JSONResponse:
     payload = await anyio.to_thread.run_sync(
         lambda: _build_user_profile_and_creds_payload(runtime, request)
     )
+    payload["user_analyst_id"] = prof["analyst_id"]
     payload["message"] = f"User '{prof['analyst_id']}' unlocked and credentials rehydrated."
     return JSONResponse(redact_web_payload(payload), headers={"Cache-Control": "no-store"})
 

@@ -692,12 +692,17 @@ def _poll_live_sync_step(
     last_sched = float(watch_state.get("last_schedule_mono") or 0.0)
     if (now_mono - last_sched) >= 5.0:
         watch_state["last_schedule_mono"] = now_mono
+        peers: list[dict[str, Any]] = []
         try:
-            rt._maybe_trigger_fast_poll_refresh(snap)
+            peers = rt.storage.list_active_sync_peers()
+        except Exception:
+            peers = []
+        try:
+            rt._maybe_trigger_fast_poll_refresh(snap, peers=peers)
         except Exception:
             pass
         try:
-            rt._maybe_trigger_round_robin_refresh(snap)
+            rt._maybe_trigger_round_robin_refresh(snap, peers=peers)
         except Exception:
             pass
 
@@ -3498,6 +3503,7 @@ class WebRuntimeState:
             delta_base_entry=delta_base_entry,
             poll_kind="24h" if (canon_tf == "last_24h" and delta_base_entry is None) else ("delta" if delta_base_entry is not None else "full"),
             truncated=truncated,
+            skip_if_unchanged=(delta_base_entry is not None),
         )
 
         self._clear_source_error(source)
@@ -3524,7 +3530,7 @@ class WebRuntimeState:
             cov_tf,
             delta_base_entry is not None,
         )
-        if not self.shutdown_event.is_set():
+        if _written and not self.shutdown_event.is_set():
             self.sse_bus.publish(
                 "cache_updated",
                 {
@@ -3536,7 +3542,7 @@ class WebRuntimeState:
                     "poll": "24h" if canon_tf == "last_24h" else "full",
                 },
             )
-        if source == CACHE_SOURCE_ES:
+        if _written and source == CACHE_SOURCE_ES:
             try:
                 refresh_res = self.s1_site_resolver.refresh_cached_s1_items(
                     es_items=stored_items,
@@ -3738,7 +3744,12 @@ class WebRuntimeState:
             th.start()
         return True
 
-    def _maybe_trigger_fast_poll_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+    def _maybe_trigger_fast_poll_refresh(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        peers: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[str]:
         """Elect one connected peer via round-robin to poll last 15m events safely."""
         if (
             self.shutdown_event.is_set()
@@ -3749,10 +3760,11 @@ class WebRuntimeState:
             return []
         if _get_session_override_obj(self.session_state, "preload_alerts") is False:
             return []
-        try:
-            peers = self.storage.list_active_sync_peers()
-        except Exception:
-            return []
+        if peers is None:
+            try:
+                peers = self.storage.list_active_sync_peers()
+            except Exception:
+                return []
         if not peers:
             return []
 
@@ -3824,7 +3836,12 @@ class WebRuntimeState:
                 triggered.append(src)
         return triggered
 
-    def _maybe_trigger_round_robin_refresh(self, snap: Mapping[str, Any]) -> list[str]:
+    def _maybe_trigger_round_robin_refresh(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        peers: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[str]:
         """Elect one connected peer per source via round-robin to refresh the last 24h."""
         if (
             self.shutdown_event.is_set()
@@ -3835,10 +3852,11 @@ class WebRuntimeState:
             return []
         if _get_session_override_obj(self.session_state, "preload_alerts") is False:
             return []
-        try:
-            peers = self.storage.list_active_sync_peers()
-        except Exception:
-            return []
+        if peers is None:
+            try:
+                peers = self.storage.list_active_sync_peers()
+            except Exception:
+                return []
         if not peers:
             return []
 
@@ -4189,7 +4207,7 @@ class WebRuntimeState:
                 err_obj = self.get_source_errors().get(source)
                 lease_last_ts = (
                     time.time()
-                    if status == "done" and is_uncacheable_beyond_30d(canon_tf, date_from=clean_from, date_to=clean_to)
+                    if status == "done"
                     else (
                         float((fetched_entry.meta or {}).get("last_24h_refreshed_at") or fetched_entry.fetched_at)
                         if fetched_entry is not None
@@ -5652,6 +5670,16 @@ class WebRuntimeState:
             auto_splunk_learning_enabled = False
             auto_s1_learning_enabled = False
             env_tenant_fields = []
+        from soclens.storage import normalize_ui_branding
+        from soclens.timezone import describe_timezone_for_web
+
+        tz_info = describe_timezone_for_web()
+        id_info = self.get_analyst_identity()
+        runtime_uid = self.get_active_user_analyst_id()
+        runtime_unlocked = bool(runtime_uid)
+        lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
+        prof_name = str(getattr(self.storage.config, "profile_name", "default") or "default").strip() or "default"
+
         pending_knowledge_count = 0
         knowledge_overview: dict[str, Any] = {
             "total_entries": 0,
@@ -5663,7 +5691,17 @@ class WebRuntimeState:
             "mapped_pct": 100.0,
             "discovered_tenants_count": 0,
         }
+        branding: dict[str, Any] = normalize_ui_branding(None)
+        any_user_pw = False
+        known_profiles: list[dict[str, Any]] = []
+        user_cred_db_count = 0
+
         if self.storage_error is None:
+            meta_fn = getattr(self.storage, "get_runtime_status_metadata", None)
+            meta_snap: dict[str, Any] | None = None
+            if callable(meta_fn):
+                with contextlib.suppress(Exception):
+                    meta_snap = meta_fn(lookup_uid, profile_name=prof_name)
             try:
                 all_k = self.learning_manager.list_entries(limit=1000)
                 pending_knowledge_count = sum(1 for e in all_k if e.status == "pending")
@@ -5673,7 +5711,12 @@ class WebRuntimeState:
                 un_k = max(0, len(all_k) - tm_k - gl_k)
                 tot_k = len(all_k)
                 mapped_pct = round(((tm_k + gl_k) / tot_k) * 100.0, 1) if tot_k > 0 else 100.0
-                tenants_cnt = len(self.storage.list_discovered_tenants(limit=500)) if hasattr(self.storage, "list_discovered_tenants") else 0
+                if meta_snap is not None:
+                    tenants_cnt = int(meta_snap.get("discovered_tenants_count") or 0)
+                elif hasattr(self.storage, "list_discovered_tenants"):
+                    tenants_cnt = len(self.storage.list_discovered_tenants(limit=500))
+                else:
+                    tenants_cnt = 0
                 knowledge_overview = {
                     "total_entries": tot_k,
                     "active_entries": active_k,
@@ -5686,47 +5729,38 @@ class WebRuntimeState:
                 }
             except Exception:
                 pending_knowledge_count = 0
-        from soclens.storage import normalize_ui_branding
-        from soclens.timezone import describe_timezone_for_web
 
-        tz_info = describe_timezone_for_web()
-        id_info = self.get_analyst_identity()
-        branding: dict[str, Any]
-        if self.storage_error is None:
-            try:
-                branding = self.storage.get_ui_branding()
-            except Exception:
-                branding = normalize_ui_branding(None)
-        else:
-            branding = normalize_ui_branding(None)
-        runtime_uid = self.get_active_user_analyst_id()
-        runtime_unlocked = bool(runtime_uid)
-        any_user_pw = False
-        known_profiles: list[dict[str, Any]] = []
-        user_cred_db_count = 0
-        if self.storage_error is None:
-            with contextlib.suppress(Exception):
-                any_user_pw = self.storage.has_user_profile()
-                known_profiles = [
-                    {
-                        "analyst_id": str(p.get("analyst_id") or ""),
-                        "display_name": str(p.get("display_name") or ""),
-                        "password_configured": bool(p.get("password_configured")),
-                    }
-                    for p in self.storage.list_user_profiles()
-                    if p.get("analyst_id")
-                ]
-                lookup_uid = runtime_uid or str(id_info.get("analyst_id") or "").strip()
-                if lookup_uid:
-                    user_cred_db_count = sum(
-                        1
-                        for c in self.storage.get_user_credentials(
-                            lookup_uid,
-                            profile_name=self.storage.config.profile_name,
-                            dek=None,
+            if meta_snap is not None:
+                raw_branding = meta_snap.get("branding")
+                if isinstance(raw_branding, dict):
+                    branding = raw_branding
+                any_user_pw = bool(meta_snap.get("any_user_password_configured"))
+                known_profiles = list(meta_snap.get("known_user_profiles") or [])
+                user_cred_db_count = int(meta_snap.get("user_cred_db_count") or 0)
+            else:
+                with contextlib.suppress(Exception):
+                    branding = self.storage.get_ui_branding()
+                with contextlib.suppress(Exception):
+                    any_user_pw = self.storage.has_user_profile()
+                    known_profiles = [
+                        {
+                            "analyst_id": str(p.get("analyst_id") or ""),
+                            "display_name": str(p.get("display_name") or ""),
+                            "password_configured": bool(p.get("password_configured")),
+                        }
+                        for p in self.storage.list_user_profiles()
+                        if p.get("analyst_id")
+                    ]
+                    if lookup_uid:
+                        user_cred_db_count = sum(
+                            1
+                            for c in self.storage.get_user_credentials(
+                                lookup_uid,
+                                profile_name=prof_name,
+                                dek=None,
+                            )
+                            if c.get("cred_configured")
                         )
-                        if c.get("cred_configured")
-                    )
         personal_active = self.get_personal_credentials_summary()
         return {
             "ok": True,
@@ -5914,6 +5948,7 @@ class WebRuntimeState:
         analyst_id: str | None,
         *,
         persist: bool = True,
+        broadcast_status: bool = True,
     ) -> dict[str, Any]:
         """Apply, optionally persist, and broadcast the instance analyst identity."""
         from soclens.settings import save_profile_settings, set_session_overrides
@@ -5944,7 +5979,8 @@ class WebRuntimeState:
 
         info = self.get_analyst_identity()
         if not self.shutdown_event.is_set():
-            self.sse_bus.publish("status", self.get_status_payload())
+            if broadcast_status:
+                self.sse_bus.publish("status", self.get_status_payload())
             self.sse_bus.publish("broadcast", {"kind": "identity_updated", **info})
         return {**info, "persisted": persisted}
 
