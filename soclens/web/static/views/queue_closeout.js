@@ -7794,215 +7794,53 @@
     },
   });
 
-  const QUEUE_PRESETS_STORAGE_KEY = "soclens.queueFilterPresets";
-  const CLOSE_MODAL_ACTION_SNIPPETS = [
-    { label: "Expected IT / Admin", text: "Confirmed expected IT/administrative activity with asset owner." },
-    { label: "Authorized Scanner", text: "Verified authorized vulnerability scanner / scheduled maintenance window." },
-    { label: "No Endpoint Hits", text: "Checked 7-day SIEM & EDR telemetry; no internal host execution or callbacks observed." },
-    { label: "User Verified Benign", text: "Contacted user directly and verified legitimate business action." },
-    { label: "Escalated IR", text: "Confirmed suspicious activity and escalated to Incident Response for containment." },
-  ];
-
-  function readSavedQueuePresets() {
-    try {
-      const raw = window.localStorage ? window.localStorage.getItem(QUEUE_PRESETS_STORAGE_KEY) : "";
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.slice(0, 12) : [];
-    } catch (_err) {
-      return [];
-    }
-  }
-
-  function writeSavedQueuePresets(list) {
-    try {
-      if (window.localStorage) {
-        window.localStorage.setItem(QUEUE_PRESETS_STORAGE_KEY, JSON.stringify((list || []).slice(0, 12)));
-      }
-    } catch (_err) {}
-  }
-
-  function applyQueueFilterPreset(preset) {
-    if (!preset || typeof preset !== "object") return;
-    const map = [
-      ["qSearch", preset.q || ""],
-      ["qTenant", preset.tenant || "ALL"],
-      ["qSeverity", preset.severity || "ALL"],
-      ["qStateFilter", preset.lifecycle || "ALL"],
-      ["qVerdict", preset.verdict || "ALL"],
-    ];
-    for (const [id, val] of map) {
-      const el = document.getElementById(id);
-      if (el) el.value = val;
-    }
-    renderQueue();
-  }
-
   function setupQueueSavedPresetsBar() {
-    const bar = document.getElementById("qSavedPresetsBar");
-    if (!bar) return;
-
-    function renderBar() {
-      bar.innerHTML = "";
-      const lbl = document.createElement("span");
-      lbl.style.cssText = "font-size:10.5px;font-weight:700;color:var(--text-dim);";
-      lbl.textContent = "PRESETS:";
-      bar.appendChild(lbl);
-
-      const builtIns = [
-        { name: "Critical/High Open", q: "", tenant: "ALL", severity: "Critical", lifecycle: "OPEN", verdict: "ALL" },
-        { name: "Untriaged Open", q: "", tenant: "ALL", severity: "ALL", lifecycle: "OPEN", verdict: "Untriaged" },
-        { name: "Malicious / Suspicious", q: "", tenant: "ALL", severity: "ALL", lifecycle: "OPEN", verdict: "Malicious" },
-      ];
-      for (const bp of builtIns) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "preset-chip";
-        b.textContent = bp.name;
-        b.addEventListener("click", function () {
-          applyQueueFilterPreset(bp);
-        });
-        bar.appendChild(b);
-      }
-
-      const saved = readSavedQueuePresets();
-      saved.forEach(function (sp, idx) {
-        const wrap = document.createElement("span");
-        wrap.style.cssText = "display:inline-flex;align-items:center;gap:2px;";
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "preset-chip";
-        btn.textContent = String(sp.name || ("Preset " + (idx + 1)));
-        btn.addEventListener("click", function () {
-          applyQueueFilterPreset(sp);
-        });
-        const del = document.createElement("button");
-        del.type = "button";
-        del.className = "btn btn-xs btn-ghost";
-        del.style.padding = "0 4px";
-        del.title = "Delete preset";
-        del.textContent = "×";
-        del.addEventListener("click", function () {
-          const next = readSavedQueuePresets().filter(function (_x, i) { return i !== idx; });
-          writeSavedQueuePresets(next);
-          renderBar();
-        });
-        wrap.appendChild(btn);
-        wrap.appendChild(del);
-        bar.appendChild(wrap);
+    const ux = window.SOCLens && window.SOCLens.QueueUX;
+    if (ux && typeof ux.setupQueueSavedPresetsBar === "function") {
+      ux.setupQueueSavedPresetsBar({
+        renderQueue: renderQueue,
+        showToast: function (msg) { if (shell) shell.showToast(msg); },
       });
-
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "button";
-      saveBtn.className = "btn btn-xs btn-ghost";
-      saveBtn.textContent = "+ Save Current Filter";
-      saveBtn.addEventListener("click", function () {
-        const qVal = String((document.getElementById("qSearch") || {}).value || "").trim();
-        const tVal = String((document.getElementById("qTenant") || {}).value || "ALL");
-        const sVal = String((document.getElementById("qSeverity") || {}).value || "ALL");
-        const lVal = String((document.getElementById("qStateFilter") || {}).value || "ALL");
-        const vVal = String((document.getElementById("qVerdict") || {}).value || "ALL");
-        const autoLabel = [sVal !== "ALL" ? sVal : "", lVal !== "ALL" ? lVal : "", vVal !== "ALL" ? vVal : "", qVal].filter(Boolean).join(" · ") || "Custom Filter";
-        const list = readSavedQueuePresets();
-        list.push({ name: autoLabel.slice(0, 36), q: qVal, tenant: tVal, severity: sVal, lifecycle: lVal, verdict: vVal });
-        writeSavedQueuePresets(list);
-        renderBar();
-        if (shell) shell.showToast("Saved queue filter preset: " + autoLabel.slice(0, 36));
-      });
-      bar.appendChild(saveBtn);
-
-      const hint = document.createElement("span");
-      hint.style.cssText = "margin-left:auto;font-size:10.5px;color:var(--text-dim);";
-      hint.textContent = "Keys: j/k move • x select • a claim • t triage • c close • / search";
-      bar.appendChild(hint);
     }
-
-    renderBar();
   }
 
   function setupCloseModalQuickActionChips() {
-    const wrap = document.getElementById("cmQuickActionChips");
-    const inp = document.getElementById("cmAnalystActionsInput");
-    if (!wrap || !inp) return;
-    wrap.innerHTML = "";
-    for (const snip of CLOSE_MODAL_ACTION_SNIPPETS) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "cm-action-chip";
-      chip.textContent = "+ " + snip.label;
-      chip.title = snip.text;
-      chip.addEventListener("click", function () {
-        const cur = String(inp.value || "").trim();
-        inp.value = cur ? (cur + " " + snip.text) : snip.text;
-        inp.dispatchEvent(new Event("input", { bubbles: true }));
-        inp.focus();
-      });
-      wrap.appendChild(chip);
+    const ux = window.SOCLens && window.SOCLens.QueueUX;
+    if (ux && typeof ux.setupCloseModalQuickActionChips === "function") {
+      ux.setupCloseModalQuickActionChips();
     }
   }
 
   function handleQueueHotkeys(ev) {
-    if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    const key = String(ev.key || "");
-    const low = key.toLowerCase();
-    if (key === "/") {
-      const qInp = document.getElementById("qSearch");
-      if (qInp) {
-        ev.preventDefault();
-        qInp.focus();
-        qInp.select();
-      }
-      return;
-    }
-    const visible = getFilteredItems();
-    if (!visible.length) return;
-    const explicit = getExplicitFocusedItem();
-    const curIdx = explicit ? visible.findIndex(function (x) { return x.id === explicit.id; }) : -1;
-    if (low === "j" || key === "ArrowDown") {
-      ev.preventDefault();
-      const nextIdx = curIdx < 0 ? 0 : Math.min(visible.length - 1, curIdx + 1);
-      focusQueueRow(visible[nextIdx].id, { openDetails: detailsDrawerOpen });
-      return;
-    }
-    if (low === "k" || key === "ArrowUp") {
-      ev.preventDefault();
-      const prevIdx = curIdx <= 0 ? 0 : (curIdx - 1);
-      focusQueueRow(visible[prevIdx].id, { openDetails: detailsDrawerOpen });
-      return;
-    }
-    const target = explicit || visible[0];
-    if (!target) return;
-    if (low === "x") {
-      ev.preventDefault();
-      if (checkedItemIds.has(target.id)) checkedItemIds.delete(target.id);
-      else checkedItemIds.add(target.id);
-      renderQueue();
-      return;
-    }
-    if (low === "a") {
-      ev.preventDefault();
-      assignQueueItemToSelf(target);
-      return;
-    }
-    if (low === "t") {
-      ev.preventDefault();
-      triageQueueItem(target);
-      return;
-    }
-    if (low === "c") {
-      ev.preventDefault();
-      if (checkedItemIds.size > 0) {
-        const selected = Array.from(checkedItemIds).map(function (id) {
-          return queueItems.find(function (it) { return it.id === id; });
-        }).filter(Boolean);
-        const bulkErr = validateBulkTargetItems(selected);
-        if (bulkErr) {
-          if (shell) shell.showToast(bulkErr);
-          return;
+    const ux = window.SOCLens && window.SOCLens.QueueUX;
+    if (!ux || typeof ux.handleQueueHotkeys !== "function") return;
+    ux.handleQueueHotkeys(ev, {
+      getFilteredItems: getFilteredItems,
+      getExplicitFocusedItem: getExplicitFocusedItem,
+      focusQueueRow: focusQueueRow,
+      isDetailsOpen: function () { return detailsDrawerOpen; },
+      toggleChecked: function (id) {
+        if (checkedItemIds.has(id)) checkedItemIds.delete(id);
+        else checkedItemIds.add(id);
+        renderQueue();
+      },
+      assignToSelf: assignQueueItemToSelf,
+      triageItem: triageQueueItem,
+      openCloseModal: function (target) {
+        if (checkedItemIds.size > 0) {
+          const selected = Array.from(checkedItemIds).map(function (id) {
+            return queueItems.find(function (it) { return it.id === id; });
+          }).filter(Boolean);
+          const bulkErr = validateBulkTargetItems(selected);
+          if (bulkErr) {
+            if (shell) shell.showToast(bulkErr);
+            return;
+          }
+          openCloseModal(null, selected);
+        } else {
+          openCloseModal(target);
         }
-        openCloseModal(null, selected);
-      } else {
-        openCloseModal(target);
-      }
-    }
+      },
+    });
   }
 })();

@@ -1716,6 +1716,14 @@ def _normalize_llm_provider(raw_provider: str | None) -> str:
     }
     cleaned = aliases.get(cleaned, cleaned)
     if cleaned not in SUPPORTED_LLM_PROVIDERS:
+        try:
+            from soclens.ai_providers.registry import DEFAULT_AI_PROVIDER_REGISTRY
+
+            plugin_id = DEFAULT_AI_PROVIDER_REGISTRY.resolve_id(cleaned)
+        except Exception:
+            plugin_id = None
+        if plugin_id:
+            return plugin_id
         raise ConfigurationError(
             f"Unsupported LLM provider '{raw_provider}'. "
             f"Expected one of: {', '.join(sorted(SUPPORTED_LLM_PROVIDERS))}."
@@ -2089,6 +2097,11 @@ def get_local_llm_config(
         )
     elif resolved_provider == "copilot_directline":
         default_url = resolved_dl_url
+    elif resolved_provider not in SUPPORTED_LLM_PROVIDERS:
+        from soclens.ai_providers.registry import get_ai_provider
+
+        _ai_plugin = get_ai_provider(resolved_provider)
+        default_url = _ai_plugin.default_base_url if _ai_plugin is not None else DEFAULT_OLLAMA_BASE_URL
     else:
         default_url = DEFAULT_OLLAMA_BASE_URL
 
@@ -2104,13 +2117,17 @@ def get_local_llm_config(
             if (setting_provider_norm == resolved_provider or is_copilot_d2e_url(effective_base_url))
             else None
         )
+    elif resolved_provider not in SUPPORTED_LLM_PROVIDERS:
+        env_base_url = effective_base_url if setting_provider_norm == resolved_provider else None
     else:
         env_base_url = None
     raw_url = _clean_optional_str(base_url) or env_base_url or default_url
     if raw_url and not raw_url.lower().startswith(("http://", "https://")):
         scheme = (
             "https://"
-            if resolved_provider in COPILOT_LLM_PROVIDERS or resolved_provider == "gemini"
+            if resolved_provider in COPILOT_LLM_PROVIDERS
+            or resolved_provider == "gemini"
+            or resolved_provider not in SUPPORTED_LLM_PROVIDERS
             else "http://"
         )
         raw_url = f"{scheme}{raw_url}"
@@ -2123,11 +2140,18 @@ def get_local_llm_config(
         if resolved_provider == "gemini"
         else None
     )
+    plugin_default_model: str | None = None
+    if resolved_provider not in SUPPORTED_LLM_PROVIDERS:
+        from soclens.ai_providers.registry import get_ai_provider
+
+        _m_plugin = get_ai_provider(resolved_provider)
+        if _m_plugin is not None and _m_plugin.default_model:
+            plugin_default_model = _m_plugin.default_model
     resolved_model = (
         explicit_model
         or setting_model
         or env_gemini_model
-        or (DEFAULT_GEMINI_MODEL if resolved_provider == "gemini" else None)
+        or (DEFAULT_GEMINI_MODEL if resolved_provider == "gemini" else plugin_default_model)
     )
     if api_key is not None:
         resolved_api_key = _clean_optional_str(api_key)
@@ -2135,6 +2159,13 @@ def get_local_llm_config(
         resolved_api_key = get_effective_setting("gemini_api_key") or get_effective_setting(
             "rf_llm_api_key"
         )
+    elif resolved_provider not in SUPPORTED_LLM_PROVIDERS:
+        from soclens.ai_providers.registry import get_ai_provider
+
+        _k_plugin = get_ai_provider(resolved_provider)
+        resolved_api_key = (
+            _k_plugin.resolve_api_key() if _k_plugin is not None else None
+        ) or get_effective_setting("rf_llm_api_key")
     else:
         resolved_api_key = get_effective_setting("rf_llm_api_key")
     raw_timeout: float | str | None = (

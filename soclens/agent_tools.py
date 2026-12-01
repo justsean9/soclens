@@ -2528,6 +2528,16 @@ def build_default_readonly_registry(
         )
     )
 
+    try:
+        from soclens.integrations.registry import list_connectors
+
+        for connector in list_connectors():
+            for tool_spec in connector.readonly_tools():
+                if tool_spec.name not in registry._tools:
+                    registry.register(tool_spec)
+    except Exception:
+        pass
+
     return registry
 
 
