@@ -15,6 +15,7 @@ from urllib.parse import unquote
 import anyio
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -23,6 +24,7 @@ from soclens import __version__
 from soclens.agent_audit import UI_AUDIT_EVENT_TYPES
 from soclens.logging_bridge import LOG_LEVEL_OPTIONS, LOG_SOURCE_OPTIONS, source_matches_filter
 from soclens.ocsf import api_error_to_ocsf, http_wire_to_ocsf, runtime_log_to_ocsf
+from soclens.perf import compile_fast_regex, fast_json_loads
 from soclens.web.api_admin import ADMIN_ROUTES
 from soclens.web.api_ai import AI_ROUTES
 from soclens.web.api_mock import MOCK_ROUTES
@@ -62,7 +64,7 @@ def _resolve_static_dir() -> Path:
 
 
 STATIC_DIR = _resolve_static_dir()
-_IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9.:_-]+$")
+_IMAGE_KEY_RE = compile_fast_regex(r"^[A-Za-z0-9.:_-]+$")
 
 
 async def _parse_json_body(request: Request) -> dict[str, Any]:
@@ -70,7 +72,7 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
     if not raw or not raw.strip():
         return {}
     try:
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = fast_json_loads(raw)
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"Invalid JSON payload: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -1038,6 +1040,7 @@ def create_app(
                 bound_port=bound_port,
             ),
             Middleware(UIAuditMiddleware),
+            Middleware(GZipMiddleware, minimum_size=1024, compresslevel=5),
         ],
         lifespan=_lifespan,
     )

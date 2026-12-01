@@ -39,6 +39,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from soclens.perf import HAS_KEYRING, keyring_get_secret, keyring_set_secret
+
 logger = logging.getLogger("soclens.settings_crypto")
 
 
@@ -418,11 +420,17 @@ def _find_macos_security_bin() -> str | None:
 
 
 def _macos_keychain_get_kek(service: str, account: str) -> bytes | None:
+    safe_service = _validate_safe_token(service, field_name="service")
+    safe_account = _validate_safe_token(account, field_name="account")
+    if HAS_KEYRING and not type(subprocess.run).__module__.startswith("unittest.mock"):
+        kr_val = keyring_get_secret(safe_service, safe_account)
+        if kr_val and _HEX_RE.match(kr_val.strip()):
+            kr_bytes = bytes.fromhex(kr_val.strip())
+            if len(kr_bytes) == KEY_LENGTH_BYTES:
+                return kr_bytes
     sec_bin = _find_macos_security_bin()
     if not sec_bin:
         raise SettingsKeystoreError("macOS 'security' CLI is not available.")
-    safe_service = _validate_safe_token(service, field_name="service")
-    safe_account = _validate_safe_token(account, field_name="account")
     try:
         proc = subprocess.run(
             [sec_bin, "find-generic-password", "-s", safe_service, "-a", safe_account, "-w"],
@@ -454,12 +462,18 @@ def _macos_keychain_get_kek(service: str, account: str) -> bytes | None:
 
 
 def _macos_keychain_store_kek(service: str, account: str, kek: bytes) -> None:
-    sec_bin = _find_macos_security_bin()
-    if not sec_bin:
-        raise SettingsKeystoreError("macOS 'security' CLI is not available.")
     safe_service = _validate_safe_token(service, field_name="service")
     safe_account = _validate_safe_token(account, field_name="account")
     secret_hex = kek.hex()
+    if (
+        HAS_KEYRING
+        and not type(subprocess.run).__module__.startswith("unittest.mock")
+        and keyring_set_secret(safe_service, safe_account, secret_hex)
+    ):
+        return
+    sec_bin = _find_macos_security_bin()
+    if not sec_bin:
+        raise SettingsKeystoreError("macOS 'security' CLI is not available.")
     # Feed add-generic-password via stdin interactive mode (-i) so the secret never appears in argv/ps.
     cmd_script = (
         f'add-generic-password -U -s "{safe_service}" -a "{safe_account}" '

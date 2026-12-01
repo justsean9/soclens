@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from soclens.agent_audit import redact_sensitive_data
+from soclens.perf import compile_fast_regex
 
 MAX_SCAN_CHARS: int = 65_536
 _CHUNK_OVERLAP: int = 4096
@@ -281,23 +282,23 @@ EMOJI_TAG_SEQUENCE_RE: re.Pattern[str] = re.compile(
     )
 )
 
-_WS_RUN: re.Pattern[str] = re.compile(r"\s{2,}")
-_GLPAT_SCRUB_RE: re.Pattern[str] = re.compile(r"(?-i:glpat-[A-Za-z0-9_\-]{16,})")
+_WS_RUN: Any = compile_fast_regex(r"\s{2,}")
+_GLPAT_SCRUB_RE: Any = compile_fast_regex(r"(?-i:glpat-[A-Za-z0-9_\-]{16,})")
 
 
-def _collapse_ws(match: re.Match[str]) -> str:
-    return "\n" if "\n" in match.group() else " "
+def _collapse_ws(match: Any) -> str:
+    return "\n" if "\n" in match.group(0) else " "
 
 
-def _compile_threats() -> list[tuple[re.Pattern[str], str, str, str]]:
-    compiled: list[tuple[re.Pattern[str], str, str, str]] = []
+def _compile_threats() -> list[tuple[Any, str, str, str]]:
+    compiled: list[tuple[Any, str, str, str]] = []
     for pattern, pid, cat, desc in _THREAT_PATTERN_SPECS:
-        compiled.append((re.compile(pattern, re.IGNORECASE), pid, cat, desc))
+        compiled.append((compile_fast_regex(pattern, re.IGNORECASE), pid, cat, desc))
     return compiled
 
 
-def _compile_secrets() -> list[tuple[re.Pattern[str], str, str]]:
-    return [(re.compile(pat, re.IGNORECASE), pid, desc) for pat, pid, desc in _SECRET_PATTERN_SPECS]
+def _compile_secrets() -> list[tuple[Any, str, str]]:
+    return [(compile_fast_regex(pat, re.IGNORECASE), pid, desc) for pat, pid, desc in _SECRET_PATTERN_SPECS]
 
 
 _COMPILED_THREATS = _compile_threats()
@@ -305,7 +306,7 @@ _COMPILED_SECRETS = _compile_secrets()
 _MASKED_PATTERNS = frozenset({"prompt_injection", "disregard_rules", "forget_rules"})
 
 
-def _window_has_match(compiled: re.Pattern[str], text: str, start: int, end: int) -> bool:
+def _window_has_match(compiled: Any, text: str, start: int, end: int) -> bool:
     pos = start
     while (match := compiled.search(text, pos, end)) is not None:
         if end >= len(text) or compiled.match(text, match.start()):

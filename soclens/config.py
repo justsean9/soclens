@@ -967,8 +967,26 @@ class _AbortableHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
     ConnectionCls = _AbortableHTTPSConnection
 
 
+DEFAULT_HTTP_POOL_CONNECTIONS: int = 32
+DEFAULT_HTTP_POOL_MAXSIZE: int = 64
+
+
 class AbortableHTTPAdapter(HTTPAdapter):
-    """``HTTPAdapter`` mounting abortable HTTP/HTTPS connection pools."""
+    """``HTTPAdapter`` mounting high-concurrency abortable HTTP/HTTPS connection pools."""
+
+    def __init__(
+        self,
+        pool_connections: int = DEFAULT_HTTP_POOL_CONNECTIONS,
+        pool_maxsize: int = DEFAULT_HTTP_POOL_MAXSIZE,
+        max_retries: Any = 0,
+        pool_block: bool = False,
+    ) -> None:
+        super().__init__(
+            pool_connections=pool_connections,
+            pool_maxsize=pool_maxsize,
+            max_retries=max_retries,
+            pool_block=pool_block,
+        )
 
     @staticmethod
     def _patch_pool_manager(manager: Any) -> None:

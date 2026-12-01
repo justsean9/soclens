@@ -16,6 +16,7 @@ import httpx
 from soclens import __version__
 from soclens.agent_audit import redact_sensitive_data
 from soclens.config import get_rf_verify_ssl
+from soclens.perf import HAS_HTTP2, fast_json_loads
 
 logger = logging.getLogger("soclens.http_async")
 
@@ -35,8 +36,8 @@ class AsyncHTTPPool:
         *,
         shutdown_event: threading.Event | None = None,
         wire_logger: Callable[[dict[str, Any]], None] | None = None,
-        max_connections: int = 32,
-        max_keepalive_connections: int = 16,
+        max_connections: int = 64,
+        max_keepalive_connections: int = 32,
         default_timeout: float = 20.0,
     ) -> None:
         self._shutdown_event = shutdown_event
@@ -66,6 +67,7 @@ class AsyncHTTPPool:
                 limits=self._limits,
                 timeout=httpx.Timeout(self._default_timeout, connect=min(10.0, self._default_timeout)),
                 headers={"User-Agent": f"SOCLens/{__version__}"},
+                http2=HAS_HTTP2,
                 follow_redirects=False,
                 trust_env=True,
             )
@@ -180,6 +182,30 @@ class AsyncHTTPPool:
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "error": str(redact_sensitive_data(str(exc))),
             }
+
+    async def get_json(
+        self,
+        url: str,
+        *,
+        service: str = "http_async",
+        headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
+        verify: bool | str | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> tuple[int, Any]:
+        """Execute an async GET and decode JSON via ``fast_json_loads``."""
+        resp = await self.request(
+            "GET",
+            url,
+            service=service,
+            headers=headers,
+            params=params,
+            timeout=timeout,
+            verify=verify,
+            stop_event=stop_event,
+        )
+        return resp.status_code, fast_json_loads(resp.content)
 
     async def aclose(self) -> None:
         """Close all pooled ``httpx.AsyncClient`` instances on the current loop."""

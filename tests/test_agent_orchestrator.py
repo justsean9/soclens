@@ -3233,7 +3233,111 @@ def test_openai_ollama_thinking_steps_pretool_prose_and_auto_continuation(
     assert any("Reviewing hunt thread..." in s for s in res_ol_chat.thinking_steps)
 
 
+def test_copilot_context_compaction_and_resumed_system_prompt_dedup() -> None:
+    from soclens.llm import LocalLLMClient, compact_copilot_context_text
+
+    huge_event = {
+        "rule_name": "Suspicious PowerShell EncodedCommand",
+        "src_ip": "10.44.12.9",
+        "dest_host": "srv-fin-01",
+        "sha256": "a" * 64,
+        "_bkt": "main~42~AAA",
+        "_cd": "42:99999",
+        "punct": "{}[]:,",
+        "notes": "padding " * 140,
+    }
+    raw_turn = (
+        "Investigate this notable:\n"
+        f"<untrusted_event_context>\n{json.dumps(huge_event, indent=2)}\n</untrusted_event_context>\n"
+        "[escaped:/untrusted_event_context]"
+    )
+    compacted = compact_copilot_context_text(raw_turn)
+    assert "<untrusted_event_context>" in compacted
+    assert "</untrusted_event_context>" in compacted
+    assert "[escaped:/untrusted_event_context]" in compacted
+    assert "src_ip: 10.44.12.9" in compacted
+    assert "srv-fin-01" in compacted
+    assert "_bkt" not in compacted
+    assert len(compacted) < len(raw_turn)
+
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_auth_mode="token",
+        ms_directline_secret="dl-sec-dedup",
+    )
+    client = LocalLLMClient(cfg, session=MagicMock())
+    sent_texts: list[str] = []
+    fake_transport = MagicMock()
+    fake_transport.conversation_id = None
+
+    def _fake_send(turn_text: str, **kwargs: Any) -> dict[str, Any]:
+        sent_texts.append(turn_text)
+        fake_transport.conversation_id = kwargs.get("conversation_id") or "conv-dedup-1"
+        return {
+            "content": "VERDICT: Benign",
+            "model": "Copilot Studio Agent",
+            "provider": "copilot_directline",
+            "conversation_id": "conv-dedup-1",
+            "done": True,
+        }
+
+    fake_transport.send_turn.side_effect = _fake_send
+    client._copilot_transport = fake_transport
+    long_sys = "Rule line for SOC Copilot orchestrator.\n" * 35  # > 900 chars
+
+    client.chat([{"role": "user", "content": "Turn 1 payload"}], system_prompt=long_sys)
+    client.chat(
+        [{"role": "user", "content": "Turn 2 tool result"}],
+        system_prompt=long_sys,
+        conversation_id="conv-dedup-1",
+    )
+    assert "[Analyst Instructions]" in sent_texts[0]
+    assert "[Analyst Instructions]" not in sent_texts[1]
+    assert "[Reminder: Follow the Analyst Instructions from Turn 1." in sent_texts[1]
 
 
+def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) -> None:
+    policy_store = AIPolicyStore(path=tmp_path / "ai_policy.json")
+    policy_store.save(
+        AIPolicyConfig(
+            enabled=True,
+            default_mode="full_investigation",
+            allow_splunk_es=True,
+        )
+    )
+    audit_store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl")
+    fake_client = MagicMock()
+    fake_client.chat.return_value = {
+        "content": "",
+        "thinking": "Write the script to a file instead.",
+        "model": "Copilot Studio Agent",
+        "provider": "copilot_directline",
+        "conversation_id": "conv-think-only",
+        "done": False,
+        "transitional_only": True,
+        "thinking_only": True,
+    }
+    orch = SocAgentOrchestrator(
+        policy_store=policy_store,
+        audit_store=audit_store,
+        tool_registry=ReadOnlyToolRegistry(),
+        llm_client_factory=lambda **_kw: fake_client,
+    )
+    res_ask = orch.investigate(
+        event_key="notable-think-1",
+        event_context={"rule_name": "Test Alert"},
+        mode="ask_only",
+        provider="copilot_directline",
+    )
+    assert "Write the script to a file instead." not in res_ask.answer_markdown
+    assert any("Write the script to a file instead." in s for s in res_ask.thinking_steps)
 
+    res_full = orch.investigate(
+        event_key="notable-think-2",
+        event_context={"rule_name": "Test Alert"},
+        mode="full_investigation",
+        provider="copilot_directline",
+    )
+    assert "Write the script to a file instead." not in res_full.answer_markdown
+    assert any("Write the script to a file instead." in s for s in res_full.thinking_steps)
 

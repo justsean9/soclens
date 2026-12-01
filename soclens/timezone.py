@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from soclens.config import ConfigurationError, _clean_optional_str
+from soclens.perf import parse_flexible_datetime
 
 DEFAULT_TIMEZONE = "America/New_York"
 TIMEZONE_ENV_VAR = "SOCLENS_TIMEZONE"
@@ -216,29 +217,13 @@ def describe_timezone_for_web(tz_name: str | None = None) -> dict[str, Any]:
 
 
 def parse_iso_datetime(ts: Any) -> tuple[datetime, bool] | None:
-    """Parse an ISO-8601 string or date-only string into ``(utc_or_aware_dt, has_time)``."""
+    """Parse an ISO-8601, Splunk, or RFC timestamp string into ``(utc_or_aware_dt, has_time)``."""
     if isinstance(ts, datetime):
         dt = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
         return dt, True
     if not isinstance(ts, str):
         return None
-    clean = ts.strip()
-    if not clean:
-        return None
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean):
-        try:
-            dt_date = datetime.fromisoformat(clean).replace(tzinfo=UTC)
-            return dt_date, False
-        except ValueError:
-            return None
-    norm = clean[:-1] + "+00:00" if clean.endswith(("Z", "z")) else clean
-    try:
-        dt = datetime.fromisoformat(norm)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
-        return dt, True
-    except ValueError:
-        return None
+    return parse_flexible_datetime(ts)
 
 
 def _tz_abbr_for_dt(local_dt: datetime, canonical: str) -> str:

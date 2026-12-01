@@ -483,3 +483,83 @@ def test_full_llm_audit_written_uncapped_to_local_disk_while_db_keeps_preview(tm
     _assert_valid_ocsf(rec["ocsf"])
     mgr.dispose()
 
+
+def test_readable_markdown_ai_response_logs_written_without_db_writes(tmp_path: Path) -> None:
+    from soclens.agent_audit import append_standalone_llm_transcript
+    from soclens.storage import StorageConfig, StorageManager
+
+    db_path = tmp_path / "soclens_readable.db"
+    mgr = StorageManager(StorageConfig(backend="sqlite", sqlite_path=db_path))
+    mgr.initialize_schema()
+    store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl", storage=mgr)
+
+    store.append_full_llm(
+        AuditEntry(
+            entry_id="",
+            timestamp="2026-12-01T15:00:00Z",
+            run_id="run-md-1",
+            event_key="notable-md-1",
+            provider="copilot_directline",
+            mode="full_investigation",
+            event_type="prompt",
+            allowed=True,
+            reason="Turn 1 prompt",
+            payload={
+                "turn": 1,
+                "model": "Copilot Studio Agent",
+                "system_prompt": "Follow SOC rules.",
+                "messages": [{"role": "user", "content": "Authorization: Bearer secret-md-tok-999\nAnalyze host01"}],
+            },
+        )
+    )
+    store.append_full_llm(
+        AuditEntry(
+            entry_id="",
+            timestamp="2026-12-01T15:00:02Z",
+            run_id="run-md-1",
+            event_key="notable-md-1",
+            provider="copilot_directline",
+            mode="full_investigation",
+            event_type="llm_response",
+            allowed=True,
+            reason="Turn 1 response",
+            payload={
+                "turn": 1,
+                "model": "Copilot Studio Agent",
+                "conversation_id": "conv-md-1",
+                "thinking": "Write the script to a file instead.",
+                "activity_summary": ["typing:informative", "message:final"],
+                "content": "### Verdict\nTrue Positive on `host01`.\nAuthorization: Bearer secret-md-tok-999",
+                "done": True,
+            },
+        )
+    )
+
+    # Zero DB rows written when calling append_full_llm
+    assert store.query(run_id="run-md-1", limit=10) == []
+
+    latest_md = store.latest_response_path
+    daily_md = store.readable_llm_dir / "2026-12-01.md"
+    assert latest_md == tmp_path / "logs" / "ai_responses" / "latest.md"
+    assert latest_md.is_file()
+    assert daily_md.is_file()
+
+    latest_text = latest_md.read_text(encoding="utf-8")
+    assert "# Latest SOCLens AI Response" in latest_text
+    assert "### Thinking / Sandbox Intermediate Steps" in latest_text
+    assert "### Final Response" in latest_text
+    assert "### Verdict\nTrue Positive on `host01`." in latest_text
+    assert "secret-md-tok-999" not in latest_text
+
+    standalone_latest = append_standalone_llm_transcript(
+        provider="copilot_directline",
+        model="Copilot Studio Agent",
+        system_prompt="Be concise.",
+        messages=[{"role": "user", "content": "Ping"}],
+        response={"content": "Pong", "conversation_id": "c-standalone", "done": True},
+        log_dir=tmp_path / "logs" / "ai_responses",
+    )
+    assert standalone_latest == latest_md
+    assert "Pong" in latest_md.read_text(encoding="utf-8")
+    mgr.dispose()
+

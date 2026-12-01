@@ -2136,5 +2136,183 @@ def test_copilot_and_shared_session_abort_immediately_on_stop_event_real_sockets
         srv.server_close()
 
 
+def test_sandbox_self_talk_treated_as_transitional_and_waits_for_final_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert is_transitional_copilot_text("Write the script to a file instead.") is True
+    assert is_transitional_copilot_text("Let's write a python script to parse the JSON.") is True
+    assert is_transitional_copilot_text("VERDICT: Benign\nWrite the script to a file instead.") is False
 
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_auth_mode="token",
+        ms_directline_secret="dl-test-sandbox-1",
+        timeout=10.0,
+    )
+    session = MagicMock()
+    session.request.side_effect = [
+        _fake_response(201, {"conversationId": "conv-sbx-1", "token": "tok-sbx-1"}),
+        _fake_response(200, {"id": "conv-sbx-1|0000001"}),
+        _fake_response(
+            200,
+            {
+                "watermark": "1",
+                "activities": [
+                    {
+                        "type": "message",
+                        "from": {"id": "bot", "role": "bot"},
+                        "text": "Write the script to a file instead.",
+                    }
+                ],
+            },
+        ),
+        _fake_response(
+            200,
+            {
+                "watermark": "2",
+                "activities": [
+                    {
+                        "type": "message",
+                        "from": {"id": "bot", "role": "bot"},
+                        "text": "### Summary\nHost `wkstn-09` executed benign admin maintenance.",
+                    }
+                ],
+            },
+        ),
+    ]
+    monkeypatch.setattr("soclens.copilot.time.sleep", lambda *_: None)
+    thinking_chunks: list[str] = []
+    tr = CopilotDirectLineTransport(
+        cfg,
+        session,
+        stop_event=threading.Event(),
+        poll_interval=0.1,
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+    )
+    res = tr.send_turn("Triage wkstn-09", thinking_callback=thinking_chunks.append)
+    assert res["done"] is True
+    assert "### Summary" in res["content"]
+    assert "Write the script to a file instead." not in res["content"]
+    assert "Write the script to a file instead." in res.get("thinking", "")
+    assert any("Write the script to a file instead." in c for c in thinking_chunks)
+
+
+def test_directline_harness_entities_and_expired_conversation_404_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_auth_mode="token",
+        ms_directline_secret="dl-test-404",
+        timeout=10.0,
+    )
+    session = MagicMock()
+    call_idx = {"n": 0}
+
+    def _side_effect(method: str, url: str, **_kw: Any) -> MagicMock:
+        call_idx["n"] += 1
+        n = call_idx["n"]
+        if n == 1:
+            return _fake_response(404, {"error": {"message": "not found"}})
+        if n == 2:
+            return _fake_response(404, {"error": {"message": "Conversation not found"}})
+        if n == 3:
+            return _fake_response(201, {"conversationId": "conv-fresh-2", "token": "tok-fresh-2"})
+        if n == 4:
+            return _fake_response(200, {"id": "conv-fresh-2|0001"})
+        if n == 5:
+            return _fake_response(
+                200,
+                {
+                    "watermark": "10",
+                    "activities": [
+                        {
+                            "type": "message",
+                            "from": {"id": "bot", "role": "bot"},
+                            "text": "Inspecting sandbox workspace",
+                            "entities": [
+                                {"type": "thought", "text": "Inspecting sandbox workspace"},
+                                {"type": "toolCall", "id": "tc-1", "name": "code_interpreter", "status": "inProgress"},
+                            ],
+                        }
+                    ],
+                },
+            )
+        return _fake_response(
+            200,
+            {
+                "watermark": "11",
+                "activities": [
+                    {
+                        "type": "trace",
+                        "from": {"id": "bot", "role": "bot"},
+                        "name": "ToolFinished",
+                        "entities": [
+                            {"type": "toolCall", "id": "tc-1", "name": "code_interpreter", "status": "completed"}
+                        ],
+                    },
+                    {
+                        "type": "message",
+                        "from": {"id": "bot", "role": "bot"},
+                        "text": "VERDICT: False Positive — scheduled backup script.",
+                        "channelData": {"streamType": "final", "streamId": "s1"},
+                    },
+                ],
+            },
+        )
+
+    session.request.side_effect = _side_effect
+    monkeypatch.setattr("soclens.copilot.time.sleep", lambda *_: None)
+    tr = CopilotDirectLineTransport(
+        cfg,
+        session,
+        stop_event=threading.Event(),
+        poll_interval=0.1,
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+    )
+    res = tr.send_turn("Resume after expiry", conversation_id="conv-stale")
+    assert res["conversation_id"] == "conv-fresh-2"
+    assert res["content"] == "VERDICT: False Positive — scheduled backup script."
+    assert "Inspecting sandbox workspace" in res.get("thinking", "")
+    assert "Copilot tool code_interpreter (active)" in res.get("thinking", "")
+    assert res["activity_summary"]
+
+
+def test_d2e_cumulative_typing_dedup_and_transitional_bubble_filter() -> None:
+    d2e_url = build_copilot_d2e_url("00000000-0000-0000-0000-000000000001", "cr_socbot").replace(
+        "/authenticated/", "/unauthenticated/"
+    )
+    cfg = get_local_llm_config(provider="copilot_studio", ms_d2e_url=d2e_url, timeout=10.0)
+    sse_start = [
+        'data: {"conversationId": "d2e-c1", "type": "message", "text": "Welcome"}',
+        "data: [DONE]",
+    ]
+    sse_turn = [
+        'data: {"type": "typing", "text": "Checking ", "entities": [{"type": "streamInfo", "streamType": "streaming", "streamId": "st-1"}]}',
+        'data: {"type": "typing", "text": "Checking host", "entities": [{"type": "streamInfo", "streamType": "streaming", "streamId": "st-1"}]}',
+        'data: {"type": "message", "from": {"role": "bot"}, "text": "Write the script to a file instead."}',
+        'data: {"type": "message", "from": {"role": "bot"}, "text": "VERDICT: True Positive on host01."}',
+        "data: [DONE]",
+    ]
+    r_start = _fake_response(200, lines=sse_start)
+    r_start.headers = {"Content-Type": "text/event-stream", "x-ms-conversationid": "d2e-c1"}
+    r_turn = _fake_response(200, lines=sse_turn)
+    r_turn.headers = {"Content-Type": "text/event-stream", "x-ms-conversationid": "d2e-c1"}
+
+    session = MagicMock()
+    session.request.side_effect = [r_start, r_turn]
+    streamed: list[str] = []
+    tr = CopilotStudioD2ETransport(
+        cfg,
+        session,
+        stop_event=threading.Event(),
+        error_factory=LocalLLMError,
+        connection_error_factory=LocalLLMConnectionError,
+    )
+    out = tr.send_turn("Analyze host01", stream_callback=streamed.append)
+    assert out["content"] == "VERDICT: True Positive on host01."
+    assert "Write the script to a file instead." in out.get("thinking", "")
+    assert "".join(streamed) == "Checking host"
 

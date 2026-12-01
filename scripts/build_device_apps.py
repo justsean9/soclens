@@ -328,6 +328,8 @@ for sub_pkg in (
     'anyio',
     'httpx',
     'httpcore',
+    'diskcache',
+    'dateutil',
 ):
     hiddenimports += collect_submodules(sub_pkg)
 

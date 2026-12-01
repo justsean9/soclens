@@ -32,6 +32,7 @@ from soclens.config import (
     get_workspace_dir,
     suppress_insecure_ssl_warnings,
 )
+from soclens.perf import TTLDiskCache, fast_json_dumps, fast_json_loads, get_ttl_disk_cache
 
 logger = logging.getLogger("soclens.osint")
 
@@ -598,6 +599,7 @@ class OSINTClient:
         endpoints: Mapping[str, str] | None = None,
         workspace_dir: Path | str | None = None,
         stop_event: threading.Event | None = None,
+        cache_ttl_seconds: float = 900.0,
     ) -> None:
         self.config: OSINTConfig = config if config is not None else get_osint_config()
         self.endpoints: dict[str, str] = dict(self.DEFAULT_ENDPOINTS)
@@ -607,14 +609,26 @@ class OSINTClient:
             Path(workspace_dir).expanduser().resolve() if workspace_dir is not None else None
         )
         self._stop_event = stop_event
+        self._cache_ttl_seconds = max(0.0, float(cache_ttl_seconds))
+        self._http_cache: TTLDiskCache | None = None
         if session is not None:
             self._session = session
         else:
             sess = ConfiguredSession()
             sess.headers.update({"User-Agent": _USER_AGENT, "Accept": "application/json"})
             self._session = sess
+            if self.workspace_dir is not None and self._cache_ttl_seconds > 0:
+                self._http_cache = get_ttl_disk_cache(
+                    self.workspace_dir / ".soclens_cache" / "osint_http_cache",
+                    size_limit_bytes=48 * 1024 * 1024,
+                )
         if self.config.verify_ssl is False:
             suppress_insecure_ssl_warnings()
+
+    def clear_cache(self) -> None:
+        """Clear persistent OSINT HTTP response cache when active."""
+        if self._http_cache is not None:
+            self._http_cache.clear()
 
     @property
     def timeout(self) -> float:
@@ -690,6 +704,19 @@ class OSINTClient:
         """Execute an HTTP request and return ``(status_code, parsed_json_or_None, error_msg)``."""
         if self._is_cancelled():
             return 0, None, "Cancelled"
+        cache_key: str | None = None
+        if (
+            self._http_cache is not None
+            and method.upper() == "GET"
+            and json_body is None
+            and data is None
+            and self._cache_ttl_seconds > 0
+        ):
+            params_sig = fast_json_dumps(dict(params), sort_keys=True) if params else ""
+            cache_key = f"GET|{url}|{params_sig}|404={int(allow_404)}"
+            cached_entry = self._http_cache.get(cache_key)
+            if isinstance(cached_entry, tuple) and len(cached_entry) == 2:
+                return int(cached_entry[0]), cached_entry[1], None
         req_headers = {"User-Agent": _USER_AGENT}
         if headers:
             req_headers.update(headers)
@@ -711,6 +738,8 @@ class OSINTClient:
 
         code = int(resp.status_code)
         if code == 404 and allow_404:
+            if cache_key is not None and self._http_cache is not None:
+                self._http_cache.set(cache_key, (404, None), ttl_seconds=self._cache_ttl_seconds)
             return 404, None, None
         if code == 429:
             retry = resp.headers.get("Retry-After") or resp.headers.get("X-Rate-Limit-Reset-After")
@@ -734,7 +763,15 @@ class OSINTClient:
             snippet = (resp.text or "").strip().replace("\n", " ")[:160]
             return code, None, f"HTTP {code}: {snippet}" if snippet else f"HTTP {code}"
         try:
-            return code, resp.json(), None
+            raw_bytes = getattr(resp, "content", None)
+            parsed = (
+                fast_json_loads(raw_bytes)
+                if isinstance(raw_bytes, (bytes, bytearray))
+                else resp.json()
+            )
+            if cache_key is not None and self._http_cache is not None:
+                self._http_cache.set(cache_key, (code, parsed), ttl_seconds=self._cache_ttl_seconds)
+            return code, parsed, None
         except ValueError:
             return code, None, "Response was not valid JSON"
 
