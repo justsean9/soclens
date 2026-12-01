@@ -2868,7 +2868,7 @@ class M365CopilotTransport(_BaseCopilotTransport):
             self._emit_callback(thinking_callback, think_txt)
         thinking_only = bool(think_txt and not content.strip())
         transitional_only = bool(content.strip() and is_transitional_copilot_text(content))
-        out: dict[str, Any] = {
+        out = {
             "content": content,
             "model": model_label,
             "provider": self.provider_name,

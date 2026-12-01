@@ -224,6 +224,7 @@ def _generate_spec_content(
     win_gui_ver_path: Path,
     win_cli_ver_path: Path | None = None,
     linux_webview_path: Path | None = None,
+    windows_webview_path: Path | None = None,
     png_path: Path | None = None,
 ) -> str:
     desktop_entry = (stage_dir / "entry_desktop.py").as_posix()
@@ -239,6 +240,11 @@ def _generate_spec_content(
     if target_platform == "linux_x86_64":
         if linux_webview_path is not None:
             extra_binaries_lines += f"binaries.append(({linux_webview_path.as_posix()!r}, '.'))\n"
+        if png_path is not None:
+            extra_datas_lines += f"datas.append(({png_path.as_posix()!r}, '.'))\n"
+    elif target_platform == "win_amd64":
+        if windows_webview_path is not None:
+            extra_binaries_lines += f"binaries.append(({windows_webview_path.as_posix()!r}, '.'))\n"
         if png_path is not None:
             extra_datas_lines += f"datas.append(({png_path.as_posix()!r}, '.'))\n"
 
@@ -458,6 +464,45 @@ exe = EXE(
 )
 """
     )
+
+
+def _compile_windows_webview(repo_root: Path, output_exe: Path) -> Path | None:
+    """Compile the native Windows app-window helper via built-in .NET Framework csc.exe."""
+    src = repo_root / "scripts" / "native" / "windows_webview.cs"
+    if not src.is_file():
+        return None
+    windir = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    candidates = [
+        windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    csc_bin: str | None = None
+    for cand in candidates:
+        if cand.is_file():
+            csc_bin = str(cand)
+            break
+    if csc_bin is None:
+        csc_bin = shutil.which("csc.exe") or shutil.which("csc")
+    if not csc_bin:
+        return None
+    output_exe.parent.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(
+        [
+            csc_bin,
+            "/nologo",
+            "/optimize+",
+            "/target:winexe",
+            f"/out:{output_exe}",
+            str(src),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(f"Failed to compile Windows native webview helper: {detail}")
+    return output_exe
 
 
 def _compile_linux_webview(repo_root: Path, output_bin: Path) -> Path:
@@ -705,8 +750,11 @@ def build_device_app(
         icns_path = icons.write_icns(assets_dir / "SOCLens.icns")
         png_path = icons.write_png(assets_dir / "soclens.png", size=256)
         linux_webview_path: Path | None = None
+        windows_webview_path: Path | None = None
         if target == "linux_x86_64":
             linux_webview_path = _compile_linux_webview(resolved_root, assets_dir / "soclens-webview")
+        elif target == "win_amd64":
+            windows_webview_path = _compile_windows_webview(resolved_root, assets_dir / "soclens-webview.exe")
         win_gui_ver = icons.write_windows_version_file(
             assets_dir / "version_gui.txt",
             version=clean_ver,
@@ -726,6 +774,7 @@ def build_device_app(
                 icns_path=icns_path,
                 win_gui_ver_path=win_gui_ver,
                 linux_webview_path=linux_webview_path,
+                windows_webview_path=windows_webview_path,
                 png_path=png_path,
             ),
             encoding="utf-8",

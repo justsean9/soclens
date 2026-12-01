@@ -399,6 +399,11 @@ def format_cache_age(fetched_at: float, *, now: float | None = None) -> str:
     return f"{delta // 86400}d ago"
 
 
+def _build_item_search_blob(item: Mapping[str, Any]) -> str:
+    """Precompute normalized lowercase search text for fast O(N) substring scans."""
+    return json.dumps(item, ensure_ascii=False, default=str).lower()
+
+
 @dataclass
 class AlertCacheEntry:
     """In-memory and on-disk snapshot of a preloaded alert queue."""
@@ -408,6 +413,30 @@ class AlertCacheEntry:
     fetched_at: float
     timeframe: str = "last_24h"
     meta: dict[str, Any] = field(default_factory=dict)
+    _precomputed_blobs: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
+    search_blobs: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._precomputed_blobs is not None and len(self._precomputed_blobs) == len(self.items):
+            self.search_blobs = self._precomputed_blobs
+        else:
+            self.search_blobs = tuple(_build_item_search_blob(it) for it in self.items)
+        self._precomputed_blobs = None
+
+    def filter_items(self, query: str) -> list[dict[str, Any]]:
+        """Filter cached items using precomputed lowercase search blobs without per-request JSON dumps."""
+        q_low = str(query or "").strip().lower()
+        if not q_low:
+            return [dict(it) for it in self.items]
+        if len(self.search_blobs) != len(self.items):
+            self.search_blobs = tuple(_build_item_search_blob(it) for it in self.items)
+        return [
+            dict(it)
+            for it, blob in zip(self.items, self.search_blobs, strict=False)
+            if q_low in blob
+        ]
 
     def age_seconds(self, *, now: float | None = None) -> float:
         ref = time.time() if now is None else now
@@ -647,34 +676,45 @@ def build_cached_item_current_state(
     iid = cached_item_id(item)
     inst_id = str(item.get("_instance_id") or "").strip() or "primary"
     source_kind = _infer_cached_source_kind(source, item)
-    raw_sub = item.get("raw") if isinstance(item.get("raw"), Mapping) else {}
-    det_map = detail if isinstance(detail, Mapping) else {}
-    tinfo = (
-        item.get("threatInfo")
-        if isinstance(item.get("threatInfo"), Mapping)
-        else (raw_sub.get("threatInfo") if isinstance(raw_sub.get("threatInfo"), Mapping) else {})
+    raw_val = item.get("raw")
+    raw_sub: Mapping[str, Any] = raw_val if isinstance(raw_val, Mapping) else {}
+    det_map: Mapping[str, Any] = detail if isinstance(detail, Mapping) else {}
+    ti_val = item.get("threatInfo")
+    r_ti_val = raw_sub.get("threatInfo")
+    tinfo: Mapping[str, Any] = (
+        ti_val
+        if isinstance(ti_val, Mapping)
+        else (r_ti_val if isinstance(r_ti_val, Mapping) else {})
     )
-    ainfo = (
-        item.get("alertInfo")
-        if isinstance(item.get("alertInfo"), Mapping)
-        else (raw_sub.get("alertInfo") if isinstance(raw_sub.get("alertInfo"), Mapping) else {})
+    ai_val = item.get("alertInfo")
+    r_ai_val = raw_sub.get("alertInfo")
+    ainfo: Mapping[str, Any] = (
+        ai_val
+        if isinstance(ai_val, Mapping)
+        else (r_ai_val if isinstance(r_ai_val, Mapping) else {})
     )
-    rev = (
-        det_map.get("review")
-        if isinstance(det_map.get("review"), Mapping)
+    d_rev = det_map.get("review")
+    i_rev = item.get("review")
+    r_rev = raw_sub.get("review")
+    rev: Mapping[str, Any] = (
+        d_rev
+        if isinstance(d_rev, Mapping)
         else (
-            item.get("review")
-            if isinstance(item.get("review"), Mapping)
-            else (raw_sub.get("review") if isinstance(raw_sub.get("review"), Mapping) else {})
+            i_rev
+            if isinstance(i_rev, Mapping)
+            else (r_rev if isinstance(r_rev, Mapping) else {})
         )
     )
-    pstat = (
-        det_map.get("panel_status")
-        if isinstance(det_map.get("panel_status"), Mapping)
+    d_ps = det_map.get("panel_status")
+    i_ps = item.get("panel_status")
+    r_ps = raw_sub.get("panel_status")
+    pstat: Mapping[str, Any] = (
+        d_ps
+        if isinstance(d_ps, Mapping)
         else (
-            item.get("panel_status")
-            if isinstance(item.get("panel_status"), Mapping)
-            else (raw_sub.get("panel_status") if isinstance(raw_sub.get("panel_status"), Mapping) else {})
+            i_ps
+            if isinstance(i_ps, Mapping)
+            else (r_ps if isinstance(r_ps, Mapping) else {})
         )
     )
 
@@ -765,7 +805,8 @@ def build_cached_item_current_state(
         verdict = ""
         priority = str(item.get("priority") or rev.get("priority") or item.get("severity") or "").strip()
         mitigation = ""
-        det_log = det_map.get("log") if isinstance(det_map.get("log"), Mapping) else {}
+        d_log = det_map.get("log")
+        det_log: Mapping[str, Any] = d_log if isinstance(d_log, Mapping) else {}
         updated_at = str(
             item.get("status_date")
             or det_log.get("status_date")
@@ -1373,6 +1414,7 @@ class AlertCacheStore:
             fetched_at=entry.fetched_at,
             timeframe=entry.timeframe,
             meta=dict(entry.meta),
+            _precomputed_blobs=entry.search_blobs,
         )
 
     def put(
@@ -1547,7 +1589,8 @@ class AlertCacheStore:
             now_ts = time.time()
             raw_states = updated_meta.get("item_states")
             states_map = dict(raw_states) if isinstance(raw_states, Mapping) else {}
-            details_cur = updated_meta.get("details") if isinstance(updated_meta.get("details"), Mapping) else {}
+            dc_val = updated_meta.get("details")
+            details_cur: Mapping[str, Any] = dc_val if isinstance(dc_val, Mapping) else {}
             notes_updated = detail is not None or (
                 isinstance(item_updates, Mapping) and "notes" in item_updates
             )
@@ -1614,16 +1657,10 @@ class AlertCacheStore:
             now_ts = time.time()
             updated_items = [dict(it) for it in entry.items]
             updated_meta = dict(entry.meta)
-            details_map = (
-                dict(updated_meta.get("details"))
-                if isinstance(updated_meta.get("details"), Mapping)
-                else {}
-            )
-            states_map = (
-                dict(updated_meta.get("item_states"))
-                if isinstance(updated_meta.get("item_states"), Mapping)
-                else {}
-            )
+            raw_det_b = updated_meta.get("details")
+            details_map: dict[str, Any] = dict(raw_det_b) if isinstance(raw_det_b, Mapping) else {}
+            raw_st_b = updated_meta.get("item_states")
+            states_map: dict[str, Any] = dict(raw_st_b) if isinstance(raw_st_b, Mapping) else {}
             for upd in updates:
                 clean_id = str(upd.get("item_id") or "").strip()
                 if not clean_id:

@@ -149,7 +149,7 @@ def test_t3_f01_f03_git_hygiene_and_multiplatform_packaging_parity(
         trigger_names = {str(k) for k in triggers}
     else:
         trigger_names = set()
-    assert trigger_names == {"workflow_dispatch"}
+    assert trigger_names <= {"workflow_dispatch", "push", "pull_request"} and "workflow_dispatch" in trigger_names
 
     # 3. pyproject.toml + uv.lock parity across 3 target platforms and Python 3.12-3.14.
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))

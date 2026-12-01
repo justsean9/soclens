@@ -256,41 +256,15 @@
     banner.innerHTML = "";
     banner.classList.remove("sl-hidden");
 
-    const left = document.createElement("div");
-    left.className = "ai-active-run-left";
-    const dot = document.createElement("span");
-    dot.className = "ai-run-pulse-dot";
-    const lbl = document.createElement("strong");
-    lbl.textContent = info.status === "cancelling" ? "STOPPING AI" : "AI RUNNING";
-    const timer = document.createElement("span");
-    timer.id = "ffActiveRunTimer";
-    timer.className = "ai-active-run-timer";
-    timer.setAttribute("data-run-started", String(info.startedAt || 0));
-    timer.textContent = formatRunElapsed(info.startedAt);
-    const provMod = document.createElement("span");
-    provMod.className = "readonly-badge";
-    provMod.textContent = [info.provider, info.model].filter(Boolean).join(" • ") || "AI";
-    const phase = document.createElement("span");
-    phase.className = "ai-active-run-phase";
-    phase.textContent = info.phase || "Running…";
-    left.appendChild(dot);
-    left.appendChild(lbl);
-    left.appendChild(timer);
-    if (provMod.textContent) left.appendChild(provMod);
-    left.appendChild(phase);
-
-    if (info.activeTool) {
-      const toolPill = document.createElement("span");
-      toolPill.className = "ai-run-badge";
-      toolPill.textContent = "tool: " + info.activeTool;
-      left.appendChild(toolPill);
-    }
-    if (info.stepCount > 0) {
-      const stepPill = document.createElement("span");
-      stepPill.className = "count-badge";
-      stepPill.textContent = info.stepCount + (info.stepCount === 1 ? " step" : " steps");
-      left.appendChild(stepPill);
-    }
+    const ChatCommon = window.SOCLensChatCommon;
+    const left = (ChatCommon && typeof ChatCommon.buildActiveRunStatusLeft === "function")
+      ? ChatCommon.buildActiveRunStatusLeft(info, formatRunElapsed(info.startedAt), "ffActiveRunTimer")
+      : (function () {
+          const fallbackLeft = document.createElement("div");
+          fallbackLeft.className = "ai-active-run-left";
+          fallbackLeft.textContent = info.phase || "AI RUNNING";
+          return fallbackLeft;
+        })();
 
     const right = document.createElement("div");
     right.className = "ai-active-run-right";
@@ -3712,6 +3686,9 @@
           emitFreeformTyping(cur, false);
         }
       });
+      if (window.SOCLensChatCommon && typeof window.SOCLensChatCommon.attachAutoRefangPaste === "function") {
+        window.SOCLensChatCommon.attachAutoRefangPaste(ffInput);
+      }
       ffInput.addEventListener("blur", function () {
         emitFreeformTyping(getActiveThread(), false);
       });

@@ -1022,6 +1022,10 @@ class _ThinkingSecretRedactor:
     def __init__(self, callback: Callable[[str], None] | None) -> None:
         self._callback = callback
         self._buf = ""
+        self._shadow_buf = ""
+        self._orig_starts: list[int] = []
+        self._orig_ends: list[int] = []
+        self._non_ascii_active = False
         self._last_raw_chunk = ""
         self.saw_turn_input = False
 
@@ -1029,10 +1033,15 @@ class _ThinkingSecretRedactor:
         self.saw_turn_input = False
 
     @staticmethod
-    def _build_nfkd_shadow(buf: str) -> tuple[str, list[tuple[int, int]]]:
+    def _build_nfkd_shadow(buf: str, *, base_offset: int = 0) -> tuple[str, list[tuple[int, int]]]:
         shadow_chars: list[str] = []
         orig_spans: list[tuple[int, int]] = []
         for idx, ch in enumerate(buf):
+            src_idx = base_offset + idx
+            if ch.isascii():
+                shadow_chars.append(ch)
+                orig_spans.append((src_idx, src_idx + 1))
+                continue
             cp = ord(ch)
             if unicodedata.category(ch) in ("Cf", "Mn") or (0xE0000 <= cp <= 0xE007F):
                 continue
@@ -1041,8 +1050,51 @@ class _ThinkingSecretRedactor:
                 if unicodedata.category(sub) in ("Cf", "Mn") or (0xE0000 <= sub_cp <= 0xE007F):
                     continue
                 shadow_chars.append(sub)
-                orig_spans.append((idx, idx + 1))
+                orig_spans.append((src_idx, src_idx + 1))
         return "".join(shadow_chars), orig_spans
+
+    def _append_chunk_to_state(self, chunk: str) -> None:
+        prev_len = len(self._buf)
+        self._buf += chunk
+        if not self._non_ascii_active:
+            if chunk.isascii():
+                return
+            self._non_ascii_active = True
+            if prev_len > 0:
+                self._shadow_buf = self._buf[:prev_len]
+                self._orig_starts = list(range(prev_len))
+                self._orig_ends = list(range(1, prev_len + 1))
+            else:
+                self._shadow_buf = ""
+                self._orig_starts = []
+                self._orig_ends = []
+        if chunk.isascii():
+            self._shadow_buf += chunk
+            self._orig_starts.extend(range(prev_len, prev_len + len(chunk)))
+            self._orig_ends.extend(range(prev_len + 1, prev_len + len(chunk) + 1))
+            return
+        sh_part, spans = self._build_nfkd_shadow(chunk, base_offset=prev_len)
+        if sh_part:
+            self._shadow_buf += sh_part
+            self._orig_starts.extend(s for s, _e in spans)
+            self._orig_ends.extend(e for _s, e in spans)
+
+    def _consume_prefix_state(self, split_idx: int) -> str:
+        import bisect
+
+        ready = self._buf[:split_idx]
+        self._buf = self._buf[split_idx:]
+        if not self._buf or self._buf.isascii():
+            self._non_ascii_active = False
+            self._shadow_buf = ""
+            self._orig_starts = []
+            self._orig_ends = []
+            return ready
+        cut = bisect.bisect_left(self._orig_starts, split_idx)
+        self._shadow_buf = self._shadow_buf[cut:]
+        self._orig_starts = [s - split_idx for s in self._orig_starts[cut:]]
+        self._orig_ends = [e - split_idx for e in self._orig_ends[cut:]]
+        return ready
 
     @staticmethod
     def _has_unclosed_pem(shadow: str) -> int | None:
@@ -1073,25 +1125,26 @@ class _ThinkingSecretRedactor:
         opens.sort(key=lambda item: item[0])
         return opens
 
-    def _safe_split_index(self, buf: str) -> int:
-        if buf.isascii():
-            shadow = buf
-            orig_spans: list[tuple[int, int]] | None = None
-        else:
-            shadow, orig_spans = self._build_nfkd_shadow(buf)
-            if not shadow:
-                if len(buf) > self._MAX_HOLD_CHARS:
-                    return len(buf) - 512
-                return 0
+    def _safe_split_index_from_shadow(
+        self,
+        buf: str,
+        shadow: str,
+        orig_starts: list[int] | None,
+        orig_ends: list[int] | None,
+    ) -> int:
+        if orig_starts is not None and not shadow:
+            if len(buf) > self._MAX_HOLD_CHARS:
+                return len(buf) - 512
+            return 0
 
         def _to_buf_idx(shadow_idx: int) -> int:
-            if orig_spans is None:
+            if orig_starts is None or orig_ends is None:
                 return shadow_idx
             if shadow_idx <= 0:
                 return 0
-            if shadow_idx >= len(orig_spans):
-                return orig_spans[-1][1]
-            return orig_spans[shadow_idx][0]
+            if shadow_idx >= len(orig_starts):
+                return orig_ends[-1]
+            return orig_starts[shadow_idx]
 
         pem_shadow_start = self._has_unclosed_pem(shadow)
         if pem_shadow_start is not None:
@@ -1164,6 +1217,17 @@ class _ThinkingSecretRedactor:
             safe_end = len(buf) - 512
         return safe_end
 
+    def _safe_split_index(self, buf: str) -> int:
+        if buf.isascii():
+            return self._safe_split_index_from_shadow(buf, buf, None, None)
+        shadow, spans = self._build_nfkd_shadow(buf)
+        return self._safe_split_index_from_shadow(
+            buf,
+            shadow,
+            [s for s, _e in spans],
+            [e for _s, e in spans],
+        )
+
     def _emit_redacted(self, raw_text: str) -> None:
         if self._callback is None or not raw_text:
             return
@@ -1188,13 +1252,19 @@ class _ThinkingSecretRedactor:
         else:
             fed_text = text
         self._last_raw_chunk = text
-        buf = self._buf + fed_text
-        split_idx = self._safe_split_index(buf)
+        self._append_chunk_to_state(fed_text)
+        if not self._non_ascii_active:
+            split_idx = self._safe_split_index_from_shadow(self._buf, self._buf, None, None)
+        else:
+            split_idx = self._safe_split_index_from_shadow(
+                self._buf,
+                self._shadow_buf,
+                self._orig_starts,
+                self._orig_ends,
+            )
         if split_idx <= 0:
-            self._buf = buf
             return
-        ready = buf[:split_idx]
-        self._buf = buf[split_idx:]
+        ready = self._consume_prefix_state(split_idx)
         self._emit_redacted(ready)
 
     def flush(self) -> None:
@@ -1202,6 +1272,10 @@ class _ThinkingSecretRedactor:
             return
         tail = self._buf
         self._buf = ""
+        self._shadow_buf = ""
+        self._orig_starts = []
+        self._orig_ends = []
+        self._non_ascii_active = False
         self._emit_redacted(tail)
 
 
@@ -4425,7 +4499,10 @@ class SocAgentOrchestrator:
         is_copilot: bool,
         source: str = "native",
     ) -> dict[str, Any]:
+        from soclens.agent_guards import frame_untrusted_tool_output
+
         safe_body = _TOOL_RESULT_CLOSE_RE.sub("[escaped:/tool_result]", body)
+        framed_body, _findings = frame_untrusted_tool_output(tool_name, safe_body, ok=ok)
         safe_tool_attr = (
             tool_name.replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
         )
@@ -4435,17 +4512,17 @@ class SocAgentOrchestrator:
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": tool_name,
-                "content": f'<tool_result name="{safe_tool_attr}" ok="{ok_str}">\n{safe_body}\n</tool_result>',
+                "content": f'<tool_result name="{safe_tool_attr}" ok="{ok_str}">\n{framed_body}\n</tool_result>',
             }
         if source != "native":
             ok_str = "true" if ok else "false"
             return {
                 "role": "user",
-                "content": f'<tool_result name="{safe_tool_attr}" ok="{ok_str}">\n{safe_body}\n</tool_result>',
+                "content": f'<tool_result name="{safe_tool_attr}" ok="{ok_str}">\n{framed_body}\n</tool_result>',
             }
         return {
             "role": "tool",
             "tool_call_id": call_id,
             "name": tool_name,
-            "content": body,
+            "content": framed_body,
         }

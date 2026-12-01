@@ -864,19 +864,38 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
 
 async def unlock_settings_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
+    session = getattr(request.state, "web_session", None)
+    rl_key = getattr(session, "session_id", None) or "local"
+    allowed_rl, retry_after = runtime.auth_manager.rate_limiter.check("settings_unlock", rl_key)
+    if not allowed_rl:
+        wait_int = max(1, int(retry_after + 0.999))
+        return JSONResponse(
+            {"ok": False, "error": f"Too many failed settings unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+            status_code=429,
+            headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+        )
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    def _run() -> tuple[dict[str, Any], int]:
+    def _run() -> tuple[dict[str, Any], int, dict[str, str]]:
         passphrase = body.get("passphrase")
         if passphrase is None:
             passphrase = body.get("unlock_passphrase")
         try:
             unlock_settings(str(passphrase) if passphrase is not None else None)
         except Exception as exc:
-            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400
+            _fails, lock_s = runtime.auth_manager.rate_limiter.record_failure("settings_unlock", rl_key)
+            if lock_s > 0:
+                wait_int = max(1, int(lock_s + 0.999))
+                return (
+                    {"ok": False, "error": f"Too many failed settings unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+                    429,
+                    {"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+                )
+            return {"ok": False, "error": str(redact_web_payload(str(exc)))}, 400, {}
+        runtime.auth_manager.rate_limiter.record_success("settings_unlock", rl_key)
         try:
             runtime.rebind_storage_from_settings()
             _rehydrate_active_user_from_session(runtime, request)
@@ -884,10 +903,10 @@ async def unlock_settings_endpoint(request: Request) -> JSONResponse:
             logger.warning("Storage rebind warning during /api/settings/unlock: %s", redact_web_payload(str(exc)))
         runtime.clear_service_denials(status_codes={401})
         runtime.reload_clients()
-        return _build_sanitized_settings_snapshot(runtime), 200
+        return _build_sanitized_settings_snapshot(runtime), 200, {}
 
-    payload, status = await anyio.to_thread.run_sync(_run)
-    return JSONResponse(payload, status_code=status)
+    payload, status, extra_hdrs = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status, headers=extra_hdrs or None)
 
 
 async def lock_settings_endpoint(request: Request) -> JSONResponse:
@@ -3150,10 +3169,30 @@ async def user_auth_unlock_endpoint(request: Request) -> JSONResponse:
             status_code=400,
         )
 
+    session = getattr(request.state, "web_session", None)
+    rl_key = f"{analyst_id.lower()}:{getattr(session, 'session_id', 'local')}"
+    allowed_rl, retry_after = runtime.auth_manager.rate_limiter.check("user_unlock", rl_key)
+    if not allowed_rl:
+        wait_int = max(1, int(retry_after + 0.999))
+        return JSONResponse(
+            {"ok": False, "error": f"Too many failed user unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+            status_code=429,
+            headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+        )
+
     def _unlock() -> tuple[dict[str, Any], int]:
         verified = runtime.storage.verify_and_unlock_user(analyst_id, password)
         if verified is None:
+            _fails, lock_s = runtime.auth_manager.rate_limiter.record_failure("user_unlock", rl_key)
+            if lock_s > 0:
+                wait_int = max(1, int(lock_s + 0.999))
+                return {
+                    "ok": False,
+                    "error": f"Too many failed user unlock attempts. Retry in {wait_int}s.",
+                    "retry_after": wait_int,
+                }, 429
             return {"ok": False, "error": "Invalid analyst_id or user password."}, 401
+        runtime.auth_manager.rate_limiter.record_success("user_unlock", rl_key)
         prof, dek = verified
         creds = runtime.storage.get_user_credentials(
             prof["analyst_id"],

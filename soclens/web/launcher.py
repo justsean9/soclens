@@ -72,10 +72,10 @@ def _find_edge_executable() -> str | None:
         os.environ.get("ProgramFiles"),
         os.environ.get("LocalAppData"),
     )
-    for root in env_roots:
-        if not root:
+    for env_root in env_roots:
+        if not env_root:
             continue
-        candidate = Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+        candidate = Path(env_root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
         if candidate.is_file():
             return str(candidate)
     return None
@@ -104,10 +104,10 @@ def _find_chrome_executable() -> str | None:
         os.environ.get("ProgramFiles(x86)"),
         os.environ.get("LocalAppData"),
     )
-    for root in env_roots:
-        if not root:
+    for env_root in env_roots:
+        if not env_root:
             continue
-        candidate = Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        candidate = Path(env_root) / "Google" / "Chrome" / "Application" / "chrome.exe"
         if candidate.is_file():
             return str(candidate)
     return None

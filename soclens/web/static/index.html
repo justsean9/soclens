@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SOCLens v2.8 — SOC Triage, Hunt &amp; Governance Workbench</title>
+  <title>SOCLens — SOC Triage, Hunt &amp; Governance Workbench</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -19,7 +19,7 @@
         <span id="sl-brand-logo" class="brand-logo">SL</span>
         <img id="sl-brand-logo-img" class="brand-logo-img sl-hidden" alt="Brand Logo" />
         <span id="sl-brand-title" class="brand-title">SOCLens</span>
-        <span id="sl-version-badge" class="proto-pill">v2.8</span>
+        <span id="sl-version-badge" class="proto-pill">v3.0</span>
         <span id="sl-profile-badge" class="status-pill" title="Active Profile and Database Dialect">default • sqlite</span>
         <span id="sl-brand-banner" class="brand-banner-pill sl-hidden" data-tone="info"></span>
         <span id="navActiveViewPill" class="nav-active-view-pill sl-hidden" title="Active View">AI Threat Hunt</span>
@@ -119,6 +119,8 @@
         <button id="killSwitchBtn" class="btn btn-sm btn-danger" type="button">
           AI Kill Switch: OFF
         </button>
+        <button id="topbarCmdPaletteBtn" class="btn btn-xs btn-ghost" type="button" title="Open Command Palette (Ctrl/Cmd+K)" aria-label="Open Command Palette">⌘K</button>
+        <button id="topbarShortcutsBtn" class="btn btn-xs btn-ghost" type="button" title="Keyboard Shortcuts (?)" aria-label="Keyboard Shortcuts">?</button>
         <button id="topbarRefreshBtn" class="topbar-refresh-btn" type="button" title="Force refresh active page data (F5 / Ctrl+R • Shift+Click for full UI reload)" aria-label="Force refresh current page">
           <svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M13.65 6.35A5.8 5.8 0 0 0 2.5 5.6M2.35 9.65A5.8 5.8 0 0 0 13.5 10.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -366,6 +368,8 @@
             </select>
           </div>
 
+          <div id="qSavedPresetsBar" class="q-presets-bar" aria-label="Queue Filter Presets"></div>
+
           <div id="queueStatusBanner" class="queue-status-banner sl-hidden" role="status"></div>
 
           <div class="queue-table-wrap">
@@ -501,6 +505,7 @@
               </label>
             </div>
             <textarea id="cmAnalystActionsInput" class="textarea" style="height:52px;font-size:11.8px;line-height:1.4;" placeholder="Describe what you checked or did (e.g., confirmed expected IT activity with user; notified client / no internal endpoint hits observed)..."></textarea>
+            <div id="cmQuickActionChips" class="cm-quick-chips" aria-label="Quick Analyst Action Snippets"></div>
           </div>
 
           <div class="note-snippet-box">
@@ -635,8 +640,53 @@
     </div>
   </div>
 
+  <div id="slCommandPaletteBackdrop" class="modal-backdrop" style="z-index: 1740;" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmd-palette-modal">
+      <div class="cmd-palette-head">
+        <span class="kbd">⌘K</span>
+        <input id="slCommandPaletteInput" class="cmd-palette-input" type="text" placeholder="Jump to view, switch theme, run doctor, or execute action..." autocomplete="off" />
+        <button id="slCommandPaletteCloseBtn" class="btn btn-xs btn-ghost" type="button">Esc</button>
+      </div>
+      <div id="slCommandPaletteList" class="cmd-palette-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <div id="slShortcutsBackdrop" class="modal-backdrop" style="z-index: 1735;" role="dialog" aria-modal="true" aria-labelledby="slShortcutsTitle">
+    <div class="shortcuts-modal">
+      <div class="close-modal-head">
+        <strong id="slShortcutsTitle" style="font-size:13px;color:var(--text-bright);">Keyboard Shortcuts</strong>
+        <button id="slShortcutsCloseBtn" class="btn btn-xs btn-ghost" type="button">Close (Esc)</button>
+      </div>
+      <div class="shortcuts-grid">
+        <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Global Navigation</div>
+          <div class="shortcut-row"><span>Command Palette</span><span class="kbd">Ctrl/Cmd+K</span></div>
+          <div class="shortcut-row"><span>Shortcut Cheat Sheet</span><span class="kbd">?</span></div>
+          <div class="shortcut-row"><span>AI Threat Hunt</span><span class="kbd">Alt+1</span></div>
+          <div class="shortcut-row"><span>Queue &amp; Closeout</span><span class="kbd">Alt+2</span></div>
+          <div class="shortcut-row"><span>User Settings</span><span class="kbd">Alt+3</span></div>
+          <div class="shortcut-row"><span>Admin Workbench</span><span class="kbd">Alt+4</span></div>
+          <div class="shortcut-row"><span>Expanded Logs (Admin)</span><span class="kbd">Alt+5</span></div>
+          <div class="shortcut-row"><span>SOC Knowledge</span><span class="kbd">Alt+6</span></div>
+          <div class="shortcut-row"><span>Force Refresh Active View</span><span class="kbd">F5 / Ctrl+R</span></div>
+        </div>
+        <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Queue Triage (Alt+2)</div>
+          <div class="shortcut-row"><span>Next / Previous Finding</span><span class="kbd">j / k</span></div>
+          <div class="shortcut-row"><span>Toggle Row Selection</span><span class="kbd">x</span></div>
+          <div class="shortcut-row"><span>Assign Focused to Self</span><span class="kbd">a</span></div>
+          <div class="shortcut-row"><span>Start Read-Only AI Triage</span><span class="kbd">t</span></div>
+          <div class="shortcut-row"><span>Open Closeout Modal</span><span class="kbd">c</span></div>
+          <div class="shortcut-row"><span>Focus Queue Filter Box</span><span class="kbd">/</span></div>
+          <div class="shortcut-row"><span>Submit Modal / Send Chat</span><span class="kbd">Ctrl/Cmd+Enter</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/api.js"></script>
   <script src="/static/ui_audit.js"></script>
+  <script src="/static/chat_common.js"></script>
   <script src="/static/context_menu.js"></script>
   <script src="/static/themes.js"></script>
   <script src="/static/app.js"></script>

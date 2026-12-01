@@ -2960,6 +2960,16 @@ async def admin_auth_status_endpoint(request: Request) -> JSONResponse:
 async def admin_auth_unlock_endpoint(request: Request) -> JSONResponse:
     """Verify the DB-stored Admin password and unlock Admin Mode for the current session."""
     runtime: WebRuntimeState = request.app.state.runtime
+    session = getattr(request.state, "web_session", None)
+    rl_key = getattr(session, "session_id", None) or "local"
+    allowed_rl, retry_after = runtime.auth_manager.rate_limiter.check("admin_unlock", rl_key)
+    if not allowed_rl:
+        wait_int = max(1, int(retry_after + 0.999))
+        return JSONResponse(
+            {"ok": False, "error": f"Too many failed Admin unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+            status_code=429,
+            headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+        )
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
@@ -2991,13 +3001,21 @@ async def admin_auth_unlock_endpoint(request: Request) -> JSONResponse:
             status_code=403,
         )
     if not ok:
+        _fails, lock_s = runtime.auth_manager.rate_limiter.record_failure("admin_unlock", rl_key)
+        if lock_s > 0:
+            wait_int = max(1, int(lock_s + 0.999))
+            return JSONResponse(
+                {"ok": False, "error": f"Too many failed Admin unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+                status_code=429,
+                headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+            )
         return JSONResponse(
             {"ok": False, "error": "Invalid Admin password."},
             status_code=401,
             headers={"Cache-Control": "no-store"},
         )
 
-    session = getattr(request.state, "web_session", None)
+    runtime.auth_manager.rate_limiter.record_success("admin_unlock", rl_key)
     if session is not None:
         runtime.auth_manager.set_session_admin_unlocked(session.session_id, True)
     return JSONResponse(
@@ -3065,6 +3083,16 @@ async def admin_auth_set_password_endpoint(request: Request) -> JSONResponse:
 async def admin_auth_unlock_tier2_endpoint(request: Request) -> JSONResponse:
     """Verify the DB-stored Tier 2 shared password and unlock Tier 2 Mode for the current session."""
     runtime: WebRuntimeState = request.app.state.runtime
+    session = getattr(request.state, "web_session", None)
+    rl_key = getattr(session, "session_id", None) or "local"
+    allowed_rl, retry_after = runtime.auth_manager.rate_limiter.check("tier2_unlock", rl_key)
+    if not allowed_rl:
+        wait_int = max(1, int(retry_after + 0.999))
+        return JSONResponse(
+            {"ok": False, "error": f"Too many failed Tier 2 unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+            status_code=429,
+            headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+        )
     try:
         body = await _parse_json_body(request)
     except ValueError as exc:
@@ -3096,13 +3124,21 @@ async def admin_auth_unlock_tier2_endpoint(request: Request) -> JSONResponse:
             status_code=403,
         )
     if not ok:
+        _fails, lock_s = runtime.auth_manager.rate_limiter.record_failure("tier2_unlock", rl_key)
+        if lock_s > 0:
+            wait_int = max(1, int(lock_s + 0.999))
+            return JSONResponse(
+                {"ok": False, "error": f"Too many failed Tier 2 unlock attempts. Retry in {wait_int}s.", "retry_after": wait_int},
+                status_code=429,
+                headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+            )
         return JSONResponse(
             {"ok": False, "error": "Invalid Tier 2 password."},
             status_code=401,
             headers={"Cache-Control": "no-store"},
         )
 
-    session = getattr(request.state, "web_session", None)
+    runtime.auth_manager.rate_limiter.record_success("tier2_unlock", rl_key)
     if session is not None:
         runtime.auth_manager.set_session_tier2_unlocked(session.session_id, True)
     return JSONResponse(

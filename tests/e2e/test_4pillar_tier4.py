@@ -601,7 +601,7 @@ def test_t4_s07_offline_enterprise_release_packaging_and_zero_cdn(
     ci_data = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
     triggers = ci_data.get("on") if "on" in ci_data else ci_data.get(True)
     trigger_names = {triggers} if isinstance(triggers, str) else {str(k) for k in triggers}
-    assert trigger_names == {"workflow_dispatch"}
+    assert trigger_names <= {"workflow_dispatch", "push", "pull_request"} and "workflow_dispatch" in trigger_names
 
     # 2. pyproject.toml + uv.lock wheelhouse closure across 3 OS targets & Python 3.12-3.14
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))

@@ -3697,6 +3697,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_mock_restore.add_argument("--workspace", default=None, help="Workspace directory override")
     p_mock_restore.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Run self-diagnostic checks for database schema, settings encryption, TLS, and integrations",
+    )
+    doctor_parser.add_argument("--workspace", default=None, help="Workspace directory override")
+    doctor_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
     _attach_ssl_flags_recursive(parser)
     return parser
 
@@ -9415,7 +9422,7 @@ def _handle_settings(
         is_scoped = bool(raw_reset_keys or raw_reset_cat)
         if is_dry:
             if use_json:
-                payload: dict[str, Any] = {
+                payload = {
                     "dry_run": True,
                     "action": "reset",
                     "profile": target_profile,
@@ -10568,6 +10575,15 @@ def main() -> None:
             rc = _handle_db(args, use_json=use_json)
         elif args.command == "mock-api":
             rc = _handle_mock_api(args, use_json=use_json)
+        elif args.command == "doctor":
+            from soclens.doctor import format_doctor_report, run_doctor_checks
+
+            report = run_doctor_checks(workspace_dir=getattr(args, "workspace", None))
+            if use_json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(format_doctor_report(report))
+            rc = 0 if report.get("ok") else 1
         else:
             parser.print_help()
             rc = 1

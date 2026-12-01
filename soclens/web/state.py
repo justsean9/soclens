@@ -993,6 +993,7 @@ class WebRuntimeState:
         self._copilot_conversations: dict[str, dict[str, str | None]] = {}
         self._active_ai_runs_lock = threading.Lock()
         self._active_ai_runs: dict[str, dict[str, Any]] = {}
+        self._async_http_pool: Any = None
 
         self.rf_client: RecordedFutureClient | None = _get_session_override_obj(
             session_state, "rf_client"
@@ -3789,11 +3790,13 @@ class WebRuntimeState:
                                     if isinstance(v, Mapping)
                                 }
                             elif callable(list_notes_fn):
+                                def _fetch_es_notes(eid_val: str, fn: Any = list_notes_fn) -> Any:
+                                    res = fn(eid_val)
+                                    return res.get("items") if isinstance(res, Mapping) else []
+
                                 fetched_map = self._fetch_notes_batch_concurrent(
                                     [eid for _, eid in notes_targets],
-                                    lambda eid_val, fn=list_notes_fn: (
-                                        res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
-                                    ),
+                                    _fetch_es_notes,
                                     thread_prefix="soclens-es-fetch-notes",
                                     max_workers=2,
                                 )
@@ -3875,9 +3878,12 @@ class WebRuntimeState:
                             if tid and not item.get("notes"):
                                 s1_note_targets.append((item, tid))
                         if s1_note_targets:
+                            def _fetch_s1_notes(tid_val: str, fn: Any = list_s1_notes) -> Any:
+                                return fn(tid_val, limit=100, max_pages=3)
+
                             fetched_s1_map = self._fetch_notes_batch_concurrent(
                                 [tid for _, tid in s1_note_targets],
-                                lambda tid_val, fn=list_s1_notes: fn(tid_val, limit=100, max_pages=3),
+                                _fetch_s1_notes,
                                 thread_prefix="soclens-s1-fetch-notes",
                             )
                             for it_ref, tid_val in s1_note_targets:
@@ -6254,10 +6260,12 @@ class WebRuntimeState:
         cur.update(fresh)
         cur["_instance_id"] = inst_id
         cur["_instance_label"] = inst_label
-        fresh_raw = fresh.get("raw") if isinstance(fresh.get("raw"), Mapping) else {}
+        fr_val = fresh.get("raw")
+        fresh_raw: Mapping[str, Any] = fr_val if isinstance(fr_val, Mapping) else {}
         for sub_k in ("threatInfo", "alertInfo"):
-            if isinstance(fresh_raw.get(sub_k), Mapping):
-                cur[sub_k] = dict(fresh_raw[sub_k])
+            fr_sub = fresh_raw.get(sub_k)
+            if isinstance(fr_sub, Mapping):
+                cur[sub_k] = dict(fr_sub)
             elif isinstance(cur.get(sub_k), Mapping):
                 sub_copy = dict(cur[sub_k])
                 for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
@@ -6414,16 +6422,19 @@ class WebRuntimeState:
                         note_ids.append(tid)
                 if note_ids:
                     checked += len(note_ids)
+                    def _sync_s1_notes(tid_val: str, fn: Any = list_s1_notes) -> Any:
+                        return fn(tid_val, limit=100, max_pages=3)
+
                     raw_notes_map = self._fetch_notes_batch_concurrent(
                         note_ids,
-                        lambda tid_val, fn=list_s1_notes: fn(tid_val, limit=100, max_pages=3),
+                        _sync_s1_notes,
                         thread_prefix="soclens-s1-sync-notes",
                     )
                     for tid_val, raw_notes in raw_notes_map.items():
-                        pos = self._find_working_index(tid_val, inst_id, idx_by_skey, idx_by_id)
-                        if pos is None:
+                        found_pos = self._find_working_index(tid_val, inst_id, idx_by_skey, idx_by_id)
+                        if found_pos is None:
                             continue
-                        it = working_items[pos]
+                        it = working_items[found_pos]
                         merged_notes = merge_normalized_notes(
                             raw_notes,
                             [],
@@ -6601,7 +6612,8 @@ class WebRuntimeState:
                     eid = cached_item_id(it)
                     if not eid:
                         continue
-                    raw_sub = it.get("raw") if isinstance(it.get("raw"), Mapping) else {}
+                    r_val = it.get("raw")
+                    raw_sub: Mapping[str, Any] = r_val if isinstance(r_val, Mapping) else {}
                     expect_notes = bool(
                         it.get("has_notes")
                         or raw_sub.get("has_notes")
@@ -6648,11 +6660,13 @@ class WebRuntimeState:
                             }
                     elif callable(list_notes_fn):
                         batch_status: dict[str, Any] = {}
+                        def _sync_es_notes(eid_val: str, fn: Any = list_notes_fn) -> Any:
+                            res = fn(eid_val)
+                            return res.get("items") if isinstance(res, Mapping) else []
+
                         raw_notes_map = self._fetch_notes_batch_concurrent(
                             note_ids,
-                            lambda eid_val, fn=list_notes_fn: (
-                                res.get("items") if isinstance((res := fn(eid_val)), Mapping) else []
-                            ),
+                            _sync_es_notes,
                             thread_prefix="soclens-es-sync-notes",
                             max_workers=2,
                             status_out=batch_status,
@@ -6660,10 +6674,10 @@ class WebRuntimeState:
                         if batch_status.get("rate_limited"):
                             sync_rate_limited = True
                     for eid_val, raw_notes in raw_notes_map.items():
-                        pos = self._find_working_index(eid_val, inst_id, idx_by_skey, idx_by_id)
-                        if pos is None:
+                        found_pos = self._find_working_index(eid_val, inst_id, idx_by_skey, idx_by_id)
+                        if found_pos is None:
                             continue
-                        it = working_items[pos]
+                        it = working_items[found_pos]
                         merged_notes = merge_normalized_notes(
                             raw_notes,
                             [],
@@ -6727,9 +6741,12 @@ class WebRuntimeState:
                 if not detail_targets:
                     continue
                 checked += len(detail_targets)
+                def _sync_rf_detail(aid_val: str, fn: Any = get_v3) -> Any:
+                    return fn(aid_val)
+
                 det_results = self._fetch_details_batch_concurrent(
                     detail_targets,
-                    lambda aid_val, fn=get_v3: fn(aid_val),
+                    _sync_rf_detail,
                     thread_prefix="soclens-rf-sync",
                 )
                 for aid_val, det_payload in det_results.items():
@@ -6902,10 +6919,10 @@ class WebRuntimeState:
                 thread_prefix="soclens-rf-pb-sync",
             )
             for pid_val, det_payload in det_results.items():
-                pos = self._find_working_index(pid_val, inst_id, idx_by_skey, idx_by_id)
-                if pos is None:
+                found_pos = self._find_working_index(pid_val, inst_id, idx_by_skey, idx_by_id)
+                if found_pos is None:
                     continue
-                it = working_items[pos]
+                it = working_items[found_pos]
                 det_dict = dict(det_payload)
                 cat_hint = str(it.get("category") or "").strip()
                 if not det_dict.get("category") and cat_hint and cat_hint != "-":
@@ -7197,7 +7214,8 @@ class WebRuntimeState:
             if not had_notes:
                 continue
             if source == CACHE_SOURCE_S1:
-                tinfo = fit.get("threatInfo") if isinstance(fit.get("threatInfo"), Mapping) else {}
+                ti_val = fit.get("threatInfo")
+                tinfo: Mapping[str, Any] = ti_val if isinstance(ti_val, Mapping) else {}
                 if fit.get("noteExists") is False or tinfo.get("noteExists") is False:
                     fit["notes"] = []
                     fit["notes_count"] = 0
@@ -7207,9 +7225,10 @@ class WebRuntimeState:
                     cur_auth.add(skey)
                     fetch_meta["_authoritative_note_ids"] = sorted(cur_auth)
             elif source == CACHE_SOURCE_ES:
-                raw_sub = fit.get("raw") if isinstance(fit.get("raw"), Mapping) else {}
-                explicit_zero = (fit.get("has_notes") is False or raw_sub.get("has_notes") is False) and (
-                    fit.get("note_count") in (0, "0") or raw_sub.get("note_count") in (0, "0")
+                rs_val = fit.get("raw")
+                raw_sub_es: Mapping[str, Any] = rs_val if isinstance(rs_val, Mapping) else {}
+                explicit_zero = (fit.get("has_notes") is False or raw_sub_es.get("has_notes") is False) and (
+                    fit.get("note_count") in (0, "0") or raw_sub_es.get("note_count") in (0, "0")
                 )
                 if explicit_zero:
                     fit["notes"] = []
@@ -8121,7 +8140,16 @@ class WebRuntimeState:
                     should_exit, wait_s = _poll_live_sync_step(rt_ref, watch_state)
                     if should_exit:
                         break
-                    if _sync_watch_iteration_sleep(stop_evt, wait_s):
+                    rt_cur = rt_ref()
+                    sync_listener = (
+                        rt_cur.storage.get_sync_listener()
+                        if (rt_cur is not None and rt_cur.storage_error is None)
+                        else None
+                    )
+                    if sync_listener is not None:
+                        if sync_listener.wait_for_change(stop_evt, wait_s):
+                            break
+                    elif _sync_watch_iteration_sleep(stop_evt, wait_s):
                         break
                 rt_done = rt_ref()
                 if rt_done is not None:
@@ -8132,6 +8160,18 @@ class WebRuntimeState:
             t = threading.Thread(target=_worker, name="soclens-live-sync", daemon=True)
             self._live_sync_thread = t
             t.start()
+
+    def get_async_http_pool(self) -> Any:
+        """Return or lazily initialize the shared ``AsyncHTTPPool`` instance."""
+        with self._lock:
+            if self._async_http_pool is None:
+                from soclens.http_async import AsyncHTTPPool
+
+                self._async_http_pool = AsyncHTTPPool(
+                    shutdown_event=self.shutdown_event,
+                    wire_logger=lambda item: self._record_http_wire(item) if hasattr(self, "_record_http_wire") else None,
+                )
+            return self._async_http_pool
 
     def register_active_ai_run(
         self,
@@ -8242,6 +8282,12 @@ class WebRuntimeState:
                 ev = r_entry.get("stop_event")
                 if isinstance(ev, threading.Event):
                     ev.set()
+            if self._async_http_pool is not None:
+                try:
+                    self._async_http_pool.close_sync()
+                except Exception:
+                    pass
+                self._async_http_pool = None
             try:
                 self.mock_api_manager.cleanup()
             except Exception:

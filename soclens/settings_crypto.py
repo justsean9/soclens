@@ -223,6 +223,20 @@ def get_local_keyfile_path(explicit: Path | str | None = None) -> Path:
     if _DEFAULT_KEYFILE_PATH_OVERRIDE is not None:
         return _DEFAULT_KEYFILE_PATH_OVERRIDE
 
+    headless = (os.environ.get("SOCLENS_HEADLESS_BACKEND") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    container_key_dir = Path("/var/lib/soclens-keys")
+    if headless and container_key_dir.is_dir() and os.access(container_key_dir, os.W_OK):
+        return container_key_dir / KEYFILE_FILENAME
+
+    xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    if xdg_data:
+        return Path(xdg_data).expanduser() / "soclens" / KEYFILE_FILENAME
+
     if os.name == "nt" or sys.platform == "win32":
         local_appdata = (os.environ.get("LOCALAPPDATA") or "").strip()
         base_dir = (
@@ -235,9 +249,7 @@ def get_local_keyfile_path(explicit: Path | str | None = None) -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "soclens" / KEYFILE_FILENAME
 
-    xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
-    base_dir = Path(xdg_data).expanduser() if xdg_data else Path.home() / ".local" / "share"
-    return base_dir / "soclens" / KEYFILE_FILENAME
+    return Path.home() / ".local" / "share" / "soclens" / KEYFILE_FILENAME
 
 
 def is_encrypted_envelope(raw: Any) -> bool:
