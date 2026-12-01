@@ -133,6 +133,101 @@ async def doctor_endpoint(request: Request) -> JSONResponse:
     )
 
 
+async def integrations_endpoint(request: Request) -> JSONResponse:
+    """Return registered SIEM/EDR/TI connectors and AI provider plugins."""
+    from soclens.ai_providers import list_ai_providers
+    from soclens.integrations import list_connectors
+
+    def _collect() -> dict[str, Any]:
+        connectors = [c.metadata_dict() for c in list_connectors()]
+        ai_providers = [p.metadata_dict() for p in list_ai_providers()]
+        return {
+            "ok": True,
+            "connectors": connectors,
+            "ai_providers": ai_providers,
+        }
+
+    data = await anyio.to_thread.run_sync(_collect)
+    return JSONResponse(
+        dict(redact_web_payload(data)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def integration_action_endpoint(request: Request) -> JSONResponse:
+    """Unified action dispatcher for pluggable EDR/SIEM/TI connectors."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    connector_id = str(request.path_params.get("connector_id") or "").strip().lower()
+    from soclens.integrations import get_connector
+
+    connector = get_connector(connector_id)
+    if connector is None:
+        return JSONResponse(
+            {"ok": False, "error": f"Unknown connector '{connector_id}'."},
+            status_code=404,
+        )
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    action = str(body.get("action") or "").strip().lower()
+    native_id = str(body.get("native_id") or "").strip()
+    instance_id = str(body.get("instance_id") or "primary").strip() or "primary"
+    dry_run = bool(runtime.dry_run or body.get("dry_run", False))
+
+    def _exec() -> tuple[int, dict[str, Any]]:
+        try:
+            if action == "health_check":
+                return 200, {"ok": True, **connector.health_check().to_dict()}
+            if action == "fetch_findings":
+                tf = str(body.get("timeframe") or "last_24h")
+                lim = max(1, min(500, int(body.get("limit") or 100)))
+                rows = [f.to_queue_row() for f in connector.fetch_findings(timeframe=tf, limit=lim, instance_id=instance_id)]
+                return 200, {"ok": True, "connector_id": connector.connector_id, "items": rows, "count": len(rows)}
+            if action == "fetch_detail":
+                if not native_id:
+                    return 400, {"ok": False, "error": "native_id is required."}
+                return 200, {"ok": True, "detail": connector.fetch_finding_detail(native_id, instance_id=instance_id)}
+            if action == "add_note":
+                note = str(body.get("note") or "").strip()
+                if not native_id or not note:
+                    return 400, {"ok": False, "error": "native_id and note are required."}
+                res = connector.add_note(native_id, note, title=str(body.get("title") or ""), instance_id=instance_id, dry_run=dry_run)
+                return 200, {"ok": True, "result": res}
+            if action == "assign":
+                assignee = str(body.get("assignee") or "").strip()
+                if not native_id or not assignee:
+                    return 400, {"ok": False, "error": "native_id and assignee are required."}
+                res = connector.assign_finding(native_id, assignee, instance_id=instance_id, dry_run=dry_run)
+                return 200, {"ok": True, "result": res}
+            if action == "close":
+                status_val = str(body.get("status") or "").strip()
+                if not native_id or not status_val:
+                    return 400, {"ok": False, "error": "native_id and status are required."}
+                extra = body.get("extra") if isinstance(body.get("extra"), dict) else None
+                res = connector.close_finding(
+                    native_id,
+                    status=status_val,
+                    verdict=str(body.get("verdict") or ""),
+                    note=str(body.get("note") or ""),
+                    extra=extra,
+                    instance_id=instance_id,
+                    dry_run=dry_run,
+                )
+                return 200, {"ok": True, "result": res}
+            return 400, {"ok": False, "error": f"Unsupported connector action '{action}'."}
+        except NotImplementedError as exc:
+            return 501, {"ok": False, "error": str(exc)}
+
+    code, resp_obj = await anyio.to_thread.run_sync(_exec)
+    return JSONResponse(
+        dict(redact_web_payload(resp_obj)),
+        status_code=code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def static_file_endpoint(request: Request) -> Response:
     raw_path = str(request.path_params.get("path") or "")
     decoded = unquote(raw_path)
@@ -906,6 +1001,8 @@ def create_app(
         Route("/healthz", healthz_endpoint, methods=["GET"]),
         Route("/api/healthz", healthz_endpoint, methods=["GET"]),
         Route("/api/doctor", doctor_endpoint, methods=["GET"]),
+        Route("/api/integrations", integrations_endpoint, methods=["GET"]),
+        Route("/api/integrations/{connector_id:str}/action", integration_action_endpoint, methods=["POST"]),
         Route("/static/{path:path}", static_file_endpoint, methods=["GET"]),
         Route("/api/auth/exchange", auth_exchange_endpoint, methods=["POST"]),
         Route("/api/auth/session", auth_session_endpoint, methods=["GET"]),

@@ -109,24 +109,21 @@ def _check_database(storage: StorageManager | None, workspace: Path) -> dict[str
 
 def _check_integrations() -> dict[str, Any]:
     try:
+        from soclens.ai_providers import list_ai_providers
+        from soclens.integrations import list_connectors
+
         items = describe_all_settings()
         by_key = {str(it.get("key") or ""): it for it in items}
-        services = {
-            "recorded_future": bool(str(by_key.get("rf_api_token", {}).get("value") or "").strip()),
-            "splunk": bool(
-                str(by_key.get("splunk_host", {}).get("value") or "").strip()
-                and (
-                    str(by_key.get("splunk_token", {}).get("value") or "").strip()
-                    or str(by_key.get("splunk_password", {}).get("value") or "").strip()
-                )
-            ),
-            "sentinelone": bool(
-                str(by_key.get("s1_console_url", {}).get("value") or "").strip()
-                and str(by_key.get("s1_api_token", {}).get("value") or "").strip()
-            ),
-            "llm_provider": str(by_key.get("rf_llm_provider", {}).get("value") or "ollama").strip() or "ollama",
+        flat_vals = {k: it.get("value") for k, it in by_key.items()}
+        connectors = list_connectors()
+        ai_providers = list_ai_providers()
+        services: dict[str, Any] = {
+            c.connector_id: bool(c.is_configured(flat_vals)) for c in connectors
         }
-        configured_count = sum(1 for k in ("recorded_future", "splunk", "sentinelone") if services[k])
+        services["llm_provider"] = (
+            str(by_key.get("rf_llm_provider", {}).get("value") or "ollama").strip() or "ollama"
+        )
+        configured_count = sum(1 for c in connectors if services.get(c.connector_id))
         ssl_verify = get_rf_verify_ssl()
         tls_label = (
             f"custom CA ({ssl_verify})"
@@ -138,9 +135,14 @@ def _check_integrations() -> dict[str, Any]:
             "ok": bool(ssl_verify),
             "status": "ok" if ssl_verify else "warn",
             "configured_platforms": configured_count,
+            "registered_connectors": [c.connector_id for c in connectors],
+            "registered_ai_providers": [p.provider_id for p in ai_providers],
             "services": services,
             "tls_verification": tls_label,
-            "summary": f"{configured_count}/3 SIEM/TI platforms configured; TLS: {tls_label}",
+            "summary": (
+                f"{configured_count}/{len(connectors)} connectors configured, "
+                f"{len(ai_providers)} AI providers registered; TLS: {tls_label}"
+            ),
         }
     except Exception as exc:
         return {

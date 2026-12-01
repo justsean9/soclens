@@ -1301,9 +1301,12 @@ class LocalLLMClient:
         stream: bool = False,
         timeout: float | None = None,
         status_callback: Callable[[str], None] | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> requests.Response:
         eff_timeout = self.config.timeout if timeout is None else timeout
-        headers = self._build_headers()
+        headers = dict(self._build_headers())
+        if extra_headers:
+            headers.update(extra_headers)
 
         def _notify_status(msg: str) -> None:
             if status_callback is None or not msg:
@@ -1434,6 +1437,13 @@ class LocalLLMClient:
 
     def list_models(self) -> list[str]:
         """Return available model names/IDs or configured Copilot agent presets."""
+        if self.config.provider not in SUPPORTED_LLM_PROVIDERS:
+            from soclens.ai_providers.registry import get_ai_provider
+
+            plugin = get_ai_provider(self.config.provider)
+            if plugin is not None and not plugin.is_builtin_transport:
+                return list(plugin.list_models(self))
+
         if self.is_copilot_provider:
             names: list[str] = [
                 preset.name
@@ -1936,6 +1946,26 @@ class LocalLLMClient:
         """Send a chat completion request (streaming or non-streaming)."""
         if not messages:
             raise LocalLLMConfigError("At least one chat message is required.")
+
+        if self.config.provider not in SUPPORTED_LLM_PROVIDERS:
+            from soclens.ai_providers.registry import get_ai_provider
+
+            plugin = get_ai_provider(self.config.provider)
+            if plugin is not None and not plugin.is_builtin_transport:
+                return plugin.chat_turn(
+                    self,
+                    messages,
+                    model=model,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    stream_callback=stream_callback,
+                    thinking_callback=thinking_callback,
+                    status_callback=status_callback,
+                    conversation_id=conversation_id,
+                )
 
         if self.is_copilot_provider:
             raw_model_arg = model

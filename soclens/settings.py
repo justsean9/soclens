@@ -1286,6 +1286,24 @@ _ALIAS_TO_KEY["display_timezone"] = "soclens_timezone"
 _ALIAS_TO_KEY["timezone"] = "soclens_timezone"
 
 
+def register_setting_specs(specs: Sequence[SettingSpec]) -> None:
+    """Dynamically register ``SettingSpec`` entries from connector or AI provider plugins."""
+    global SETTING_SPECS
+    with _STORE_LOCK:
+        appended: list[SettingSpec] = []
+        for spec in specs:
+            if not isinstance(spec, SettingSpec) or not spec.key:
+                continue
+            if spec.key not in SETTING_SPECS_BY_KEY:
+                appended.append(spec)
+            SETTING_SPECS_BY_KEY[spec.key] = spec
+            _ALIAS_TO_KEY[spec.key.lower()] = spec.key
+            for env_name in spec.env_vars:
+                _ALIAS_TO_KEY[env_name.lower()] = spec.key
+        if appended:
+            SETTING_SPECS = (*SETTING_SPECS, *appended)
+
+
 def _clean_str(value: str | None) -> str | None:
     if value is None:
         return None
