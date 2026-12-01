@@ -21,7 +21,26 @@
     menu.innerHTML = "";
   }
 
-  function show(ev, title, items, anchorEl) {
+  function detectContextIocCandidate(title, explicitIoc) {
+    const ChatCommon = typeof window !== "undefined" ? window.SOCLensChatCommon : null;
+    if (!ChatCommon || typeof ChatCommon.looksLikeIoc !== "function") return "";
+    if (explicitIoc && ChatCommon.looksLikeIoc(explicitIoc)) {
+      return String(explicitIoc).trim();
+    }
+    try {
+      const sel = window.getSelection ? String(window.getSelection().toString() || "").trim() : "";
+      if (sel && sel.length <= 512 && ChatCommon.looksLikeIoc(sel)) {
+        return sel;
+      }
+    } catch (_err) {}
+    const cleanTitle = String(title || "").trim();
+    if (cleanTitle && cleanTitle.length <= 256 && ChatCommon.looksLikeIoc(cleanTitle)) {
+      return cleanTitle;
+    }
+    return "";
+  }
+
+  function show(ev, title, items, anchorEl, extraOpts) {
     const menu = getMenuEl();
     if (!menu) return;
     if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
@@ -34,7 +53,24 @@
     head.textContent = String(title || "Actions");
     menu.appendChild(head);
 
-    const list = Array.isArray(items) ? items : [];
+    const list = Array.isArray(items) ? items.slice() : [];
+    const hasDefangEntry = list.some(function (it) {
+      return it && typeof it.label === "string" && it.label.toLowerCase().includes("defang");
+    });
+    const iocCand = detectContextIocCandidate(title, extraOpts && extraOpts.iocValue);
+    if (!hasDefangEntry && iocCand && typeof window !== "undefined" && window.SOCLensChatCommon) {
+      if (list.length > 0) {
+        list.push({ separator: true });
+      }
+      list.push({
+        label: "Copy Defanged IOC",
+        shortcut: "hxxp/[.]",
+        onClick: function () {
+          window.SOCLensChatCommon.copyDefanged(iocCand);
+        },
+      });
+    }
+
     for (const item of list) {
       if (!item) continue;
       if (item.separator) {
@@ -109,7 +145,7 @@
 
   function open(ev, opts) {
     const cfg = opts || {};
-    return show(ev, cfg.title || "Actions", cfg.items || [], cfg.anchorEl || null);
+    return show(ev, cfg.title || "Actions", cfg.items || [], cfg.anchorEl || null, cfg);
   }
 
   function attachContextTrigger(element, buildMenuFn) {
@@ -117,7 +153,7 @@
     element.addEventListener("contextmenu", function (ev) {
       const res = buildMenuFn(ev);
       if (!res) return;
-      show(ev, res.title || "Actions", res.items || [], element);
+      show(ev, res.title || "Actions", res.items || [], element, res);
     });
   }
 
@@ -132,7 +168,7 @@
       ev.stopPropagation();
       const res = typeof buildMenuFn === "function" ? buildMenuFn(ev) : null;
       if (!res) return;
-      show(ev, res.title || "Actions", res.items || [], btn);
+      show(ev, res.title || "Actions", res.items || [], btn, res);
     });
     return btn;
   }
@@ -153,5 +189,6 @@
     close: close,
     attachContextTrigger: attachContextTrigger,
     createParityButton: createParityButton,
+    detectContextIocCandidate: detectContextIocCandidate,
   };
 })();

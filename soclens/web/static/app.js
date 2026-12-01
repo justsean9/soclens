@@ -64,7 +64,7 @@
     profileName: "default",
     dialect: "sqlite",
     workstationId: "",
-    version: "2.8",
+    version: "3.0.4",
     timezone: "America/New_York",
     timezoneLabel: "EST",
     timezoneIana: "America/New_York",
@@ -1006,6 +1006,8 @@
     }
     if (status.branding && typeof status.branding === "object") {
       applyBranding(status.branding);
+    } else if (shellState.version) {
+      document.title = "SOCLens v" + shellState.version + " — SOC Triage, Hunt & Governance Workbench";
     }
     if (!uiPrefsHydrated && status.ui_prefs && typeof status.ui_prefs === "object") {
       uiPrefsHydrated = true;
@@ -1254,6 +1256,43 @@
     persistLocalUiPrefs({ nav_vertical_open: next });
   }
 
+  const HASH_VIEW_ALIASES = {
+    "free-chat": "free-chat",
+    "chat": "free-chat",
+    "hunt": "free-chat",
+    "queue-chat": "queue-chat",
+    "queue": "queue-chat",
+    "settings": "settings",
+    "admin": "admin",
+    "logs": "logs",
+    "knowledge": "knowledge",
+  };
+
+  function resolveViewFromHash() {
+    const raw = String(window.location.hash || "").replace(/^#+/, "").trim();
+    if (!raw || raw.includes("token=")) return "";
+    if (HASH_VIEW_ALIASES[raw]) return HASH_VIEW_ALIASES[raw];
+    try {
+      const params = new URLSearchParams(raw);
+      const v = String(params.get("view") || "").trim().toLowerCase();
+      if (HASH_VIEW_ALIASES[v]) return HASH_VIEW_ALIASES[v];
+    } catch (_err) {}
+    return "";
+  }
+
+  function syncUrlHashForView(viewId) {
+    try {
+      if (window.history && typeof window.history.replaceState === "function") {
+        const curHash = String(window.location.hash || "");
+        if (curHash.includes("token=")) return;
+        const nextHash = "#view=" + encodeURIComponent(viewId);
+        if (curHash !== nextHash) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search + nextHash);
+        }
+      }
+    } catch (_err) {}
+  }
+
   function switchView(viewId, payload) {
     if (!VIEW_NAV_MAP[viewId]) return;
     if (viewId === "logs" && !shellState.adminEnabled) {
@@ -1261,6 +1300,7 @@
       return;
     }
     shellState.activeView = viewId;
+    syncUrlHashForView(viewId);
     if (window.SOCLensUIAudit && typeof window.SOCLensUIAudit.trackNavigation === "function") {
       window.SOCLensUIAudit.trackNavigation(viewId, payload);
     }
@@ -1670,10 +1710,204 @@
     }
   }
 
+  let cmdPaletteSelectedIndex = 0;
+  let cmdPaletteCurrentItems = [];
+
+  function isEditableElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return Boolean(el.isContentEditable);
+  }
+
+  function isAnyModalOpen() {
+    for (const id of ["slCommandPaletteBackdrop", "slShortcutsBackdrop", "slConfirmBackdrop", "closeModalBackdrop", "userUnlockBackdrop", "msAuthModalBackdrop"]) {
+      const bd = document.getElementById(id);
+      if (bd && bd.classList.contains("open")) return true;
+    }
+    return false;
+  }
+
+  function buildCommandPaletteEntries() {
+    const entries = [
+      { cat: "View", label: "Go to AI Threat Hunt", shortcut: "Alt+1", action: function () { switchView("free-chat"); } },
+      { cat: "View", label: "Go to Queue & Closeout", shortcut: "Alt+2", action: function () { switchView("queue-chat"); } },
+      { cat: "View", label: "Go to User Settings", shortcut: "Alt+3", action: function () { switchView("settings"); } },
+      { cat: "View", label: "Go to Admin Workbench", shortcut: "Alt+4", action: function () { switchView("admin"); } },
+      { cat: "View", label: "Go to SOC Knowledge", shortcut: "Alt+6", action: function () { switchView("knowledge"); } },
+      { cat: "Action", label: "Force Refresh Active View", shortcut: "F5", action: function () { refreshCurrentView({ force: true }); } },
+      { cat: "Action", label: "Run SOCLens Doctor Self-Diagnostics", shortcut: "Health", action: async function () {
+          try {
+            const rep = await API.apiFetch("/api/doctor");
+            showToast("SOCLens Doctor: " + (rep.ok ? "HEALTHY" : "DEGRADED") + " (schema v" + (rep.schema_version || 2) + ", warnings=" + (rep.warnings || 0) + ")");
+          } catch (err) {
+            showToast("Doctor check failed: " + (err.message || err));
+          }
+        }
+      },
+      { cat: "Action", label: "Keyboard Shortcut Cheat Sheet", shortcut: "?", action: function () { openShortcutsModal(); } },
+      { cat: "Action", label: "Toggle Navigation Orientation (Horizontal / Vertical)", shortcut: "Layout", action: function () { setNavLayout(shellState.navLayout === "vertical" ? "horizontal" : "vertical"); } },
+      { cat: "Action", label: "Toggle AI Kill Switch", shortcut: "Safety", action: function () { toggleKillSwitch(); } },
+    ];
+    if (shellState.adminEnabled) {
+      entries.splice(4, 0, { cat: "View", label: "Go to Expanded Logs", shortcut: "Alt+5", action: function () { switchView("logs"); } });
+    }
+    const themes = window.SOCLensThemes && typeof window.SOCLensThemes.listThemes === "function"
+      ? window.SOCLensThemes.listThemes()
+      : [];
+    for (const th of themes) {
+      entries.push({
+        cat: "Theme",
+        label: "Theme: " + (th.label || th.id),
+        shortcut: th.group || "",
+        action: function () {
+          setAnalystTheme(th.id);
+          showToast("Applied theme: " + (th.label || th.id));
+        },
+      });
+    }
+    return entries;
+  }
+
+  function renderCommandPaletteList(filterText) {
+    const listEl = document.getElementById("slCommandPaletteList");
+    if (!listEl) return;
+    const q = String(filterText || "").trim().toLowerCase();
+    const all = buildCommandPaletteEntries();
+    cmdPaletteCurrentItems = q
+      ? all.filter(function (it) { return (it.label + " " + it.cat + " " + (it.shortcut || "")).toLowerCase().includes(q); })
+      : all;
+    if (cmdPaletteSelectedIndex >= cmdPaletteCurrentItems.length) {
+      cmdPaletteSelectedIndex = 0;
+    }
+    listEl.innerHTML = "";
+    if (!cmdPaletteCurrentItems.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding:12px;font-size:12px;color:var(--text-muted);";
+      empty.textContent = "No matching commands.";
+      listEl.appendChild(empty);
+      return;
+    }
+    cmdPaletteCurrentItems.slice(0, 40).forEach(function (item, idx) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cmd-palette-item" + (idx === cmdPaletteSelectedIndex ? " active" : "");
+      const left = document.createElement("span");
+      const cat = document.createElement("span");
+      cat.className = "cmd-palette-cat";
+      cat.textContent = item.cat;
+      const lbl = document.createElement("span");
+      lbl.textContent = item.label;
+      left.appendChild(cat);
+      left.appendChild(lbl);
+      btn.appendChild(left);
+      if (item.shortcut) {
+        const kbd = document.createElement("span");
+        kbd.className = "kbd";
+        kbd.textContent = item.shortcut;
+        btn.appendChild(kbd);
+      }
+      btn.addEventListener("click", function () {
+        closeCommandPalette();
+        item.action();
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  function openCommandPalette() {
+    const bd = document.getElementById("slCommandPaletteBackdrop");
+    const inp = document.getElementById("slCommandPaletteInput");
+    if (!bd) return;
+    cmdPaletteSelectedIndex = 0;
+    bd.classList.add("open");
+    if (inp) {
+      inp.value = "";
+      renderCommandPaletteList("");
+      setTimeout(function () { inp.focus(); }, 10);
+    } else {
+      renderCommandPaletteList("");
+    }
+  }
+
+  function closeCommandPalette() {
+    const bd = document.getElementById("slCommandPaletteBackdrop");
+    if (bd) bd.classList.remove("open");
+  }
+
+  function openShortcutsModal() {
+    const bd = document.getElementById("slShortcutsBackdrop");
+    if (bd) bd.classList.add("open");
+  }
+
+  function closeShortcutsModal() {
+    const bd = document.getElementById("slShortcutsBackdrop");
+    if (bd) bd.classList.remove("open");
+  }
+
+  function setupPaletteAndShortcutModals() {
+    const cpBd = document.getElementById("slCommandPaletteBackdrop");
+    const cpInp = document.getElementById("slCommandPaletteInput");
+    const cpClose = document.getElementById("slCommandPaletteCloseBtn");
+    if (cpBd) {
+      cpBd.addEventListener("click", function (ev) {
+        if (ev.target === cpBd) closeCommandPalette();
+      });
+    }
+    if (cpClose) cpClose.addEventListener("click", closeCommandPalette);
+    if (cpInp) {
+      cpInp.addEventListener("input", function () {
+        cmdPaletteSelectedIndex = 0;
+        renderCommandPaletteList(cpInp.value);
+      });
+      cpInp.addEventListener("keydown", function (ev) {
+        const visibleCount = Math.min(40, cmdPaletteCurrentItems.length);
+        if (ev.key === "ArrowDown" && visibleCount > 0) {
+          ev.preventDefault();
+          cmdPaletteSelectedIndex = (cmdPaletteSelectedIndex + 1) % visibleCount;
+          renderCommandPaletteList(cpInp.value);
+        } else if (ev.key === "ArrowUp" && visibleCount > 0) {
+          ev.preventDefault();
+          cmdPaletteSelectedIndex = (cmdPaletteSelectedIndex - 1 + visibleCount) % visibleCount;
+          renderCommandPaletteList(cpInp.value);
+        } else if (ev.key === "Enter" && visibleCount > 0) {
+          ev.preventDefault();
+          const chosen = cmdPaletteCurrentItems[cmdPaletteSelectedIndex];
+          closeCommandPalette();
+          if (chosen && typeof chosen.action === "function") chosen.action();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeCommandPalette();
+        }
+      });
+    }
+    const scBd = document.getElementById("slShortcutsBackdrop");
+    const scClose = document.getElementById("slShortcutsCloseBtn");
+    if (scBd) {
+      scBd.addEventListener("click", function (ev) {
+        if (ev.target === scBd) closeShortcutsModal();
+      });
+    }
+    if (scClose) scClose.addEventListener("click", closeShortcutsModal);
+
+    const topCpBtn = document.getElementById("topbarCmdPaletteBtn");
+    if (topCpBtn) topCpBtn.addEventListener("click", openCommandPalette);
+    const topScBtn = document.getElementById("topbarShortcutsBtn");
+    if (topScBtn) topScBtn.addEventListener("click", openShortcutsModal);
+  }
+
   function setupKeyboardShortcuts() {
     window.addEventListener("keydown", function (ev) {
       const key = String(ev.key || "");
       const lowKey = key.toLowerCase();
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && lowKey === "k") {
+        ev.preventDefault();
+        const cpBd = document.getElementById("slCommandPaletteBackdrop");
+        if (cpBd && cpBd.classList.contains("open")) closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
 
       if ((key === "F5" || ((ev.ctrlKey || ev.metaKey) && lowKey === "r")) && !ev.altKey) {
         if (ev.shiftKey) {
@@ -1727,6 +1961,18 @@
         if (Ctx && typeof Ctx.close === "function") {
           Ctx.close();
         }
+        const cpBd = document.getElementById("slCommandPaletteBackdrop");
+        if (cpBd && cpBd.classList.contains("open")) {
+          ev.preventDefault();
+          closeCommandPalette();
+          return;
+        }
+        const scBd = document.getElementById("slShortcutsBackdrop");
+        if (scBd && scBd.classList.contains("open")) {
+          ev.preventDefault();
+          closeShortcutsModal();
+          return;
+        }
         const confirmBd = document.getElementById("slConfirmBackdrop");
         if (confirmBd && confirmBd.classList.contains("open")) {
           ev.preventDefault();
@@ -1747,6 +1993,23 @@
         const activeHandler = registry.get(shellState.activeView);
         if (activeHandler && typeof activeHandler.onEscape === "function") {
           activeHandler.onEscape(ev);
+        }
+        return;
+      }
+
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isEditableElement(ev.target)) {
+        if (key === "?") {
+          ev.preventDefault();
+          const scBd = document.getElementById("slShortcutsBackdrop");
+          if (scBd && scBd.classList.contains("open")) closeShortcutsModal();
+          else openShortcutsModal();
+          return;
+        }
+        if (!isAnyModalOpen()) {
+          const activeHandler = registry.get(shellState.activeView);
+          if (activeHandler && typeof activeHandler.onKeyDown === "function") {
+            activeHandler.onKeyDown(ev);
+          }
         }
       }
     });
@@ -2048,6 +2311,10 @@
     getChatVisibilityPrefs: getChatVisibilityPrefs,
     setChatVisibilityPrefs: setChatVisibilityPrefs,
     formatElapsedClock: formatElapsedClock,
+    openCommandPalette: openCommandPalette,
+    closeCommandPalette: closeCommandPalette,
+    openShortcutsModal: openShortcutsModal,
+    closeShortcutsModal: closeShortcutsModal,
     getActiveAiRuns: function () { return (shellState.aiRuns || []).slice(); },
     refreshAiRuns: refreshActiveAiRuns,
     stopAiRun: stopAiRunById,
@@ -2059,9 +2326,17 @@
   };
 
   async function bootstrap() {
+    const initialHashView = resolveViewFromHash();
     setAnalystTheme(getAnalystTheme());
     setupConfirmModalListeners();
+    setupPaletteAndShortcutModals();
     setupKeyboardShortcuts();
+    window.addEventListener("hashchange", function () {
+      const hv = resolveViewFromHash();
+      if (hv && hv !== shellState.activeView) {
+        switchView(hv);
+      }
+    });
     setupTopbarClockControls();
     setupTopbarAnalystControls();
     applyNavLayout();
@@ -2120,7 +2395,12 @@
     }
 
     try {
-      await API.initAuth();
+      const authData = await API.initAuth();
+      if (authData && typeof authData.version === "string" && authData.version) {
+        shellState.version = authData.version;
+        const verEl = document.getElementById("sl-version-badge");
+        if (verEl) verEl.textContent = "v" + authData.version;
+      }
     } catch (err) {
       showAuthError("Session authentication failed: " + err.message);
       return;
@@ -2193,7 +2473,10 @@
     for (const viewId of registry.keys()) {
       ensureViewInit(viewId);
     }
-    switchView("free-chat");
+    const targetInitialView = (initialHashView && VIEW_NAV_MAP[initialHashView] && (initialHashView !== "logs" || shellState.adminEnabled))
+      ? initialHashView
+      : "free-chat";
+    switchView(targetInitialView);
 
     API.onStreamEvent("status", function (ev) {
       if (ev && typeof ev === "object" && !ev.cli_admin_flag) {

@@ -56,6 +56,8 @@ _SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(X-RFToken|Authorization|ApiToken|apikey)\s*[:=]\s*([^\s,;'\"]+)"), r"\1: <REDACTED>"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer <REDACTED>"),
     (re.compile(r"(?i)\b(password|passwd|api_token|api_key|secret)\s*=\s*([^\s,;'\"]+)"), r"\1=<REDACTED>"),
+    (re.compile(r"(?im)(?<![A-Za-z0-9_-])((?:set[-_])?cookie[ \t]*[:=][ \t]*)([^\r\n]+)"), r"\1<REDACTED>"),
+    (re.compile(r"(?i)vault://[^\s\"']+"), "********"),
 )
 
 
@@ -97,6 +99,7 @@ class LogEntry:
     logger_name: str
     message: str
     created_utc: datetime | None = None
+    search_blob: str = ""
 
 
 def _canonical_level(level: str | int) -> str:
@@ -245,13 +248,12 @@ class AppLogStore:
                     if entry.created_utc is not None
                     else entry.timestamp
                 )
-                safe_msg = _redact_log_text(entry.message)
                 tag = (
                     f"{entry.source}|{entry.logger_name}"
                     if entry.logger_name and entry.logger_name != entry.source
                     else entry.source
                 )
-                line = f"{ts_utc} [{entry.level}] [{tag}] {safe_msg}\n"
+                line = f"{ts_utc} [{entry.level}] [{tag}] {entry.message}\n"
                 with path.open("a", encoding="utf-8") as fh:
                     fh.write(line)
             except OSError:
@@ -263,17 +265,19 @@ class AppLogStore:
             self._on_entry = callback
 
     def append(self, entry: LogEntry) -> LogEntry:
-        """Append a ``LogEntry`` and notify any listener outside the store lock."""
+        """Append a ``LogEntry`` (redacted once on ingestion) and notify any listener outside lock."""
         norm_level = _canonical_level(entry.level)
         created_utc = entry.created_utc or datetime.now(UTC)
         safe_message = _redact_log_text(entry.message)
+        safe_logger = _redact_log_text(entry.logger_name or "app")
         normalized = LogEntry(
             timestamp=entry.timestamp or created_utc.strftime("%H:%M:%S"),
             level=norm_level,
             source=entry.source or "system",
-            logger_name=entry.logger_name or "app",
+            logger_name=safe_logger,
             message=safe_message,
             created_utc=created_utc,
+            search_blob=f"{safe_logger.lower()}\n{safe_message.lower()}",
         )
         with self._lock:
             self._entries.append(normalized)

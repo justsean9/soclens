@@ -700,6 +700,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify local wheelhouse integrity and completeness completely offline",
     )
     parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="Verify manifest, requirements.txt, and requirements-hashes.txt against uv.lock without requiring .whl files on disk",
+    )
+    parser.add_argument(
         "-k",
         "--insecure",
         action="store_true",
@@ -725,7 +730,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.verify:
-            manifest = verify_wheelhouse(repo_root=repo_root, wheelhouse_dir=wheelhouse_dir)
+            manifest = verify_wheelhouse(
+                repo_root=repo_root,
+                wheelhouse_dir=wheelhouse_dir,
+                require_wheels=not bool(args.manifest_only),
+                require_hashes_file=bool(args.manifest_only),
+            )
             size_mb = int(manifest["total_bytes"]) / (1024 * 1024)
             print(
                 f"[+] Wheelhouse verified offline: {manifest['wheel_count']} wheels "

@@ -914,12 +914,12 @@ class _AbortableHTTPConnection(urllib3.connection.HTTPConnection):
         super().connect()
         _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
 
-    def request(
+    def request(  # type: ignore[override]
         self,
         method: str,
         url: str,
         body: Any = None,
-        headers: Mapping[str, str] | None = None,
+        headers: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
@@ -943,12 +943,12 @@ class _AbortableHTTPSConnection(urllib3.connection.HTTPSConnection):
         super().connect()
         _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))
 
-    def request(
+    def request(  # type: ignore[override]
         self,
         method: str,
         url: str,
         body: Any = None,
-        headers: Mapping[str, str] | None = None,
+        headers: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         _register_http_abort_target(conn=self, sock=getattr(self, "sock", None))

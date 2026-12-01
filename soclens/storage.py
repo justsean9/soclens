@@ -71,6 +71,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from soclens.agent_audit import VALID_AUDIT_EVENT_TYPES, AuditEntry, redact_sensitive_data
 from soclens.config import get_workspace_dir
 from soclens.identity import analyst_ids_match, normalize_analyst_id, resolve_analyst_identity
+from soclens.storage_migrations import (
+    SCHEMA_VERSION,
+    PostgresSyncListener,
+    emit_postgres_sync_notify,
+    ensure_composite_pks_and_indexes,
+    list_applied_migrations,
+    run_schema_migrations,
+)
 
 _PyList = list
 _T = TypeVar("_T")
@@ -79,7 +87,6 @@ logger = logging.getLogger("soclens.storage")
 
 SUPPORTED_DB_BACKENDS: tuple[str, ...] = ("sqlite", "postgres", "mysql", "custom")
 DEFAULT_RETENTION_DAYS: int = 90
-SCHEMA_VERSION: int = 1
 
 _BACKEND_ALIASES: dict[str, str] = {
     "sqlite": "sqlite",
@@ -1469,6 +1476,7 @@ class StorageManager:
         self._session_factory: sessionmaker[Session] | None = None
         self._schema_initialized: bool = False
         self._last_live_state_purge_at: float = 0.0
+        self._sync_listener: PostgresSyncListener | None = None
 
     @property
     def config(self) -> DatabaseConfig:
@@ -1477,6 +1485,22 @@ class StorageManager:
     @property
     def dialect(self) -> str:
         return self._dialect
+
+    def get_sync_listener(self) -> PostgresSyncListener:
+        """Return or initialize the PostgreSQL ``LISTEN`` push-sync helper."""
+        with self._lock:
+            if self._sync_listener is None:
+                self._sync_listener = PostgresSyncListener(
+                    self.get_engine,
+                    dialect=self._dialect,
+                )
+            return self._sync_listener
+
+    def get_applied_migrations(self) -> _PyList[dict[str, Any]]:
+        """Return ordered list of applied schema migrations."""
+        self._ensure_ready()
+        with self.get_engine().connect() as conn:
+            return list_applied_migrations(conn, schema_migrations_table)
 
     def get_engine(self) -> Engine:
         """Lazily build and return the underlying SQLAlchemy ``Engine``."""
@@ -1515,6 +1539,10 @@ class StorageManager:
         """Dispose the SQLAlchemy connection pool safely."""
         self.checkpoint_wal(force=True)
         with self._lock:
+            if self._sync_listener is not None:
+                with contextlib.suppress(Exception):
+                    self._sync_listener.close()
+                self._sync_listener = None
             if self._engine is not None:
                 try:
                     self._engine.dispose()
@@ -1597,20 +1625,39 @@ class StorageManager:
                 raise
         raise RuntimeError("Unreachable read transaction loop exit")
 
-    def _run_write_tx(self, fn: Callable[[Session], _T]) -> _T:
+    def _run_write_tx(
+        self,
+        fn: Callable[[Session], _T],
+        *,
+        notify_topic: str = "write_tx",
+    ) -> _T:
         """Execute a write transaction (serialized with ``BEGIN IMMEDIATE`` + retry on SQLite)."""
         self.get_engine()
         is_sqlite = self._dialect == "sqlite"
         if not is_sqlite:
             with self.session(immediate=False) as sess:
-                return fn(sess)
+                result = fn(sess)
+                if notify_topic and self._dialect == "postgres":
+                    emit_postgres_sync_notify(
+                        sess,
+                        self._dialect,
+                        notify_topic,
+                        profile_name=self._config.profile_name,
+                        instance_id=self._config.workstation_id,
+                    )
+            if notify_topic and self._sync_listener is not None:
+                self._sync_listener.notify_local()
+            return result
         max_attempts = 6
         with self._sqlite_path_lock():
             with self._write_lock:
                 for attempt in range(max_attempts):
                     try:
                         with self.session(immediate=True) as sess:
-                            return fn(sess)
+                            result = fn(sess)
+                        if notify_topic and self._sync_listener is not None:
+                            self._sync_listener.notify_local()
+                        return result
                     except (OperationalError, IntegrityError) as exc:
                         if _is_retryable_sqlite_exc(exc) and attempt < max_attempts - 1:
                             time.sleep(0.01 * (attempt + 1) + random.uniform(0.0, 0.015))
@@ -1696,115 +1743,10 @@ class StorageManager:
                     text("UPDATE freeform_threads SET owner_id = :aid WHERE owner_id = ''"),
                     {"aid": str(self._config.analyst_id)[:128]},
                 )
-        with contextlib.suppress(SQLAlchemyError):
-            snap_pk_info = insp.get_pk_constraint("alert_snapshots") or {}
-            snap_pk_cols = [str(c) for c in (snap_pk_info.get("constrained_columns") or [])]
-            if snap_pk_cols and "profile_name" not in snap_pk_cols:
-                if self._dialect == "sqlite":
-                    conn.execute(
-                        text(
-                            "CREATE TABLE IF NOT EXISTS alert_snapshots__v2 ("
-                            "profile_name VARCHAR(128) NOT NULL DEFAULT 'default', "
-                            "source VARCHAR(64) NOT NULL, "
-                            "timeframe VARCHAR(64) NOT NULL DEFAULT 'last_24h', "
-                            "fetched_at FLOAT NOT NULL, "
-                            "meta_json TEXT NOT NULL DEFAULT '{}', "
-                            "items_json TEXT NOT NULL DEFAULT '[]', "
-                            "updated_at FLOAT NOT NULL, "
-                            "PRIMARY KEY (profile_name, source))"
-                        )
-                    )
-                    conn.execute(
-                        text(
-                            "INSERT OR IGNORE INTO alert_snapshots__v2 "
-                            "(profile_name, source, timeframe, fetched_at, meta_json, items_json, updated_at) "
-                            "SELECT CASE WHEN COALESCE(profile_name, '') = '' THEN 'default' ELSE profile_name END, "
-                            "source, timeframe, fetched_at, meta_json, items_json, updated_at "
-                            "FROM alert_snapshots"
-                        )
-                    )
-                    conn.execute(text("DROP TABLE alert_snapshots"))
-                    conn.execute(text("ALTER TABLE alert_snapshots__v2 RENAME TO alert_snapshots"))
-                    conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_alert_snapshots_prof_upd "
-                            "ON alert_snapshots (profile_name, updated_at)"
-                        )
-                    )
-                elif self._dialect == "postgresql":
-                    pk_name = str(snap_pk_info.get("name") or "alert_snapshots_pkey").replace('"', '""')
-                    conn.execute(text(f'ALTER TABLE alert_snapshots DROP CONSTRAINT "{pk_name}"'))
-                    conn.execute(
-                        text("ALTER TABLE alert_snapshots ADD PRIMARY KEY (profile_name, source)")
-                    )
-                elif self._dialect == "mysql":
-                    conn.execute(
-                        text(
-                            "ALTER TABLE alert_snapshots DROP PRIMARY KEY, "
-                            "ADD PRIMARY KEY (profile_name, source)"
-                        )
-                    )
-        with contextlib.suppress(SQLAlchemyError):
-            pk_info = insp.get_pk_constraint("queue_item_chats") or {}
-            pk_cols = [str(c) for c in (pk_info.get("constrained_columns") or [])]
-            if pk_cols and ("event_key" not in pk_cols or "profile_name" not in pk_cols):
-                if self._dialect == "sqlite":
-                    conn.execute(
-                        text(
-                            "CREATE TABLE IF NOT EXISTS queue_item_chats__v2 ("
-                            "profile_name VARCHAR(128) NOT NULL DEFAULT 'default', "
-                            "chat_id VARCHAR(128) NOT NULL, "
-                            "event_key VARCHAR(512) NOT NULL, "
-                            "title VARCHAR(256) NOT NULL DEFAULT 'Main Triage Chat', "
-                            "created_by VARCHAR(128) NOT NULL DEFAULT '', "
-                            "created_at VARCHAR(64) NOT NULL DEFAULT '', "
-                            "updated_at VARCHAR(64) NOT NULL DEFAULT '', "
-                            "PRIMARY KEY (profile_name, chat_id, event_key))"
-                        )
-                    )
-                    conn.execute(
-                        text(
-                            "INSERT OR IGNORE INTO queue_item_chats__v2 "
-                            "(profile_name, chat_id, event_key, title, created_by, created_at, updated_at) "
-                            "SELECT CASE WHEN COALESCE(profile_name, '') = '' THEN 'default' ELSE profile_name END, "
-                            "chat_id, event_key, title, created_by, created_at, updated_at "
-                            "FROM queue_item_chats"
-                        )
-                    )
-                    conn.execute(text("DROP TABLE queue_item_chats"))
-                    conn.execute(text("ALTER TABLE queue_item_chats__v2 RENAME TO queue_item_chats"))
-                    conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_queue_item_chats_ev_upd "
-                            "ON queue_item_chats (profile_name, event_key, updated_at)"
-                        )
-                    )
-                elif self._dialect == "postgresql":
-                    pk_name = str(pk_info.get("name") or "queue_item_chats_pkey").replace('"', '""')
-                    conn.execute(text(f'ALTER TABLE queue_item_chats DROP CONSTRAINT "{pk_name}"'))
-                    conn.execute(
-                        text("ALTER TABLE queue_item_chats ADD PRIMARY KEY (profile_name, chat_id, event_key)")
-                    )
-                elif self._dialect == "mysql":
-                    conn.execute(
-                        text(
-                            "ALTER TABLE queue_item_chats DROP PRIMARY KEY, "
-                            "ADD PRIMARY KEY (profile_name, chat_id, event_key)"
-                        )
-                    )
-        if self._dialect in ("sqlite", "postgresql"):
-            for idx_sql in (
-                "CREATE INDEX IF NOT EXISTS ix_audit_logs_prof_created ON audit_logs (profile_name, created_at, entry_id)",
-                "CREATE INDEX IF NOT EXISTS ix_event_ai_panels_profile_name ON event_ai_panels (profile_name)",
-                "CREATE INDEX IF NOT EXISTS ix_chat_live_states_profile_name ON chat_live_states (profile_name)",
-                "CREATE INDEX IF NOT EXISTS ix_audit_logs_profile_name ON audit_logs (profile_name)",
-                "CREATE INDEX IF NOT EXISTS ix_alert_snapshots_prof_upd ON alert_snapshots (profile_name, updated_at)",
-            ):
-                with contextlib.suppress(SQLAlchemyError):
-                    conn.execute(text(idx_sql))
+        ensure_composite_pks_and_indexes(conn, self._dialect)
 
     def ensure_schema(self) -> None:
-        """Idempotently create core tables, dialect FTS/FULLTEXT indexes, and migration row."""
+        """Idempotently create core tables, dialect FTS/GIN indexes, and versioned migrations."""
         with self._sqlite_path_lock():
             with self._lock:
                 engine = self.get_engine()
@@ -1817,38 +1759,11 @@ class StorageManager:
                                 try:
                                     METADATA.create_all(conn)
                                     self._ensure_multiuser_columns(conn)
-                                    conn.execute(
-                                        text(
-                                            "CREATE VIRTUAL TABLE IF NOT EXISTS alerts_history_fts USING fts5("
-                                            "alert_row_id UNINDEXED, "
-                                            "source UNINDEXED, "
-                                            "alert_id UNINDEXED, "
-                                            "title, "
-                                            "search_text)"
-                                        )
+                                    run_schema_migrations(
+                                        conn,
+                                        self._dialect,
+                                        schema_migrations_table,
                                     )
-                                    conn.execute(
-                                        text(
-                                            "CREATE VIRTUAL TABLE IF NOT EXISTS soc_learnings_fts USING fts5("
-                                            "learning_id UNINDEXED, "
-                                            "title, "
-                                            "content, "
-                                            "tags_text)"
-                                        )
-                                    )
-                                    existing_ver = conn.execute(
-                                        select(schema_migrations_table.c.version).where(
-                                            schema_migrations_table.c.version == SCHEMA_VERSION
-                                        )
-                                    ).first()
-                                    if existing_ver is None:
-                                        conn.execute(
-                                            insert(schema_migrations_table).values(
-                                                version=SCHEMA_VERSION,
-                                                name="initial_schema_v1",
-                                                applied_at=time.time(),
-                                            )
-                                        )
                                     conn.commit()
                                 except Exception:
                                     conn.rollback()
@@ -1863,6 +1778,11 @@ class StorageManager:
                     METADATA.create_all(engine)
                     with engine.begin() as conn:
                         self._ensure_multiuser_columns(conn)
+                        run_schema_migrations(
+                            conn,
+                            self._dialect,
+                            schema_migrations_table,
+                        )
                         if self._dialect == "mysql":
                             for ddl in (
                                 "CREATE FULLTEXT INDEX idx_alerts_history_ft ON alerts_history (title, search_text)",
@@ -1872,23 +1792,6 @@ class StorageManager:
                                     conn.execute(text(ddl))
                                 except SQLAlchemyError:
                                     pass
-
-                        existing_ver = conn.execute(
-                            select(schema_migrations_table.c.version).where(
-                                schema_migrations_table.c.version == SCHEMA_VERSION
-                            )
-                        ).first()
-                        if existing_ver is None:
-                            try:
-                                conn.execute(
-                                    insert(schema_migrations_table).values(
-                                        version=SCHEMA_VERSION,
-                                        name="initial_schema_v1",
-                                        applied_at=time.time(),
-                                    )
-                                )
-                            except SQLAlchemyError:
-                                pass
                 self._schema_initialized = True
 
     def _ensure_ready(self) -> None:
@@ -4859,31 +4762,133 @@ class StorageManager:
     # Admin Password Auth & Controlled DB Settings (Source of Record)
     # ------------------------------------------------------------------
 
-    _SCRYPT_N = 16384
+    _SCRYPT_N = 65536
     _SCRYPT_R = 8
     _SCRYPT_P = 1
     _SCRYPT_DKLEN = 32
     MIN_ADMIN_PASSWORD_LENGTH = 20
 
     @classmethod
+    def _effective_scrypt_n(cls) -> int:
+        raw_env = (os.environ.get("SOCLENS_SCRYPT_N") or "").strip()
+        if raw_env:
+            try:
+                val = int(raw_env)
+                if 4096 <= val <= 1048576 and (val & (val - 1)) == 0:
+                    return val
+            except ValueError:
+                pass
+        return int(cls._SCRYPT_N)
+
+    @staticmethod
+    def _scrypt_maxmem(n_val: int, r_val: int, p_val: int) -> int:
+        return max(134_217_728, 256 * n_val * r_val * p_val)
+
+    @classmethod
+    def _derive_user_auth_and_kek_v2(
+        cls,
+        password: str,
+        salt: bytes,
+        *,
+        n_val: int | None = None,
+        r_val: int | None = None,
+        p_val: int | None = None,
+    ) -> tuple[bytes, bytes]:
+        """Single-pass Scrypt + HKDF-SHA256 derivation yielding ``(auth_verifier, kek)``."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        eff_n = cls._effective_scrypt_n() if n_val is None else int(n_val)
+        eff_r = cls._SCRYPT_R if r_val is None else int(r_val)
+        eff_p = cls._SCRYPT_P if p_val is None else int(p_val)
+        master = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=eff_n,
+            r=eff_r,
+            p=eff_p,
+            maxmem=cls._scrypt_maxmem(eff_n, eff_r, eff_p),
+            dklen=32,
+        )
+        expanded = HKDF(
+            algorithm=hashes.SHA256(),
+            length=64,
+            salt=salt,
+            info=b"soclens-user-kdf-v2",
+        ).derive(master)
+        return expanded[:32], expanded[32:64]
+
+    @classmethod
+    def _build_user_kdf_v2(cls, password: str) -> tuple[str, str, bytes]:
+        """Generate ``(password_hash_v2, salt_b64, kek)`` using a single Scrypt pass."""
+        salt = os.urandom(16)
+        eff_n = cls._effective_scrypt_n()
+        verifier, kek = cls._derive_user_auth_and_kek_v2(
+            password,
+            salt,
+            n_val=eff_n,
+            r_val=cls._SCRYPT_R,
+            p_val=cls._SCRYPT_P,
+        )
+        salt_b64 = base64.b64encode(salt).decode("ascii")
+        ver_b64 = base64.b64encode(verifier).decode("ascii")
+        pw_hash = f"scrypt_hkdf${eff_n}${cls._SCRYPT_R}${cls._SCRYPT_P}${salt_b64}${ver_b64}"
+        return pw_hash, salt_b64, kek
+
+    @classmethod
+    def _verify_and_derive_user_kek_v2(cls, password: str, stored_hash: str) -> tuple[bool, bytes | None, int]:
+        """Verify a ``scrypt_hkdf$...`` hash and return ``(ok, kek, n_val)`` in one pass."""
+        parts = stored_hash.split("$")
+        if len(parts) != 6 or parts[0] != "scrypt_hkdf":
+            return False, None, 0
+        try:
+            n_val = int(parts[1])
+            r_val = int(parts[2])
+            p_val = int(parts[3])
+            salt = base64.b64decode(parts[4].encode("ascii"))
+            expected = base64.b64decode(parts[5].encode("ascii"))
+        except Exception:
+            return False, None, 0
+        if not salt or len(expected) != 32:
+            return False, None, 0
+        try:
+            verifier, kek = cls._derive_user_auth_and_kek_v2(
+                password,
+                salt,
+                n_val=n_val,
+                r_val=r_val,
+                p_val=p_val,
+            )
+        except Exception:
+            return False, None, 0
+        if not secrets.compare_digest(verifier, expected):
+            return False, None, 0
+        return True, kek, n_val
+
+    @classmethod
     def _hash_admin_password(cls, password: str) -> str:
         salt = os.urandom(16)
+        eff_n = cls._effective_scrypt_n()
         digest = hashlib.scrypt(
             password.encode("utf-8"),
             salt=salt,
-            n=cls._SCRYPT_N,
+            n=eff_n,
             r=cls._SCRYPT_R,
             p=cls._SCRYPT_P,
+            maxmem=cls._scrypt_maxmem(eff_n, cls._SCRYPT_R, cls._SCRYPT_P),
             dklen=cls._SCRYPT_DKLEN,
         )
         salt_b64 = base64.b64encode(salt).decode("ascii")
         dig_b64 = base64.b64encode(digest).decode("ascii")
-        return f"scrypt${cls._SCRYPT_N}${cls._SCRYPT_R}${cls._SCRYPT_P}${salt_b64}${dig_b64}"
+        return f"scrypt${eff_n}${cls._SCRYPT_R}${cls._SCRYPT_P}${salt_b64}${dig_b64}"
 
-    @staticmethod
-    def _verify_admin_password_hash(password: str, stored_hash: str) -> bool:
+    @classmethod
+    def _verify_admin_password_hash(cls, password: str, stored_hash: str) -> bool:
         if not password or not stored_hash:
             return False
+        if stored_hash.startswith("scrypt_hkdf$"):
+            ok, _kek, _n = cls._verify_and_derive_user_kek_v2(password, stored_hash)
+            return ok
         parts = stored_hash.split("$")
         if len(parts) != 6 or parts[0] != "scrypt":
             return False
@@ -4904,6 +4909,7 @@ class StorageManager:
                 n=n_val,
                 r=r_val,
                 p=p_val,
+                maxmem=cls._scrypt_maxmem(n_val, r_val, p_val),
                 dklen=len(expected),
             )
         except Exception:
@@ -5032,15 +5038,16 @@ class StorageManager:
 
     MIN_USER_PASSWORD_LENGTH = 12
 
-    @staticmethod
-    def _derive_user_kek(password: str, salt_b64: str) -> bytes:
+    @classmethod
+    def _derive_user_kek(cls, password: str, salt_b64: str, *, n_val: int = 16384) -> bytes:
         salt = base64.b64decode(salt_b64.encode("ascii"))
         return hashlib.scrypt(
             password.encode("utf-8"),
             salt=salt,
-            n=16384,
+            n=n_val,
             r=8,
             p=1,
+            maxmem=cls._scrypt_maxmem(n_val, 8, 1),
             dklen=32,
         )
 
@@ -5263,10 +5270,8 @@ class StorageManager:
                 raise ValueError(
                     f"User password must be at least {self.MIN_USER_PASSWORD_LENGTH} characters."
                 )
-            pw_hash = self._hash_admin_password(raw_pw)
-            kek_salt = base64.b64encode(os.urandom(16)).decode("ascii")
+            pw_hash, kek_salt, kek = self._build_user_kdf_v2(raw_pw)
             dek_out = os.urandom(32)
-            kek = self._derive_user_kek(raw_pw, kek_salt)
             wrapped_dek = self._wrap_user_dek(dek_out, kek)
 
         def _tx(sess: Session) -> None:
@@ -5345,27 +5350,70 @@ class StorageManager:
             ).first()
         if row is None or not row[1]:
             return None
-        if not self._verify_admin_password_hash(str(password), str(row[1])):
-            return None
+        stored_hash = str(row[1])
         kek_salt = str(row[2] or "")
         wrapped_dek = str(row[3] or "")
         updated_at_val = float(row[10] or 0.0)
-        if not kek_salt or not wrapped_dek:
-            kek_salt = base64.b64encode(os.urandom(16)).decode("ascii")
-            dek = os.urandom(32)
-            kek = self._derive_user_kek(str(password), kek_salt)
-            new_wrapped = self._wrap_user_dek(dek, kek)
+        eff_target_n = self._effective_scrypt_n()
+
+        if stored_hash.startswith("scrypt_hkdf$"):
+            ok, derived_kek, stored_n = self._verify_and_derive_user_kek_v2(str(password), stored_hash)
+            if not ok or derived_kek is None:
+                return None
+            if not wrapped_dek:
+                dek = os.urandom(32)
+                new_wrapped = self._wrap_user_dek(dek, derived_kek)
+                updated_at_val = time.time()
+                self._run_write_tx(
+                    lambda s: s.execute(
+                        update(user_profiles_table)
+                        .where(user_profiles_table.c.id == row[0])
+                        .values(wrapped_dek=new_wrapped, updated_at=updated_at_val)
+                    )
+                )
+            else:
+                dek = self._unwrap_user_dek(wrapped_dek, derived_kek)
+                if stored_n < eff_target_n:
+                    upg_hash, upg_salt, upg_kek = self._build_user_kdf_v2(str(password))
+                    upg_wrapped = self._wrap_user_dek(dek, upg_kek)
+                    updated_at_val = time.time()
+                    self._run_write_tx(
+                        lambda s: s.execute(
+                            update(user_profiles_table)
+                            .where(user_profiles_table.c.id == row[0])
+                            .values(
+                                password_hash=upg_hash,
+                                kek_salt=upg_salt,
+                                wrapped_dek=upg_wrapped,
+                                updated_at=updated_at_val,
+                            )
+                        )
+                    )
+        else:
+            if not self._verify_admin_password_hash(str(password), stored_hash):
+                return None
+            if not kek_salt or not wrapped_dek:
+                dek = os.urandom(32)
+            else:
+                legacy_kek = self._derive_user_kek(str(password), kek_salt)
+                dek = self._unwrap_user_dek(wrapped_dek, legacy_kek)
+            # Transparently upgrade legacy v1 double-Scrypt row to single-pass v2 on login
+            upg_hash, upg_salt, upg_kek = self._build_user_kdf_v2(str(password))
+            upg_wrapped = self._wrap_user_dek(dek, upg_kek)
             updated_at_val = time.time()
             self._run_write_tx(
                 lambda s: s.execute(
                     update(user_profiles_table)
                     .where(user_profiles_table.c.id == row[0])
-                    .values(kek_salt=kek_salt, wrapped_dek=new_wrapped, updated_at=updated_at_val)
+                    .values(
+                        password_hash=upg_hash,
+                        kek_salt=upg_salt,
+                        wrapped_dek=upg_wrapped,
+                        updated_at=updated_at_val,
+                    )
                 )
             )
-        else:
-            kek = self._derive_user_kek(str(password), kek_salt)
-            dek = self._unwrap_user_dek(wrapped_dek, kek)
+
         prof = {
             "analyst_id": str(row[4]),
             "display_name": str(row[5] or ""),
@@ -5409,15 +5457,20 @@ class StorageManager:
             return created_prof, new_dek
         existing_hash = str(row[1] or "").strip()
         if existing_hash:
-            if not current_password or not self._verify_admin_password_hash(str(current_password), existing_hash):
+            if not current_password:
                 raise ValueError("Current user password is incorrect.")
-            old_kek = self._derive_user_kek(str(current_password), str(row[2] or ""))
+            if existing_hash.startswith("scrypt_hkdf$"):
+                ok, old_kek, _old_n = self._verify_and_derive_user_kek_v2(str(current_password), existing_hash)
+                if not ok or old_kek is None:
+                    raise ValueError("Current user password is incorrect.")
+            else:
+                if not self._verify_admin_password_hash(str(current_password), existing_hash):
+                    raise ValueError("Current user password is incorrect.")
+                old_kek = self._derive_user_kek(str(current_password), str(row[2] or ""))
             dek = self._unwrap_user_dek(str(row[3] or ""), old_kek) if row[3] else os.urandom(32)
         else:
             dek = os.urandom(32)
-        new_hash = self._hash_admin_password(raw_new)
-        new_salt = base64.b64encode(os.urandom(16)).decode("ascii")
-        new_kek = self._derive_user_kek(raw_new, new_salt)
+        new_hash, new_salt, new_kek = self._build_user_kdf_v2(raw_new)
         new_wrapped = self._wrap_user_dek(dek, new_kek)
         self._run_write_tx(
             lambda s: s.execute(

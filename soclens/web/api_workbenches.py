@@ -5291,10 +5291,12 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                                     prev_assigned = str(matched_item.get("assignedTo") or "").strip()
                                     prev_notes = matched_item.get("notes")
                                     matched_item.update(fresh_s1)
-                                    fresh_raw = fresh_s1.get("raw") if isinstance(fresh_s1.get("raw"), Mapping) else raw_row
+                                    fr_val = fresh_s1.get("raw")
+                                    fresh_raw: Mapping[str, Any] = fr_val if isinstance(fr_val, Mapping) else raw_row
                                     for sub_k in ("threatInfo", "alertInfo"):
-                                        if isinstance(fresh_raw.get(sub_k), Mapping):
-                                            matched_item[sub_k] = dict(fresh_raw[sub_k])
+                                        fr_sub = fresh_raw.get(sub_k)
+                                        if isinstance(fr_sub, Mapping):
+                                            matched_item[sub_k] = dict(fr_sub)
                                         elif isinstance(matched_item.get(sub_k), Mapping):
                                             sub_copy = dict(matched_item[sub_k])
                                             for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
@@ -5575,7 +5577,7 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
 
         det_state = build_cached_item_current_state(
             matched_item,
-            source=matched_cache_key,
+            source=matched_cache_key or "",
             detail=cached_det if isinstance(cached_det, Mapping) else None,
         )
 

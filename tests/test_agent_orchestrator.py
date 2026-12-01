@@ -2083,7 +2083,7 @@ def test_caller_owned_stop_event_and_per_run_stop_event_dual_cancellation_and_is
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("provider", SUPPORTED_LLM_PROVIDERS)
+@pytest.mark.parametrize("provider", sorted(SUPPORTED_LLM_PROVIDERS))
 def test_freeform_chat_multi_provider_tools_and_audit(
     provider: str,
     tmp_path: Path,
