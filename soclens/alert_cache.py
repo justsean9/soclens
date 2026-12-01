@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soclens.agent_audit import redact_sensitive_data
+from soclens.perf import fast_json_dumps, fast_json_loads
 from soclens.settings import get_setting_with_source
 
 if TYPE_CHECKING:
@@ -118,7 +119,7 @@ def _coerce_interval_map(raw_val: Any) -> Mapping[str, Any] | None:
         return raw_val
     if isinstance(raw_val, str) and raw_val.strip():
         try:
-            loaded = json.loads(raw_val.strip())
+            loaded = fast_json_loads(raw_val.strip())
             if isinstance(loaded, Mapping):
                 return loaded
         except ValueError:
@@ -305,7 +306,7 @@ def _comparable_item_signature(item: Mapping[str, Any]) -> str:
         for k, v in item.items()
         if not str(k).startswith("_") or str(k) in ("_instance_id", "_time", "_key")
     }
-    return json.dumps(cleaned, sort_keys=True, ensure_ascii=False, default=str)
+    return fast_json_dumps(cleaned, sort_keys=True)
 
 
 def compute_delta_changes(
@@ -401,7 +402,7 @@ def format_cache_age(fetched_at: float, *, now: float | None = None) -> str:
 
 def _build_item_search_blob(item: Mapping[str, Any]) -> str:
     """Precompute normalized lowercase search text for fast O(N) substring scans."""
-    return json.dumps(item, ensure_ascii=False, default=str).lower()
+    return fast_json_dumps(item).lower()
 
 
 @dataclass
@@ -1377,7 +1378,7 @@ class AlertCacheStore:
             if path is None or not path.is_file():
                 continue
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
+                raw = fast_json_loads(path.read_bytes())
                 if not isinstance(raw, Mapping):
                     continue
                 entry = AlertCacheEntry.from_payload(raw, fallback_source=source)
@@ -1535,7 +1536,7 @@ class AlertCacheStore:
         """Persist serialized cache entry to disk and SQLite/Postgres storage outside ``_lock``."""
         if path is not None and payload is not None:
             try:
-                serialized = json.dumps(payload, ensure_ascii=False, default=str)
+                serialized = fast_json_dumps(payload)
                 with self._io_lock:
                     _atomic_write_text(path, serialized, prefix=f".{updated_entry.source}.")
             except Exception as exc:

@@ -10,6 +10,7 @@ from typing import Any
 
 from soclens import __version__
 from soclens.agent_audit import redact_sensitive_data
+from soclens.perf import describe_perf_backends
 from soclens.config import get_database_config, get_rf_verify_ssl, get_workspace_dir
 from soclens.settings import (
     describe_all_settings,
@@ -153,6 +154,18 @@ def _check_integrations() -> dict[str, Any]:
         }
 
 
+def _check_performance_packages() -> dict[str, Any]:
+    backends = describe_perf_backends()
+    active = [name for name, enabled in backends.items() if enabled]
+    return {
+        "name": "performance_packages",
+        "ok": True,
+        "status": "ok",
+        "backends": backends,
+        "summary": f"Active accelerators ({len(active)}/{len(backends)}): {', '.join(active)}",
+    }
+
+
 def run_doctor_checks(
     *,
     workspace_dir: Path | str | None = None,
@@ -190,6 +203,7 @@ def run_doctor_checks(
         _check_settings_encryption(),
         _check_database(storage, ws),
         _check_integrations(),
+        _check_performance_packages(),
         _check_static_assets(),
     ]
 

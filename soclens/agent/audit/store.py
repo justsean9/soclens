@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
+import os
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import (
     dataclass,
     field,
@@ -18,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soclens.config import get_workspace_dir
+from soclens.perf import fast_json_dumps, fast_json_loads
 
 if TYPE_CHECKING:
     from soclens.storage import StorageManager
@@ -112,8 +116,218 @@ class AuditEntry:
         )
 
 
+_IN_ORCHESTRATOR_TRANSCRIPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_IN_ORCHESTRATOR_TRANSCRIPT", default=False
+)
+_STANDALONE_TRANSCRIPT_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def orchestrator_transcript_scope() -> Iterator[None]:
+    """Mark the current execution scope as audited by ``SocAgentOrchestrator``."""
+    tok = _IN_ORCHESTRATOR_TRANSCRIPT.set(True)
+    try:
+        yield
+    finally:
+        _IN_ORCHESTRATOR_TRANSCRIPT.reset(tok)
+
+
+def is_in_orchestrator_transcript_scope() -> bool:
+    """Return True when already inside an orchestrator-audited LLM call."""
+    return bool(_IN_ORCHESTRATOR_TRANSCRIPT.get())
+
+
+def _readable_ai_log_enabled() -> bool:
+    val = str(os.environ.get("SOCLENS_READABLE_AI_LOG", "1") or "1").strip().lower()
+    return val not in ("0", "false", "no", "off")
+
+
 def _utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _format_readable_markdown_block(sanitized: AuditEntry) -> str:
+    """Render a clean, unescaped Markdown section for ``prompt`` or ``llm_response``."""
+    payload = sanitized.payload if isinstance(sanitized.payload, Mapping) else {}
+    header_bits = [
+        f"**Time (UTC):** `{sanitized.timestamp}`",
+        f"**Run ID:** `{sanitized.run_id or '-'}`",
+        f"**Provider:** `{sanitized.provider or '-'}`",
+    ]
+    model_val = str(payload.get("model") or "").strip()
+    if model_val:
+        header_bits.append(f"**Model:** `{model_val}`")
+    if sanitized.mode:
+        header_bits.append(f"**Mode:** `{sanitized.mode}`")
+    if sanitized.event_key:
+        header_bits.append(f"**Event / Session:** `{sanitized.event_key}`")
+    conv_val = str(payload.get("conversation_id") or "").strip()
+    if conv_val:
+        header_bits.append(f"**Conversation ID:** `{conv_val}`")
+    turn_val = payload.get("turn")
+    if turn_val is not None:
+        header_bits.append(f"**Turn:** `{turn_val}`")
+    if "done" in payload:
+        header_bits.append(f"**Done:** `{bool(payload.get('done'))}`")
+
+    lines: list[str] = [
+        f"## [{sanitized.timestamp}] {sanitized.event_type.upper()} — {sanitized.provider or 'llm'}",
+        " | ".join(header_bits),
+        "",
+    ]
+    if sanitized.event_type == "prompt":
+        sys_p = str(payload.get("system_prompt") or "").strip()
+        if sys_p:
+            lines.extend([
+                "### System Prompt",
+                "````text",
+                sys_p,
+                "````",
+                "",
+            ])
+        msgs = payload.get("messages")
+        if isinstance(msgs, Sequence) and not isinstance(msgs, (str, bytes)):
+            lines.append("### Sent Messages")
+            for idx, m in enumerate(msgs, 1):
+                if isinstance(m, Mapping):
+                    role = str(m.get("role") or "user")
+                    m_content = str(m.get("content") or "")
+                else:
+                    role = "message"
+                    m_content = str(m)
+                lines.extend([
+                    f"#### Message {idx} (`{role}`)",
+                    "````text",
+                    m_content,
+                    "````",
+                    "",
+                ])
+        elif payload.get("turn_text"):
+            lines.extend([
+                "### Sent Turn Text",
+                "````text",
+                str(payload.get("turn_text") or ""),
+                "````",
+                "",
+            ])
+    else:
+        act_summary = payload.get("activity_summary")
+        if isinstance(act_summary, Sequence) and not isinstance(act_summary, (str, bytes)) and act_summary:
+            lines.append("### Copilot Activity Trace")
+            for item in act_summary[:40]:
+                lines.append(f"- `{item}`")
+            lines.append("")
+
+        thinking = str(payload.get("thinking") or "").strip()
+        if thinking:
+            lines.extend([
+                "### Thinking / Sandbox Intermediate Steps",
+                "````text",
+                thinking,
+                "````",
+                "",
+            ])
+
+        tcs = payload.get("tool_calls")
+        if isinstance(tcs, Sequence) and not isinstance(tcs, (str, bytes)) and tcs:
+            lines.extend([
+                "### Tool Calls Requested",
+                "````json",
+                json.dumps(list(tcs), indent=2, ensure_ascii=False, default=str),
+                "````",
+                "",
+            ])
+
+        content = str(payload.get("content") or "").strip()
+        lines.append("### Final Response")
+        if content:
+            lines.append(content)
+        else:
+            lines.append("*(empty visible response — see thinking/tool calls above)*")
+        lines.append("")
+
+    return "\n".join(lines) + "\n"
+
+
+def append_standalone_llm_transcript(
+    *,
+    provider: str,
+    model: str,
+    system_prompt: str | None,
+    messages: Sequence[Mapping[str, Any]] | None,
+    turn_text: str | None = None,
+    response: Mapping[str, Any],
+    log_dir: Path | str | None = None,
+) -> Path | None:
+    """Write a clean Markdown disk transcript for standalone ``LocalLLMClient.chat`` calls (no DB writes)."""
+    if not _readable_ai_log_enabled():
+        return None
+    try:
+        target_dir = (
+            Path(log_dir).expanduser()
+            if log_dir is not None
+            else (get_workspace_dir() / "logs" / "ai_responses")
+        )
+        run_id = f"chat-{uuid.uuid4().hex[:10]}"
+        ts = _utc_now_iso()
+        day_slug = ts[:10] if len(ts) >= 10 else datetime.now(UTC).strftime("%Y-%m-%d")
+        conv_id = str(response.get("conversation_id") or "")
+        raw_prompt_payload: dict[str, Any] = {
+            "model": model,
+            "conversation_id": conv_id,
+            "system_prompt": system_prompt or "",
+            "messages": [dict(m) for m in (messages or []) if isinstance(m, Mapping)],
+        }
+        if turn_text:
+            raw_prompt_payload["turn_text"] = turn_text
+        red_prompt = redact_sensitive_data(raw_prompt_payload)
+        prompt_entry = AuditEntry(
+            entry_id=uuid.uuid4().hex[:16],
+            timestamp=ts,
+            run_id=run_id,
+            event_key="standalone_chat",
+            provider=str(redact_sensitive_data(provider or "")),
+            mode="direct_chat",
+            event_type="prompt",
+            payload=dict(red_prompt) if isinstance(red_prompt, Mapping) else {},
+        )
+        raw_resp_payload: dict[str, Any] = {
+            "model": str(response.get("model") or model or ""),
+            "conversation_id": conv_id,
+            "content": str(response.get("content") or ""),
+            "thinking": str(response.get("thinking") or ""),
+            "tool_calls": response.get("tool_calls") or [],
+            "activity_summary": response.get("activity_summary") or [],
+            "done": bool(response.get("done", True)),
+        }
+        red_resp = redact_sensitive_data(raw_resp_payload)
+        resp_entry = AuditEntry(
+            entry_id=uuid.uuid4().hex[:16],
+            timestamp=ts,
+            run_id=run_id,
+            event_key="standalone_chat",
+            provider=str(redact_sensitive_data(provider or "")),
+            mode="direct_chat",
+            event_type="llm_response",
+            payload=dict(red_resp) if isinstance(red_resp, Mapping) else {},
+        )
+        prompt_md = _format_readable_markdown_block(prompt_entry)
+        resp_md = _format_readable_markdown_block(resp_entry)
+        combined = f"# Latest SOCLens AI Response\n\n{prompt_md}\n{resp_md}"
+        daily_path = target_dir / f"{day_slug}.md"
+        latest_path = target_dir / "latest.md"
+        tmp_latest = target_dir / f".latest.{uuid.uuid4().hex[:8]}.tmp"
+        with _STANDALONE_TRANSCRIPT_LOCK:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            with daily_path.open("a", encoding="utf-8") as fh:
+                fh.write(prompt_md + "\n" + resp_md + "\n")
+                fh.flush()
+            tmp_latest.write_text(combined, encoding="utf-8")
+            tmp_latest.replace(latest_path)
+        return latest_path
+    except Exception as exc:
+        logger.debug("Failed writing standalone readable AI transcript: %s", exc)
+        return None
 
 
 class AuditLogStore:
@@ -152,6 +366,14 @@ class AuditLogStore:
     @property
     def full_llm_path(self) -> Path:
         return self._full_llm_path
+
+    @property
+    def readable_llm_dir(self) -> Path:
+        return self._full_llm_path.parent / "ai_responses"
+
+    @property
+    def latest_response_path(self) -> Path:
+        return self.readable_llm_dir / "latest.md"
 
     @property
     def storage(self) -> StorageManager | None:
@@ -208,9 +430,7 @@ class AuditLogStore:
     def _write_entries_jsonl(self, entries: tuple[AuditEntry, ...] | list[AuditEntry]) -> None:
         if not entries:
             return
-        payload = "".join(
-            json.dumps(e.to_dict(), ensure_ascii=False, default=str) + "\n" for e in entries
-        )
+        payload = "".join(fast_json_dumps(e.to_dict()) + "\n" for e in entries)
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("a", encoding="utf-8") as fh:
@@ -294,13 +514,48 @@ class AuditLogStore:
             workstation_id=str(redact_sensitive_data(raw_ws or "")),
         )
 
-        line = json.dumps(sanitized.to_dict(include_ocsf=True), ensure_ascii=False, default=str) + "\n"
+        line = fast_json_dumps(sanitized.to_dict(include_ocsf=True)) + "\n"
         with self._lock:
             self._full_llm_path.parent.mkdir(parents=True, exist_ok=True)
             with self._full_llm_path.open("a", encoding="utf-8") as fh:
                 fh.write(line)
                 fh.flush()
+            if _readable_ai_log_enabled() and sanitized.event_type in ("prompt", "llm_response"):
+                self._write_readable_markdown_locked(sanitized)
         return sanitized
+
+    def _write_readable_markdown_locked(self, sanitized: AuditEntry) -> None:
+        """Write clean human-readable Markdown transcripts alongside ``llm_full_audit.jsonl`` (no DB writes)."""
+        try:
+            out_dir = self.readable_llm_dir
+            out_dir.mkdir(parents=True, exist_ok=True)
+            md_block = _format_readable_markdown_block(sanitized)
+            day_slug = (
+                sanitized.timestamp[:10]
+                if len(sanitized.timestamp) >= 10
+                else datetime.now(UTC).strftime("%Y-%m-%d")
+            )
+            daily_path = out_dir / f"{day_slug}.md"
+            with daily_path.open("a", encoding="utf-8") as fh:
+                fh.write(md_block + "\n")
+                fh.flush()
+            if sanitized.event_type == "prompt":
+                self._last_prompt_md_by_run = getattr(self, "_last_prompt_md_by_run", {})
+                if len(self._last_prompt_md_by_run) > 32:
+                    self._last_prompt_md_by_run.clear()
+                self._last_prompt_md_by_run[sanitized.run_id] = md_block
+            elif sanitized.event_type == "llm_response":
+                prior_prompt = getattr(self, "_last_prompt_md_by_run", {}).get(sanitized.run_id, "")
+                latest_doc = "# Latest SOCLens AI Response\n\n"
+                if prior_prompt:
+                    latest_doc += prior_prompt + "\n"
+                latest_doc += md_block
+                latest_path = out_dir / "latest.md"
+                tmp_latest = out_dir / f".latest.{uuid.uuid4().hex[:8]}.tmp"
+                tmp_latest.write_text(latest_doc, encoding="utf-8")
+                tmp_latest.replace(latest_path)
+        except Exception as exc:
+            logger.debug("Failed writing readable AI response Markdown: %s", exc)
 
     def query(
         self,
@@ -345,7 +600,7 @@ class AuditLogStore:
             if not stripped:
                 continue
             try:
-                raw = json.loads(stripped)
+                raw = fast_json_loads(stripped)
             except ValueError:
                 logger.warning("Skipping corrupt JSONL line %d in %s.", idx, self._path)
                 continue

@@ -179,7 +179,10 @@ from soclens.agent.audit import (
     _split_large_obfuscated_window,
     _tokenize_for_redaction_diff,
     _utc_now_iso,
+    append_standalone_llm_transcript,
+    is_in_orchestrator_transcript_scope,
     logger,
+    orchestrator_transcript_scope,
     redact_sensitive_data,
 )
 
@@ -362,4 +365,7 @@ __all__ = [
     'AuditEntry',
     '_utc_now_iso',
     'AuditLogStore',
+    'append_standalone_llm_transcript',
+    'is_in_orchestrator_transcript_scope',
+    'orchestrator_transcript_scope',
 ]

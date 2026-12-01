@@ -54,6 +54,8 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
     size_caps = {
         "soclens/cli.py": 700,
         "soclens/storage.py": 250,
+        "soclens/copilot.py": 200,
+        "soclens/llm.py": 150,
         "soclens/agent_audit.py": 450,
         "soclens/agent_guards.py": 150,
         "soclens/agent_policy.py": 180,
@@ -74,8 +76,11 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
     for sub_dir in (
         repo / "soclens" / "cli_commands",
         repo / "soclens" / "storage_repos",
+        repo / "soclens" / "copilot_runtime",
+        repo / "soclens" / "llm_runtime",
         repo / "soclens" / "agent",
         repo / "soclens" / "agent" / "audit",
+        repo / "soclens" / "agent" / "orchestrator",
         repo / "soclens" / "mock_lab",
         repo / "soclens" / "web" / "runtime",
         repo / "soclens" / "web" / "workbenches",

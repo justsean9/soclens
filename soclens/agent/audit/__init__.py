@@ -131,6 +131,9 @@ from .store import (
     AuditEntry,
     AuditLogStore,
     _utc_now_iso,
+    append_standalone_llm_transcript,
+    is_in_orchestrator_transcript_scope,
+    orchestrator_transcript_scope,
 )
 from .types import (
     _AUTH_HEADER_KEYS,
@@ -374,4 +377,7 @@ __all__ = [
     'AuditEntry',
     '_utc_now_iso',
     'AuditLogStore',
+    'append_standalone_llm_transcript',
+    'is_in_orchestrator_transcript_scope',
+    'orchestrator_transcript_scope',
 ]
