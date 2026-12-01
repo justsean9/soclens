@@ -1021,6 +1021,7 @@ const ctx = {
 };
 ctx.window.document = ctx.document;
 ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(require("path").join(require("path").dirname(queueJsPath), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInNewContext(code, ctx);
 
 (async () => {

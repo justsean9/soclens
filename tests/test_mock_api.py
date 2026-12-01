@@ -999,7 +999,7 @@ def test_postgres_mock_isolation_auto_start_and_source_profile(
             rt_ext.cleanup()
 
     # 4. Linux launcher script exists, parses cleanly, and renders --help
-    launcher = Path(__file__).resolve().parent.parent / "launch_postgres_mock_lab.sh"
+    launcher = Path(__file__).resolve().parent.parent / "scripts" / "launch_postgres_mock_lab.sh"
     assert launcher.is_file()
     res_help = subprocess.run([str(launcher), "--help"], capture_output=True, text=True, check=False)
     assert res_help.returncode == 0

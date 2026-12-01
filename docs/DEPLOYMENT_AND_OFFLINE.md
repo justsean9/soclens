@@ -99,7 +99,7 @@ To share Unified Security Queues, live streaming AI chats, presence indicators, 
 For a **one-command local PostgreSQL + Pseudonymized Mock RF/S1 Lab** on Linux (and Dev Splunk ES setup), see **[docs/POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)**:
 
 ```bash
-./launch_postgres_mock_lab.sh
+./scripts/launch_postgres_mock_lab.sh
 ```
 
 ---

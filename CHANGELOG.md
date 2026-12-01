@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-01
+
+### Added
+- **Pluggable Security Connector & AI Provider Frameworks (`soclens.integrations`, `soclens.ai_providers`, `docs/EXTENDING_CONNECTORS_AND_AI.md`)**:
+  - Added `BaseSecurityConnector` and `ConnectorRegistry` (`soclens.connectors` entry points) auto-wiring `SettingSpec` encrypted settings, `ReadOnlyToolSpec` AI tools, Unified Queue `fetch_findings()` ingestion, `GET /api/integrations`, `POST /api/integrations/{id}/action`, and `soclens doctor` diagnostics, with built-in Splunk ES, SentinelOne, Recorded Future, and `template_connector.py` implementations.
+  - Added `BaseAIProvider` and `AIProviderRegistry` (`soclens.ai_providers` entry points) supporting custom streaming/tool-calling LLM adapters, plus native **Anthropic Claude (`anthropic`)** `/v1/messages` support (`tool_use`, `tool_result`, extended `thinking` blocks, and live model discovery).
+- **Analyst Productivity UX, Diagnostics & Native Windows WebView (`soclens/web/static`, `soclens.cli`, `scripts/native/windows_webview.cs`)**:
+  - Added Command Palette (`Cmd+K` / `Ctrl+K`), Keyboard Shortcut Cheat Sheet (`?`), Vim-style Queue Triage navigation (`j`/`k`/`x`/`a`/`t`/`c`/`/`), saved queue filter presets, closeout quick-action chips, `soclens doctor` CLI health diagnostics, `/healthz` readiness endpoint, `scripts/dev.py` developer runner, and a zero-SDK C# native Windows desktop window helper.
+
+### Changed & Modularized
+- **Domain-Driven Modular Codebase Architecture (`soclens/*`, `soclens/web/*`)**:
+  - Decomposed backend and route monoliths into focused, strictly typed subpackages with 100% backwards-compatible facades: `soclens/cli_commands/`, `soclens/storage_repos/`, `soclens/agent/` (`soclens/agent/audit/`), `soclens/mock_lab/`, `soclens/web/runtime/`, `soclens/web/workbenches/`, `soclens/web/ai_routes/`, `soclens/web/settings_routes/`, and `soclens/web/admin_routes/`, plus modular frontend helper namespaces under `soclens/web/static/views/`.
+  - Relocated `launch_postgres_mock_lab.sh` into `scripts/launch_postgres_mock_lab.sh`.
+
+### Security & Performance
+- **Cryptographic Hardening, Async HTTP Pooling & PostgreSQL Real-Time Sync (`soclens.settings_crypto`, `soclens.http_async`, `soclens.storage_repos`, `soclens.web.sse`)**:
+  - Upgraded settings passphrase KDF to `scrypt` (`N=65536`) and single-pass `scrypt_hkdf` v2 key derivation for admin/user auth, added `SOCLENS_KEYFILE_DIR` container secret-mount isolation, hardened Web UI CSP (`frame-src 'none'`, `worker-src 'self'`), added `AsyncHTTPPool` (`httpx`) reusable TLS pooling, protected SSE control-plane events (`kill_switch`, `auth_state`, `settings_updated`) from queue drops, and added PostgreSQL `GIN` full-text indexes + `LISTEN/NOTIFY` push wakeups (`SCHEMA_VERSION = 2`).
+
 ## [3.0.4] - 2026-11-30
 
 ### Added

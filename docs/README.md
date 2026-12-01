@@ -21,9 +21,10 @@ Welcome to the **SOCLens** documentation. SOCLens is an **open-source (`AGPL-3.0
 
 | Guide | Focus |
 |---|---|
+| **[Extending Connectors & AI Providers](EXTENDING_CONNECTORS_AND_AI.md)** | Step-by-step developer guide for integrating any SIEM, EDR, SOAR, or LLM via `BaseSecurityConnector` and `BaseAIProvider`. |
 | **[Microsoft Copilot Integration Guide](MICROSOFT_COPILOT_GUIDE.md)** | Token-first setup for M365 Copilot Chat, Copilot Studio (Direct-to-Engine & Direct Line), and Security Copilot with zero Entra ID App Registration. |
 | **[Recorded Future API Reference](RF_API_REVIEW.md)** | Endpoint coverage across 22+ Recorded Future API families, entitlement probing, and ProxySG compatibility. |
-| **[PostgreSQL + Mock API Lab & Dev Splunk ES](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** | One-command Linux PostgreSQL + pseudonymized Recorded Future & SentinelOne mock API lab (`./launch_postgres_mock_lab.sh`) and local Dev Splunk ES setup. |
+| **[PostgreSQL + Mock API Lab & Dev Splunk ES](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** | One-command Linux PostgreSQL + pseudonymized Recorded Future & SentinelOne mock API lab (`./scripts/launch_postgres_mock_lab.sh`) and local Dev Splunk ES setup. |
 | **[Brand Sync Automation Templates](../scripts/README_AUTOMATION.md)** | Windows Task Scheduler / PowerShell and Linux `systemd` timer templates for unattended brand logo hash monitoring. |
 
 ### Project Policies & Release History

@@ -771,6 +771,7 @@ sandbox.SOCLensAPI = {
   },
 };
 
+vm.runInNewContext(fs.readFileSync(require("path").join(require("path").dirname("__SETTINGS_JS__"), "settings", "schemas_and_helpers.js"), "utf8"), sandbox);
 vm.runInNewContext(fs.readFileSync("__SETTINGS_JS__", "utf8"), sandbox);
 
 const shellStub = {

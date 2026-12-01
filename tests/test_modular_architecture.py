@@ -38,12 +38,34 @@ from tests.test_web_server import _call_asgi
 
 
 def test_split_backend_facades_are_compact_and_importable() -> None:
+    import soclens
+    from soclens import agent, mock_lab
+    from soclens.web import admin_routes, ai_routes, settings_routes
+
+    assert soclens.__version__ == "3.1.0"
+    assert agent.SocAgentOrchestrator is not None
+    assert agent.audit.redact_sensitive_data is not None
+    assert mock_lab.MockAPIManager is not None
+    assert len(ai_routes.AI_ROUTES) > 10
+    assert len(settings_routes.SETTINGS_ROUTES) > 10
+    assert len(admin_routes.ADMIN_ROUTES) > 10
+
     repo = Path(__file__).resolve().parent.parent
     size_caps = {
         "soclens/cli.py": 700,
         "soclens/storage.py": 250,
+        "soclens/agent_audit.py": 450,
+        "soclens/agent_guards.py": 150,
+        "soclens/agent_policy.py": 180,
+        "soclens/agent_tools.py": 150,
+        "soclens/agent_learning.py": 100,
+        "soclens/agent_orchestrator.py": 200,
+        "soclens/mock_api.py": 150,
         "soclens/web/state.py": 700,
         "soclens/web/api_workbenches.py": 150,
+        "soclens/web/api_ai.py": 200,
+        "soclens/web/api_settings.py": 250,
+        "soclens/web/api_admin.py": 200,
     }
     for rel, max_lines in size_caps.items():
         line_count = len((repo / rel).read_text(encoding="utf-8").splitlines())
@@ -52,13 +74,28 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
     for sub_dir in (
         repo / "soclens" / "cli_commands",
         repo / "soclens" / "storage_repos",
+        repo / "soclens" / "agent",
+        repo / "soclens" / "agent" / "audit",
+        repo / "soclens" / "mock_lab",
         repo / "soclens" / "web" / "runtime",
         repo / "soclens" / "web" / "workbenches",
+        repo / "soclens" / "web" / "ai_routes",
+        repo / "soclens" / "web" / "settings_routes",
+        repo / "soclens" / "web" / "admin_routes",
         repo / "soclens" / "integrations",
         repo / "soclens" / "ai_providers",
     ):
         py_files = list(sub_dir.glob("*.py"))
         assert len(py_files) >= 3, f"Expected modular files in {sub_dir}"
+
+    assert (repo / "scripts" / "launch_postgres_mock_lab.sh").is_file()
+    assert not (repo / "launch_postgres_mock_lab.sh").exists()
+    for js_mod in (
+        repo / "soclens/web/static/views/queue/models_and_normalizers.js",
+        repo / "soclens/web/static/views/settings/schemas_and_helpers.js",
+        repo / "soclens/web/static/views/admin/helpers.js",
+    ):
+        assert js_mod.is_file(), f"Missing modular JS asset {js_mod}"
 
 
 def test_pluggable_edr_connector_end_to_end_queue_tools_and_actions(
