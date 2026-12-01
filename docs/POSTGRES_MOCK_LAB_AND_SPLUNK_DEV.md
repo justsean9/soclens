@@ -13,7 +13,7 @@ This guide explains how to:
 On Linux with Docker (or Podman) and Python 3.12+ installed, run the repository launcher:
 
 ```bash
-./launch_postgres_mock_lab.sh
+./scripts/launch_postgres_mock_lab.sh
 ```
 
 ### What It Configures Automatically
@@ -34,24 +34,24 @@ On Linux with Docker (or Podman) and Python 3.12+ installed, run the repository 
 
 ```bash
 # Provision containers, DB schemas, and mock-lab profile without opening the browser/server yet
-./launch_postgres_mock_lab.sh --setup-only
+./scripts/launch_postgres_mock_lab.sh --setup-only
 
 # Use an already-running PostgreSQL server instead of Docker/Podman
-./launch_postgres_mock_lab.sh --external-pg --pg-host 127.0.0.1 --pg-port 5432 \
+./scripts/launch_postgres_mock_lab.sh --external-pg --pg-host 127.0.0.1 --pg-port 5432 \
   --pg-user postgres --pg-db soclens --mock-db soclens_mock --pg-password "<your-password>"
 
 # Force all historical alerts to Open/Unresolved states and pick custom ports
-./launch_postgres_mock_lab.sh --pg-port 5435 --rf-port 18443 --s1-port 18444 --force-open
+./scripts/launch_postgres_mock_lab.sh --pg-port 5435 --rf-port 18443 --s1-port 18444 --force-open
 
 # Run headless / keep browser closed (prints localhost bootstrap URL to stdout)
-./launch_postgres_mock_lab.sh --no-browser
+./scripts/launch_postgres_mock_lab.sh --no-browser
 
 # Check container health, active profile, and mock endpoint leak audit status
-./launch_postgres_mock_lab.sh --status
+./scripts/launch_postgres_mock_lab.sh --status
 
 # Stop and remove the Postgres container (add --purge to also wipe volume & pg.env)
-./launch_postgres_mock_lab.sh --teardown
-./launch_postgres_mock_lab.sh --teardown --purge
+./scripts/launch_postgres_mock_lab.sh --teardown
+./scripts/launch_postgres_mock_lab.sh --teardown --purge
 ```
 
 ---

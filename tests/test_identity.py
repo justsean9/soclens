@@ -1410,8 +1410,10 @@ const ctx = {
 ctx.globalThis = ctx;
 
 (async () => {
+  const pathMod = require("path");
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(pathMod.join(pathMod.dirname(process.argv[3]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[3], "utf8"), ctx);
 
   const shell = windowStub.SOCLensShell;
@@ -2330,8 +2332,10 @@ const ctx = {
 ctx.globalThis = ctx;
 
 (async () => {
+  const pathMod = require("path");
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(pathMod.join(pathMod.dirname(process.argv[3]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[3], "utf8"), ctx);
 
   const shell = windowStub.SOCLensShell;
@@ -3075,6 +3079,7 @@ const sandbox = {
 sandbox.window.window = sandbox.window;
 sandbox.window.document = sandbox.document;
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[1]), "admin", "helpers.js"), "utf8"), sandbox);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
 
 (async () => {
@@ -3492,6 +3497,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
 let shellQueueItems = [];
@@ -3980,6 +3986,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
 let activeView = "queue-chat";

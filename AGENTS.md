@@ -5,11 +5,21 @@
 SOCLens operates **two** primary interactive AI chat experiences:
 
 1. **Free-Form Chat** (`Unbound Hunt / Chat`):
-   - Backend: `soclens/web/api_ai.py` (`/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage.py` (`freeform_*` tables/methods)
+   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage_repos/` (facade `soclens/storage.py`: `freeform_*` tables/methods)
    - Frontend: `soclens/web/static/views/free_chat.js`, `soclens/web/static/index.html`
 2. **Queue Triage Chats** (`Close-Out Queue` unified multi-tab AI triage per alert/notable):
-   - Backend: `soclens/web/api_ai.py` (`/api/ai/investigate`, `/api/queue/chats*`), `soclens/event_ai_store.py`, `soclens/storage.py` (`queue_item_chats*`)
-   - Frontend: `soclens/web/static/views/queue_closeout.js`, `soclens/web/static/index.html`
+   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/investigate`, `/api/queue/chats*`), `soclens/event_tracker.py`, `soclens/storage_repos/` (facade `soclens/storage.py`: `queue_item_chats*`)
+   - Frontend: `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`), `soclens/web/static/index.html`
+
+## Modular Architecture & Plugin Registries
+
+SOCLens is organized into focused domain subpackages with backwards-compatible top-level facades:
+
+- **Security Tool Connectors (`soclens/integrations/`)**: Implement `BaseSecurityConnector` (or `soclens.connectors` entry points) to auto-register encrypted settings, read-only AI tools, Unified Queue ingestion, REST actions (`/api/integrations*`), and `soclens doctor` checks. See `docs/EXTENDING_CONNECTORS_AND_AI.md`.
+- **AI / LLM Providers (`soclens/ai_providers/`)**: Implement `BaseAIProvider` (or `soclens.ai_providers` entry points) to register custom chat/streaming/tool-calling transports alongside built-in Ollama, OpenAI-compatible, Anthropic Claude (`anthropic`), Gemini, and Microsoft Copilot providers.
+- **Decomposed Core Subpackages**:
+  - `soclens/cli_commands/` (facade `soclens/cli.py`), `soclens/storage_repos/` (facade `soclens/storage.py`), `soclens/agent/` & `soclens/agent/audit/` (facade `soclens/agent_audit.py`), `soclens/mock_lab/` (facade `soclens/mock_api.py`).
+  - `soclens/web/runtime/` (`state.py`), `soclens/web/workbenches/` (`api_workbenches.py`), `soclens/web/ai_routes/` (`api_ai.py`), `soclens/web/settings_routes/` (`api_settings.py`), `soclens/web/admin_routes/` (`api_admin.py`).
 
 **Rule:** Whenever you implement, modify, or fix ANY feature related to AI chat, streaming responses, live reasoning/thinking display, tool traces, cross-instance Postgres live sync (`chat_live_states` / `/api/chat/presence` / `chat_live_state` SSE), analyst identity/attribution, timezone formatting, copy/export/redaction, or chat UX controls, **always apply equivalent parity updates to BOTH Free-Form Chat and Queue Triage Chats in the same task** (unless the user explicitly narrows a change to only one chat surface).
 

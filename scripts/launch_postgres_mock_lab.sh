@@ -6,7 +6,8 @@ set -euo pipefail
 # <workspace>/.soclens_cache/postgres_mock_lab/ with 0600 permissions.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE_DIR="${SCRIPT_DIR}"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+WORKSPACE_DIR="${REPO_ROOT}"
 
 PG_HOST="${SOCLENS_PG_HOST:-127.0.0.1}"
 PG_PORT="${SOCLENS_PG_PORT:-}"
@@ -42,7 +43,7 @@ SKIP_INSTALL=0
 
 usage() {
     cat <<'EOF'
-Usage: ./launch_postgres_mock_lab.sh [options]
+Usage: ./scripts/launch_postgres_mock_lab.sh [options]
 
 One-command Linux setup and launcher for SOCLens with PostgreSQL and local
 DB-derived mock Recorded Future & SentinelOne API endpoints.
@@ -61,7 +62,7 @@ By default, this script:
   5. Launches 'soclens web --admin' with auto-started mock endpoints.
 
 Options:
-  --workspace DIR         Workspace path (default: script directory)
+  --workspace DIR         Workspace path (default: repository root)
   --pg-host HOST          PostgreSQL host (default: 127.0.0.1)
   --pg-port PORT          PostgreSQL port (default: auto 5433..5499)
   --pg-user USER          PostgreSQL username (default: soclens)
@@ -259,15 +260,15 @@ detect_container_runtime() {
 
 find_python_cmd() {
     local cand
-    for cand in "${WORKSPACE_DIR}/.venv/bin/python" "${SCRIPT_DIR}/.venv/bin/python"; do
+    for cand in "${WORKSPACE_DIR}/.venv/bin/python" "${REPO_ROOT}/.venv/bin/python"; do
         if [[ -x "${cand}" ]] && "${cand}" -c 'import soclens, pg8000' >/dev/null 2>&1; then
             echo "${cand}"
             return 0
         fi
     done
-    if command -v uv >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/pyproject.toml" ]]; then
-        if uv run --project "${SCRIPT_DIR}" python -c 'import soclens, pg8000' >/dev/null 2>&1; then
-            echo "uv run --project ${SCRIPT_DIR} python"
+    if command -v uv >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/pyproject.toml" ]]; then
+        if uv run --project "${REPO_ROOT}" python -c 'import soclens, pg8000' >/dev/null 2>&1; then
+            echo "uv run --project ${REPO_ROOT} python"
             return 0
         fi
     fi
@@ -288,16 +289,16 @@ ensure_python_env() {
         echo "${py_cmd}"
         return 0
     fi
-    if [[ "${SKIP_INSTALL}" -eq 0 && -x "${SCRIPT_DIR}/install_offline.sh" ]] && compgen -G "${SCRIPT_DIR}/wheelhouse/*.whl" >/dev/null; then
+    if [[ "${SKIP_INSTALL}" -eq 0 && -x "${REPO_ROOT}/install_offline.sh" ]] && compgen -G "${REPO_ROOT}/wheelhouse/*.whl" >/dev/null; then
         echo "[*] Initializing Python virtual environment from offline wheelhouse..." >&2
-        "${SCRIPT_DIR}/install_offline.sh" --venv "${SCRIPT_DIR}/.venv" --skip-verify >&2
+        "${REPO_ROOT}/install_offline.sh" --venv "${REPO_ROOT}/.venv" --skip-verify >&2
         if py_cmd="$(find_python_cmd)"; then
             echo "${py_cmd}"
             return 0
         fi
     fi
     echo "[-] Could not locate a Python 3.12+ environment with soclens and pg8000 installed." >&2
-    echo "    Run ./install_offline.sh (or 'uv sync') in ${SCRIPT_DIR} first." >&2
+    echo "    Run ./install_offline.sh (or 'uv sync') in ${REPO_ROOT} first." >&2
     exit 1
 }
 

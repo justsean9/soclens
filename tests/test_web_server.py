@@ -2100,7 +2100,13 @@ def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
         free_js = (static_dir / "views" / "free_chat.js").read_text(encoding="utf-8")
         queue_js = (static_dir / "views" / "queue_closeout.js").read_text(encoding="utf-8")
-        settings_js = (static_dir / "views" / "settings_policy.js").read_text(encoding="utf-8")
+        settings_js = (
+            (static_dir / "views" / "settings_policy.js").read_text(encoding="utf-8")
+            + "\n"
+            + (static_dir / "views" / "settings" / "schemas_and_helpers.js").read_text(
+                encoding="utf-8"
+            )
+        )
 
         assert 'id="ffMsAuthBtn"' in index_html
         assert 'id="qMsAuthBtn"' in index_html

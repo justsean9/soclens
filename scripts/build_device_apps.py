@@ -318,10 +318,20 @@ for pkg in ('sigma', 'cryptography', 're2', 'jq'):
 for data_pkg in ('tzdata', 'certifi'):
     datas += collect_data_files(data_pkg)
 
-for sub_pkg in ('cffi', 'sqlalchemy', 'pg8000', 'pymysql', 'uvicorn', 'starlette', 'anyio'):
+for sub_pkg in (
+    'cffi',
+    'sqlalchemy',
+    'pg8000',
+    'pymysql',
+    'uvicorn',
+    'starlette',
+    'anyio',
+    'httpx',
+    'httpcore',
+):
     hiddenimports += collect_submodules(sub_pkg)
 
-for meta_pkg in ('soclens', 'pysigma', 'pysigma-backend-splunk', 'sqlalchemy'):
+for meta_pkg in ('soclens', 'pysigma', 'pysigma-backend-splunk', 'sqlalchemy', 'httpx'):
     datas += copy_metadata(meta_pkg)
 
 excludes = ['pytest', '_pytest', 'mypy', 'ruff', 'tkinter', '_tkinter']

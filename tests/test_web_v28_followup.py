@@ -545,8 +545,20 @@ def test_static_v28_followup_frontend_contracts() -> None:
     api_js = (STATIC_DIR / "api.js").read_text(encoding="utf-8")
     app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     free_chat_js = (STATIC_DIR / "views" / "free_chat.js").read_text(encoding="utf-8")
-    settings_js = (STATIC_DIR / "views" / "settings_policy.js").read_text(encoding="utf-8")
-    queue_js = (STATIC_DIR / "views" / "queue_closeout.js").read_text(encoding="utf-8")
+    settings_js = (
+        (STATIC_DIR / "views" / "settings_policy.js").read_text(encoding="utf-8")
+        + "\n"
+        + (STATIC_DIR / "views" / "settings" / "schemas_and_helpers.js").read_text(
+            encoding="utf-8"
+        )
+    )
+    queue_js = (
+        (STATIC_DIR / "views" / "queue_closeout.js").read_text(encoding="utf-8")
+        + "\n"
+        + (STATIC_DIR / "views" / "queue" / "models_and_normalizers.js").read_text(
+            encoding="utf-8"
+        )
+    )
     logs_js = (STATIC_DIR / "views" / "forensic_logs.js").read_text(encoding="utf-8")
 
     # Security / offline invariants across all static files
