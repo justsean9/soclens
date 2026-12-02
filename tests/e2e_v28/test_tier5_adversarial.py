@@ -955,6 +955,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "lookup_identity",
                 "query_findings_hybrid",
                 "query_threat_intel",
+                "reset_capability_cache",
             }
         ),
     }

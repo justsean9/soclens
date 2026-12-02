@@ -8,8 +8,8 @@ SOCLens separates core orchestration from vendor-specific integrations so adding
 | :--- | :--- |
 | `soclens/integrations/` | Pluggable security connectors (`BaseSecurityConnector`, `ConnectorRegistry`, built-in Splunk ES, SentinelOne, Recorded Future adapters, and `template_connector.py`). |
 | `soclens/ai_providers/` | Pluggable AI / LLM backends (`BaseAIProvider`, `AIProviderRegistry`, built-in Ollama/OpenAI/Gemini/Copilot descriptors, native `AnthropicClaudeAIProvider`, and `template_provider.py`). |
-| `soclens/cli.py` + `soclens/cli_commands/` | Thin CLI entrypoint + domain command handlers (`parser.py`, `rf_research.py`, `llm_splunk.py`, `sentinelone.py`, `settings_secrets_db.py`, `common.py`). |
-| `soclens/storage.py` + `soclens/storage_repos/` | Thin `StorageManager` facade + domain SQLAlchemy 2.0 repositories (`tables.py`, `engine_base.py`, `users_auth.py`, `alerts_mappings.py`, `events_audit_policy.py`, `knowledge_maintenance.py`, `chats_runs_sync.py`). |
+| `soclens/cli.py` + `soclens/cli_commands/` | Thin CLI entrypoint + domain command handlers (`parsers/`, `rf_research.py`, `llm_splunk.py`, `sentinelone.py`, `settings_secrets_db.py`, `common.py`). |
+| `soclens/storage_repos/` | Domain SQLAlchemy 2.0 repositories (`manager.py`, `tables.py`, `migrations.py`, `engine_base.py`, `users_auth.py`, `alerts_mappings.py`, `events_audit_policy.py`, `knowledge_maintenance.py`, `chats_runs_sync.py`, `freeform_chats_repo.py`, `ai_runs_repo.py`, `cluster_sync_leases_repo.py`). |
 | `soclens/web/state.py` + `soclens/web/runtime/` | Thin `WebRuntimeState` coordinator + runtime subsystems (`helpers.py`, `clients_mixin.py`, `notes_identity_mixin.py`, `preloader_mixin.py`, `lifecycle_mixin.py`). |
 | `soclens/web/api_workbenches.py` + `soclens/web/workbenches/` | Workbench route aggregator + domain endpoints (`common.py`, `queue_helpers.py`, `queue_read.py`, `queue_mutations.py`, `splunk_research.py`, `sentinelone.py`, `recorded_future.py`). |
 | `soclens/web/static/integrations_client.js` & `views/queue_ux.js` | Frontend plugin catalog client (`window.SOCLens.Integrations`) and extracted Queue UX controls (`window.SOCLens.QueueUX`). |

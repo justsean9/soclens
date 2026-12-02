@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from soclens.connectors.splunk_es.assets_ti_ar_mixin import SplunkESAssetsTIARMixin
 from soclens.connectors.splunk_es.models_normalizers import (
@@ -17,9 +17,42 @@ from soclens.connectors.splunk_es.models_normalizers import (
     logger,
 )
 
+_ChunkInT = TypeVar("_ChunkInT")
+_ChunkOutT = TypeVar("_ChunkOutT")
+
 
 class SplunkESBulkNotesMixin(SplunkESAssetsTIARMixin):
-    """Bulk KVStore, batched SPL incident_review, and concurrent per-item note hydration."""
+    """Bulk KVStore, batched SPL incident_review, and fallback note hydration."""
+
+    @staticmethod
+    def _run_kv_chunks(
+        chunks: Sequence[_ChunkInT],
+        *,
+        known_cap: bool | None,
+        runner: Callable[[_ChunkInT], tuple[_ChunkOutT, int, list[dict[str, Any]]]],
+        thread_prefix: str,
+    ) -> list[tuple[_ChunkOutT, int, list[dict[str, Any]]]]:
+        """Execute chunked KVStore queries in deterministic order, probing chunk 0 when cap is unknown."""
+        if not chunks:
+            return []
+        if len(chunks) == 1:
+            return [runner(chunks[0])]
+        outcomes: list[tuple[_ChunkOutT, int, list[dict[str, Any]]]] = []
+        pending = chunks
+        if known_cap is None:
+            first = runner(chunks[0])
+            outcomes.append(first)
+            if first[1] != 200:
+                return outcomes
+            pending = chunks[1:]
+        with ThreadPoolExecutor(
+            max_workers=min(3, len(pending)),
+            thread_name_prefix=thread_prefix,
+        ) as pool:
+            futs = [pool.submit(runner, ch) for ch in pending]
+            for fut in futs:
+                outcomes.append(fut.result())
+        return outcomes
 
     if TYPE_CHECKING:
         def _query_kvstore_collection(
@@ -195,17 +228,12 @@ class SplunkESBulkNotesMixin(SplunkESAssetsTIARMixin):
                         kv_abort.set()
                     return chunk, sc, rows
 
-                chunk_outcomes: list[tuple[list[tuple[str, list[str]]], int, list[dict[str, Any]]]] = []
-                if len(chunks) == 1:
-                    chunk_outcomes.append(_run_mc_chunk(chunks[0]))
-                else:
-                    with ThreadPoolExecutor(
-                        max_workers=min(3, len(chunks)),
-                        thread_name_prefix="soclens-es-kv-mc",
-                    ) as kv_pool:
-                        mc_futs = [kv_pool.submit(_run_mc_chunk, ch) for ch in chunks]
-                        for mc_fut in as_completed(mc_futs):
-                            chunk_outcomes.append(mc_fut.result())
+                chunk_outcomes = self._run_kv_chunks(
+                    chunks,
+                    known_cap=kv_mc_cap,
+                    runner=_run_mc_chunk,
+                    thread_prefix="soclens-es-kv-mc",
+                )
 
                 for chunk, status_code, kv_rows in chunk_outcomes:
                     if status_code == 499:
@@ -308,17 +336,12 @@ class SplunkESBulkNotesMixin(SplunkESAssetsTIARMixin):
                         ir_abort.set()
                     return ir_eids, sc, rows
 
-                ir_outcomes: list[tuple[list[str], int, list[dict[str, Any]]]] = []
-                if len(ir_chunks) == 1:
-                    ir_outcomes.append(_run_ir_chunk(ir_chunks[0]))
-                else:
-                    with ThreadPoolExecutor(
-                        max_workers=min(3, len(ir_chunks)),
-                        thread_name_prefix="soclens-es-kv-ir",
-                    ) as ir_pool:
-                        ir_futs = [ir_pool.submit(_run_ir_chunk, ch) for ch in ir_chunks]
-                        for ir_fut in as_completed(ir_futs):
-                            ir_outcomes.append(ir_fut.result())
+                ir_outcomes = self._run_kv_chunks(
+                    ir_chunks,
+                    known_cap=kv_ir_cap,
+                    runner=_run_ir_chunk,
+                    thread_prefix="soclens-es-kv-ir",
+                )
 
                 for ir_eids, ir_status, ir_rows in ir_outcomes:
                     if ir_status == 499:
@@ -368,114 +391,94 @@ class SplunkESBulkNotesMixin(SplunkESAssetsTIARMixin):
 
         if fallback_to_per_item and not meta["rate_limited"] and not meta["auth_error"]:
             unresolved = [eid for eid, _ in simple_targets if eid not in results] + complex_ids
-            if unresolved:
-                if self._get_cap("mc_v2_notes") is False and len(unresolved) > 1:
-                    for start in range(0, len(unresolved), 50):
-                        if self.stop_event is not None and self.stop_event.is_set():
-                            break
-                        batch_ids = unresolved[start : start + 50]
-                        meta["fallback_count"] += len(batch_ids)
-                        for eid in batch_ids:
-                            results.setdefault(eid, {"items": [], "total": 0, "backend": "spl_fallback"})
-                        in_clause = ", ".join(f'"{_escape_spl_string(eid)}"' for eid in batch_ids)
-                        spl = (
-                            f"`incident_review` | search (rule_id IN ({in_clause}) OR event_id IN ({in_clause})) "
-                            f'| where isnotnull(comment) AND comment!="" '
-                            f"| head {max(200, len(batch_ids) * 10)}"
+            idx = 0
+            while idx < len(unresolved):
+                if self.stop_event is not None and self.stop_event.is_set():
+                    break
+                remaining = unresolved[idx:]
+                if self._get_cap("mc_v2_notes") is False and len(remaining) > 1:
+                    self._run_batched_spl_notes_fallback(remaining, results, meta)
+                    break
+                eid = unresolved[idx]
+                idx += 1
+                meta["fallback_count"] += 1
+                try:
+                    ft_val = item_time_by_eid.get(eid)
+                    results[eid] = self.list_notes_hybrid(eid, finding_time=ft_val)
+                except SplunkESError as exc:
+                    if exc.status_code in (401, 403):
+                        meta["auth_error"] = True
+                        break
+                    if exc.status_code == 429:
+                        meta["rate_limited"] = True
+                        logger.warning(
+                            "Bulk ES note sync paused after HTTP 429 on %s (%d/%d resolved).",
+                            eid,
+                            len(results),
+                            len(simple_targets) + len(complex_ids),
                         )
-                        try:
-                            res = self.client.run_search(
-                                spl,
-                                earliest="-30d",
-                                latest="now",
-                                app=self.app,
-                                count=max(200, len(batch_ids) * 10),
-                            )
-                            if res.get("status") == "success":
-                                for row in res.get("results") or []:
-                                    if not isinstance(row, Mapping):
-                                        continue
-                                    comment_txt = str(row.get("comment") or "").strip()
-                                    if not comment_txt:
-                                        continue
-                                    rid = str(row.get("rule_id") or row.get("event_id") or "").strip()
-                                    if rid in results:
-                                        results[rid]["items"].append(
-                                            {
-                                                "id": str(row.get("_cd") or row.get("_time") or ""),
-                                                "content": comment_txt,
-                                                "author": str(
-                                                    row.get("reviewer")
-                                                    or row.get("user")
-                                                    or row.get("owner")
-                                                    or ""
-                                                ).strip(),
-                                                "create_time": str(
-                                                    row.get("_time") or row.get("time") or ""
-                                                ).strip(),
-                                            }
-                                        )
-                        except Exception as spl_exc:
-                            logger.debug("Batched legacy ES incident_review fallback failed: %s", spl_exc)
-                else:
-                    fb_abort = threading.Event()
-
-                    def _fb_one(eid_val: str) -> tuple[str, dict[str, Any]]:
-                        if fb_abort.is_set() or (self.stop_event is not None and self.stop_event.is_set()):
-                            return eid_val, {"items": [], "total": 0}
-                        ft_val = item_time_by_eid.get(eid_val)
-                        return eid_val, self.list_notes_hybrid(eid_val, finding_time=ft_val)
-
-                    if len(unresolved) == 1:
-                        eid = unresolved[0]
-                        meta["fallback_count"] += 1
-                        try:
-                            _e, res_item = _fb_one(eid)
-                            results[eid] = res_item
-                        except SplunkESError as exc:
-                            if exc.status_code in (401, 403):
-                                meta["auth_error"] = True
-                            elif exc.status_code == 429:
-                                meta["rate_limited"] = True
-                            else:
-                                logger.debug("Bulk ES note fallback skipped %s: %s", eid, exc)
-                    else:
-                        with ThreadPoolExecutor(
-                            max_workers=min(4, len(unresolved)),
-                            thread_name_prefix="soclens-es-note-fb",
-                        ) as fb_pool:
-                            fb_futs = {fb_pool.submit(_fb_one, eid): eid for eid in unresolved}
-                            for fb_fut in as_completed(fb_futs):
-                                eid = fb_futs[fb_fut]
-                                meta["fallback_count"] += 1
-                                try:
-                                    _e, res_item = fb_fut.result()
-                                    results[eid] = res_item
-                                except SplunkESError as exc:
-                                    if exc.status_code in (401, 403):
-                                        fb_abort.set()
-                                        meta["auth_error"] = True
-                                        for pend in fb_futs:
-                                            pend.cancel()
-                                        break
-                                    if exc.status_code == 429:
-                                        fb_abort.set()
-                                        meta["rate_limited"] = True
-                                        logger.warning(
-                                            "Bulk ES note sync paused after HTTP 429 on %s (%d/%d resolved).",
-                                            eid,
-                                            len(results),
-                                            len(simple_targets) + len(complex_ids),
-                                        )
-                                        for pend in fb_futs:
-                                            pend.cancel()
-                                        break
-                                    logger.debug("Bulk ES note fallback skipped %s: %s", eid, exc)
+                        break
+                    logger.debug("Bulk ES note fallback skipped %s: %s", eid, exc)
 
         for entry in results.values():
             items_list = entry.get("items") or []
             entry["total"] = len(items_list)
         return results, meta
+
+    def _run_batched_spl_notes_fallback(
+        self,
+        unresolved: Sequence[str],
+        results: dict[str, dict[str, Any]],
+        meta: dict[str, Any],
+    ) -> None:
+        """Fetch legacy ``incident_review`` SPL comments in batches of 50 when MC v2 is absent."""
+        for start in range(0, len(unresolved), 50):
+            if self.stop_event is not None and self.stop_event.is_set():
+                break
+            batch_ids = list(unresolved[start : start + 50])
+            meta["fallback_count"] += len(batch_ids)
+            for eid in batch_ids:
+                results.setdefault(eid, {"items": [], "total": 0, "backend": "spl_fallback"})
+            in_clause = ", ".join(f'"{_escape_spl_string(eid)}"' for eid in batch_ids)
+            spl = (
+                f"`incident_review` | search (rule_id IN ({in_clause}) OR event_id IN ({in_clause})) "
+                f'| where isnotnull(comment) AND comment!="" '
+                f"| head {max(200, len(batch_ids) * 10)}"
+            )
+            try:
+                res = self.client.run_search(
+                    spl,
+                    earliest="-30d",
+                    latest="now",
+                    app=self.app,
+                    count=max(200, len(batch_ids) * 10),
+                )
+                if res.get("status") == "success":
+                    for row in res.get("results") or []:
+                        if not isinstance(row, Mapping):
+                            continue
+                        comment_txt = str(row.get("comment") or "").strip()
+                        if not comment_txt:
+                            continue
+                        rid = str(row.get("rule_id") or row.get("event_id") or "").strip()
+                        if rid in results:
+                            results[rid]["items"].append(
+                                {
+                                    "id": str(row.get("_cd") or row.get("_time") or ""),
+                                    "content": comment_txt,
+                                    "author": str(
+                                        row.get("reviewer")
+                                        or row.get("user")
+                                        or row.get("owner")
+                                        or ""
+                                    ).strip(),
+                                    "create_time": str(
+                                        row.get("_time") or row.get("time") or ""
+                                    ).strip(),
+                                }
+                            )
+            except Exception as spl_exc:
+                logger.debug("Batched legacy ES incident_review fallback failed: %s", spl_exc)
 
     def list_notes_bulk(
         self,

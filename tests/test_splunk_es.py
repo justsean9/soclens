@@ -1278,3 +1278,42 @@ class TestSplunkESBulkNotesAndHelpers:
         # Aborted immediately on f2 429; never requested f3!
         assert "f2" not in notes_map
         assert "f3" not in notes_map
+
+    def test_list_notes_bulk_switches_to_batched_spl_after_first_mc_404(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+
+        def fake_403_and_404(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            if "collections/data/mc_notes" in endpoint or "collections/data/incident_review" in endpoint:
+                raise SplunkESError("KVStore read forbidden", status_code=403)
+            return _make_response(404, {"message": "Not Found"})
+
+        mock_splunk._request.side_effect = fake_403_and_404
+        mock_splunk.run_search.side_effect = [
+            {
+                "status": "success",
+                "results": [{"rule_id": "f1", "comment": "First note", "user": "alice", "_time": "1760000001"}],
+            },
+            {
+                "status": "success",
+                "results": [
+                    {"rule_id": "f2", "comment": "Second note", "user": "bob", "_time": "1760000002"},
+                    {"rule_id": "f3", "comment": "Third note", "user": "carol", "_time": "1760000003"},
+                ],
+            },
+        ]
+
+        notes_map, diag = es._list_notes_bulk_detailed(["f1", "f2", "f3"], fallback_to_per_item=True)
+        assert diag["kv_used"] is False
+        assert diag["fallback_count"] == 3
+        assert notes_map["f1"]["items"][0]["content"] == "First note"
+        assert notes_map["f2"]["items"][0]["content"] == "Second note"
+        assert notes_map["f3"]["items"][0]["content"] == "Third note"
+        # Item 0 probed MC v2 once (404 -> memoized mc_v2_notes=False) and ran 1 SPL search;
+        # remaining items f2 & f3 batched into ONE SPL search instead of 2 separate searches.
+        mc_probes = [
+            call.args[1]
+            for call in mock_splunk._request.call_args_list
+            if "/public/v2/" in str(call.args[1])
+        ]
+        assert len(mc_probes) == 1
+        assert mock_splunk.run_search.call_count == 2
