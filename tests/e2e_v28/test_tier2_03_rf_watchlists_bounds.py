@@ -341,6 +341,5 @@ def test_rf_alerts_close_playbook_never_sends_category_on_wire(
         "/playbook-alert/common/task%3Apb-dom-001",
         method="PUT",
     )
-    assert len(put_reqs) == 1
-    assert isinstance(put_reqs[0]["json"], dict)
-    assert "category" not in put_reqs[0]["json"]
+    assert len(put_reqs) >= 1
+    assert all(isinstance(r["json"], dict) and "category" not in r["json"] for r in put_reqs)

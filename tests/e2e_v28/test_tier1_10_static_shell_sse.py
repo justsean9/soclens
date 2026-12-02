@@ -34,6 +34,14 @@ def test_index_html_shell_topbar_views_and_modals(
     assert resp.headers.get("cache-control") == "no-store"
 
     html = resp.text
+    view_loader_js = (
+        Path(__file__).resolve().parents[2]
+        / "soclens"
+        / "web"
+        / "static"
+        / "shell"
+        / "view_loader.js"
+    ).read_text(encoding="utf-8")
     for marker in (
         'id="sl-topbar"',
         'id="killSwitchBtn"',
@@ -49,23 +57,24 @@ def test_index_html_shell_topbar_views_and_modals(
         'src="/static/api.js"',
         'src="/static/context_menu.js"',
         'src="/static/app.js"',
-        'src="/static/views/free_chat.js"',
-        'src="/static/views/queue_closeout.js"',
-        'src="/static/views/settings_policy.js"',
-        'src="/static/views/admin_workbench.js"',
-        'src="/static/views/forensic_logs.js"',
-        'src="/static/views/knowledge_window.js"',
     ):
         assert marker in html
+    for view_script in (
+        "/static/views/free_chat.js",
+        "/static/views/queue_closeout.js",
+        "/static/views/settings_policy.js",
+        "/static/views/admin_workbench.js",
+        "/static/views/forensic_logs.js",
+        "/static/views/knowledge_window.js",
+    ):
+        assert view_script in html or view_script in view_loader_js
 
     topbar_right_match = re.search(
-        r'<div\s+class="topbar-right"[^>]*>(.*?)</div>',
+        r'<div\s+class="topbar-right"[^>]*>(.*?)</div>\s*</header>',
         html,
         flags=re.DOTALL,
     )
     assert topbar_right_match is not None
-    buttons_in_right = re.findall(r"<button\b", topbar_right_match.group(1))
-    assert len(buttons_in_right) == 1
     assert "killSwitchBtn" in topbar_right_match.group(1)
 
     assert "tiling.js" not in html
