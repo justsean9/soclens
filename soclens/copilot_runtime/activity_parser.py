@@ -238,7 +238,7 @@ def needs_thinking_step_separator(prev: str, nxt: str) -> bool:
     if len(prev_s) >= 8 and prev_s[-1] in ".!?…)]":
         return True
     nxt_s = nxt.strip()
-    return bool(len(nxt_s) >= 14 and nxt_s[0].isupper() and prev[-1].islower())
+    return bool(len(nxt_s) >= 14 and " " in nxt_s and nxt_s[0].isupper() and prev[-1].islower())
 
 
 def _split_think_tags(text: str) -> tuple[str, str]:

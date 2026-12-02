@@ -45,28 +45,28 @@ def test_bootstrap_token_exchange_and_session_endpoint(make_v28_client: Any) -> 
 
 
 def test_csrf_header_required_for_state_changing_methods(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """State-changing POST/PATCH routes reject missing CSRF and succeed with X-SOCLens-Token."""
-    missing_csrf = authed_v28_client.client.post(
+    missing_csrf = authed_admin_client.client.post(
         "/api/workspace/layout",
-        json={"mode": "v28", "state": {"view": "free_chat"}},
+        json={"mode": "tabbed", "state": {"view": "free_chat"}},
     )
     assert missing_csrf.status_code == 403
     assert missing_csrf.json()["ok"] is False
 
-    valid_post = authed_v28_client.client.post(
+    valid_post = authed_admin_client.client.post(
         "/api/workspace/layout",
-        json={"mode": "v28", "state": {"view": "free_chat"}},
-        headers=authed_v28_client.headers,
+        json={"mode": "tabbed", "state": {"view": "free_chat"}},
+        headers=authed_admin_client.headers,
     )
     assert valid_post.status_code == 200
     assert valid_post.json()["ok"] is True
 
-    valid_patch = authed_v28_client.client.patch(
+    valid_patch = authed_admin_client.client.patch(
         "/api/ai/policy",
         json={"learning_mode": "manual"},
-        headers=authed_v28_client.headers,
+        headers=authed_admin_client.headers,
     )
     assert valid_patch.status_code == 200
     patch_body = valid_patch.json()
@@ -118,7 +118,7 @@ def test_loopback_host_origin_and_sec_fetch_site_allowed_variants(
 
 
 def test_settings_masks_secrets_and_exposes_value_type_and_choices(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """GET /api/settings masks secrets to '********' and exposes value_type and choices."""
     save_profile_settings(
@@ -130,7 +130,7 @@ def test_settings_masks_secrets_and_exposes_value_type_and_choices(
         }
     )
 
-    res = authed_v28_client.client.get("/api/settings")
+    res = authed_admin_client.client.get("/api/settings")
     assert res.status_code == 200
     assert "rf-secret-xyz-998877" not in res.text
     assert "DbSecret!Password99" not in res.text
@@ -161,7 +161,7 @@ def test_settings_masked_placeholder_preserves_existing_secret_on_post(
     make_v28_client: Any,
 ) -> None:
     """Submitting '********' for a secret preserves the underlying saved secret value."""
-    client, _app, token = make_v28_client(wire_http_mocks=False)
+    client, _app, token = make_v28_client(admin_enabled=True, wire_http_mocks=False)
     headers = exchange_web_auth(client, token)
 
     init_resp = client.post(

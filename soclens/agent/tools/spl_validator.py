@@ -98,6 +98,7 @@ FORBIDDEN_MUTATING_METHOD_NAMES: frozenset[str] = frozenset(
         "add_findings_to_investigation",
         "bulk_update_findings",
         "create_note",
+        "add_note_hybrid",
         "update_note",
         "delete_note",
         "update_risk_score",

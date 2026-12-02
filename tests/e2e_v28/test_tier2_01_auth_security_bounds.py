@@ -116,14 +116,14 @@ def test_missing_or_forged_session_cookie_rejected_on_api_routes(
 @pytest.mark.parametrize(
     ("method", "path", "payload", "expected_valid_status"),
     [
-        ("POST", "/api/workspace/layout", {"mode": "v28", "state": {}}, 200),
-        ("PUT", "/api/workspace/layout", {"mode": "v28", "state": {}}, 405),
+        ("POST", "/api/workspace/layout", {"mode": "tabbed", "state": {}}, 200),
+        ("PUT", "/api/workspace/layout", {"mode": "tabbed", "state": {}}, 405),
         ("PATCH", "/api/ai/policy", {"learning_mode": "manual"}, 200),
         ("DELETE", "/api/knowledge/nonexistent-entry-id", None, 404),
     ],
 )
 def test_csrf_header_enforced_across_all_state_changing_methods(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
     method: str,
     path: str,
     payload: dict[str, Any] | None,
@@ -131,12 +131,12 @@ def test_csrf_header_enforced_across_all_state_changing_methods(
 ) -> None:
     """Verify missing, empty, and mismatched X-SOCLens-Token returns 403 for POST/PUT/PATCH/DELETE."""
     # Missing CSRF header -> 403
-    missing = authed_v28_client.client.request(method, path, json=payload)
+    missing = authed_admin_client.client.request(method, path, json=payload)
     assert missing.status_code == 403
     assert missing.json()["ok"] is False
 
     # Empty CSRF header -> 403
-    empty = authed_v28_client.client.request(
+    empty = authed_admin_client.client.request(
         method,
         path,
         json=payload,
@@ -146,7 +146,7 @@ def test_csrf_header_enforced_across_all_state_changing_methods(
     assert empty.json()["ok"] is False
 
     # Mismatched CSRF header -> 403
-    wrong = authed_v28_client.client.request(
+    wrong = authed_admin_client.client.request(
         method,
         path,
         json=payload,
@@ -156,11 +156,11 @@ def test_csrf_header_enforced_across_all_state_changing_methods(
     assert wrong.json()["ok"] is False
 
     # Valid CSRF header passes SecurityMiddleware CSRF gate and reaches Starlette routing
-    valid = authed_v28_client.client.request(
+    valid = authed_admin_client.client.request(
         method,
         path,
         json=payload,
-        headers=authed_v28_client.headers,
+        headers=authed_admin_client.headers,
     )
     assert valid.status_code == expected_valid_status
 
@@ -302,7 +302,7 @@ def test_zero_secret_leakage_in_settings_and_error_payloads(
         }
     )
 
-    client, _app, token = make_v28_client(wire_http_mocks=False)
+    client, _app, token = make_v28_client(admin_enabled=True, wire_http_mocks=False)
     headers = exchange_web_auth(client, token)
 
     settings_resp = client.get("/api/settings")
