@@ -374,6 +374,8 @@ def _release_runtime_resources(
     preload_lock: threading.Lock | None = None,
     preload_threads: dict[str, threading.Thread] | None = None,
     fast_poll_threads: dict[str, threading.Thread] | None = None,
+    live_sync_lock: threading.Lock | None = None,
+    live_sync_threads: list[threading.Thread] | None = None,
     live_sync_stop_event: threading.Event | None = None,
     mock_api_manager: MockAPIManager | None = None,
     audit_store: Any = None,
@@ -383,6 +385,17 @@ def _release_runtime_resources(
     brand_watch_stop_event.set()
     if live_sync_stop_event is not None:
         live_sync_stop_event.set()
+    if live_sync_lock is not None and live_sync_threads is not None:
+        try:
+            with live_sync_lock:
+                ls_threads = list(live_sync_threads)
+                live_sync_threads.clear()
+            cur_th = threading.current_thread()
+            for th in ls_threads:
+                if th.is_alive() and th is not cur_th:
+                    th.join(timeout=2.0)
+        except Exception:
+            pass
     if mock_api_manager is not None:
         try:
             mock_api_manager.cleanup()
@@ -463,6 +476,15 @@ def _poll_live_sync_step(
         snap = rt.storage.get_live_sync_watermark(viewer_id=viewer_id)
     except Exception:
         return False, 1.5
+
+    def _is_local_run_state(st: Mapping[str, Any]) -> bool:
+        if str(st.get("kind") or "") != "stream":
+            return False
+        pl = st.get("payload")
+        if not isinstance(pl, Mapping):
+            return False
+        rid = str(pl.get("run_id") or "").strip()
+        return bool(rid and rt.is_local_active_run_id(rid))
 
     prev_snap = watch_state.get("prev_snap")
     if prev_snap is None:
@@ -554,15 +576,6 @@ def _poll_live_sync_step(
 
         if prev_snap.get("ui_branding") != snap.get("ui_branding"):
             rt.sse_bus.publish("status", rt.get_status_payload())
-
-        def _is_local_run_state(st: Mapping[str, Any]) -> bool:
-            if str(st.get("kind") or "") != "stream":
-                return False
-            pl = st.get("payload")
-            if not isinstance(pl, Mapping):
-                return False
-            rid = str(pl.get("run_id") or "").strip()
-            return bool(rid and rt.is_local_active_run_id(rid))
 
         prev_live = prev_snap.get("live_states", {})
         cur_live = snap.get("live_states", {})
@@ -684,6 +697,8 @@ def _poll_live_sync_step(
         watch_state["prev_snap"] = snap
 
     # Periodic peer heartbeat & dual-schedule background auto-refresh (15m fast poll + 24h refresh)
+    if rt.shutdown_event.is_set() or rt._live_sync_stop_event.is_set():
+        return True, 0.0
     now_mono = time.monotonic()
     last_hb = float(watch_state.get("last_heartbeat_mono") or 0.0)
     if (now_mono - last_hb) >= 15.0:
@@ -844,6 +859,7 @@ class WebRuntimeAttrs:
     _live_sync_lock: Any
     _live_sync_stop_event: Any
     _live_sync_thread: threading.Thread | None
+    _live_sync_threads: list[threading.Thread]
     _lock: Any
     _log_handler: Any
     _notes_hydrate_inflight: dict[str, threading.Event]

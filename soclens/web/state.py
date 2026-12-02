@@ -98,6 +98,7 @@ class WebRuntimeState(RuntimeLifecycleMixin):
         self._live_sync_lock = threading.Lock()
         self._live_sync_stop_event = threading.Event()
         self._live_sync_thread: threading.Thread | None = None
+        self._live_sync_threads: list[threading.Thread] = []
         rt_init_ref = weakref.ref(self)
 
         def _on_sse_subscribe() -> None:
@@ -589,6 +590,8 @@ class WebRuntimeState(RuntimeLifecycleMixin):
                 preload_lock=self._preload_lock,
                 preload_threads=self._preload_threads,
                 fast_poll_threads=self._fast_poll_threads,
+                live_sync_lock=self._live_sync_lock,
+                live_sync_threads=self._live_sync_threads,
                 live_sync_stop_event=self._live_sync_stop_event,
                 mock_api_manager=self.mock_api_manager,
                 audit_store=self.ai_audit_store,
