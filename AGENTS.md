@@ -5,10 +5,10 @@
 SOCLens operates **two** primary interactive AI chat experiences:
 
 1. **Free-Form Chat** (`Unbound Hunt / Chat`):
-   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage_repos/` (facade `soclens/storage.py`: `freeform_*` tables/methods)
+   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage_repos/` (`freeform_chats_repo.py`, `chats_runs_sync.py`)
    - Frontend: `soclens/web/static/views/free_chat.js`, `soclens/web/static/index.html`
 2. **Queue Triage Chats** (`Close-Out Queue` unified multi-tab AI triage per alert/notable):
-   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/investigate`, `/api/queue/chats*`), `soclens/event_tracker.py`, `soclens/storage_repos/` (facade `soclens/storage.py`: `queue_item_chats*`)
+   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/investigate`, `/api/queue/chats*`), `soclens/events/ai_panel_store.py`, `soclens/storage_repos/` (`queue_item_chats*`)
    - Frontend: `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`), `soclens/web/static/index.html`
 
 ## Modular Architecture & Clean-Root Boundaries

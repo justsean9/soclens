@@ -64,7 +64,7 @@
     profileName: "default",
     dialect: "sqlite",
     workstationId: "",
-    version: "3.0.4",
+    version: "3.1.0",
     timezone: "America/New_York",
     timezoneLabel: "EST",
     timezoneIana: "America/New_York",
