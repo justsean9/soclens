@@ -4,7 +4,7 @@ Auto-generated from `main` in [`justsean9/soclens`](https://github.com/justsean9
 
 | Security Check | Open | Fixed | Dismissed | Details | Endpoint |
 |---|---:|---:|---:|---|---|
-| **CodeQL SAST** | `5 open (5 high)` | `30` | `28` | `Python · JS/TS · C · Swift · Actions` (last scan: `2026-12-02T18:20:01Z`) | `codeql-alerts.json` |
+| **CodeQL SAST** | `5 open (5 high)` | `30` | `28` | `Python · JS/TS · C · Swift · Actions` (last scan: `2026-12-02T23:30:15Z`) | `codeql-alerts.json` |
 | **Dependabot Alerts** | `0 open` | `3` | `0` | Dependency PRs: `up to date` | `dependabot-alerts.json` |
 
 ## Public Verification Links
