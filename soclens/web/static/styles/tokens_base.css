@@ -93,11 +93,6 @@ textarea {
   display: none !important;
 }
 
-
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
 .killswitch-banner.visible {
   display: flex;
 }
