@@ -51,6 +51,7 @@ from .common import (
     _short_graph_scopes,
     default_oauth_scope_for_resource,
     default_resource_for_provider,
+    default_scope_for_resource,
     inspect_jwt_expiry,
     logger,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "clear_microsoft_auth_cache",
     "default_oauth_scope_for_resource",
     "default_resource_for_provider",
+    "default_scope_for_resource",
     "extract_activity_text",
     "extract_m365_reply_text",
     "extract_oauth_card",

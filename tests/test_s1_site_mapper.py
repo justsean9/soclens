@@ -348,7 +348,7 @@ def test_es_correlation_maps_site_and_rejects_ambiguous_or_rfc1918(isolated_env:
         cache.put(CACHE_SOURCE_ES, es_items)
 
         es_idx = build_es_correlation_index(es_items)
-        assert "fin-wks-01.acme-corp.org" in es_idx["by_fqdn"]
+        assert es_idx["by_fqdn"]["fin-wks-01.acme-corp.org"]["tenant_id"] == "ACME"
         assert "shared-jump.shared.local" not in es_idx["by_fqdn"]  # ambiguity rejected!
         assert "192.168.1.50" not in es_idx["by_ip"]  # private IP rejected!
         assert es_idx["by_ip"]["45.33.32.156"]["tenant_id"] == "GAMMA"

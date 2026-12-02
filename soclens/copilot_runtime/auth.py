@@ -46,7 +46,7 @@ from .common import (
     _normalize_msal_scopes,
     _resolve_copilot_attr,
     _short_graph_scopes,
-    default_oauth_scope_for_resource,
+    default_scope_for_resource,
     inspect_jwt_expiry,
     logger,
 )
@@ -463,11 +463,11 @@ class MicrosoftAuthManager:
         auth_mode: str,
         provider: str | None = None,
     ) -> list[str]:
-        raw_scope = (scope or "").strip() or default_oauth_scope_for_resource(
+        raw_scope = (scope or "").strip() or default_scope_for_resource(
             resource, auth_mode=auth_mode, provider=provider
         )
         scopes_out = _normalize_msal_scopes(raw_scope) or _normalize_msal_scopes(
-            default_oauth_scope_for_resource(resource, auth_mode=auth_mode, provider=provider)
+            default_scope_for_resource(resource, auth_mode=auth_mode, provider=provider)
         )
         if (
             auth_mode != "entra_client_credentials"
@@ -1504,7 +1504,7 @@ class CopilotTokenResolver:
             return raw
         if self.oauth_scope:
             return self.oauth_scope
-        return default_oauth_scope_for_resource(
+        return default_scope_for_resource(
             self.resource,
             auth_mode=self.auth_mode,
             provider=self.provider,

@@ -41,10 +41,10 @@ from soclens.core_config.settings import (
     get_active_profile_name,
     get_env_override_for_setting,
     get_session_override,
-    mask_secret,
     parse_s1_site_tenant_map,
     parse_s1_tier_rules,
-    parse_vault_secret_map,
+    parse_vault_ref_map,
+    redact_display_value,
     set_session_overrides,
 )
 
@@ -139,7 +139,7 @@ def get_secret_store_config(
         secret_map if secret_map is not None else _eff_setting("vault_secret_map")
     )
     try:
-        resolved_secret_map = parse_vault_secret_map(raw_secret_map, strict=False)
+        resolved_secret_map = parse_vault_ref_map(raw_secret_map, strict=False)
     except ValueError as exc:
         raise ConfigurationError(f"Invalid vault_secret_map: {exc}") from exc
 
@@ -296,10 +296,10 @@ def hydrate_secrets_from_store(
         resolved = provider.resolve_mapped_settings(target_map)
 
     to_apply: dict[str, str] = {}
-    for setting_key, secret_val in resolved.items():
+    for setting_key, resolved_val in resolved.items():
         if setting_key not in allowed_secret_keys:
             continue
-        cleaned = _clean_optional_str(secret_val)
+        cleaned = _clean_optional_str(resolved_val)
         if cleaned is None:
             continue
         if not overwrite_existing and get_env_override_for_setting(setting_key) is not None:
@@ -309,7 +309,7 @@ def hydrate_secrets_from_store(
     if to_apply:
         set_session_overrides(to_apply, vault_hydrated=True)
 
-    return {k: mask_secret(v) for k, v in to_apply.items()}
+    return {k: redact_display_value(v) for k, v in to_apply.items()}
 
 
 def _parse_field_list(raw: str | Sequence[str] | None) -> tuple[str, ...]:

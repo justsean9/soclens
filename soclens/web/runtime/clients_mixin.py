@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
-import hashlib
+import hmac
 import logging
 import os
 import re
@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger("soclens.web")
+_CLIENT_POOL_HMAC_KEY: bytes = os.urandom(32)
 
 def _state_mod() -> Any:
     import soclens.web.state as _st
@@ -746,11 +747,8 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
 
     @staticmethod
     def _cred_digest(*parts: Any) -> str:
-        h = hashlib.sha256()
-        for part in parts:
-            h.update(str(part or "").encode("utf-8", errors="replace"))
-            h.update(b"\x00")
-        return h.hexdigest()[:16]
+        payload = b"\x00".join(str(part or "").encode("utf-8", errors="replace") for part in parts)
+        return hmac.digest(_CLIENT_POOL_HMAC_KEY, payload, "sha256").hex()[:16]
 
     @staticmethod
     def _close_client_quietly(client: Any) -> None:

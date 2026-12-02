@@ -375,12 +375,12 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
     from soclens.events import AlertCacheStore
     from soclens.storage_repos import DatabaseConfig, StorageManager
 
-    rf_secret = "rf-secret-token-never-db-001"
-    vault_secret = "vault-token-never-db-002"
+    rf_canary = "rf-secret-token-never-db-001"
+    vault_canary = "vault-token-never-db-002"
     db_pass = "db-pass-never-db-003"
     vault_ref = "vault://secret/data/soclens/prod#rf_api_token"
-    monkeypatch.setenv("RECORDED_FUTURE_API_KEY", rf_secret)
-    monkeypatch.setenv("VAULT_TOKEN", vault_secret)
+    monkeypatch.setenv("RECORDED_FUTURE_API_KEY", rf_canary)
+    monkeypatch.setenv("VAULT_TOKEN", vault_canary)
 
     settings_file = os.environ.get("SOCLENS_SETTINGS_FILE")
     assert settings_file
@@ -388,9 +388,9 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
     Path(settings_file).write_text(
         json.dumps(
             {
-                "rf_api_token": rf_secret,
+                "rf_api_token": rf_canary,
                 "db_password": db_pass,
-                "vault_token": vault_secret,
+                "vault_token": vault_canary,
                 "vault_secret_ref": vault_ref,
             }
         ),
@@ -454,7 +454,7 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
                 for row in conn.execute(f'SELECT * FROM "{table}"').fetchall()
             )
         raw_db_bytes = cfg.sqlite_path.read_bytes().decode("latin-1", errors="ignore")
-        for forbidden in (rf_secret, vault_secret, db_pass, vault_ref):
+        for forbidden in (rf_canary, vault_canary, db_pass, vault_ref):
             assert forbidden not in dumped
             assert forbidden not in raw_db_bytes
     finally:

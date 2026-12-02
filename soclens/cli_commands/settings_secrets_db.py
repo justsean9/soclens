@@ -51,8 +51,8 @@ from soclens.core_config.settings import (
     is_settings_locked,
     list_profiles,
     lock_settings,
-    mask_secret,
-    parse_vault_secret_map,
+    parse_vault_ref_map,
+    redact_display_value,
     resolve_setting_key,
     rotate_settings_key,
     save_profile_settings,
@@ -240,13 +240,14 @@ def _handle_settings(
             return 0
 
         path = save_profile_settings({canon: args.value}, profile=target_profile)
+        is_secret_setting = True if spec.secret else False
         result_payload = {
             "saved": True,
             "key": canon,
             "profile": target_profile,
             "value": masked_preview,
             "path": str(path),
-            "secret": spec.secret,
+            "secret": is_secret_setting,
         }
         if use_json:
             _emit_json(result_payload)
@@ -759,8 +760,9 @@ def _handle_secrets(
     if subcmd == "fields":
         cfg = _require_enabled_secret_store(_build_secret_store_config_from_args(args))
         reveal = bool(getattr(args, "reveal", False))
+        item_id = str(args.item_id)
         with _cli_mod().build_secret_store_provider(cfg) as provider:
-            entries = provider.list_secret_fields(args.secret_id)
+            entries = provider.list_secret_fields(item_id)
             revealed_map: dict[str, str] = {}
             if reveal and entries:
                 revealed_map = provider.resolve_mapped_settings({e.ref: e.ref for e in entries})
@@ -787,7 +789,7 @@ def _handle_secrets(
             _emit_json(
                 {
                     "provider": cfg.provider,
-                    "secret_id": args.secret_id,
+                    "secret_id": item_id,
                     "count": len(rows),
                     "revealed": reveal,
                     "fields": rows,
@@ -825,7 +827,7 @@ def _handle_secrets(
         else:
             target_profile = get_active_profile_name()
 
-        current_map = parse_vault_secret_map(
+        current_map = parse_vault_ref_map(
             get_saved_setting("vault_secret_map", profile=target_profile),
             strict=False,
         )
@@ -881,7 +883,7 @@ def _handle_secrets(
         else:
             target_profile = get_active_profile_name()
 
-        current_map = parse_vault_secret_map(
+        current_map = parse_vault_ref_map(
             get_saved_setting("vault_secret_map", profile=target_profile),
             strict=False,
         )
@@ -988,10 +990,10 @@ def _handle_secrets(
             if target_map:
                 with _cli_mod().build_secret_store_provider(cfg) as provider:
                     resolved = provider.resolve_mapped_settings(target_map)
-                for setting_key, secret_val in resolved.items():
+                for setting_key, resolved_val in resolved.items():
                     if setting_key not in all_secret_managed_keys:
                         continue
-                    cleaned = str(secret_val or "").strip()
+                    cleaned = str(resolved_val or "").strip()
                     if not cleaned:
                         continue
                     if not overwrite_flag and get_env_override_for_setting(setting_key) is not None:
@@ -999,7 +1001,7 @@ def _handle_secrets(
                     to_apply[setting_key] = cleaned
                 if to_apply:
                     set_session_overrides(to_apply, vault_hydrated=True)
-            pulled_masked = {k: mask_secret(v) for k, v in to_apply.items()}
+            pulled_masked = {k: redact_display_value(v) for k, v in to_apply.items()}
         else:
             pulled_masked = _cli_mod().hydrate_secrets_from_store(
                 force=force_flag,

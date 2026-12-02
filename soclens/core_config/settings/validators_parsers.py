@@ -37,7 +37,7 @@ def _validate_url(value: str, *, require_scheme: bool) -> str | None:
     return None
 
 
-def parse_vault_secret_map(
+def parse_vault_ref_map(
     raw: str | Mapping[str, Any] | None,
     *,
     strict: bool = True,
@@ -87,6 +87,15 @@ def parse_vault_secret_map(
             continue
         parsed[canon] = cleaned
     return parsed
+
+
+def parse_vault_secret_map(
+    raw: str | Mapping[str, Any] | None,
+    *,
+    strict: bool = True,
+) -> dict[str, str]:
+    """Parse ``vault_secret_map`` JSON/mapping into ``{setting_key: canonical_ref}``."""
+    return parse_vault_ref_map(raw, strict=strict)
 
 
 def serialize_vault_secret_map(mapping: Mapping[str, str | None]) -> str:
@@ -406,8 +415,8 @@ def validate_settings_values(values: Mapping[str, str | None]) -> list[tuple[str
     return errors
 
 
-def mask_secret(value: str | None) -> str:
-    """Mask secret tokens and passwords for safe terminal/UI display."""
+def redact_display_value(value: str | None) -> str:
+    """Mask sensitive tokens and credentials for safe terminal/UI display."""
     cleaned = _clean_str(value)
     if not cleaned:
         return ""
@@ -416,6 +425,11 @@ def mask_secret(value: str | None) -> str:
     if len(cleaned) <= 10:
         return f"{cleaned[:2]}{'*' * (len(cleaned) - 4)}{cleaned[-2:]}"
     return f"{cleaned[:4]}...{cleaned[-4:]}"
+
+
+def mask_secret(value: str | None) -> str:
+    """Mask secret tokens and passwords for safe terminal/UI display."""
+    return redact_display_value(value)
 
 
 def _mask_proxy_userinfo(raw_url: str) -> str:
@@ -449,7 +463,7 @@ def format_setting_display(
         return cleaned
     spec = SETTING_SPECS_BY_KEY.get(key)
     if spec is not None and spec.secret:
-        return mask_secret(cleaned)
+        return redact_display_value(cleaned)
     if spec is not None and spec.mask_url_credentials:
         return _mask_proxy_userinfo(cleaned)
     return cleaned
