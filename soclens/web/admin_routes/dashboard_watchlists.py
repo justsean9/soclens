@@ -10,7 +10,6 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.alert_cache import ALL_CACHE_SOURCES
 from soclens.client import (
@@ -31,6 +30,7 @@ from soclens.config import (
 from soclens.research import classify_research_target
 from soclens.settings import get_settings_storage_info
 from soclens.splunk import SplunkValidator
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,
     redact_web_payload,

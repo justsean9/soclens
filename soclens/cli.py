@@ -13,83 +13,113 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from soclens.bundler import create_bundle
-from soclens.cli_commands.common import (
-    _build_rf_client,
-    _emit_cli_error,
-    _emit_json,
-    _preprocess_negative_args,
-    _run_quiet_if_json,
-    clear_screen,
-    execute_delta_sync,
-    format_context,
-    is_auto_approved,
-    load_csv_entities,
-)
-from soclens.cli_commands.llm_splunk import (
-    _build_llm_client,
-    _build_splunk_client_from_args,
-    _build_splunk_es_client_from_args,
-    _handle_bundle,
-    _handle_llm,
-    _handle_splunk,
-)
-from soclens.cli_commands.parser import _attach_ssl_flags_recursive, build_parser
-from soclens.cli_commands.rf_research import (
-    _build_sigma_config_from_args,
-    _handle_research,
-    _handle_rf,
-    _handle_sigma,
-    _handle_watchlist,
-)
-from soclens.cli_commands.sentinelone import _build_s1_client, _handle_s1
-from soclens.cli_commands.settings_secrets_db import (
-    _build_secret_store_config_from_args,
-    _ensure_cli_settings_unlocked,
-    _handle_db,
-    _handle_mock_api,
-    _handle_secrets,
-    _handle_settings,
-    _maybe_hydrate_startup_secrets,
-)
-from soclens.client import (
-    RecordedFutureClient,
-    RecordedFutureError,
-)
-from soclens.config import (
-    ConfigurationError,
-    configure_logging,
-    ensure_utf8_console,
-    get_splunk_config,
-    suppress_insecure_ssl_warnings,
-)
-from soclens.llm import LocalLLMClient, LocalLLMError
-from soclens.logos.brand_sync import (
-    SyncLockError,
-    execute_domain_brand_sync,
-)
-from soclens.research import (
-    probe_api_capabilities,
-    research_target,
-)
-from soclens.secret_stores import (
-    SecretStoreError,
-)
-from soclens.sentinelone import (
-    SentinelOneError,
-)
-from soclens.sigma import (
-    SigmaConfigurationError,
-)
-from soclens.splunk import (
-    SplunkValidator,
-    parse_savedsearches_files,
-)
-from soclens.splunk_es import (
-    SplunkESError,
-)
+if TYPE_CHECKING:
+    from soclens.bundler import create_bundle
+    from soclens.cli_commands.common import (
+        clear_screen,
+        execute_delta_sync,
+        format_context,
+        is_auto_approved,
+        load_csv_entities,
+    )
+    from soclens.cli_commands.llm_splunk import (
+        _build_llm_client,
+        _build_splunk_client_from_args,
+        _build_splunk_es_client_from_args,
+    )
+    from soclens.cli_commands.parser import _attach_ssl_flags_recursive, build_parser
+    from soclens.cli_commands.rf_research import (
+        _build_sigma_config_from_args,
+    )
+    from soclens.cli_commands.sentinelone import _build_s1_client
+    from soclens.cli_commands.settings_secrets_db import (
+        _build_secret_store_config_from_args,
+    )
+    from soclens.client import RecordedFutureClient
+    from soclens.llm import LocalLLMClient
+    from soclens.logos.brand_sync import execute_domain_brand_sync
+    from soclens.research import probe_api_capabilities, research_target
+
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "create_bundle": ("soclens.bundler", "create_bundle"),
+    "_build_rf_client": ("soclens.cli_commands.common", "_build_rf_client"),
+    "_emit_cli_error": ("soclens.cli_commands.common", "_emit_cli_error"),
+    "_emit_json": ("soclens.cli_commands.common", "_emit_json"),
+    "_preprocess_negative_args": ("soclens.cli_commands.common", "_preprocess_negative_args"),
+    "_run_quiet_if_json": ("soclens.cli_commands.common", "_run_quiet_if_json"),
+    "clear_screen": ("soclens.cli_commands.common", "clear_screen"),
+    "execute_delta_sync": ("soclens.cli_commands.common", "execute_delta_sync"),
+    "format_context": ("soclens.cli_commands.common", "format_context"),
+    "is_auto_approved": ("soclens.cli_commands.common", "is_auto_approved"),
+    "load_csv_entities": ("soclens.cli_commands.common", "load_csv_entities"),
+    "_build_llm_client": ("soclens.cli_commands.llm_splunk", "_build_llm_client"),
+    "_build_splunk_client_from_args": ("soclens.cli_commands.llm_splunk", "_build_splunk_client_from_args"),
+    "_build_splunk_es_client_from_args": ("soclens.cli_commands.llm_splunk", "_build_splunk_es_client_from_args"),
+    "_handle_bundle": ("soclens.cli_commands.llm_splunk", "_handle_bundle"),
+    "_handle_llm": ("soclens.cli_commands.llm_splunk", "_handle_llm"),
+    "_handle_splunk": ("soclens.cli_commands.llm_splunk", "_handle_splunk"),
+    "_attach_ssl_flags_recursive": ("soclens.cli_commands.parser", "_attach_ssl_flags_recursive"),
+    "build_parser": ("soclens.cli_commands.parser", "build_parser"),
+    "_build_sigma_config_from_args": ("soclens.cli_commands.rf_research", "_build_sigma_config_from_args"),
+    "_handle_research": ("soclens.cli_commands.rf_research", "_handle_research"),
+    "_handle_rf": ("soclens.cli_commands.rf_research", "_handle_rf"),
+    "_handle_sigma": ("soclens.cli_commands.rf_research", "_handle_sigma"),
+    "_handle_watchlist": ("soclens.cli_commands.rf_research", "_handle_watchlist"),
+    "_build_s1_client": ("soclens.cli_commands.sentinelone", "_build_s1_client"),
+    "_handle_s1": ("soclens.cli_commands.sentinelone", "_handle_s1"),
+    "_build_secret_store_config_from_args": ("soclens.cli_commands.settings_secrets_db", "_build_secret_store_config_from_args"),
+    "_ensure_cli_settings_unlocked": ("soclens.cli_commands.settings_secrets_db", "_ensure_cli_settings_unlocked"),
+    "_handle_db": ("soclens.cli_commands.settings_secrets_db", "_handle_db"),
+    "_handle_mock_api": ("soclens.cli_commands.settings_secrets_db", "_handle_mock_api"),
+    "_handle_secrets": ("soclens.cli_commands.settings_secrets_db", "_handle_secrets"),
+    "_handle_settings": ("soclens.cli_commands.settings_secrets_db", "_handle_settings"),
+    "_maybe_hydrate_startup_secrets": ("soclens.cli_commands.settings_secrets_db", "_maybe_hydrate_startup_secrets"),
+    "RecordedFutureClient": ("soclens.client", "RecordedFutureClient"),
+    "RecordedFutureError": ("soclens.client", "RecordedFutureError"),
+    "ConfigurationError": ("soclens.config", "ConfigurationError"),
+    "configure_logging": ("soclens.config", "configure_logging"),
+    "ensure_utf8_console": ("soclens.config", "ensure_utf8_console"),
+    "get_splunk_config": ("soclens.config", "get_splunk_config"),
+    "suppress_insecure_ssl_warnings": ("soclens.config", "suppress_insecure_ssl_warnings"),
+    "LocalLLMClient": ("soclens.llm", "LocalLLMClient"),
+    "LocalLLMError": ("soclens.llm", "LocalLLMError"),
+    "hydrate_secrets_from_store": ("soclens.config", "hydrate_secrets_from_store"),
+    "build_secret_store_provider": ("soclens.secret_stores", "build_secret_store_provider"),
+    "SyncLockError": ("soclens.logos.brand_sync", "SyncLockError"),
+    "execute_domain_brand_sync": ("soclens.logos.brand_sync", "execute_domain_brand_sync"),
+    "probe_api_capabilities": ("soclens.research", "probe_api_capabilities"),
+    "research_target": ("soclens.research", "research_target"),
+    "SecretStoreError": ("soclens.secret_stores", "SecretStoreError"),
+    "SentinelOneError": ("soclens.sentinelone", "SentinelOneError"),
+    "SigmaConfigurationError": ("soclens.sigma", "SigmaConfigurationError"),
+    "load_rules": ("soclens.sigma", "load_rules"),
+    "SplunkClient": ("soclens.splunk", "SplunkClient"),
+    "SplunkValidator": ("soclens.splunk", "SplunkValidator"),
+    "parse_savedsearches_files": ("soclens.splunk", "parse_savedsearches_files"),
+    "SplunkESError": ("soclens.splunk_es", "SplunkESError"),
+    "SplunkRFEnricher": ("soclens.splunk_rf_enrichment", "SplunkRFEnricher"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    import importlib
+
+    mod = importlib.import_module(mod_name)
+    val = getattr(mod, attr_name)
+    globals()[name] = val
+    return val
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
 
 logger = logging.getLogger("soclens.cli")
 
@@ -137,7 +167,7 @@ def _handle_validate(
     )
     if bool(getattr(args, "insecure", False)) and bool(getattr(args, "verify_ssl", False)):
         if use_json:
-            _emit_cli_error(
+            _lazy("_emit_cli_error")(
                 ValueError("Cannot specify both --insecure and --verify-ssl."),
                 use_json=True,
             )
@@ -178,7 +208,7 @@ def _handle_validate(
                 )
 
         if use_json:
-            _emit_json({"pid": proc.pid, "log_file": str(log_file_path.resolve()), "status": "started"})
+            _lazy("_emit_json")({"pid": proc.pid, "log_file": str(log_file_path.resolve()), "status": "started"})
         else:
             print(f"[+] Spawned validation job in background (PID: {proc.pid}).")
             print(f"[+] Output logs will be written to: {log_file_path.resolve()}")
@@ -199,7 +229,7 @@ def _handle_validate(
         if not use_json:
             print("=== Starting Splunk Saved Searches Validation ===")
 
-        searches = _run_quiet_if_json(use_json, parse_savedsearches_files, args.input)
+        searches = _lazy("_run_quiet_if_json")(use_json, _lazy("parse_savedsearches_files"), args.input)
         if not searches:
             _write_validation_status(
                 args.status_file,
@@ -215,7 +245,7 @@ def _handle_validate(
 
         if dry_run_val:
             if use_json:
-                _emit_json({"dry_run": True, "total_searches": len(searches), "searches": searches})
+                _lazy("_emit_json")({"dry_run": True, "total_searches": len(searches), "searches": searches})
                 return 0
             print("--- DRY RUN MODE ACTIVE ---")
             for idx, search in enumerate(searches, 1):
@@ -234,7 +264,7 @@ def _handle_validate(
         else:
             splunk_verify = None
 
-        resolved_cfg = get_splunk_config(
+        resolved_cfg = _lazy("get_splunk_config")(
             host=args.host,
             token=args.token,
             username=args.username,
@@ -244,7 +274,7 @@ def _handle_validate(
             required=True,
         )
 
-        with SplunkValidator(
+        with _lazy("SplunkValidator")(
             host=resolved_cfg.host,
             token=resolved_cfg.token,
             username=resolved_cfg.username,
@@ -378,7 +408,7 @@ def _handle_validate(
             out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
             if use_json:
-                _emit_json(report)
+                _lazy("_emit_json")(report)
                 return 0
 
             print(f"[SUCCESS] JSON validation report written to: {out_path.resolve()}")
@@ -401,10 +431,10 @@ def _handle_validate(
 
 def main() -> None:
     """Primary CLI entrypoint for ``soclens`` and ``python -m soclens.cli``."""
-    ensure_utf8_console()
+    _lazy("ensure_utf8_console")()
 
-    processed_args = _preprocess_negative_args(sys.argv[1:])
-    parser = build_parser()
+    processed_args = _lazy("_preprocess_negative_args")(sys.argv[1:])
+    parser = _lazy("build_parser")()
     args = parser.parse_args(processed_args)
 
     tz_arg = getattr(args, "timezone", None)
@@ -413,7 +443,7 @@ def main() -> None:
 
         try:
             set_active_timezone(tz_arg)
-        except ConfigurationError as exc:
+        except _lazy("ConfigurationError") as exc:
             print(f"[-] {exc}", file=sys.stderr)
             sys.exit(2)
 
@@ -425,7 +455,7 @@ def main() -> None:
     )
     use_insecure_ssl = bool(getattr(args, "insecure", False))
     if use_insecure_ssl and clean_ca_bundle is not None:
-        _emit_cli_error(
+        _lazy("_emit_cli_error")(
             ValueError("Cannot specify both --insecure and --ca-bundle."),
             use_json=use_json,
         )
@@ -435,14 +465,14 @@ def main() -> None:
     prev_ca_bundle_env = os.environ.get("RF_CA_BUNDLE")
     if use_insecure_ssl:
         os.environ["SOCLENS_INSECURE_SSL"] = "1"
-        suppress_insecure_ssl_warnings()
+        _lazy("suppress_insecure_ssl_warnings")()
     elif clean_ca_bundle is not None:
         os.environ["RF_CA_BUNDLE"] = clean_ca_bundle
 
-    configure_logging(enable_console=True)
+    _lazy("configure_logging")(enable_console=True)
 
     try:
-        _ensure_cli_settings_unlocked(args)
+        _lazy("_ensure_cli_settings_unlocked")(args)
 
         if args.command in (
             "watchlist",
@@ -455,7 +485,7 @@ def main() -> None:
             "llm",
             "web",
         ):
-            _maybe_hydrate_startup_secrets(args)
+            _lazy("_maybe_hydrate_startup_secrets")(args)
 
         if args.command == "web":
             from soclens.config import get_database_config, get_workspace_dir
@@ -483,21 +513,21 @@ def main() -> None:
             )
             rc = 0
         elif args.command == "watchlist":
-            client = _build_rf_client(args)
-            rc = _handle_watchlist(args, client, global_dry_run=global_dry_run, use_json=use_json)
+            client = _lazy("_build_rf_client")(args)
+            rc = _lazy("_handle_watchlist")(args, client, global_dry_run=global_dry_run, use_json=use_json)
         elif args.command == "rf":
-            client = _build_rf_client(args)
-            rc = _handle_rf(args, client, use_json=use_json)
+            client = _lazy("_build_rf_client")(args)
+            rc = _lazy("_handle_rf")(args, client, use_json=use_json)
         elif args.command == "research":
             needs_rf_client = not (
                 getattr(args, "research_subcommand", None) == "osint"
                 or bool(getattr(args, "osint_only", False))
             )
-            res_client = _build_rf_client(args) if needs_rf_client else None
-            rc = _handle_research(args, res_client, use_json=use_json)
+            res_client = _lazy("_build_rf_client")(args) if needs_rf_client else None
+            rc = _lazy("_handle_research")(args, res_client, use_json=use_json)
         elif args.command == "sigma":
-            client = _build_rf_client(args)
-            rc = _handle_sigma(args, client, use_json=use_json)
+            client = _lazy("_build_rf_client")(args)
+            rc = _lazy("_handle_sigma")(args, client, use_json=use_json)
         elif args.command == "validate":
             rc = _handle_validate(
                 args,
@@ -506,21 +536,21 @@ def main() -> None:
                 use_json=use_json,
             )
         elif args.command == "splunk":
-            rc = _handle_splunk(args, global_dry_run=global_dry_run, use_json=use_json)
+            rc = _lazy("_handle_splunk")(args, global_dry_run=global_dry_run, use_json=use_json)
         elif args.command == "bundle":
-            rc = _handle_bundle(args, use_json=use_json)
+            rc = _lazy("_handle_bundle")(args, use_json=use_json)
         elif args.command == "s1":
-            rc = _handle_s1(args, global_dry_run=global_dry_run, use_json=use_json)
+            rc = _lazy("_handle_s1")(args, global_dry_run=global_dry_run, use_json=use_json)
         elif args.command == "llm":
-            rc = _handle_llm(args, use_json=use_json)
+            rc = _lazy("_handle_llm")(args, use_json=use_json)
         elif args.command == "settings":
-            rc = _handle_settings(args, global_dry_run=global_dry_run, use_json=use_json)
+            rc = _lazy("_handle_settings")(args, global_dry_run=global_dry_run, use_json=use_json)
         elif args.command == "secrets":
-            rc = _handle_secrets(args, global_dry_run=global_dry_run, use_json=use_json)
+            rc = _lazy("_handle_secrets")(args, global_dry_run=global_dry_run, use_json=use_json)
         elif args.command == "db":
-            rc = _handle_db(args, use_json=use_json)
+            rc = _lazy("_handle_db")(args, use_json=use_json)
         elif args.command == "mock-api":
-            rc = _handle_mock_api(args, use_json=use_json)
+            rc = _lazy("_handle_mock_api")(args, use_json=use_json)
         elif args.command == "doctor":
             from soclens.doctor import format_doctor_report, run_doctor_checks
 
@@ -537,20 +567,20 @@ def main() -> None:
         if rc != 0:
             sys.exit(rc)
     except (
-        ConfigurationError,
-        LocalLLMError,
-        RecordedFutureError,
-        SecretStoreError,
-        SentinelOneError,
-        SigmaConfigurationError,
-        SplunkESError,
-        SyncLockError,
+        _lazy("ConfigurationError"),
+        _lazy("LocalLLMError"),
+        _lazy("RecordedFutureError"),
+        _lazy("SecretStoreError"),
+        _lazy("SentinelOneError"),
+        _lazy("SigmaConfigurationError"),
+        _lazy("SplunkESError"),
+        _lazy("SyncLockError"),
         FileNotFoundError,
         NotADirectoryError,
         ValueError,
         RuntimeError,
     ) as exc:
-        _emit_cli_error(exc, use_json=use_json)
+        _lazy("_emit_cli_error")(exc, use_json=use_json)
         sys.exit(1)
     finally:
         if use_insecure_ssl:

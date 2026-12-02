@@ -1750,15 +1750,17 @@
       if (lf !== "ALL" && a.lifecycle !== lf) return false;
       if (v !== "ALL" && a.verdict !== v) return false;
       if (q) {
-        const notesTxt = (a.notes || []).map(function (n) {
-          return String((n && n.author) || "") + " " + String((n && n.text) || "");
-        }).join(" ");
-        const hay = [
-          a.id, a.native_id, a.source, a.tenant, a.siteCode, a.rule,
-          a.host, a.user, a.ip, a.assignee, a.platformStatus,
-          a.latestNote, notesTxt, a.entities.join(" "),
-        ].join(" ").toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!a._searchText) {
+          const notesTxt = (a.notes || []).map(function (n) {
+            return String((n && n.author) || "") + " " + String((n && n.text) || "");
+          }).join(" ");
+          a._searchText = [
+            a.id, a.native_id, a.source, a.tenant, a.siteCode, a.rule,
+            a.host, a.user, a.ip, a.assignee, a.platformStatus,
+            a.latestNote, notesTxt, a.entities.join(" "),
+          ].join(" ").toLowerCase();
+        }
+        if (!a._searchText.includes(q)) return false;
       }
       return true;
     });
@@ -2347,11 +2349,40 @@
       return;
     }
 
-    for (const a of rows) {
+    function getBulkBarHandlers() {
+      return {
+        onAssign: async function () {
+          const targets = getFilteredItems().filter(function (it) { return checkedItemIds.has(it.id); });
+          for (const it of targets) {
+            try { await assignToSelf(it); } catch (_e) {}
+          }
+        },
+        onTriage: function () {
+          const targets = getFilteredItems().filter(function (it) { return checkedItemIds.has(it.id); });
+          targets.slice(0, 5).forEach(function (it) { runInvestigation(it, { mode: "full_investigation" }); });
+        },
+        onClose: function () {
+          const ids = Array.from(checkedItemIds);
+          if (ids.length) openCloseModal(ids[0], ids);
+        },
+        onClear: function () {
+          checkedItemIds.clear();
+          if (window.SOCLensQueueBulk) {
+            window.SOCLensQueueBulk.resetAnchor();
+            window.SOCLensQueueBulk.updateBulkBar(checkedItemIds, getBulkBarHandlers());
+          }
+          renderQueueTable();
+        },
+      };
+    }
+
+    function buildQueueRow(a, rowIdx) {
       const tr = document.createElement("tr");
       tr.id = "qrow-" + domSafeId(a.id);
+      tr.dataset.eventKey = a.event_key || "";
       if (a.id === focusedItemId) tr.classList.add("focused");
       if (a.id === jumpedItemId) tr.classList.add("jumped");
+      if (checkedItemIds.has(a.id)) tr.classList.add("selected-row");
       tr.title = "Left-click to focus • Right-click or click ⋯ for pivot/close actions";
 
       tr.addEventListener("click", function () {
@@ -2361,15 +2392,33 @@
         Ctx.attachContextTrigger(tr, function () { return buildQueueRowMenu(a); });
       }
 
-      // 1. Pinned Checkbox
+      // 1. Pinned Checkbox (decoupled from full Inspector/Chat/Watchlist rebuilds)
       const tdChk = document.createElement("td");
       tdChk.addEventListener("click", function (ev) { ev.stopPropagation(); });
       const chk = document.createElement("input");
       chk.type = "checkbox";
       chk.checked = checkedItemIds.has(a.id);
-      chk.addEventListener("change", function () {
-        if (chk.checked) checkedItemIds.add(a.id);
-        else checkedItemIds.delete(a.id);
+      let lastClickShift = false;
+      chk.addEventListener("click", function (ev) {
+        lastClickShift = Boolean(ev && ev.shiftKey);
+      });
+      chk.addEventListener("change", function (ev) {
+        if (window.SOCLensQueueBulk) {
+          const fakeEv = { target: chk, shiftKey: lastClickShift || Boolean(ev && ev.shiftKey) };
+          lastClickShift = false;
+          window.SOCLensQueueBulk.handleRowCheckboxClick(fakeEv, rowIdx, rows, checkedItemIds, tbody);
+          // Also keep checkedItemIds synced by a.id
+          for (const it of rows) {
+            if (checkedItemIds.has(it.event_key)) checkedItemIds.add(it.id);
+            else if (fakeEv.shiftKey) checkedItemIds.delete(it.id);
+          }
+          if (chk.checked) checkedItemIds.add(a.id);
+          else checkedItemIds.delete(a.id);
+          window.SOCLensQueueBulk.updateBulkBar(checkedItemIds, getBulkBarHandlers());
+        } else {
+          if (chk.checked) checkedItemIds.add(a.id);
+          else checkedItemIds.delete(a.id);
+        }
         syncMasterCheckbox(rows);
       });
       tdChk.appendChild(chk);
@@ -2378,13 +2427,35 @@
       for (const col of visibleCols) {
         tr.appendChild(renderQueueCell(a, col.key, rows));
       }
-      tbody.appendChild(tr);
+      return tr;
     }
 
+    if (window.SOCLensVirtualTable && typeof window.SOCLensVirtualTable.render === "function") {
+      window.SOCLensVirtualTable.render({
+        container: tableWrap,
+        tbody: tbody,
+        rows: rows,
+        threshold: 120,
+        rowHeight: 38,
+        colSpan: 1 + visibleCols.length,
+        renderRow: buildQueueRow,
+        getFocusedIndex: function () {
+          return rows.findIndex(function (x) { return x.id === focusedItemId; });
+        },
+      });
+    } else {
+      for (let i = 0; i < rows.length; i++) {
+        tbody.appendChild(buildQueueRow(rows[i], i));
+      }
+      if (tableWrap) tableWrap.scrollTop = savedScrollTop;
+    }
+
+    if (window.SOCLensQueueBulk) {
+      window.SOCLensQueueBulk.updateBulkBar(checkedItemIds, getBulkBarHandlers());
+    }
     syncMasterCheckbox(rows);
     renderInspector();
     renderQueueChat();
-    if (tableWrap) tableWrap.scrollTop = savedScrollTop;
   }
 
   function getExplicitFocusedItem() {
@@ -4501,14 +4572,20 @@
       }
 
       if (showTools && p.tool_calls && Array.isArray(p.tool_calls) && p.tool_calls.length > 0) {
-        const tcNote = document.createElement("div");
-        tcNote.style.fontSize = "10.5px";
-        tcNote.style.color = "var(--accent-soft)";
-        tcNote.style.marginTop = "4px";
-        tcNote.textContent = "Tools queried (" + p.tool_calls.length + "): " + p.tool_calls.map(function (t) {
-          return (t && (t.tool || t.name)) ? (t.tool || t.name) : "tool";
-        }).join(", ");
-        aCard.appendChild(tcNote);
+        if (window.SOCLensChatToolsTrace && typeof window.SOCLensChatToolsTrace.createBox === "function") {
+          aCard.appendChild(window.SOCLensChatToolsTrace.createBox(p.tool_calls, {
+            onInspectRun: p.run_id && shell ? function () { shell.switchView("logs", { runId: p.run_id }); } : null,
+          }));
+        } else {
+          const tcNote = document.createElement("div");
+          tcNote.style.fontSize = "10.5px";
+          tcNote.style.color = "var(--accent-soft)";
+          tcNote.style.marginTop = "4px";
+          tcNote.textContent = "Tools queried (" + p.tool_calls.length + "): " + p.tool_calls.map(function (t) {
+            return (t && (t.tool || t.name)) ? (t.tool || t.name) : "tool";
+          }).join(", ");
+          aCard.appendChild(tcNote);
+        }
       }
 
       const snippet = extractConciseLines(p.answer_markdown || a.shortNote);
@@ -4624,9 +4701,16 @@
     }
 
     const savedScroll = nextScopeKey ? queueChatScrollByScope.get(nextScopeKey) : null;
+    const qComposerEl = document.getElementById("queueChatComposerRow");
+    if (!window._qChatScrollCtrl && stream && window.SOCLensChatScroll) {
+      window._qChatScrollCtrl = window.SOCLensChatScroll.create(stream, qComposerEl);
+    }
     if (switchedScope && typeof savedScroll === "number" && savedScroll > 0 && !isBusy) {
       stream.scrollTop = savedScroll;
-    } else if (wasNearBottom || isBusy) {
+      if (window._qChatScrollCtrl) window._qChatScrollCtrl.setPillVisible(false);
+    } else if (window._qChatScrollCtrl) {
+      window._qChatScrollCtrl.maybeAutoScroll(isBusy);
+    } else if (wasNearBottom) {
       stream.scrollTop = stream.scrollHeight;
     }
   }
@@ -4812,6 +4896,11 @@
       };
       if (o.template) invBody.template = o.template;
       if (o.analystActions) invBody.analyst_actions = o.analystActions;
+      if (window.SOCLensQueueDock && typeof window.SOCLensQueueDock.getSelectedModelOverride === "function") {
+        const ov = window.SOCLensQueueDock.getSelectedModelOverride();
+        if (ov.provider) invBody.provider = ov.provider;
+        if (ov.model) invBody.model = ov.model;
+      }
       const res = await API.apiFetch("/api/ai/investigate", {
         method: "POST",
         body: invBody,
@@ -5342,7 +5431,12 @@
     }
 
     const bd = document.getElementById("closeModalBackdrop");
-    if (bd) bd.classList.add("open");
+    if (bd) {
+      bd.classList.add("open");
+      if (shell && typeof shell.trapModalFocus === "function") {
+        window._qCloseModalTrap = shell.trapModalFocus(bd, function () { closeCloseModal(); });
+      }
+    }
 
     await renderPlatformControls(primary);
   }
@@ -5357,6 +5451,10 @@
     const wrap = document.getElementById("cmPlatformControls");
     if (!wrap) return;
     wrap.innerHTML = "";
+
+    if (window.SOCLensQueueCloseoutModal && window.SOCLensQueueCloseoutModal.renderPluginControls(wrap, primary, {})) {
+      return;
+    }
 
     if (primary.source === "SPLUNK") {
       activeEsSchema = { source: "fallback", statuses: ES_FALLBACK_STATUSES, dispositions: ES_FALLBACK_DISPOSITIONS, default_owner: "soc_analyst" };
@@ -6315,14 +6413,19 @@
       dragging = true;
       ev.preventDefault();
     });
+    let lastPct = null;
     window.addEventListener("mousemove", function (ev) {
       if (!dragging) return;
       const rect = container.getBoundingClientRect();
       if (!rect.width) return;
       const pct = Math.max(38, Math.min(72, ((ev.clientX - rect.left) / rect.width) * 100));
+      lastPct = pct;
       left.style.flex = "0 0 " + pct.toFixed(1) + "%";
     });
     window.addEventListener("mouseup", function () {
+      if (dragging && lastPct !== null && window.SOCLensQueueDock) {
+        window.SOCLensQueueDock.saveSplitRatio(lastPct);
+      }
       dragging = false;
     });
   }
@@ -6466,9 +6569,29 @@
       });
     }
 
+    let qSearchTimer = null;
     for (const [id, evName] of [["qSearch", "input"], ["qTenant", "change"], ["qSeverity", "change"], ["qStateFilter", "change"], ["qVerdict", "change"]]) {
       const el = document.getElementById(id);
-      if (el) el.addEventListener(evName, renderQueue);
+      if (el) {
+        if (id === "qSearch") {
+          el.addEventListener("input", function () {
+            clearTimeout(qSearchTimer);
+            qSearchTimer = setTimeout(renderQueue, 140);
+          });
+        } else {
+          el.addEventListener(evName, renderQueue);
+        }
+      }
+    }
+    if (window.SOCLensQueueDock) {
+      window.SOCLensQueueDock.bindDockControls();
+      window.SOCLensQueueDock.populateModelSelectors({ probe: false });
+      const qProvSel = document.getElementById("qProviderSelect");
+      if (qProvSel) {
+        qProvSel.addEventListener("change", function () {
+          window.SOCLensQueueDock.populateModelSelectors({ probe: false });
+        });
+      }
     }
     const qSearchInp = document.getElementById("qSearch");
     if (qSearchInp && window.SOCLensChatCommon && typeof window.SOCLensChatCommon.attachAutoRefangPaste === "function") {
@@ -7151,7 +7274,18 @@
           }
         }
         syncQueueRunTimer();
-        renderQueue();
+        const escEk = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function") ? CSS.escape(ek) : String(ek).replace(/["\\]/g, "\\$&");
+        const targetRow = document.querySelector('#queueTableBody tr[data-event-key="' + escEk + '"]');
+        const targetItem = queueItems.find(function (x) { return x.event_key === ek; });
+        if (targetRow && targetItem) {
+          const oldAiCell = targetRow.querySelector('td[data-col-key="ai_verdict"]');
+          if (oldAiCell) {
+            const newAiCell = renderQueueCell(targetItem, "ai_verdict", getFilteredItems());
+            oldAiCell.replaceWith(newAiCell);
+          }
+        } else {
+          renderQueue();
+        }
         if (curFocused && curFocused.event_key === ek) {
           renderInspector();
           if (chatPopoutOpen) renderQueueChat();

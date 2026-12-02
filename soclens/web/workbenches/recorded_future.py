@@ -9,7 +9,6 @@ from urllib.parse import quote
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.alert_cache import (
     CACHE_SOURCE_RF,
@@ -30,6 +29,7 @@ from soclens.rf_formatters import (
     normalize_playbook_alert,
 )
 from soclens.settings import is_settings_locked
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,
     redact_web_payload,

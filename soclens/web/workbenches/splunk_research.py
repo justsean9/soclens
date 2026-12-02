@@ -8,7 +8,6 @@ from urllib.parse import quote
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.agent_tools import validate_readonly_spl
 from soclens.alert_cache import (
@@ -27,6 +26,7 @@ from soclens.splunk_es import (
     SplunkESError,
 )
 from soclens.splunk_rf_enrichment import SplunkRFEnricher
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
     parse_strict_bool,

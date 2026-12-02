@@ -31,6 +31,7 @@ from .auth import CopilotTokenResolver
 from .base_transport import _BaseCopilotTransport
 from .common import _USER_AGENT, _graph_resource_from_url, _resolve_copilot_attr
 
+
 class M365CopilotTransport(_BaseCopilotTransport):
     """Enterprise Microsoft 365 Copilot Chat API transport (Microsoft Graph Beta)."""
 

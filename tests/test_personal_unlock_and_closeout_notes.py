@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -696,9 +697,10 @@ def test_user_unlock_topbar_and_queue_ui_contracts() -> None:
     for css_tok in (".topbar-userkey-btn", ".topbar-userkey-btn.unlocked", ".user-unlock-modal"):
         assert css_tok in css_src, css_tok
 
+    onboarding_js = (static_dir / "shell" / "onboarding_wizard.js").read_text(encoding="utf-8")
     assert "promptUserUnlock" in app_js
     assert "renderTopbarUserKeyPill" in app_js
-    assert 'placeholder = "Password (opt. if no token)"' in app_js
+    assert 'placeholder = "Password (opt. if no token)"' in (app_js + onboarding_js)
 
     assert "_handlePersonalCredError" in q_js
     assert "promptUserUnlock" in q_js
@@ -761,7 +763,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                         "status_label": "New",
                         "owner": "unassigned",
                         "notes": [],
-                        "_time": "2026-11-29T04:00:00Z",
+                        "_time": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "total": 1,
@@ -818,7 +820,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                             "id": f"mc-bulk-{note_counter['seq']}",
                             "content": str(note).strip(),
                             "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
-                            "create_time": "2026-11-29T04:11:48Z",
+                            "create_time": (datetime.now(UTC) - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         }
                     )
             return {"backend": "mc_v2", "updated_ids": list(record_ids)}
@@ -835,7 +837,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                 "title": "",
                 "content": f"{title}\n{content}" if title else content,
                 "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
-                "create_time": "2026-11-29T04:11:49Z",
+                "create_time": (datetime.now(UTC) - timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
             server_notes.setdefault(record_id, []).append(rec)
             return copy.deepcopy(rec)

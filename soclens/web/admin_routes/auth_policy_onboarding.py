@@ -7,7 +7,6 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.agent_tools import READONLY_TOOL_NAMES
 from soclens.settings import (
@@ -16,6 +15,7 @@ from soclens.settings import (
     get_profile_settings,
     get_settings_storage_info,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
     is_request_tier2,

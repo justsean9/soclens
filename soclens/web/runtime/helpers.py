@@ -378,6 +378,7 @@ def _release_runtime_resources(
     fast_poll_threads: dict[str, threading.Thread] | None = None,
     live_sync_stop_event: threading.Event | None = None,
     mock_api_manager: MockAPIManager | None = None,
+    audit_store: Any = None,
 ) -> None:
     """Idempotently detach logger handlers and dispose runtime resources."""
     shutdown_event.set()
@@ -423,6 +424,16 @@ def _release_runtime_resources(
         auth_manager.clear_sessions()
     except Exception:
         pass
+    if audit_store is not None and callable(getattr(audit_store, "close", None)):
+        try:
+            audit_store.close()
+        except Exception:
+            pass
+    if callable(getattr(log_store, "close", None)):
+        try:
+            log_store.close()
+        except Exception:
+            pass
     try:
         storage.dispose()
     except Exception:
@@ -463,7 +474,7 @@ def _poll_live_sync_step(
         for src, sig in cur_snaps.items():
             sig_tf = str(sig[0] or "last_24h") if isinstance(sig, (list, tuple)) and len(sig) >= 2 else "last_24h"
             sig_fetched = float(sig[1] or 0.0) if isinstance(sig, (list, tuple)) and len(sig) >= 2 else 0.0
-            local_entry = rt.alert_cache.get(src)
+            local_entry = rt.alert_cache.peek(src)
             if (
                 local_entry is None
                 or sig_fetched > (local_entry.fetched_at + 1e-6)

@@ -973,7 +973,10 @@ def test_t1_f06_04_workstation_profile_scoping_vs_global_shared_tables(
                     reason="Shared audit",
                 )
             )
-            shared_audits = stor_b.query_audit_entries(event_key="rf_alert:default:rf-shared-1")
+            shared_audits = stor_b.query_audit_entries(
+                event_key="rf_alert:default:rf-shared-1",
+                profile_name="*",
+            )
             assert shared_audits
         finally:
             stor_b.dispose()

@@ -594,6 +594,7 @@ class WebRuntimeState(RuntimeLifecycleMixin):
                 fast_poll_threads=self._fast_poll_threads,
                 live_sync_stop_event=self._live_sync_stop_event,
                 mock_api_manager=self.mock_api_manager,
+                audit_store=self.ai_audit_store,
             )
             logger.info(
                 "SOCLens runtime initialized in %.2fs (storage=%s).",

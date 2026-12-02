@@ -59,6 +59,24 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
         redacted_raw = redact_sensitive_data(dict(event_dict))
         return dict(redacted_raw) if isinstance(redacted_raw, Mapping) else {}
 
+    def get_existing_unique_event_keys(self, event_keys: Sequence[str]) -> set[str]:
+        """Return subset of ``event_keys`` already present in ``unique_events``."""
+        clean_keys = [str(k or "").strip() for k in event_keys if str(k or "").strip()]
+        if not clean_keys:
+            return set()
+        self._ensure_ready()
+        found: set[str] = set()
+        with self.session() as sess:
+            for start in range(0, len(clean_keys), 500):
+                chunk = clean_keys[start : start + 500]
+                for row in sess.execute(
+                    select(unique_events_table.c.event_key).where(
+                        unique_events_table.c.event_key.in_(chunk)
+                    )
+                ).all():
+                    found.add(str(row[0]))
+        return found
+
     def upsert_unique_event(
         self,
         event_dict: Mapping[str, Any],
@@ -75,6 +93,15 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
         meta_raw = clean.get("metadata")
         meta = dict(meta_raw) if isinstance(meta_raw, Mapping) else {}
         meta.pop("images", None)
+
+        clean_src = str(clean.get("source_kind") or "event")
+        deduped_iocs: list[tuple[str, str, str, str]] = []
+        for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(clean)):
+            raw_ind = str(ind_raw or "").strip()[:512]
+            norm_ind = raw_ind.lower()
+            clean_type = str(ind_type or "").strip().lower()[:32] or "ioc"
+            if norm_ind and clean_type:
+                deduped_iocs.append((norm_ind, raw_ind, clean_type, ev_key))
 
         def _tx(sess: Session) -> bool:
             existing = sess.execute(
@@ -96,24 +123,29 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
             }
             if existing is None:
                 sess.execute(insert(unique_events_table).values(event_key=ev_key, **values))
-                return True
-            sess.execute(
-                update(unique_events_table)
-                .where(unique_events_table.c.event_key == ev_key)
-                .values(**values)
-            )
-            return False
+                inserted = True
+            else:
+                sess.execute(
+                    update(unique_events_table)
+                    .where(unique_events_table.c.event_key == ev_key)
+                    .values(**values)
+                )
+                inserted = False
+            if deduped_iocs and self._dialect in ("postgres", "sqlite"):
+                self._bulk_upsert_ioc_sightings(sess, clean_src, deduped_iocs, now, False)
+            return inserted
 
         is_new = self._run_write_tx(_tx)
 
-        for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(clean)):
-            self.upsert_ioc_sighting(
-                indicator=ind_raw,
-                indicator_type=ind_type,
-                source=str(clean.get("source_kind") or "event"),
-                event_key=ev_key,
-                seen_at=now,
-            )
+        if deduped_iocs and self._dialect not in ("postgres", "sqlite"):
+            for _norm, ind_raw, clean_type, _ek in deduped_iocs:
+                self.upsert_ioc_sighting(
+                    indicator=ind_raw,
+                    indicator_type=clean_type,
+                    source=clean_src,
+                    event_key=ev_key,
+                    seen_at=now,
+                )
         return is_new
 
     def mark_events_seen_batch(self, events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -122,40 +154,57 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
         if not events:
             return []
         now = time.time()
+        candidates: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        seen_in_batch: set[str] = set()
+        for raw_ev in events:
+            clean = self._sanitize_event_payload(raw_ev)
+            ev_key = str(clean.get("event_key") or "").strip()
+            if not ev_key or ev_key in seen_in_batch:
+                continue
+            seen_in_batch.add(ev_key)
+            meta_raw = clean.get("metadata")
+            meta = dict(meta_raw) if isinstance(meta_raw, Mapping) else {}
+            meta.pop("images", None)
+            row_vals = {
+                "event_key": ev_key,
+                "source_kind": str(clean.get("source_kind") or "")[:64],
+                "native_id": str(clean.get("native_id") or "")[:256],
+                "scope": str(clean.get("scope") or "default")[:128],
+                "title": str(clean.get("title") or ""),
+                "severity": str(clean.get("severity") or "")[:64],
+                "status": str(clean.get("status") or "")[:64],
+                "event_timestamp": str(clean.get("timestamp") or "")[:64],
+                "summary": str(clean.get("summary") or ""),
+                "metadata_json": _json_dumps_safe(meta),
+                "updated_at": now,
+            }
+            candidates.append((ev_key, clean, row_vals))
+
+        if not candidates:
+            return []
+
+        candidate_keys = [c[0] for c in candidates]
 
         def _tx(sess: Session) -> list[dict[str, Any]]:
-            newly_seen: list[dict[str, Any]] = []
-            seen_in_batch: set[str] = set()
-            existing_keys = {
-                str(r[0])
-                for r in sess.execute(select(unique_events_table.c.event_key)).all()
-            }
-            for raw_ev in events:
-                clean = self._sanitize_event_payload(raw_ev)
-                ev_key = str(clean.get("event_key") or "").strip()
-                if not ev_key or ev_key in seen_in_batch or ev_key in existing_keys:
-                    continue
-                seen_in_batch.add(ev_key)
-                existing_keys.add(ev_key)
-                meta_raw = clean.get("metadata")
-                meta = dict(meta_raw) if isinstance(meta_raw, Mapping) else {}
-                meta.pop("images", None)
-                sess.execute(
-                    insert(unique_events_table).values(
-                        event_key=ev_key,
-                        source_kind=str(clean.get("source_kind") or "")[:64],
-                        native_id=str(clean.get("native_id") or "")[:256],
-                        scope=str(clean.get("scope") or "default")[:128],
-                        title=str(clean.get("title") or ""),
-                        severity=str(clean.get("severity") or "")[:64],
-                        status=str(clean.get("status") or "")[:64],
-                        event_timestamp=str(clean.get("timestamp") or "")[:64],
-                        summary=str(clean.get("summary") or ""),
-                        metadata_json=_json_dumps_safe(meta),
-                        updated_at=now,
+            existing_keys: set[str] = set()
+            for start in range(0, len(candidate_keys), 500):
+                chunk_keys = candidate_keys[start : start + 500]
+                for r in sess.execute(
+                    select(unique_events_table.c.event_key).where(
+                        unique_events_table.c.event_key.in_(chunk_keys)
                     )
-                )
+                ).all():
+                    existing_keys.add(str(r[0]))
+            to_insert: list[dict[str, Any]] = []
+            newly_seen: list[dict[str, Any]] = []
+            for ev_key, clean, row_vals in candidates:
+                if ev_key in existing_keys:
+                    continue
+                existing_keys.add(ev_key)
+                to_insert.append(row_vals)
                 newly_seen.append(clean)
+            if to_insert:
+                sess.execute(insert(unique_events_table), to_insert)
             return newly_seen
 
         return self._run_write_tx(_tx)

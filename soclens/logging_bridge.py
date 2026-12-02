@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from soclens.agent_audit import redact_sensitive_data
 
@@ -216,14 +217,32 @@ class AppLogStore:
         self._file_lock = threading.Lock()
         self._file_sink_path: Path | None = None
         self._file_sink_max_bytes: int = 2_000_000
+        self._file_fh: Any = None
+        self._file_bytes: int = 0
         self._on_entry: Callable[[LogEntry], None] | None = None
         self._total_count = 0
         self._warning_count = 0
         self._error_count = 0
 
+    def _close_file_fh_locked(self) -> None:
+        fh = self._file_fh
+        self._file_fh = None
+        self._file_bytes = 0
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        """Close the persistent debug log file handle if open."""
+        with self._file_lock:
+            self._close_file_fh_locked()
+
     def set_file_sink(self, path: Path | str | None, *, max_bytes: int = 2_000_000) -> None:
         """Configure a rotating persistent debug log file sink (with secret redaction)."""
         with self._file_lock:
+            self._close_file_fh_locked()
             self._file_sink_path = Path(path) if path is not None else None
             self._file_sink_max_bytes = max(10_000, int(max_bytes))
 
@@ -234,15 +253,35 @@ class AppLogStore:
             if path is None:
                 return
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if path.is_file() and path.stat().st_size >= max_bytes:
+                if self._file_fh is not None and self._file_bytes >= max_bytes:
+                    self._close_file_fh_locked()
                     backup = path.with_name(f"{path.name}.1")
                     try:
                         if backup.is_file():
                             backup.unlink()
                     except OSError:
                         pass
-                    path.replace(backup)
+                    if path.is_file():
+                        path.replace(backup)
+                elif self._file_fh is None and path.is_file():
+                    cur_sz = path.stat().st_size
+                    if cur_sz >= max_bytes:
+                        backup = path.with_name(f"{path.name}.1")
+                        try:
+                            if backup.is_file():
+                                backup.unlink()
+                        except OSError:
+                            pass
+                        path.replace(backup)
+                        self._file_bytes = 0
+                    else:
+                        self._file_bytes = cur_sz
+
+                if self._file_fh is None or getattr(self._file_fh, "closed", False):
+                    self._file_fh = None
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    self._file_fh = path.open("a", encoding="utf-8")
+
                 ts_utc = (
                     entry.created_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
                     if entry.created_utc is not None
@@ -254,10 +293,11 @@ class AppLogStore:
                     else entry.source
                 )
                 line = f"{ts_utc} [{entry.level}] [{tag}] {entry.message}\n"
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
-            except OSError:
-                pass
+                self._file_fh.write(line)
+                self._file_fh.flush()
+                self._file_bytes += len(line.encode("utf-8", errors="replace"))
+            except (OSError, ValueError):
+                self._close_file_fh_locked()
 
     def set_on_entry(self, callback: Callable[[LogEntry], None] | None) -> None:
         """Register or clear the callback invoked whenever a new entry is appended."""

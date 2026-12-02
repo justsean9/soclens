@@ -10,6 +10,7 @@ from typing import Any, Literal
 from soclens.agent_audit import redact_sensitive_data
 from soclens.agent_policy import InvestigationMode
 
+
 @dataclass
 class InvestigationResult:
     """Structured outcome returned by ``SocAgentOrchestrator.investigate``."""

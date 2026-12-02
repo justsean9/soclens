@@ -192,6 +192,8 @@ class SSEEventBus:
             if self._closed:
                 return
             subs = list(self._subscribers)
+        if not subs:
+            return
         item = (event_type, data)
         for sub in subs:
             self._enqueue_on_subscriber(sub, item)

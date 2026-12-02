@@ -51,6 +51,7 @@ from .common import (
     logger,
 )
 
+
 class _MsalHttpResponse:
     """Minimal response wrapper satisfying MSAL's ``HttpClient`` protocol."""
 

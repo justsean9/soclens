@@ -51,7 +51,6 @@ from soclens.sigma import (
     convert_sigma_rule,
     export_rules_to_splunk,
     interactive_loop,
-    load_rules,
     load_sigma_config,
     parse_field_list,
     parse_key_value_mapping,
@@ -1478,9 +1477,11 @@ def _handle_sigma(args: argparse.Namespace, client: Any, *, use_json: bool) -> i
             print("\n".join(item["stanzas"]))
         return 0
 
+    import soclens.cli as _c
+
     rules = _run_quiet_if_json(
         use_json,
-        load_rules,
+        _c.load_rules,
         client,
         refresh=args.refresh,
         days=args.days,

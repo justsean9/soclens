@@ -13,7 +13,6 @@ from urllib.parse import (
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.config import (
     COPILOT_LLM_PROVIDERS,
@@ -30,6 +29,7 @@ from soclens.copilot import (
     get_microsoft_auth_manager,
 )
 from soclens.settings import MS_COPILOT_AUTH_MODES
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
     parse_strict_bool,

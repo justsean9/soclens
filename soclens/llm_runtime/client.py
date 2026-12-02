@@ -36,7 +36,6 @@ from soclens.config import (
     parse_ssl_verify,
     suppress_insecure_ssl_warnings,
 )
-from soclens.perf import compute_retry_delay
 from soclens.copilot import (
     CopilotDirectLineTransport,
     CopilotStudioD2ETransport,
@@ -44,6 +43,7 @@ from soclens.copilot import (
     SecurityCopilotTransport,
     is_copilot_d2e_url,
 )
+from soclens.perf import compute_retry_delay
 
 from .errors_templates import (
     _RETRYABLE_STATUS_CODES,

@@ -21,6 +21,7 @@ from soclens.logos.brand_sync import (
     extract_domains_and_skipped_from_entities,
     extract_domains_from_watchlist_entities,
     filter_brand_hash_lists,
+    filter_brand_issues,
     filter_domain_watchlists,
     get_domains_from_watchlist,
     is_pid_alive,

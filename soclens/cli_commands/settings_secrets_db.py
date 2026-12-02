@@ -23,11 +23,9 @@ from soclens.config import (
     SecretStoreConfig,
     get_secret_store_config,
     get_workspace_dir,
-    hydrate_secrets_from_store,
 )
 from soclens.secret_stores import (
     SecretStoreError,
-    build_secret_store_provider,
     parse_secret_ref,
 )
 from soclens.settings import (
@@ -687,7 +685,7 @@ def _maybe_hydrate_startup_secrets(args: argparse.Namespace) -> None:
         if not cfg.is_enabled or not cfg.secret_map:
             return
         logger.info("Hydrating mapped secrets from %s secret store...", cfg.provider)
-        hydrated = hydrate_secrets_from_store(overwrite_existing=False)
+        hydrated = _cli_mod().hydrate_secrets_from_store(overwrite_existing=False)
         logger.info(
             "Secret store startup hydration complete (%d secret(s) loaded).",
             len(hydrated),
@@ -715,7 +713,7 @@ def _handle_secrets(
 
     if subcmd == "test":
         cfg = _require_enabled_secret_store(_build_secret_store_config_from_args(args))
-        with build_secret_store_provider(cfg) as provider:
+        with _cli_mod().build_secret_store_provider(cfg) as provider:
             info = provider.test_connection()
         if use_json:
             _emit_json(info)
@@ -728,7 +726,7 @@ def _handle_secrets(
         limit = int(args.limit)
         if limit < 1:
             raise ValueError("--limit must be at least 1.")
-        with build_secret_store_provider(cfg) as provider:
+        with _cli_mod().build_secret_store_provider(cfg) as provider:
             entries = provider.list_secrets(query=args.search or "", limit=limit)
         serialized_entries = [
             {
@@ -761,7 +759,7 @@ def _handle_secrets(
     if subcmd == "fields":
         cfg = _require_enabled_secret_store(_build_secret_store_config_from_args(args))
         reveal = bool(getattr(args, "reveal", False))
-        with build_secret_store_provider(cfg) as provider:
+        with _cli_mod().build_secret_store_provider(cfg) as provider:
             entries = provider.list_secret_fields(args.secret_id)
             revealed_map: dict[str, str] = {}
             if reveal and entries:
@@ -988,7 +986,7 @@ def _handle_secrets(
         if has_cli_override:
             to_apply: dict[str, str] = {}
             if target_map:
-                with build_secret_store_provider(cfg) as provider:
+                with _cli_mod().build_secret_store_provider(cfg) as provider:
                     resolved = provider.resolve_mapped_settings(target_map)
                 for setting_key, secret_val in resolved.items():
                     if setting_key not in all_secret_managed_keys:
@@ -1003,7 +1001,7 @@ def _handle_secrets(
                     set_session_overrides(to_apply, vault_hydrated=True)
             pulled_masked = {k: mask_secret(v) for k, v in to_apply.items()}
         else:
-            pulled_masked = hydrate_secrets_from_store(
+            pulled_masked = _cli_mod().hydrate_secrets_from_store(
                 force=force_flag,
                 overwrite_existing=overwrite_flag,
             )

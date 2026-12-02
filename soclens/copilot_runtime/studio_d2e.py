@@ -33,6 +33,7 @@ from .auth import CopilotTokenResolver
 from .base_transport import _BaseCopilotTransport
 from .common import _USER_AGENT, _powerplatform_resource_from_url
 
+
 class CopilotStudioD2ETransport(_BaseCopilotTransport):
     """Copilot Studio Direct-to-Engine (D2E) POST + SSE transport.
 

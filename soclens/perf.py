@@ -26,8 +26,9 @@ logger = logging.getLogger("soclens.perf")
 # ---------------------------------------------------------------------------
 # 1. Fast JSON (orjson -> compact stdlib json fallback)
 # ---------------------------------------------------------------------------
+_orjson: Any = None
 try:
-    import orjson as _orjson  # type: ignore[import-not-found]
+    import orjson as _orjson  # type: ignore[import-not-found,no-redef]
 
     HAS_ORJSON = True
 except ImportError:
@@ -146,8 +147,9 @@ def cached_user_regex(pattern: str, ignore_case: bool = True) -> Any:
 # ---------------------------------------------------------------------------
 # 3. Persistent Disk TTL Cache (diskcache -> bounded in-memory TTL fallback)
 # ---------------------------------------------------------------------------
+_diskcache: Any = None
 try:
-    import diskcache as _diskcache  # type: ignore[import-untyped]
+    import diskcache as _diskcache  # type: ignore[import-not-found,import-untyped,no-redef]
 
     HAS_DISKCACHE = True
 except ImportError:
@@ -361,8 +363,9 @@ def parse_http_retry_after(headers: Mapping[str, Any] | None, *, max_wait: float
 # ---------------------------------------------------------------------------
 # 5. Jittered Exponential Backoff & Tenacity Support
 # ---------------------------------------------------------------------------
+_tenacity: Any = None
 try:
-    import tenacity as _tenacity  # type: ignore[import-not-found]
+    import tenacity as _tenacity  # type: ignore[import-not-found,no-redef]
 
     HAS_TENACITY = True
 except ImportError:
@@ -403,8 +406,9 @@ def sleep_with_cancel(delay: float, stop_event: threading.Event | None = None) -
 # ---------------------------------------------------------------------------
 # 6. Compiled C jq Evaluator (jq -> graceful None fallback)
 # ---------------------------------------------------------------------------
+_jq: Any = None
 try:
-    import jq as _jq  # type: ignore[import-untyped]
+    import jq as _jq  # type: ignore[import-not-found,import-untyped,no-redef]
 
     HAS_JQ = True
 except ImportError:
@@ -433,8 +437,9 @@ def eval_jq_query(expr: str, data: Any, *, max_results: int = 200) -> list[Any]:
 # ---------------------------------------------------------------------------
 # 7. Optional In-Process Keyring Bridge & HTTP/2 Detection
 # ---------------------------------------------------------------------------
+_keyring: Any = None
 try:
-    import keyring as _keyring  # type: ignore[import-not-found]
+    import keyring as _keyring  # type: ignore[import-not-found,no-redef]
 
     HAS_KEYRING = True
 except ImportError:

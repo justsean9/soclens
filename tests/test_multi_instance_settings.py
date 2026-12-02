@@ -31,6 +31,7 @@ def _make_app(tmp_path: Path):
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="test-token",
+        admin_enabled=True,
         session_state={"preload_alerts": False},
     )
     auth_headers = _auth_headers(app, "test-token")
@@ -236,7 +237,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "title": f"RF Alert from {self.inst}",
                         "risk": {"score": 80},
                         "status": "New",
-                        "triggered": "2026-11-28T18:00:00Z",
+                        "triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "counts": {"total": 1},
@@ -251,7 +252,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                     "id": alert_id,
                     "title": f"RF Detail from {self.inst}",
                     "status": "New",
-                    "triggered": "2026-11-28T18:00:00Z",
+                    "triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
             }
 
@@ -267,7 +268,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "threatName": f"S1 Threat {self.inst}",
                         "severity": "high",
                         "incidentStatus": "unresolved",
-                        "createdAt": "2026-11-28T18:05:00Z",
+                        "createdAt": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     },
                 }
             ]
@@ -284,7 +285,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "rule_name": f"ES Notable {self.inst}",
                         "urgency": "high",
                         "status_label": "New",
-                        "_time": "2026-11-28T18:10:00Z",
+                        "_time": (datetime.now(UTC) - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ]
             }

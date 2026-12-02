@@ -1647,7 +1647,14 @@
 
     const lFilter = el("div", { style: { display: "flex", gap: "5px", padding: "7px", borderBottom: "1px solid var(--border)" } });
     const lSearch = el("input", { className: "input", type: "search", placeholder: "Filter lists...", value: wlState.listSearch });
-    lSearch.addEventListener("input", function () { wlState.listSearch = lSearch.value; renderWatchlistRows(); });
+    let lSearchTimer = null;
+    lSearch.addEventListener("input", function () {
+      clearTimeout(lSearchTimer);
+      lSearchTimer = setTimeout(function () {
+        wlState.listSearch = lSearch.value;
+        renderWatchlistRows();
+      }, 140);
+    });
     const lTypeSel = el("select", { className: "select", style: { width: "125px" } });
     lTypeSel.appendChild(el("option", { value: "ALL", selected: wlState.listTypeFilter === "ALL" }, "Type: All (21)"));
     for (const lt of wlState.listTypes) {
@@ -1961,7 +1968,14 @@
       // Entity filter + bulk actions
       const fBar = el("div", { style: { padding: "6px 10px", display: "flex", gap: "6px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", borderBottom: "1px solid var(--border)" } });
       const eSearch = el("input", { className: "input", style: { width: "220px" }, type: "search", placeholder: "Filter entities...", value: wlState.entitySearch });
-      eSearch.addEventListener("input", function () { wlState.entitySearch = eSearch.value; renderWatchlistEntitiesTable(); });
+      let eSearchTimer = null;
+      eSearch.addEventListener("input", function () {
+        clearTimeout(eSearchTimer);
+        eSearchTimer = setTimeout(function () {
+          wlState.entitySearch = eSearch.value;
+          renderWatchlistEntitiesTable();
+        }, 140);
+      });
       fBar.appendChild(eSearch);
 
       if (wlState.checkedEntityIds.size > 0) {

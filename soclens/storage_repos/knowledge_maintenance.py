@@ -270,6 +270,51 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
             ).mappings().first()
         return self._row_to_learning_dict(row) if row is not None else None
 
+    def get_learnings_counts(self) -> dict[str, int]:
+        """Return aggregate status/scope counts for ``soc_learnings`` via SQL GROUP BY."""
+        self._ensure_ready()
+
+        def _read(sess: Session) -> dict[str, int]:
+            rows = sess.execute(
+                select(
+                    soc_learnings_table.c.status,
+                    soc_learnings_table.c.tenant_scope,
+                    soc_learnings_table.c.tenant_id,
+                    func.count(soc_learnings_table.c.id),
+                ).group_by(
+                    soc_learnings_table.c.status,
+                    soc_learnings_table.c.tenant_scope,
+                    soc_learnings_table.c.tenant_id,
+                )
+            ).all()
+            total = 0
+            pending = 0
+            active = 0
+            tenant_mapped = 0
+            global_count = 0
+            for status_v, scope_v, tid_v, cnt_v in rows:
+                cnt = int(cnt_v or 0)
+                total += cnt
+                if status_v == "pending":
+                    pending += cnt
+                elif status_v == "active":
+                    active += cnt
+                if scope_v == "tenant" and str(tid_v or "").strip():
+                    tenant_mapped += cnt
+                elif scope_v == "global":
+                    global_count += cnt
+            unassigned = max(0, total - tenant_mapped - global_count)
+            return {
+                "total": total,
+                "pending": pending,
+                "active": active,
+                "tenant": tenant_mapped,
+                "global": global_count,
+                "unassigned": unassigned,
+            }
+
+        return self._run_read_op(_read)
+
     def list_learnings(
         self,
         *,
@@ -497,6 +542,31 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
                 ),
             )
             return bool(res.rowcount and res.rowcount > 0)
+
+        return self._run_write_tx(_tx)
+
+    def increment_learning_use_batch(
+        self,
+        learning_ids: Sequence[str],
+        delta: int = 1,
+    ) -> int:
+        """Increment ``use_count`` for multiple learning entries in a single transaction."""
+        clean_ids = [str(lid or "").strip() for lid in learning_ids if str(lid or "").strip()]
+        if not clean_ids:
+            return 0
+        step = max(1, int(delta))
+        self._ensure_ready()
+
+        def _tx(sess: Session) -> int:
+            res = cast(
+                CursorResult[Any],
+                sess.execute(
+                    update(soc_learnings_table)
+                    .where(soc_learnings_table.c.id.in_(clean_ids))
+                    .values(use_count=soc_learnings_table.c.use_count + step)
+                ),
+            )
+            return int(res.rowcount or 0)
 
         return self._run_write_tx(_tx)
 

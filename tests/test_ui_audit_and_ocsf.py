@@ -305,7 +305,7 @@ def test_storage_migrates_legacy_audit_logs_and_persists_ui_audit_ocsf(tmp_path:
 
 
 def test_web_ui_audit_ingestion_middleware_redaction_and_ocsf_endpoints(tmp_path: Path) -> None:
-    app = create_app(workspace_dir=tmp_path, bootstrap_token="ui-audit-tok")
+    app = create_app(workspace_dir=tmp_path, admin_enabled=True, bootstrap_token="ui-audit-tok")
     try:
         hdrs = _auth_headers(app, "ui-audit-tok")
 
@@ -486,11 +486,11 @@ def test_full_llm_audit_written_uncapped_to_local_disk_while_db_keeps_preview(tm
 
 def test_readable_markdown_ai_response_logs_written_without_db_writes(tmp_path: Path) -> None:
     from soclens.agent_audit import append_standalone_llm_transcript
-    from soclens.storage import StorageConfig, StorageManager
+    from soclens.storage import DatabaseConfig, StorageManager
 
     db_path = tmp_path / "soclens_readable.db"
-    mgr = StorageManager(StorageConfig(backend="sqlite", sqlite_path=db_path))
-    mgr.initialize_schema()
+    mgr = StorageManager(DatabaseConfig(backend="sqlite", sqlite_path=db_path))
+    mgr.ensure_schema()
     store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl", storage=mgr)
 
     store.append_full_llm(

@@ -382,6 +382,15 @@
               <tbody id="queueTableBody"></tbody>
             </table>
           </div>
+          <div id="qBulkActionBar" class="q-bulk-action-bar sl-hidden" role="region" aria-label="Bulk Queue Actions">
+            <span id="qBulkCountLabel" class="q-bulk-count">0 selected</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="qBulkAssignBtn" class="btn btn-xs btn-ok" type="button">Assign to Me</button>
+              <button id="qBulkTriageBtn" class="btn btn-xs btn-accent-outline" type="button">Triage Selected</button>
+              <button id="qBulkCloseBarBtn" class="btn btn-xs btn-cyan" type="button">Close Selected</button>
+              <button id="qBulkClearBtn" class="btn btn-xs btn-ghost" type="button">Clear</button>
+            </div>
+          </div>
         </div>
 
         <div class="split-gutter sl-hidden" id="splitGutter" title="Drag to resize Queue / Alert Details split"></div>
@@ -397,6 +406,11 @@
               <button class="btn btn-xs btn-danger qd-close-btn" id="qdCloseBtn" type="button" title="Close Details Panel (Esc)" aria-label="Close Alert Details">Close ×</button>
             </div>
             <div class="qd-header-actions">
+              <div id="qDockModeGroup" class="q-dock-mode-group" role="group" aria-label="AI Chat Dock Mode">
+                <button class="q-dock-mode-btn" type="button" data-dock-mode="tabs" aria-pressed="false">Docked Tabs</button>
+                <button class="q-dock-mode-btn" type="button" data-dock-mode="split" aria-pressed="false">Docked Split</button>
+                <button class="q-dock-mode-btn active" type="button" data-dock-mode="popout" aria-pressed="true">Pop Out</button>
+              </div>
               <button class="btn btn-xs btn-ok" id="qdAssignSelfBtn" type="button" title="Assign to yourself and set In Progress">Assign to Self</button>
               <button class="btn btn-xs btn-accent-outline" id="qdTriageBtn" type="button">Triage with AI</button>
               <button class="btn btn-xs btn-cyan" id="qdPopoutChatBtn" type="button">Pop Out AI Chat</button>
@@ -404,7 +418,12 @@
               <button class="btn btn-xs btn-ghost" id="qdRawToggleBtn" type="button">Raw JSON</button>
             </div>
           </div>
+          <div id="qDockTabsBar" class="q-dock-tabs-bar sl-hidden" role="tablist" aria-label="Details or AI Chat">
+            <button class="q-dock-tab-btn active" type="button" role="tab" aria-selected="true" data-dock-tab="details">Details</button>
+            <button class="q-dock-tab-btn" type="button" role="tab" aria-selected="false" data-dock-tab="chat">AI Chat</button>
+          </div>
           <div class="inspector-scroll queue-detail-body" id="queueInspector"></div>
+          <div id="qDockedChatHost" class="q-docked-chat-host sl-hidden"></div>
         </aside>
       </div>
 
@@ -429,6 +448,10 @@
                 <option value="full_investigation" selected>Full Investigation (Tools On)</option>
                 <option value="ask_only">Ask Only (No Extra Tools)</option>
               </select>
+              <div class="q-model-controls">
+                <select id="qProviderSelect" class="select q-model-select" aria-label="Queue AI Provider"></select>
+                <select id="qModelSelect" class="select q-model-select" aria-label="Queue AI Model"></select>
+              </div>
               <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
               <button class="btn btn-xs btn-warn sl-hidden" id="qMsAuthBtn" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button class="btn btn-xs btn-cyan" id="qOpenFreeChatBtn" type="button">Open AI Threat Hunt →</button>
@@ -690,16 +713,15 @@
   <script src="/static/chat_common.js"></script>
   <script src="/static/context_menu.js"></script>
   <script src="/static/themes.js"></script>
+  <script src="/static/shell/view_loader.js"></script>
+  <script src="/static/shell/toast_tray.js"></script>
+  <script src="/static/shell/a11y_focus_trap.js"></script>
+  <script src="/static/shell/virtual_table.js"></script>
+  <script src="/static/shell/onboarding_wizard.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/views/chat/stream_renderer.js"></script>
+  <script src="/static/views/chat/tools_trace_card.js"></script>
+  <script src="/static/views/chat/scroll_controller.js"></script>
   <script src="/static/views/free_chat.js"></script>
-  <script src="/static/views/queue/models_and_normalizers.js"></script>
-  <script src="/static/views/queue_ux.js"></script>
-  <script src="/static/views/queue_closeout.js"></script>
-  <script src="/static/views/settings/schemas_and_helpers.js"></script>
-  <script src="/static/views/settings_policy.js"></script>
-  <script src="/static/views/admin/helpers.js"></script>
-  <script src="/static/views/admin_workbench.js"></script>
-  <script src="/static/views/forensic_logs.js"></script>
-  <script src="/static/views/knowledge_window.js"></script>
 </body>
 </html>

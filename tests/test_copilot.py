@@ -2151,7 +2151,9 @@ def test_sandbox_self_talk_treated_as_transitional_and_waits_for_final_reply(
     )
     session = MagicMock()
     session.request.side_effect = [
+        _fake_response(200, {"token": "tok-dl-ephemeral-1", "expires_in": 1800}),
         _fake_response(201, {"conversationId": "conv-sbx-1", "token": "tok-sbx-1"}),
+        _fake_response(200, {"watermark": "0", "activities": []}),
         _fake_response(200, {"id": "conv-sbx-1|0000001"}),
         _fake_response(
             200,
@@ -2211,6 +2213,8 @@ def test_directline_harness_entities_and_expired_conversation_404_recovery(
     call_idx = {"n": 0}
 
     def _side_effect(method: str, url: str, **_kw: Any) -> MagicMock:
+        if "/tokens/generate" in url:
+            return _fake_response(200, {"token": "tok-dl-ephemeral-2", "expires_in": 1800})
         call_idx["n"] += 1
         n = call_idx["n"]
         if n == 1:
@@ -2220,8 +2224,10 @@ def test_directline_harness_entities_and_expired_conversation_404_recovery(
         if n == 3:
             return _fake_response(201, {"conversationId": "conv-fresh-2", "token": "tok-fresh-2"})
         if n == 4:
-            return _fake_response(200, {"id": "conv-fresh-2|0001"})
+            return _fake_response(200, {"watermark": "0", "activities": []})
         if n == 5:
+            return _fake_response(200, {"id": "conv-fresh-2|0001"})
+        if n == 6:
             return _fake_response(
                 200,
                 {
