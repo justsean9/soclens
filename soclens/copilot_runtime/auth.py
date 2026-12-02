@@ -25,18 +25,18 @@ import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 
-from soclens.config import (
+from soclens.core_config.config import (
     DEFAULT_MS_AUTHORITY_HOST,
     ConfiguredSession,
     LocalLLMConfig,
     get_clean_subprocess_env,
 )
-from soclens.settings import get_settings_path
-from soclens.settings_crypto import (
+from soclens.core_config.crypto import (
     SettingsLockedError,
     decrypt_settings_envelope,
     encrypt_settings_payload,
 )
+from soclens.core_config.settings import get_settings_path
 
 from .common import (
     _JWT_EXTRACT_RE,
@@ -232,7 +232,7 @@ class MicrosoftAuthManager:
     Uses ``msal.PublicClientApplication`` and ``msal.ConfidentialClientApplication``
     (explicitly disabling Windows Hello / WAM OS brokers via ``allow_broker=False``)
     with AES-256-GCM encrypted ``SerializableTokenCache`` persistence via
-    ``soclens.settings_crypto``.
+    ``soclens.core_config.crypto``.
     """
 
     def __init__(self) -> None:

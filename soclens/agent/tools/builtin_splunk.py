@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from soclens.agent.policy import (
+    SOURCE_CATEGORY_SPLUNK,
+    SOURCE_CATEGORY_SPLUNK_ES,
+)
 from soclens.agent.tools.registry import (
     ReadOnlyToolRegistry,
     ReadOnlyToolSpec,
@@ -15,12 +19,8 @@ from soclens.agent.tools.registry import (
     _require_str_arg,
 )
 from soclens.agent.tools.spl_validator import validate_readonly_spl
-from soclens.agent_policy import (
-    SOURCE_CATEGORY_SPLUNK,
-    SOURCE_CATEGORY_SPLUNK_ES,
-)
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import THREAT_INTEL_COLLECTIONS, SplunkESClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import THREAT_INTEL_COLLECTIONS, SplunkESClient
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None
 

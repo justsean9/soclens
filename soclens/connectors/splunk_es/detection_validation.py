@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-from soclens.timezone import parse_iso_datetime
+from soclens.platform.timezone import parse_iso_datetime
 
 _CLOSING_SCHEMA_TTL_SECONDS = 300.0
 _MAX_BACKFILL_SECONDS = 7 * 86400

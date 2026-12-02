@@ -13,29 +13,27 @@ from urllib.parse import unquote
 
 from starlette.requests import Request
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.connectors.splunk_es import (
+    NOTABLE_STATUS_LABELS,
+)
+from soclens.core_config.config import record_api_error
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
+    EventSourceKind,
     entry_covered_seconds,
     entry_covered_timeframe,
-)
-from soclens.client import RecordedFutureError
-from soclens.config import record_api_error
-from soclens.event_tracker import (
-    EventSourceKind,
     infer_s1_source_kind,
     normalize_unique_event,
 )
-from soclens.filters import (
+from soclens.events.filters import (
     BUILTIN_RF_PRESETS,
 )
-from soclens.llm import infer_ai_verdict
-from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
-from soclens.splunk_es import (
-    NOTABLE_STATUS_LABELS,
-)
+from soclens.events.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
+from soclens.llm_runtime import infer_ai_verdict
 from soclens.web.security import (
     get_request_user_context,
     redact_web_payload,

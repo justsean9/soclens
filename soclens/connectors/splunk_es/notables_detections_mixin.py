@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 from urllib.parse import quote
 
+from soclens.connectors.splunk import _safe_bool
 from soclens.connectors.splunk_es.detection_validation import (
     _DETECTION_BOOL_FIELDS,
     _DETECTION_FIELD_ALIASES,
@@ -27,7 +28,6 @@ from soclens.connectors.splunk_es.models_normalizers import (
     _raise_for_es_response,
     normalize_notable_status,
 )
-from soclens.splunk import _safe_bool
 
 
 class SplunkESNotablesDetectionsMixin(SplunkESMCSchemaFindingsMixin):

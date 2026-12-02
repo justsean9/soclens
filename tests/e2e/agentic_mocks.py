@@ -19,8 +19,8 @@ import pytest
 
 import tests.e2e.conftest as _e2e_conftest
 import tests.e2e.v21_mocks as _v21_mocks
-from soclens.osint import OSINTClient
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.connectors.osint import OSINTClient
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
 from tests.e2e.v21_mocks import _BaseV21MockServer, _header_ci, _now_iso
 
 # Re-export existing backend server fixtures so test modules can declare them directly
@@ -53,10 +53,10 @@ _MUTATING_SPL_COMMANDS_RE_CACHE: re.Pattern[str] | None = None
 
 
 def _get_mutating_spl_commands_re() -> re.Pattern[str]:
-    """Build the mutating SPL command regex lazily from ``soclens.agent_tools``."""
+    """Build the mutating SPL command regex lazily from ``soclens.agent.tools``."""
     global _MUTATING_SPL_COMMANDS_RE_CACHE
     if _MUTATING_SPL_COMMANDS_RE_CACHE is None:
-        from soclens.agent_tools import FORBIDDEN_SPL_COMMANDS
+        from soclens.agent.tools import FORBIDDEN_SPL_COMMANDS
 
         _MUTATING_SPL_COMMANDS_RE_CACHE = re.compile(
             r"(?:^|\||\[)\s*(?:"

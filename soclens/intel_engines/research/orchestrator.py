@@ -13,19 +13,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from soclens.api_access import (
-    ApiAccessRegistry,
-    classify_rf_endpoint_capability,
-    credential_fingerprint,
-    is_permanent_access_denial,
-)
-from soclens.client import (
+from soclens.connectors.osint import OSINTClient, OSINTSectionOutcome, resolve_osint_source_key
+from soclens.connectors.recorded_future import (
     V2_EXTENSION_CATALOG,
     RecordedFutureAuthError,
     RecordedFutureClient,
     RecordedFutureError,
 )
-from soclens.config import ConfigurationError, get_osint_config
+from soclens.core_config.config import ConfigurationError, get_osint_config
 from soclens.intel_engines.research.models_constants import (
     _DEFAULT_EXTENSIONS,
     _DEFAULT_MODULES,
@@ -54,13 +49,18 @@ from soclens.intel_engines.research.target_resolution import (
     classify_research_target,
     resolve_research_target,
 )
-from soclens.osint import OSINTClient, OSINTSectionOutcome, resolve_osint_source_key
+from soclens.platform.api_access import (
+    ApiAccessRegistry,
+    classify_rf_endpoint_capability,
+    credential_fingerprint,
+    is_permanent_access_denial,
+)
 
-logger = logging.getLogger("soclens.research")
+logger = logging.getLogger("soclens.intel_engines.research")
 
 
 def _facade_attr(name: str, default: Any) -> Any:
-    facade = sys.modules.get("soclens.research")
+    facade = sys.modules.get("soclens.intel_engines.research")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default

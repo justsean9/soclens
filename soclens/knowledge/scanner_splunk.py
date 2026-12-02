@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_guards import PromptAndSecretGuard
+from soclens.agent.guards import PromptAndSecretGuard
 from soclens.knowledge.scanner_s1_tickets import _S1TicketsScannerMixin
 from soclens.knowledge.synthesis import _classify_asset_role, _classify_identity_role
 from soclens.knowledge.tenant_hygiene import (
@@ -22,9 +22,9 @@ from soclens.knowledge.tenant_hygiene import (
 )
 
 if TYPE_CHECKING:
-    from soclens.agent_learning import SOCLearningManager
+    from soclens.agent.learning import SOCLearningManager
 
-logger = logging.getLogger("soclens.knowledge_ai")
+logger = logging.getLogger("soclens.knowledge")
 
 class SplunkEnvironmentScanner(_S1TicketsScannerMixin):
     """Strictly read-only scanner mapping Splunk, ES, S1, and ticket baselines & SOC roles."""

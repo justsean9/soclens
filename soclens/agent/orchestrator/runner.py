@@ -7,16 +7,16 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
-from soclens.agent_audit import AuditEntry, AuditLogStore
-from soclens.agent_policy import (
+from soclens.agent.audit import AuditEntry, AuditLogStore
+from soclens.agent.policy import (
     VALID_INVESTIGATION_MODES,
     AIPolicyConfig,
     AIPolicyStore,
     InvestigationMode,
     evaluate_tool_permission,
 )
-from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
-from soclens.config import (
+from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+from soclens.core_config.config import (
     COPILOT_LLM_PROVIDERS,
     DEFAULT_COPILOT_DIRECTLINE_URL,
     DEFAULT_M365_COPILOT_GRAPH_URL,
@@ -26,7 +26,7 @@ from soclens.config import (
     get_local_llm_config,
     normalize_llm_model_name,
 )
-from soclens.llm import LocalLLMClient, LocalLLMError
+from soclens.llm_runtime import LocalLLMClient, LocalLLMError
 
 from .loop_mixin import OrchestratorLoopMixin
 from .models_findings import ChatTurnResult, InvestigationResult
@@ -104,7 +104,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
         stor = self._resolve_storage()
         if stor is not None and callable(getattr(stor, "list_learnings", None)):
             if self._fallback_learning_manager is None:
-                from soclens.agent_learning import SOCLearningManager
+                from soclens.agent.learning import SOCLearningManager
 
                 self._fallback_learning_manager = SOCLearningManager(
                     storage=stor,

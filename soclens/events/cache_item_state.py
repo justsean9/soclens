@@ -126,7 +126,7 @@ def build_cached_item_current_state(
 ) -> dict[str, Any]:
     """Compute canonical current-state snapshot for a cached alert across all platforms."""
 
-    from soclens.note_utils import extract_item_notes, summarize_notes
+    from soclens.events.note_utils import extract_item_notes, summarize_notes
 
     iid = cached_item_id(item)
     inst_id = str(item.get("_instance_id") or "").strip() or "primary"

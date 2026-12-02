@@ -1,4 +1,4 @@
-"""Offline unit tests for soclens.research target resolution, dossier engine & exports."""
+"""Offline unit tests for soclens.intel_engines.research target resolution, dossier engine & exports."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from soclens.client import RecordedFutureAPIError, RecordedFutureAuthError
-from soclens.config import ConfigurationError
-from soclens.research import (
+from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureAuthError
+from soclens.core_config.config import ConfigurationError
+from soclens.intel_engines.research import (
     classify_research_target,
     export_dossier_json,
     export_dossier_markdown,
@@ -230,7 +230,7 @@ def test_probe_api_capabilities_classifies_all_states() -> None:
 
 
 def test_classify_probe_capability_uses_exact_hostname() -> None:
-    from soclens.research import _classify_probe_capability
+    from soclens.intel_engines.research import _classify_probe_capability
 
     assert _classify_probe_capability("sandbox.recordedfuture.com/api/v0/samples") == "sandbox_v0"
     assert _classify_probe_capability("https://api.securitytrails.com/v2/projects") == "asi"

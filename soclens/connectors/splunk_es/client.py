@@ -8,6 +8,7 @@ from typing import Any, Self
 
 import requests
 
+from soclens.connectors.splunk import SplunkClient
 from soclens.connectors.splunk_es.models_normalizers import (
     SPLUNK_ES_APP,
     SplunkESError,
@@ -15,7 +16,6 @@ from soclens.connectors.splunk_es.models_normalizers import (
     normalize_mc_disposition,
 )
 from soclens.connectors.splunk_es.notes_hybrid_mixin import SplunkESNotesHybridMixin
-from soclens.splunk import SplunkClient
 
 
 class SplunkESClient(SplunkESNotesHybridMixin):

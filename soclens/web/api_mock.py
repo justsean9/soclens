@@ -10,7 +10,7 @@ import anyio
 from starlette.requests import Request
 from starlette.routing import Route
 
-from soclens.settings import list_profiles
+from soclens.core_config.settings import list_profiles
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import is_request_admin, parse_strict_bool, redact_web_payload
 from soclens.web.state import WebRuntimeState

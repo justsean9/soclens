@@ -2,7 +2,7 @@
 
 This guide explains how to connect **SOCLens** to **Microsoft Enterprise Copilot Chat**, **Copilot Studio custom agents** (Direct-to-Engine and Direct Line v3), and **Microsoft Security Copilot** using **Microsoft's official MSAL (`msal`) + `PyJWT` Entra ID authentication** (Browser PKCE, Device Code, Client Secret or X.509 PEM Certificate, `pac CLI`, `az CLI`, or Direct Line Entra SSO) so you **do not** need to weaken Copilot Studio agents to `"No authentication"` — and how to run **multiple concurrent agent chat threads** in the SOCLens Web UI, store tokens safely in your PAM/Vault, and deploy offline.
 
-> **Pure Entra ID Authentication (No Windows Hello / WAM Broker):** SOCLens explicitly disables OS token brokers (`allow_broker=False` in MSAL) and never invokes Windows Hello / WAM prompts. Authentication goes directly through Microsoft Entra ID (`login.microsoftonline.com`) and persists MSAL tokens in an encrypted cache alongside your settings (`msal_token_cache.enc`, encrypted via AES-256-GCM using `soclens.settings_crypto`).
+> **Pure Entra ID Authentication (No Windows Hello / WAM Broker):** SOCLens explicitly disables OS token brokers (`allow_broker=False` in MSAL) and never invokes Windows Hello / WAM prompts. Authentication goes directly through Microsoft Entra ID (`login.microsoftonline.com`) and persists MSAL tokens in an encrypted cache alongside your settings (`msal_token_cache.enc`, encrypted via AES-256-GCM using `soclens.core_config.crypto`).
 
 ---
 
@@ -184,7 +184,7 @@ soclens llm explain-sigma --provider m365_copilot --file suspicious_ps.yml
 All Copilot secret fields (`ms_copilot_client_secret`, `ms_copilot_bearer_token`, `ms_copilot_token_endpoint`, `ms_copilot_directline_secret`) are:
 - Encrypted at rest in SOCLens's per-user `settings.json` (never committed to Git and never included in offline deployment bundles).
 - Registered as **PAM / Secret Manager managed keys**, so you can map them directly to **Akeyless**, **Bitwarden**, **HashiCorp Vault**, **1Password Connect**, or **Delinea Secret Server** via **Settings → Secret Manager (PAM / Vault)**.
-- Interactive and device-code MSAL OAuth tokens/refresh tokens persist across restarts in `msal_token_cache.enc` alongside your settings path (`0o600`), encrypted at rest with `soclens.settings_crypto` (respecting passphrase lock/unlock state when enabled).
+- Interactive and device-code MSAL OAuth tokens/refresh tokens persist across restarts in `msal_token_cache.enc` alongside your settings path (`0o600`), encrypted at rest with `soclens.core_config.crypto` (respecting passphrase lock/unlock state when enabled).
 
 ---
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from soclens.llm import discover_available_ai_models
+from soclens.llm_runtime import discover_available_ai_models
 
 from .ai_routes import (
     AI_ROUTES,

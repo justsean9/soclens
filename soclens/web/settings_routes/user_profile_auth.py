@@ -12,8 +12,8 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens import settings as _settings_mod
-from soclens.config import (
+from soclens.core_config import settings as _settings_mod
+from soclens.core_config.config import (
     ConfigurationError,
     get_effective_setting,
     get_rf_base_url,
@@ -24,7 +24,7 @@ from soclens.config import (
     get_splunk_config,
     get_splunk_instances,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     DB_SECRET_MANAGED_SETTING_KEYS,
     SECRET_MANAGED_SETTING_KEYS,
     SETTING_SPECS,

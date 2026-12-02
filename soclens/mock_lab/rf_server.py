@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
-from soclens.client import RF_AVAILABLE_ENTITY_TAGS
+from soclens.connectors.recorded_future import RF_AVAILABLE_ENTITY_TAGS
 
 from .pseudonymizer import (
     _make_synthetic_card_png,

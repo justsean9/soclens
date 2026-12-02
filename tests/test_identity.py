@@ -15,16 +15,16 @@ import pytest
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
-import soclens.identity as identity_mod
-from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
-from soclens.identity import (
+import soclens.platform.identity as identity_mod
+from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+from soclens.core_config.settings import get_profile_settings, set_session_overrides
+from soclens.platform.identity import (
     analyst_ids_match,
     detect_system_analyst_identity,
     normalize_analyst_id,
     resolve_analyst_identity,
 )
-from soclens.settings import get_profile_settings, set_session_overrides
-from soclens.storage import (
+from soclens.storage_repos import (
     DatabaseConfig,
     StorageManager,
     alert_snapshots_table,
@@ -2730,7 +2730,7 @@ def test_multi_instance_alert_snapshot_hydration_and_distributed_lease(
 
 def test_per_source_refresh_intervals_and_delta_merge(monkeypatch: Any) -> None:
     """Verify per-source default intervals (ES/S1=5m, RF=60m), overrides, and delta merge."""
-    from soclens.alert_cache import (
+    from soclens.events import (
         CACHE_SOURCE_ES,
         CACHE_SOURCE_RF,
         CACHE_SOURCE_RF_PLAYBOOK,
@@ -2816,7 +2816,7 @@ def test_round_robin_peer_election_hard_block_and_delta_refresh(
         assert len(peers) == 2
 
         # 2. Hard block: when A holds active lease, B returns locked_by_peer without calling ES
-        from soclens.alert_cache import CACHE_SOURCE_ES
+        from soclens.events import CACHE_SOURCE_ES
 
         acq_a, _ = st_a.try_acquire_sync_lease(
             f"alert_refresh:{CACHE_SOURCE_ES}",
@@ -3634,7 +3634,7 @@ const shellApi = {
 
 def test_multiprofile_storage_isolation_and_live_watermark(tmp_path: Path) -> None:
     """Verify full profile isolation on shared DB across threads, triage panels/chats, runs, presence, audit logs, and snapshots."""
-    from soclens.agent_audit import AuditEntry
+    from soclens.agent.audit import AuditEntry
 
     db_path = tmp_path / "shared_profiles.db"
     st_def = StorageManager(

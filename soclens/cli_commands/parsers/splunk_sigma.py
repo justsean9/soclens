@@ -5,15 +5,15 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from soclens.sigma import (
-    SIGMA_OUTPUT_FORMATS,
-    SIGMA_PIPELINES,
-)
-from soclens.splunk_es import (
+from soclens.connectors.splunk_es import (
     MC_FINDING_STATUSES,
     NOTABLE_STATUS_MAP,
     NOTABLE_URGENCIES,
     THREAT_INTEL_COLLECTIONS,
+)
+from soclens.intel_engines.sigma import (
+    SIGMA_OUTPUT_FORMATS,
+    SIGMA_PIPELINES,
 )
 
 

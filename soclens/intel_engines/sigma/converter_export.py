@@ -35,11 +35,11 @@ from soclens.intel_engines.sigma.pipeline_stanza import (
     extract_sigma_metadata,
 )
 
-logger = logging.getLogger("soclens.sigma")
+logger = logging.getLogger("soclens.intel_engines.sigma")
 
 
 def _facade_attr(name: str, default: Any) -> Any:
-    facade = sys.modules.get("soclens.sigma")
+    facade = sys.modules.get("soclens.intel_engines.sigma")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default

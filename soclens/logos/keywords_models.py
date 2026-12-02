@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from soclens.config import (
+from soclens.core_config.config import (
     get_logo_overrides_file,
     get_rf_verify_ssl,
 )

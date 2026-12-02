@@ -19,11 +19,11 @@ from soclens.cli_commands.llm_splunk import (
     _parse_json_list_arg,
     _parse_json_mapping_arg,
 )
-from soclens.config import (
-    get_sentinelone_config,
-)
-from soclens.sentinelone import (
+from soclens.connectors.sentinelone import (
     SentinelOneClient,
+)
+from soclens.core_config.config import (
+    get_sentinelone_config,
 )
 
 logger = logging.getLogger("soclens.cli")

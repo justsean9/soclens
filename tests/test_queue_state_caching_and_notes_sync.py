@@ -10,7 +10,10 @@ from typing import Any
 
 import pytest
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.core_config.settings import save_profile_settings
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -18,9 +21,6 @@ from soclens.alert_cache import (
     AlertCacheStore,
     build_cached_item_current_state,
 )
-from soclens.client import RecordedFutureClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import save_profile_settings
 from soclens.web.api_workbenches import (
     _merge_rf_playbook_detail_into_item,
     _merge_rf_v3_detail_into_item,
@@ -100,7 +100,7 @@ def test_notes_and_state_sync_loads_all_items_open_and_closed_beyond_25_and_hand
 ) -> None:
     """Verify /api/queue/notes/sync loads notes & current state across >25 open+closed alerts for ALL 4 sources."""
     monkeypatch.setenv("SOCLENS_WORKSPACE_DIR", str(tmp_path / "ws"))
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     save_profile_settings(
         {
             "s1_console_url": "https://s1.example.test",
@@ -949,7 +949,7 @@ def test_es_notes_sync_uses_list_notes_bulk_dict_findings_and_non_zero_earliest(
 def test_es_notes_sync_aborts_on_429_and_engages_cooldown_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from soclens.splunk_es import SplunkESError
+    from soclens.connectors.splunk_es import SplunkESError
 
     cfg = tmp_path / "settings.json"
     monkeypatch.setenv("SOCLENS_WORKSPACE_DIR", str(tmp_path / "ws"))

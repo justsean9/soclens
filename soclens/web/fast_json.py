@@ -1,4 +1,4 @@
-"""High-throughput C-accelerated JSONResponse backed by orjson via soclens.perf."""
+"""High-throughput C-accelerated JSONResponse backed by orjson via soclens.platform.perf."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse as _StarletteJSONResponse
 
-from soclens.perf import fast_json_dumps_bytes
+from soclens.platform.perf import fast_json_dumps_bytes
 
 
 class FastJSONResponse(_StarletteJSONResponse):

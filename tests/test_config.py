@@ -1,4 +1,4 @@
-"""Unit tests for soclens.config."""
+"""Unit tests for soclens.core_config.config."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import soclens.settings as settings_mod
-from soclens.config import (
+import soclens.core_config.settings as settings_mod
+from soclens.core_config.config import (
     ConfigurationError,
     S1TierConfig,
     SecretStoreConfig,

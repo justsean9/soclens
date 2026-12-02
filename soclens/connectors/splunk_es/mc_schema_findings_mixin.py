@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import requests
 
-from soclens.config import get_splunk_es_tenant_settings
+from soclens.connectors.splunk import _safe_bool
 from soclens.connectors.splunk_es.detection_validation import _CLOSING_SCHEMA_TTL_SECONDS
 from soclens.connectors.splunk_es.models_normalizers import (
     MC_DISPOSITIONS,
@@ -30,11 +30,11 @@ from soclens.connectors.splunk_es.models_normalizers import (
     normalize_mc_disposition,
     normalize_notable_status,
 )
-from soclens.splunk import _safe_bool
+from soclens.core_config.config import get_splunk_es_tenant_settings
 
 
 def _splunk_monotonic() -> float:
-    mod = sys.modules.get("soclens.splunk_es")
+    mod = sys.modules.get("soclens.connectors.splunk_es")
     fn = getattr(getattr(mod, "time", None), "monotonic", None) if mod is not None else None
     return (fn or time.monotonic)()
 

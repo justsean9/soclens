@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from soclens.client import RecordedFutureAuthError, RecordedFutureClient
+from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureClient
 from tests.e2e.conftest import BrandHTTPServer, MockRFServer
 from tests.e2e.fixtures.assets import (
     iter_oversized_chunks,
@@ -48,7 +48,7 @@ def _load_attr(module_path: str, attr_name: str) -> Any:
 
 
 def _load_watchlist() -> Any:
-    return importlib.import_module("soclens.watchlist")
+    return importlib.import_module("soclens.connectors.recorded_future.watchlist")
 
 
 def _site_host(brand_http_server: BrandHTTPServer, domain: str) -> str:

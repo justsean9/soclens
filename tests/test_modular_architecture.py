@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from soclens.agent_tools import ReadOnlyToolSpec, build_default_readonly_registry
+from soclens.agent.tools import ReadOnlyToolSpec, build_default_readonly_registry
 from soclens.ai_providers import (
     DEFAULT_AI_PROVIDER_REGISTRY,
     AIProviderCapabilities,
@@ -18,8 +19,8 @@ from soclens.ai_providers import (
     get_ai_provider,
     list_ai_providers,
 )
-from soclens.config import get_local_llm_config
-from soclens.doctor import run_doctor_checks
+from soclens.core_config.config import get_local_llm_config
+from soclens.core_config.settings import SETTING_SPECS_BY_KEY, SettingSpec
 from soclens.integrations import (
     DEFAULT_CONNECTOR_REGISTRY,
     BaseSecurityConnector,
@@ -30,8 +31,8 @@ from soclens.integrations import (
     get_connector,
     list_connectors,
 )
-from soclens.llm import LocalLLMClient
-from soclens.settings import SETTING_SPECS_BY_KEY, SettingSpec
+from soclens.llm_runtime import LocalLLMClient
+from soclens.ops.doctor import run_doctor_checks
 from soclens.web import create_app
 from soclens.web.security import CSRF_HEADER_NAME
 from tests.test_web_server import _call_asgi
@@ -51,46 +52,31 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
     assert len(admin_routes.ADMIN_ROUTES) > 10
 
     repo = Path(__file__).resolve().parent.parent
+    root_py_files = {p.name for p in (repo / "soclens").glob("*.py")}
+    assert root_py_files == {"__init__.py", "__main__.py", "cli.py", "app_entry.py"}, (
+        f"soclens/ root must only contain the 4 entrypoints; found: {sorted(root_py_files)}"
+    )
+
     size_caps = {
         "soclens/cli.py": 700,
-        "soclens/storage.py": 250,
-        "soclens/copilot.py": 200,
-        "soclens/llm.py": 150,
-        "soclens/agent_audit.py": 450,
-        "soclens/agent_guards.py": 150,
-        "soclens/agent_policy.py": 180,
-        "soclens/agent_tools.py": 150,
-        "soclens/agent_learning.py": 100,
-        "soclens/agent_orchestrator.py": 200,
-        "soclens/mock_api.py": 150,
+        "soclens/app_entry.py": 450,
         "soclens/web/state.py": 700,
         "soclens/web/api_workbenches.py": 150,
         "soclens/web/api_ai.py": 200,
         "soclens/web/api_settings.py": 250,
         "soclens/web/api_admin.py": 200,
-        "soclens/splunk_es.py": 200,
-        "soclens/client.py": 200,
-        "soclens/sentinelone.py": 200,
-        "soclens/osint.py": 200,
-        "soclens/config.py": 200,
-        "soclens/settings.py": 200,
-        "soclens/settings_crypto.py": 200,
-        "soclens/knowledge_ai.py": 200,
-        "soclens/event_tracker.py": 200,
-        "soclens/research.py": 200,
-        "soclens/sigma.py": 200,
-        "soclens/alert_cache.py": 200,
-        "soclens/storage_migrations.py": 200,
         "soclens/cli_commands/parser.py": 200,
         "soclens/logos/extractor.py": 200,
         "soclens/web/runtime/preloader_mixin.py": 200,
         "soclens/storage_repos/chats_runs_sync.py": 200,
+        "soclens/storage_repos/manager.py": 250,
     }
     for rel, max_lines in size_caps.items():
         line_count = len((repo / rel).read_text(encoding="utf-8").splitlines())
         assert line_count <= max_lines, f"{rel} has {line_count} lines (expected <= {max_lines})"
 
     strict_subpackages = (
+        repo / "soclens" / "connectors" / "splunk",
         repo / "soclens" / "connectors" / "splunk_es",
         repo / "soclens" / "connectors" / "recorded_future",
         repo / "soclens" / "connectors" / "sentinelone",
@@ -105,6 +91,8 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
         repo / "soclens" / "agent" / "learning",
         repo / "soclens" / "agent" / "tools",
         repo / "soclens" / "cli_commands" / "parsers",
+        repo / "soclens" / "platform",
+        repo / "soclens" / "ops",
     )
     for sub_dir in (
         *strict_subpackages,
@@ -498,3 +486,101 @@ def test_pluggable_ai_provider_and_builtin_anthropic_plugin(
             anth_client.close()
     finally:
         DEFAULT_AI_PROVIDER_REGISTRY.unregister("dummy_bedrock")
+
+
+def test_architecture_layer_boundaries_no_web_imports_in_domain_layers() -> None:
+    """Lower domain/storage/connector/platform layers must never import presentation layer ``soclens.web``."""
+    repo = Path(__file__).resolve().parent.parent
+    protected_layers = (
+        repo / "soclens" / "connectors",
+        repo / "soclens" / "core_config",
+        repo / "soclens" / "platform",
+        repo / "soclens" / "events",
+        repo / "soclens" / "intel_engines",
+        repo / "soclens" / "storage_repos",
+    )
+    violations: list[str] = []
+    for layer_dir in protected_layers:
+        for py_file in sorted(layer_dir.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "soclens.web" or alias.name.startswith("soclens.web."):
+                            violations.append(f"{py_file.relative_to(repo)}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    if node.module == "soclens.web" or node.module.startswith("soclens.web."):
+                        violations.append(f"{py_file.relative_to(repo)}:{node.lineno}: from {node.module}")
+    assert not violations, "Domain/storage/connector layers must not import soclens.web:\n" + "\n".join(violations)
+
+
+def test_architecture_canonical_imports_only() -> None:
+    """Forbid importing deleted legacy root-level modules anywhere in soclens/ or tests/."""
+    repo = Path(__file__).resolve().parent.parent
+    deleted_roots = frozenset(
+        {
+            "agent_audit",
+            "agent_guards",
+            "agent_learning",
+            "agent_orchestrator",
+            "agent_policy",
+            "agent_tools",
+            "alert_cache",
+            "api_access",
+            "bundler",
+            "client",
+            "config",
+            "copilot",
+            "doctor",
+            "event_tracker",
+            "filters",
+            "http_async",
+            "identity",
+            "knowledge_ai",
+            "llm",
+            "logging_bridge",
+            "mock_api",
+            "note_utils",
+            "ocsf",
+            "osint",
+            "perf",
+            "research",
+            "rf_formatters",
+            "rf_user_mapping",
+            "s1_formatters",
+            "s1_site_mapper",
+            "settings",
+            "settings_crypto",
+            "sigma",
+            "splunk",
+            "splunk_es",
+            "splunk_rf_enrichment",
+            "storage",
+            "storage_migrations",
+            "timezone",
+            "utils",
+            "watchlist",
+        }
+    )
+    violations: list[str] = []
+    for root_dir in (repo / "soclens", repo / "tests"):
+        for py_file in sorted(root_dir.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = alias.name.split(".")
+                        if len(parts) >= 2 and parts[0] == "soclens" and parts[1] in deleted_roots:
+                            violations.append(f"{py_file.relative_to(repo)}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    if node.module == "soclens":
+                        for alias in node.names:
+                            if alias.name in deleted_roots:
+                                violations.append(
+                                    f"{py_file.relative_to(repo)}:{node.lineno}: from soclens import {alias.name}"
+                                )
+                    else:
+                        parts = node.module.split(".")
+                        if len(parts) >= 2 and parts[0] == "soclens" and parts[1] in deleted_roots:
+                            violations.append(f"{py_file.relative_to(repo)}:{node.lineno}: from {node.module}")
+    assert not violations, "Deleted root-level module imports found:\n" + "\n".join(violations)

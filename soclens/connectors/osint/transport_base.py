@@ -10,17 +10,17 @@ from typing import Any
 
 import requests
 
-from soclens.config import (
+from soclens.connectors.osint.catalog_helpers import (
+    _USER_AGENT,
+    OSINT_SOURCE_CATALOG,
+)
+from soclens.core_config.config import (
     ConfiguredSession,
     OSINTConfig,
     get_osint_config,
     suppress_insecure_ssl_warnings,
 )
-from soclens.connectors.osint.catalog_helpers import (
-    _USER_AGENT,
-    OSINT_SOURCE_CATALOG,
-)
-from soclens.perf import TTLDiskCache, fast_json_dumps, fast_json_loads, get_ttl_disk_cache
+from soclens.platform.perf import TTLDiskCache, fast_json_dumps, fast_json_loads, get_ttl_disk_cache
 
 
 class OSINTTransportBase:

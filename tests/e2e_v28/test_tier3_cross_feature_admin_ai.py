@@ -21,9 +21,9 @@ def _install_fake_brand_hasher(
     sample_hash: str = "e" * 64,
 ) -> str:
     """Monkeypatch brand-logo extraction across brand_sync, extractor, and watchlist to avoid real HTTP calls."""
+    import soclens.connectors.recorded_future.watchlist as watchlist_mod
     import soclens.logos.brand_sync as brand_sync_mod
     import soclens.logos.extractor as extractor_mod
-    import soclens.watchlist as watchlist_mod
 
     def _fake_hasher(
         domain: str,

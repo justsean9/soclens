@@ -12,13 +12,12 @@ from pathlib import Path
 import pytest
 from sqlalchemy import event, text
 
-from soclens.agent_audit import AuditEntry, AuditLogStore
-from soclens.agent_orchestrator import InvestigationResult
-from soclens.agent_policy import AIPolicyStore
-from soclens.alert_cache import AlertCacheStore
-from soclens.event_tracker import EventAIStore, UniqueEvent
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
-from soclens.storage import (
+from soclens.agent.audit import AuditEntry, AuditLogStore
+from soclens.agent.orchestrator import InvestigationResult
+from soclens.agent.policy import AIPolicyStore
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.events import AlertCacheStore, EventAIStore, UniqueEvent
+from soclens.storage_repos import (
     DatabaseConfig,
     SOCLearningStore,
     StorageManager,
@@ -761,7 +760,7 @@ def test_database_url_dialect_inference_without_explicit_backend(
     isolated_db_ws: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_database_config
+    from soclens.core_config.config import get_database_config
 
     drivers = install_mock_db_drivers(monkeypatch)
 
@@ -1136,7 +1135,7 @@ def test_attach_idle_pre_ping_skips_active_and_recycles_stale(tmp_path: Path) ->
     from sqlalchemy import create_engine
     from sqlalchemy.pool import QueuePool
 
-    from soclens.storage import _attach_idle_pre_ping
+    from soclens.storage_repos import _attach_idle_pre_ping
 
     db_file = tmp_path / "idle_ping.db"
     eng = create_engine(
@@ -1319,8 +1318,8 @@ def test_event_ai_panel_thinking_steps_persistence_and_legacy_migration(
     """Verify legacy event_ai_panels tables get thinking_json migrated and EventAIPanelEntry persists thinking_steps safely."""
     import sqlite3
 
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.event_tracker import EventAIStore, UniqueEvent
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.events import EventAIStore, UniqueEvent
 
     db_path = tmp_path / "legacy_panels_thinking.db"
     conn = sqlite3.connect(str(db_path))

@@ -5,16 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.policy import (
+    SOURCE_CATEGORY_LOCAL,
+)
 from soclens.agent.tools.registry import (
     ReadOnlyToolRegistry,
     ReadOnlyToolSpec,
     _opt_int,
     _opt_str,
     _to_json_safe,
-)
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_policy import (
-    SOURCE_CATEGORY_LOCAL,
 )
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None

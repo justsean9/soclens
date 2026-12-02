@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
-from soclens.sentinelone import SentinelOneClient, _sanitize_scope_roles
+from soclens.connectors.sentinelone import SentinelOneClient, _sanitize_scope_roles
 
 
 def test_gap01_s1_scope_params_explicit_isolation() -> None:

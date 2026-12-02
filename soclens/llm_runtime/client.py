@@ -14,12 +14,18 @@ from urllib.parse import quote
 import requests
 import urllib3
 
-from soclens.agent_audit import (
+from soclens.agent.audit import (
     append_standalone_llm_transcript,
     is_in_orchestrator_transcript_scope,
     redact_sensitive_data,
 )
-from soclens.config import (
+from soclens.copilot_runtime import (
+    CopilotDirectLineTransport,
+    CopilotStudioD2ETransport,
+    M365CopilotTransport,
+    SecurityCopilotTransport,
+)
+from soclens.core_config.config import (
     COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
     SUPPORTED_LLM_PROVIDERS,
@@ -32,18 +38,12 @@ from soclens.config import (
     _clean_optional_str,
     cancellable_http_call,
     get_local_llm_config,
+    is_copilot_d2e_url,
     normalize_llm_model_name,
     parse_ssl_verify,
     suppress_insecure_ssl_warnings,
 )
-from soclens.copilot import (
-    CopilotDirectLineTransport,
-    CopilotStudioD2ETransport,
-    M365CopilotTransport,
-    SecurityCopilotTransport,
-    is_copilot_d2e_url,
-)
-from soclens.perf import compute_retry_delay
+from soclens.platform.perf import compute_retry_delay
 
 from .errors_templates import (
     _RETRYABLE_STATUS_CODES,

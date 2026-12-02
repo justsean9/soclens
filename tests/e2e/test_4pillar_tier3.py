@@ -108,7 +108,7 @@ def test_t3_f01_f03_git_hygiene_and_multiplatform_packaging_parity(
         if str(_REPO_ROOT / "scripts") in sys.path:
             sys.path.remove(str(_REPO_ROOT / "scripts"))
 
-    from soclens.bundler import EXCLUDED_FILE_NAMES, create_bundle
+    from soclens.ops.bundler import EXCLUDED_FILE_NAMES, create_bundle
 
     # 1. Tracked files must exclude caches, DB artifacts, and binaries.
     ls_proc = subprocess.run(
@@ -203,9 +203,9 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
     pillar_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.settings import invalidate_settings_cache
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.core_config.settings import invalidate_settings_cache
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     drivers = install_mock_db_drivers(monkeypatch)
     ca_file = pillar_workspace / "multi_ca.pem"
@@ -323,9 +323,9 @@ def test_t3_f05_f06_multi_dialect_scoping_auto_migration_and_90_day_retention(
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seeded = seed_legacy_cache_files(pillar_workspace)
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
@@ -381,7 +381,7 @@ def test_t3_f05_f06_multi_dialect_scoping_auto_migration_and_90_day_retention(
             assert stor_b.load_workspace_layout()["mode"] == "tabbed"
 
             assert stor_b.search_alerts_history(seeded["sample_ip"], limit=10)
-            assert stor_b.get_event_panels(seeded["event_key"])
+            assert stor_b.get_event_panels(seeded["event_key"], profile_name="tier1")
 
             AuditLogStore(storage=stor_a).append(
                 AuditEntry(
@@ -395,7 +395,7 @@ def test_t3_f05_f06_multi_dialect_scoping_auto_migration_and_90_day_retention(
                     reason="Shared tagged audit",
                 )
             )
-            tagged = [a for a in stor_b.query_audit_entries(event_key=seeded["event_key"]) if a.entry_id == "aud-t304-ws"]
+            tagged = [a for a in stor_b.query_audit_entries(event_key=seeded["event_key"], profile_name="tier1") if a.entry_id == "aud-t304-ws"]
             assert tagged
             tagged_blob = json.dumps(tagged[0].to_dict())
             assert "alice" in tagged_blob or "ws-alpha" in tagged_blob
@@ -449,8 +449,8 @@ def test_t3_f05_f06_multi_dialect_scoping_auto_migration_and_90_day_retention(
 def test_t3_f08_f09_base_seed_and_passive_discovery_guards_prevent_poisoning(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace, with_bom=True)
     storage = StorageManager(
@@ -516,8 +516,8 @@ def test_t3_f08_f09_base_seed_and_passive_discovery_guards_prevent_poisoning(
 def test_t3_f09_f10_passive_discovery_guards_manual_vs_auto_promotion_rollback_and_audit(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -618,7 +618,7 @@ def test_t3_f09_f10_passive_discovery_guards_manual_vs_auto_promotion_rollback_a
 def test_t3_f04_f13_web_auth_csrf_host_origin_and_in_memory_vault_isolation(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.settings import set_session_overrides
+    from soclens.core_config.settings import set_session_overrides
 
     vault_secret = "vault-mem-t310-secret"
     rf_secret = "rf-mem-t310-secret"
@@ -743,10 +743,10 @@ def test_t3_f13_f14_web_sse_streams_offline_static_tiles_blur_png_and_double_con
 def test_t3_f10_f14_web_ai_analyst_learn_teach_pending_queue_rollback_and_audit(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.event_tracker import EventAIStore, UniqueEvent
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.events import EventAIStore, UniqueEvent
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -788,7 +788,7 @@ def test_t3_f10_f14_web_ai_analyst_learn_teach_pending_queue_rollback_and_audit(
             ),
         )
 
-        client, app, bootstrap = create_web_test_client(pillar_workspace)
+        client, app, bootstrap = create_web_test_client(pillar_workspace, admin_enabled=True)
         headers = exchange_web_auth(client, bootstrap, origin="http://127.0.0.1:8765")
 
         # 1. List knowledge / pending queue via Web API
@@ -874,7 +874,7 @@ def test_t3_f10_f14_web_ai_analyst_learn_teach_pending_queue_rollback_and_audit(
 def test_t3_f03_f14_release_bundle_and_package_data_include_offline_static_zero_cdn_zero_exe(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))
     pkg_patterns = [
@@ -928,7 +928,7 @@ def test_t3_f03_f14_release_bundle_and_package_data_include_offline_static_zero_
 def test_t3_f01_f04_git_hygiene_excludes_cache_db_knowledge_and_secrets(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.bundler import EXCLUDED_FILE_NAMES
+    from soclens.ops.bundler import EXCLUDED_FILE_NAMES
 
     # Create sample org knowledge/DB/secret artifacts in isolated workspace.
     (pillar_workspace / ".soclens_cache" / "knowledge" / "playbooks").mkdir(parents=True, exist_ok=True)

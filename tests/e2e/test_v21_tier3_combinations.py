@@ -84,21 +84,21 @@ def test_t3_v21_01_vault_hydrated_tokens_power_es_s1_llm_zero_disk_and_env_prece
     mock_llm_server: MockLocalLLMServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import (
+    from soclens.connectors.sentinelone import SentinelOneClient
+    from soclens.connectors.splunk_es import SplunkESClient
+    from soclens.core_config.config import (
         get_local_llm_config,
         get_sentinelone_config,
         get_splunk_config,
         hydrate_secrets_from_store,
     )
-    from soclens.llm import LocalLLMClient
-    from soclens.sentinelone import SentinelOneClient
-    from soclens.settings import (
+    from soclens.core_config.settings import (
         clear_session_overrides,
         mask_secret,
         save_profile_settings,
         serialize_vault_secret_map,
     )
-    from soclens.splunk_es import SplunkESClient
+    from soclens.llm_runtime import LocalLLMClient
 
     fixtures = _load_fixture_json("v21_secret_stores.json")
     rec_map = fixtures["hashicorp_vault"]["recommended_map"]
@@ -202,22 +202,25 @@ def test_t3_v21_02_secret_server_and_1p_mixed_hydration_with_rf_enrichment(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.config import (
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.connectors.splunk.rf_enrichment import (
+        SplunkRFEnricher,
+        write_enrichment_to_notable,
+    )
+    from soclens.connectors.splunk_es import SplunkESClient
+    from soclens.core_config.config import (
         get_local_llm_config,
         get_rf_token,
         get_sentinelone_config,
         get_splunk_config,
         hydrate_secrets_from_store,
     )
-    from soclens.settings import (
+    from soclens.core_config.settings import (
         clear_session_overrides,
         mask_secret,
         save_profile_settings,
         serialize_vault_secret_map,
     )
-    from soclens.splunk_es import SplunkESClient
-    from soclens.splunk_rf_enrichment import SplunkRFEnricher, write_enrichment_to_notable
 
     fixtures = _load_fixture_json("v21_secret_stores.json")
     tss_map = fixtures["secret_server"]["recommended_map"]
@@ -330,12 +333,12 @@ def test_t3_v21_03_bitwarden_unlock_sync_cli_pull_and_no_secret_store_flag(
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_secret_store_config
-    from soclens.secret_stores.bitwarden import BitwardenProvider
-    from soclens.settings import (
+    from soclens.core_config.config import get_secret_store_config
+    from soclens.core_config.settings import (
         save_profile_settings,
         serialize_vault_secret_map,
     )
+    from soclens.secret_stores.bitwarden import BitwardenProvider
 
     fixtures = _load_fixture_json("v21_secret_stores.json")
     bw_map = fixtures["bitwarden"]["recommended_map"]
@@ -485,7 +488,7 @@ def test_t3_v21_05_s1_cli_admin_gating_dry_run_vs_execute_exclusion_clone(
 def test_t3_v21_07_es_mc_v2_vs_7x_spl_fallback_on_404_and_spl_only_filters(
     mock_splunk_es_server: MockSplunkESServer,
 ) -> None:
-    from soclens.splunk_es import SplunkESClient
+    from soclens.connectors.splunk_es import SplunkESClient
 
     with SplunkESClient(
         host=mock_splunk_es_server.base_url,
@@ -551,7 +554,7 @@ def test_t3_v21_07_es_mc_v2_vs_7x_spl_fallback_on_404_and_spl_only_filters(
 def test_t3_v21_17_s1_429_backoff_cursor_pagination_and_empty_filter_guard(
     mock_s1_server: MockSentinelOneServer,
 ) -> None:
-    from soclens.sentinelone import SentinelOneClient
+    from soclens.connectors.sentinelone import SentinelOneClient
 
     mock_s1_server.set_enforce_limit_max_100(True)
     mock_s1_server.queue_fault(
@@ -615,7 +618,7 @@ def test_t3_v21_19_cli_secrets_crud_map_unmap_masked_fields_and_es_tenant_cli(
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.settings import save_profile_settings
+    from soclens.core_config.settings import save_profile_settings
 
     save_profile_settings(
         {

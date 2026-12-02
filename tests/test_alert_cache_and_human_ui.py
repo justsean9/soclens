@@ -8,22 +8,22 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureAuthError
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.events import (
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
     AlertCacheStore,
     format_cache_age,
 )
-from soclens.api_access import (
+from soclens.intel_engines.research import probe_api_capabilities, research_target
+from soclens.platform.api_access import (
     ApiAccessRegistry,
     credential_fingerprint,
     is_permanent_access_denial,
 )
-from soclens.client import RecordedFutureAPIError, RecordedFutureAuthError
-from soclens.logging_bridge import AppLogStore, LogEntry
-from soclens.research import probe_api_capabilities, research_target
-from soclens.sentinelone import SentinelOneClient
+from soclens.platform.logging_bridge import AppLogStore, LogEntry
 
 
 def _recent_iso(hours_ago: int = 1) -> str:

@@ -12,25 +12,25 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from soclens.agent.tools.spl_validator import (
-    _MAX_AUDIT_RESULT_CHARS,
-    FORBIDDEN_MUTATING_METHOD_NAMES,
-    validate_readonly_spl,
-)
-from soclens.agent_audit import AuditEntry, AuditLogStore, redact_sensitive_data
-from soclens.agent_policy import (
+from soclens.agent.audit import AuditEntry, AuditLogStore, redact_sensitive_data
+from soclens.agent.policy import (
     SOURCE_CATEGORY_RF,
     AIPolicyConfig,
     InvestigationMode,
     evaluate_tool_permission,
 )
-from soclens.client import RecordedFutureClient
-from soclens.config import ConfigurationError, get_splunk_config
-from soclens.osint import OSINTClient
-from soclens.research import classify_research_target
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SPLUNK_ES_APP, SplunkESClient
+from soclens.agent.tools.spl_validator import (
+    _MAX_AUDIT_RESULT_CHARS,
+    FORBIDDEN_MUTATING_METHOD_NAMES,
+    validate_readonly_spl,
+)
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SPLUNK_ES_APP, SplunkESClient
+from soclens.core_config.config import ConfigurationError, get_splunk_config
+from soclens.intel_engines.research import classify_research_target
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None
 

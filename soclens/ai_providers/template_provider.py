@@ -11,8 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from soclens.ai_providers.base import AIProviderCapabilities, BaseAIProvider
-from soclens.config import get_effective_setting
-from soclens.settings import SettingSpec
+from soclens.core_config.config import get_effective_setting
+from soclens.core_config.settings import SettingSpec
 
 
 class ExampleCustomAIProvider(BaseAIProvider):

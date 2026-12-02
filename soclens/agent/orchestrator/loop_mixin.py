@@ -7,23 +7,23 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from soclens.agent_audit import orchestrator_transcript_scope, redact_sensitive_data
-from soclens.agent_policy import (
+from soclens.agent.audit import orchestrator_transcript_scope, redact_sensitive_data
+from soclens.agent.policy import (
     MAX_TOOL_STEPS,
     MIN_TOOL_STEPS,
     AIPolicyConfig,
     AIPolicyStore,
     InvestigationMode,
 )
-from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
-from soclens.config import (
+from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+from soclens.copilot_runtime import needs_thinking_step_separator
+from soclens.core_config.config import (
     COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
     LocalLLMConfig,
     normalize_llm_model_name,
 )
-from soclens.copilot import needs_thinking_step_separator
-from soclens.llm import LocalLLMClient
+from soclens.llm_runtime import LocalLLMClient
 
 from .models_findings import (
     _MAX_MATCHED_FINDINGS,

@@ -8,8 +8,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from soclens.client import RecordedFutureError
-from soclens.config import ConfigurationError, get_workspace_dir
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.core_config.config import ConfigurationError, get_workspace_dir
 from soclens.intel_engines.sigma.config import (
     CACHE_FILE_NAME,
     SigmaConfigurationError,
@@ -22,7 +22,7 @@ from soclens.intel_engines.sigma.converter_export import (
     print_sourcing_validation,
 )
 
-logger = logging.getLogger("soclens.sigma")
+logger = logging.getLogger("soclens.intel_engines.sigma")
 
 def _load_cached_rules(cache_path: str) -> list[dict[str, Any]]:
     with _facade_attr("open", open)(cache_path, encoding="utf-8") as f:

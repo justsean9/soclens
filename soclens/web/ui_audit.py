@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from soclens.agent_audit import (
+from soclens.agent.audit import (
     UI_AUDIT_EVENT_TYPES,
     AuditEntry,
     AuditEventType,

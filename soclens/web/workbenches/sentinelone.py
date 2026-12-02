@@ -9,19 +9,17 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.alert_cache import (
+from soclens.connectors.sentinelone import ANALYST_VERDICTS, INCIDENT_STATUSES
+from soclens.core_config.config import get_s1_tier_config
+from soclens.events import (
     CACHE_SOURCE_S1,
     entry_covered_seconds,
-)
-from soclens.config import get_s1_tier_config
-from soclens.event_tracker import (
     infer_s1_source_kind,
 )
-from soclens.filters import (
+from soclens.events.filters import (
     S1_PRESETS_BY_VIEW,
     timestamp_matches_timeframe,
 )
-from soclens.sentinelone import ANALYST_VERDICTS, INCIDENT_STATUSES
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,

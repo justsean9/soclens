@@ -7,20 +7,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_guards import (
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.guards import (
     PromptAndSecretGuard,
 )
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     AIPolicyStore,
 )
-from soclens.config import get_workspace_dir
-from soclens.knowledge_ai import (
+from soclens.core_config.config import get_workspace_dir
+from soclens.knowledge import (
     SplunkEnvironmentScanner,
 )
 
 if TYPE_CHECKING:
-    from soclens.storage import StorageManager
+    from soclens.storage_repos import StorageManager
 
 
 from soclens.agent.learning.ingestion_takeaways_mixin import LearningIngestionTakeawaysMixin

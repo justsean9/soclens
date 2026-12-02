@@ -11,7 +11,7 @@ from pathlib import Path
 
 from soclens.core_config.crypto import ENCRYPTED_SETTINGS_SCHEMA_VERSION
 
-logger = logging.getLogger("soclens.settings")
+logger = logging.getLogger("soclens.core_config.settings")
 _STORE_LOCK = threading.RLock()
 _SESSION_LOCK = threading.RLock()
 _SESSION_OVERRIDES: dict[str, str | None] = {}

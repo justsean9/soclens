@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from soclens.client import (
+from soclens.connectors.recorded_future import (
     WATCHLIST_DEFAULT_LIMIT,
     WATCHLIST_WARNING_THRESHOLD,
     RecordedFutureAuthError,
@@ -23,7 +23,11 @@ from soclens.client import (
     RecordedFutureError,
     RecordedFutureRateLimitError,
 )
-from soclens.config import get_workspace_dir, has_rf_ssl_config_override, has_rf_ssl_env_override
+from soclens.core_config.config import (
+    get_workspace_dir,
+    has_rf_ssl_config_override,
+    has_rf_ssl_env_override,
+)
 from soclens.logos.extractor import (
     ExtractorConfig,
     extract_domains_logos,

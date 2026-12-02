@@ -8,18 +8,18 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.agent_tools import READONLY_TOOL_NAMES
-from soclens.config import (
+from soclens.agent.tools import READONLY_TOOL_NAMES
+from soclens.core_config.config import (
     DEFAULT_GEMINI_MODEL,
     ConfigurationError,
     get_local_llm_config,
     normalize_llm_model_name,
 )
-from soclens.llm import (
+from soclens.core_config.settings import LLM_PROVIDER_CHOICES
+from soclens.llm_runtime import (
     SOC_PROMPT_TEMPLATES,
     discover_available_ai_models,
 )
-from soclens.settings import LLM_PROVIDER_CHOICES
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
@@ -113,7 +113,7 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
         if not updates and "kill_switch" not in body:
             return {"ok": False, "error": "No valid policy fields supplied."}, 400
         if "env_tenant_fields" in updates:
-            from soclens.agent_policy import _normalize_env_tenant_fields
+            from soclens.agent.policy import _normalize_env_tenant_fields
 
             updates["env_tenant_fields"] = _normalize_env_tenant_fields(updates["env_tenant_fields"])
         try:

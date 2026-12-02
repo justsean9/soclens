@@ -559,7 +559,7 @@ umask 022
 echo "[*] Configuring source profile '${SOURCE_PROFILE}' for PostgreSQL (${PG_HOST}:${PG_PORT}/${PG_DB})..."
 ${PY_RUN} - "${SOURCE_PROFILE}" "${PG_HOST}" "${PG_PORT}" "${PG_DB}" "${PG_USER}" "${PG_PASSWORD}" "${PG_SSL_MODE}" <<'PY'
 import sys
-from soclens.settings import get_profile_settings, save_profile_settings
+from soclens.core_config.settings import get_profile_settings, save_profile_settings
 prof, host, port, db_name, user, password, ssl_mode = sys.argv[1:8]
 existing = get_profile_settings(profile=prof)
 existing.update(

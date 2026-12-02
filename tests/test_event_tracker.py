@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for soclens.event_tracker (M3: F7 & F8)."""
+"""Comprehensive unit tests for soclens.events (M3: F7 & F8)."""
 
 from __future__ import annotations
 
@@ -12,15 +12,23 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_orchestrator import InvestigationResult, SocAgentOrchestrator
-from soclens.agent_policy import AIPolicyStore
-from soclens.alert_cache import (
+from soclens.agent.orchestrator import InvestigationResult, SocAgentOrchestrator
+from soclens.agent.policy import AIPolicyStore
+from soclens.connectors.recorded_future.formatters import (
+    normalize_alert_v3,
+    normalize_playbook_alert,
+)
+from soclens.connectors.sentinelone import SentinelOneClient, SentinelOneConfig
+from soclens.connectors.splunk_es import (
+    _normalize_notable_row,
+    normalize_finding,
+    normalize_investigation,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
-)
-from soclens.event_tracker import (
     DEFAULT_BACKGROUND_TRIAGE_QUESTION,
     BackgroundTriageQueue,
     EventAIPanelEntry,
@@ -31,9 +39,6 @@ from soclens.event_tracker import (
     normalize_cache_batch,
     normalize_unique_event,
 )
-from soclens.rf_formatters import normalize_alert_v3, normalize_playbook_alert
-from soclens.sentinelone import SentinelOneClient, SentinelOneConfig
-from soclens.splunk_es import _normalize_notable_row, normalize_finding, normalize_investigation
 
 
 class _FakeOrchestrator:

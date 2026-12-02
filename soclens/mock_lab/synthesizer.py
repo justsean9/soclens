@@ -14,7 +14,7 @@ from collections.abc import (
 from datetime import timedelta
 from typing import Any
 
-from soclens.alert_cache import (
+from soclens.events import (
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,

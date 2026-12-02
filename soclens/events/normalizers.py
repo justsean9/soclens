@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.config import get_s1_tier_config
-from soclens.splunk_es import extract_finding_tenant
+from soclens.agent.audit import redact_sensitive_data
+from soclens.connectors.splunk_es import extract_finding_tenant
+from soclens.core_config.config import get_s1_tier_config
 
-logger = logging.getLogger("soclens.event_tracker")
+logger = logging.getLogger("soclens.events")
 
 _S1_MISSING_SENTINELS: frozenset[str] = frozenset(
     {"", "-", "—", "none", "null", "n/a", "na", "unknown", "undefined"}

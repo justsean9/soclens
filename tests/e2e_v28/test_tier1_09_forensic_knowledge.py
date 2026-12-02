@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from soclens.api_access import credential_fingerprint
+from soclens.platform.api_access import credential_fingerprint
 from tests.e2e_v28.conftest import V28ClientBundle
 
 pytestmark = [pytest.mark.e2e, pytest.mark.tier1]

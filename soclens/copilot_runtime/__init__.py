@@ -1,4 +1,4 @@
-"""Modular runtime subpackage backing ``soclens.copilot``."""
+"""Modular runtime subpackage backing ``soclens.copilot_runtime``."""
 
 from __future__ import annotations
 

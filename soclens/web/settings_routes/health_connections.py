@@ -9,7 +9,11 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.config import (
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkValidator
+from soclens.connectors.splunk_es import SPLUNK_ES_APP
+from soclens.core_config.config import (
     COPILOT_LLM_PROVIDERS,
     DEFAULT_GEMINI_MODEL,
     ConfigurationError,
@@ -23,17 +27,13 @@ from soclens.config import (
     hydrate_secrets_from_store,
     normalize_llm_model_name,
 )
-from soclens.llm import LocalLLMClient
-from soclens.osint import OSINTClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import (
+from soclens.core_config.settings import (
     save_profile_settings,
     set_session_overrides,
     validate_settings_values,
 )
-from soclens.splunk import SplunkValidator
-from soclens.splunk_es import SPLUNK_ES_APP
-from soclens.storage import test_db_connection
+from soclens.llm_runtime import LocalLLMClient
+from soclens.storage_repos import test_db_connection
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,

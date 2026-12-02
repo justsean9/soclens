@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from soclens.agent_orchestrator import InvestigationResult as InvestigationResult
 from soclens.events.ai_panel_store import (
     _STORE_LOCKS as _STORE_LOCKS,
 )

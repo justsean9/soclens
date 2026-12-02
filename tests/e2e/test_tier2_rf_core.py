@@ -64,7 +64,7 @@ def test_f1_review_doc_discrepancies_against_legacy_rf_md() -> None:
 
 @pytest.mark.feature("F1")
 def test_f1_review_doc_all_21_list_types_and_client_parity() -> None:
-    from soclens.client import LIST_TYPES, ListType
+    from soclens.connectors.recorded_future import LIST_TYPES, ListType
     from tests.e2e.conftest import ALL_LIST_TYPES
 
     content = _read_review_doc()
@@ -76,7 +76,11 @@ def test_f1_review_doc_all_21_list_types_and_client_parity() -> None:
 
 @pytest.mark.feature("F1")
 def test_f1_review_doc_watchlist_limits_and_auto_resolution() -> None:
-    from soclens.client import AUTO_RESOLVED_ENTITY_TYPES, MAX_ENTITY_TAGS, WATCHLIST_DEFAULT_LIMIT
+    from soclens.connectors.recorded_future import (
+        AUTO_RESOLVED_ENTITY_TYPES,
+        MAX_ENTITY_TAGS,
+        WATCHLIST_DEFAULT_LIMIT,
+    )
 
     content = _read_review_doc()
     for expected in (
@@ -106,8 +110,8 @@ def test_f1_review_doc_watchlist_limits_and_auto_resolution() -> None:
 def test_f1_review_doc_no_hardcoded_secrets_or_live_tokens() -> None:
     targets = [
         REVIEW_DOC_PATH,
-        REPO_ROOT / "soclens" / "config.py",
-        REPO_ROOT / "soclens" / "client.py",
+        REPO_ROOT / "soclens" / "core_config" / "config" / "__init__.py",
+        REPO_ROOT / "soclens" / "connectors" / "recorded_future" / "__init__.py",
     ]
     secret_patterns = (
         re.compile(r"X-RFToken:\s*[0-9a-fA-F]{24,}"),
@@ -189,7 +193,7 @@ def test_f2_missing_and_whitespace_tokens_raise_config_error(
     monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., Any],
 ) -> None:
-    from soclens.config import (
+    from soclens.core_config.config import (
         ConfigurationError,
         get_rf_sandbox_token,
         get_rf_token,
@@ -227,8 +231,8 @@ def test_f2_invalid_and_whitespace_soclens_home_handling(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
-    from soclens.config import get_workspace_dir, record_api_error
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.core_config.config import get_workspace_dir, record_api_error
 
     assert mock_rf_server.port > 0
     monkeypatch.setenv("SOCLENS_HOME", "   \t  ")
@@ -252,7 +256,7 @@ def test_f2_splunk_verify_ssl_variants_and_host_normalization(
     e2e_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_splunk_config
+    from soclens.core_config.config import get_splunk_config
 
     assert e2e_workspace.is_dir()
     for truthy in ("1", "true", "TRUE", "yes", "on"):
@@ -274,7 +278,7 @@ def test_f2_splunk_verify_ssl_variants_and_host_normalization(
 def test_f2_configure_logging_invalid_levels_and_idempotency(
     e2e_workspace: Path,
 ) -> None:
-    from soclens.config import ConfigurationError, configure_logging
+    from soclens.core_config.config import ConfigurationError, configure_logging
 
     for bad_level in ("BOGUS_LEVEL", True, False):
         with pytest.raises(ConfigurationError):
@@ -304,7 +308,7 @@ def test_f2_ensure_utf8_console_none_cp1252_and_failing_stream(
     e2e_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import ensure_utf8_console
+    from soclens.core_config.config import ensure_utf8_console
 
     assert e2e_workspace.is_dir()
 
@@ -339,7 +343,7 @@ def test_f2_ensure_utf8_console_none_cp1252_and_failing_stream(
 def test_f2_record_api_error_concurrent_threads_and_trace_id(
     e2e_workspace: Path,
 ) -> None:
-    from soclens.config import record_api_error
+    from soclens.core_config.config import record_api_error
 
     errors: list[Exception] = []
 
@@ -384,12 +388,15 @@ def test_f3_429_exceeding_max_retries_raises_rate_limit_error(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient, RecordedFutureRateLimitError
+    from soclens.connectors.recorded_future import (
+        RecordedFutureClient,
+        RecordedFutureRateLimitError,
+    )
 
     sleep_calls: list[float] = []
     client = RecordedFutureClient()
     with monkeypatch.context() as mp:
-        mp.setattr("soclens.client.time.sleep", sleep_calls.append)
+        mp.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", sleep_calls.append)
         mock_rf_server.set_fault(
             "/v2/ip/",
             429,
@@ -420,14 +427,14 @@ def test_f3_429_without_retry_after_backoff_and_http_date_parse(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import (
+    from soclens.connectors.recorded_future import (
         RecordedFutureClient,
         RecordedFutureRateLimitError,
         parse_retry_after,
     )
 
     sleep_calls: list[float] = []
-    monkeypatch.setattr("soclens.client.time.sleep", sleep_calls.append)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", sleep_calls.append)
 
     mock_rf_server.set_fault("/v2/ip/", 429)
     client = RecordedFutureClient()
@@ -457,9 +464,9 @@ def test_f3_sandbox_string_error_on_400_and_500_no_attr_error(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
     client = RecordedFutureClient()
 
     mock_rf_server.queue_fault(
@@ -492,9 +499,9 @@ def test_f3_malformed_v2_and_non_json_logged_with_trace_id(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
     client = RecordedFutureClient()
 
     mock_rf_server.queue_fault(
@@ -536,10 +543,10 @@ def test_f3_network_connection_error_retries_and_logs(
     e2e_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     sleep_calls: list[float] = []
-    monkeypatch.setattr("soclens.client.time.sleep", sleep_calls.append)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", sleep_calls.append)
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -566,7 +573,7 @@ def test_f3_cli_exits_nonzero_on_401_403_429_and_500(
     monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., Any],
 ) -> None:
-    from soclens.client import RecordedFutureAPIError
+    from soclens.connectors.recorded_future import RecordedFutureAPIError
 
     proc_401 = run_cli(["watchlist", "list"], env={"RF_API_TOKEN": "invalid-cli-token"})
     assert proc_401.returncode != 0
@@ -589,7 +596,7 @@ def test_f3_cli_exits_nonzero_on_401_403_429_and_500(
     # Exercise 500 via cli.main() with fast sleep to avoid ~35s subprocess backoff timeout
     mock_rf_server.clear_faults()
     mock_rf_server.set_fault("/list/search", 500)
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
     monkeypatch.setattr("sys.argv", ["soclens", "watchlist", "list"])
 
     from soclens import cli
@@ -616,7 +623,7 @@ def test_f3_cli_exits_nonzero_on_401_403_429_and_500(
 def test_f4_empty_and_missing_list_404_and_invalid_inputs(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -649,7 +656,7 @@ def test_f4_capacity_warning_at_900_and_1000_plus_entities(
     mock_rf_server: MockRFServer,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     items_900 = [
@@ -658,7 +665,7 @@ def test_f4_capacity_warning_at_900_and_1000_plus_entities(
     ]
     list_900 = mock_rf_server.seed_list("Warn 900", "hash", entities=items_900)
 
-    with caplog.at_level(logging.WARNING, logger="soclens.client"):
+    with caplog.at_level(logging.WARNING, logger="soclens.connectors.recorded_future"):
         caplog.clear()
         status = client.get_list_status(list_900["id"])
         assert status["size"] == 900
@@ -675,7 +682,7 @@ def test_f4_capacity_warning_at_900_and_1000_plus_entities(
     ]
     list_1001 = mock_rf_server.seed_list("Over 1000", "hash", entities=items_1001)
 
-    with caplog.at_level(logging.WARNING, logger="soclens.client"):
+    with caplog.at_level(logging.WARNING, logger="soclens.connectors.recorded_future"):
         caplog.clear()
         client.add_entity(list_1001["id"], "Hash", "f" * 64, check_limit=True)
         assert any("1000" in rec.message for rec in caplog.records)
@@ -689,7 +696,7 @@ def test_f4_capacity_warning_at_900_and_1000_plus_entities(
 def test_f4_replace_entity_tags_0_9_and_over_9_error(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     company_list = mock_rf_server.seed_list(
@@ -728,7 +735,7 @@ def test_f4_replace_entity_tags_0_9_and_over_9_error(
 def test_f4_get_watchlists_limit_clamping_and_deduplication(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     seeded = mock_rf_server.seed_list("Dedup Watch List", "domain")
     client = RecordedFutureClient()
@@ -751,7 +758,7 @@ def test_f4_remove_entity_unchanged_and_cli_dry_run_guard(
     mock_rf_server: MockRFServer,
     run_cli: Callable[..., Any],
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     rem = client.remove_entity("report:brand-image-default", "hash:" + ("0" * 64))
@@ -770,7 +777,7 @@ def test_f4_remove_entity_unchanged_and_cli_dry_run_guard(
 def test_f4_resolve_true_entity_not_found_raises_404(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     created = client.create_list("Unresolved Entity List", "company")
@@ -795,7 +802,7 @@ def test_f4_resolve_true_entity_not_found_raises_404(
 def test_f5_empty_detection_rule_results_returns_empty_list(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     assert client.search_detection_rules(title="NoSuchRule999") == []
@@ -806,7 +813,7 @@ def test_f5_empty_detection_rule_results_returns_empty_list(
 def test_f5_multipage_cursor_termination_and_cycle_guard(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     # Part 1: 5 rules at limit=2 -> 2 + 2 + 1 pages
     for idx in range(3, 6):
@@ -847,7 +854,7 @@ def test_f5_multipage_cursor_termination_and_cycle_guard(
 
 @pytest.mark.feature("F5")
 def test_f5_limit_less_than_one_clamped(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     res_zero = client.search_detection_rules(limit=0)
@@ -863,7 +870,7 @@ def test_f5_limit_less_than_one_clamped(mock_rf_server: MockRFServer) -> None:
 def test_f5_legacy_operator_payload_rejected_by_mock_rf_server(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -887,9 +894,9 @@ def test_f5_mid_pagination_500_raises_instead_of_partial_results(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
     mock_rf_server.queue_fault(
         "/detection-rule/search",
         200,
@@ -912,7 +919,7 @@ def test_f5_mid_pagination_500_raises_instead_of_partial_results(
 def test_f5_non_dict_or_invalid_json_handled_safely(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     mock_rf_server.queue_fault("/detection-rule/search", 200, body="{invalid-json")
@@ -933,7 +940,7 @@ def test_f5_non_dict_or_invalid_json_handled_safely(
 def test_f6_soar_empty_and_over_1000_ioc_and_invalid_context(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     with pytest.raises(ValueError):
@@ -960,7 +967,7 @@ def test_f6_soar_empty_and_over_1000_ioc_and_invalid_context(
 def test_f6_sandbox_wrong_auth_header_and_wrong_bearer_rejected(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAuthError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureClient
 
     bad_sb_client = RecordedFutureClient(api_token="test-rf-token", sandbox_token="wrong-bearer")
     with pytest.raises(RecordedFutureAuthError) as exc_info:
@@ -981,7 +988,7 @@ def test_f6_sandbox_wrong_auth_header_and_wrong_bearer_rejected(
 def test_f6_v2_url_percent_encoding_and_unsupported_types(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     mock_rf_server.state["v2_entities"][("url", "url:http://evil.com/a/b")] = {
         "entity": {"id": "url:http://evil.com/a/b", "name": "http://evil.com/a/b", "type": "URL"},
@@ -1007,7 +1014,7 @@ def test_f6_v2_url_percent_encoding_and_unsupported_types(
 def test_f6_playbook_category_mapping_and_http_200_error(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     mock_rf_server.state["playbook_alerts"]["pb-dw"] = {
         "playbook_alert_id": "pb-dw",
@@ -1054,7 +1061,7 @@ def test_f6_playbook_category_mapping_and_http_200_error(
 def test_f6_alerts_v3_1000_cap_and_cases_pagination_and_empty_title(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     with pytest.raises(ValueError):
@@ -1081,7 +1088,7 @@ def test_f6_alerts_v3_1000_cap_and_cases_pagination_and_empty_title(
 def test_f6_entity_match_unknown_type_and_empty_query_validation(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -1101,7 +1108,7 @@ def test_f6_entity_match_unknown_type_and_empty_query_validation(
 def test_f6_proxysg_safe_trailing_slash_for_domain_and_url_lookups(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     mock_rf_server.state["v2_entities"][("domain", "acme.com")] = {
         "entity": {"id": "idn:acme.com", "name": "acme.com", "type": "InternetDomainName"},

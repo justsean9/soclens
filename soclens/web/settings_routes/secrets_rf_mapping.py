@@ -10,7 +10,7 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.config import (
+from soclens.core_config.config import (
     ConfigurationError,
     get_effective_setting,
     get_rf_base_url,
@@ -22,7 +22,7 @@ from soclens.config import (
     get_splunk_instances,
     hydrate_secrets_from_store,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     SETTING_SPECS_BY_KEY,
     clear_session_overrides,
     get_env_override_for_setting,
@@ -784,7 +784,7 @@ async def get_rf_user_mappings_endpoint(request: Request) -> JSONResponse:
         discovered_users: list[dict[str, str]] = []
         instance_reports: list[dict[str, Any]] = []
         if discover:
-            from soclens.rf_user_mapping import discover_rf_portal_users
+            from soclens.connectors.recorded_future.user_mapping import discover_rf_portal_users
 
             discovered_users, instance_reports = discover_rf_portal_users(
                 runtime, instance_id=instance_id
@@ -956,7 +956,7 @@ async def auto_map_rf_users_endpoint(request: Request) -> JSONResponse:
     respect_locked = parse_strict_bool(body.get("respect_locked"), default=True)
 
     def _run() -> dict[str, Any]:
-        from soclens.rf_user_mapping import auto_map_rf_users
+        from soclens.connectors.recorded_future.user_mapping import auto_map_rf_users
 
         res = auto_map_rf_users(
             runtime,

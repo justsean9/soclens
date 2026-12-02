@@ -14,11 +14,11 @@ from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from typing import Any
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_policy import DEFAULT_MAX_SAME_TOOL_FAILURES
-from soclens.copilot import is_transitional_copilot_text, needs_thinking_step_separator
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.policy import DEFAULT_MAX_SAME_TOOL_FAILURES
+from soclens.copilot_runtime import is_transitional_copilot_text, needs_thinking_step_separator
 
-logger = logging.getLogger("soclens.agent_orchestrator")
+logger = logging.getLogger("soclens.agent.orchestrator")
 
 _MAX_EVENT_CONTEXT_CHARS: int = 32_000
 _MAX_LOCAL_DB_CONTEXT_CHARS: int = 6_000

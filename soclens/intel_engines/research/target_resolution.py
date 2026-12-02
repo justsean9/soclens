@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from urllib.parse import urlparse
 
-from soclens.client import ENTITY_ID_PREFIXES, RecordedFutureClient
+from soclens.connectors.recorded_future import ENTITY_ID_PREFIXES, RecordedFutureClient
 from soclens.intel_engines.research.models_constants import (
     _ASN_RE,
     _CVE_RE,
@@ -20,7 +20,7 @@ from soclens.intel_engines.research.models_constants import (
     ResolvedTarget,
 )
 
-logger = logging.getLogger("soclens.research")
+logger = logging.getLogger("soclens.intel_engines.research")
 
 def _strip_prefix(value: str) -> str:
     lower = value.lower()

@@ -21,8 +21,8 @@ from urllib.parse import urlparse
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from soclens.agent_audit import _redact_recursive
-from soclens.settings import (
+from soclens.agent.audit import _redact_recursive
+from soclens.core_config.settings import (
     COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
     SECRET_MANAGED_SETTING_KEYS,

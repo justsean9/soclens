@@ -14,9 +14,9 @@ from starlette.responses import (
     StreamingResponse,
 )
 
-from soclens.agent_policy import InvestigationMode
-from soclens.event_tracker import UniqueEvent
-from soclens.llm import (
+from soclens.agent.policy import InvestigationMode
+from soclens.events import UniqueEvent
+from soclens.llm_runtime import (
     SOC_PROMPT_TEMPLATES,
     infer_ai_verdict,
     normalize_concise_ticket_note,

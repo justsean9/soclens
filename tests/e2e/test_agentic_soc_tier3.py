@@ -75,9 +75,9 @@ def _find_tool(registry: Any, category: str, *keywords: str) -> Any:
 def test_tier3_f2_f4_live_categories_and_audit_types(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import VALID_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
-    from soclens.agent_policy import SOURCE_CATEGORY_TOGGLE_MAP
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.audit import VALID_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
+    from soclens.agent.policy import SOURCE_CATEGORY_TOGGLE_MAP
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     live_categories = {t.source_category for t in registry.list_tools()}

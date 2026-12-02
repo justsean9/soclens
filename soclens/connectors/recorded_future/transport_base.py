@@ -13,7 +13,20 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from soclens.config import (
+from soclens.connectors.recorded_future.constants_errors import (
+    AUTO_RESOLVED_ENTITY_TYPES,
+    RF_ID_PREFIXES,
+    WATCHLIST_DEFAULT_LIMIT,
+    WATCHLIST_WARNING_THRESHOLD,
+    RecordedFutureAPIError,
+    RecordedFutureAuthError,
+    RecordedFutureRateLimitError,
+    _is_rf_entity_id,
+    classify_403_permission,
+    logger,
+    parse_retry_after,
+)
+from soclens.core_config.config import (
     ConfigurationError,
     ConfiguredSession,
     get_rf_asi_key,
@@ -28,29 +41,16 @@ from soclens.config import (
     record_api_error,
     suppress_insecure_ssl_warnings,
 )
-from soclens.connectors.recorded_future.constants_errors import (
-    AUTO_RESOLVED_ENTITY_TYPES,
-    RF_ID_PREFIXES,
-    WATCHLIST_DEFAULT_LIMIT,
-    WATCHLIST_WARNING_THRESHOLD,
-    RecordedFutureAPIError,
-    RecordedFutureAuthError,
-    RecordedFutureRateLimitError,
-    _is_rf_entity_id,
-    classify_403_permission,
-    logger,
-    parse_retry_after,
-)
 
 
 def _rf_sleep(seconds: float) -> None:
-    mod = sys.modules.get("soclens.client")
+    mod = sys.modules.get("soclens.connectors.recorded_future")
     fn = getattr(getattr(mod, "time", None), "sleep", None) if mod is not None else None
     (fn or time.sleep)(seconds)
 
 
 def _rf_random_uniform(a: float, b: float) -> float:
-    mod = sys.modules.get("soclens.client")
+    mod = sys.modules.get("soclens.connectors.recorded_future")
     fn = getattr(getattr(mod, "random", None), "uniform", None) if mod is not None else None
     return (fn or random.uniform)(a, b)
 
@@ -385,7 +385,7 @@ class RecordedFutureTransportBase:
         else:
             base = self.core_base_url
 
-        from soclens.api_access import (
+        from soclens.platform.api_access import (
             classify_rf_endpoint_capability,
             is_permanent_access_denial,
         )
@@ -736,7 +736,7 @@ class RecordedFutureTransportBase:
             trace_id or "N/A",
         )
 
-        from soclens.api_access import credential_fingerprint
+        from soclens.platform.api_access import credential_fingerprint
 
         if category == "sandbox_v0":
             cred_fp = credential_fingerprint(self.sandbox_token or self.api_token)

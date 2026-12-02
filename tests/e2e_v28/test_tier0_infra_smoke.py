@@ -11,12 +11,16 @@ from typing import Any
 import pytest
 import requests
 
-from soclens.agent_tools import READONLY_TOOL_NAMES
-from soclens.client import RecordedFutureAPIError, RecordedFutureAuthError, RecordedFutureClient
-from soclens.llm import LocalLLMClient
-from soclens.logging_bridge import AppLogHandler
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk_es import SplunkESClient, SplunkESError
+from soclens.agent.tools import READONLY_TOOL_NAMES
+from soclens.connectors.recorded_future import (
+    RecordedFutureAPIError,
+    RecordedFutureAuthError,
+    RecordedFutureClient,
+)
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk_es import SplunkESClient, SplunkESError
+from soclens.llm_runtime import LocalLLMClient
+from soclens.platform.logging_bridge import AppLogHandler
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import (
     READONLY_32_TOOLS,

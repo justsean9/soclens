@@ -17,14 +17,14 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future.formatters import (
+    normalize_alert_v3,
+    normalize_playbook_alert,
+)
+from soclens.events import (
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
-)
-from soclens.rf_formatters import (
-    normalize_alert_v3,
-    normalize_playbook_alert,
 )
 
 from .pseudonymizer import (
@@ -194,8 +194,8 @@ class MockAPIManager:
         clean_prof = str(source_profile or "").strip()
         if not clean_prof:
             return active_storage, False
-        from soclens.settings import get_profile_settings
-        from soclens.storage import DatabaseConfig, StorageManager
+        from soclens.core_config.settings import get_profile_settings
+        from soclens.storage_repos import DatabaseConfig, StorageManager
 
         prof_vals = get_profile_settings(profile=clean_prof)
         raw_port = str(prof_vals.get("db_port") or "").strip()
@@ -627,7 +627,7 @@ class MockAPIManager:
         include_tokens: bool = True,
     ) -> dict[str, Any]:
         """Configure an isolated SOCLens profile pointing RF & S1 at the live fake endpoints."""
-        from soclens.settings import (
+        from soclens.core_config.settings import (
             get_active_profile_name,
             get_profile_settings,
             save_profile_settings,
@@ -857,7 +857,7 @@ class MockAPIManager:
 
     def restore_previous_profile(self, runtime: Any = None, *, target_profile: str | None = None) -> dict[str, Any]:
         """Switch back from the isolated mock test profile and clear temporary session overrides."""
-        from soclens.settings import (
+        from soclens.core_config.settings import (
             clear_session_overrides,
             list_profiles,
             set_active_profile,
@@ -1027,8 +1027,8 @@ class MockAPIManager:
             }
 
     def get_status(self, *, runtime: Any = None, include_tokens: bool = True) -> dict[str, Any]:
-        from soclens.config import get_rf_base_url, get_sentinelone_config
-        from soclens.settings import get_active_profile_name, get_effective_setting
+        from soclens.core_config.config import get_rf_base_url, get_sentinelone_config
+        from soclens.core_config.settings import get_active_profile_name, get_effective_setting
 
         cur_rf_url = get_rf_base_url("core").rstrip("/")
         cur_s1_url = (get_sentinelone_config(required=False).console_url or "").rstrip("/")

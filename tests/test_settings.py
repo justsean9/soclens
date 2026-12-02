@@ -1,4 +1,4 @@
-"""Unit tests for soclens.settings, config precedence, ConfiguredSession, and CLI settings."""
+"""Unit tests for soclens.core_config.settings, config precedence, ConfiguredSession, and CLI settings."""
 
 from __future__ import annotations
 
@@ -12,11 +12,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-import soclens.settings as settings_mod
-from soclens.bundler import create_bundle
+import soclens.core_config.settings as settings_mod
 from soclens.cli import main as cli_main
-from soclens.client import RecordedFutureClient
-from soclens.config import (
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.core_config.config import (
     ConfiguredSession,
     get_auto_approve,
     get_proxy_summary,
@@ -34,9 +33,13 @@ from soclens.config import (
     has_rf_ssl_config_override,
     has_rf_ssl_env_override,
 )
+from soclens.intel_engines.sigma import (
+    get_suppress_fields_for_logsource,
+    get_table_fields_for_logsource,
+)
 from soclens.logos.extractor import load_domain_overrides
 from soclens.logos.hashing import load_ignored_hashes
-from soclens.sigma import get_suppress_fields_for_logsource, get_table_fields_for_logsource
+from soclens.ops.bundler import create_bundle
 
 
 def test_get_settings_path_cross_platform(
@@ -651,7 +654,7 @@ def test_database_settings_specs_validation_vault_keys_and_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_database_config
+    from soclens.core_config.config import get_database_config
 
     assert len(settings_mod.SECRET_MANAGED_SETTING_KEYS) == 14
     assert settings_mod.DB_SECRET_MANAGED_SETTING_KEYS == ("db_password", "db_dsn")
@@ -765,7 +768,7 @@ def test_copilot_entra_settings_specs_secret_keys_and_validation(
     assert settings_mod.SETTING_SPECS_BY_KEY["ms_copilot_account"].category == "ai"
     monkeypatch.setenv("SOCLENS_MS_COPILOT_CLIENT_CERT_PATH", str(tmp_path / "cert.pem"))
     monkeypatch.setenv("SOCLENS_MS_COPILOT_ACCOUNT", "analyst@example.com")
-    from soclens.config import get_local_llm_config
+    from soclens.core_config.config import get_local_llm_config
 
     cfg = get_local_llm_config(provider="m365_copilot")
     assert cfg.ms_client_cert_path == str(tmp_path / "cert.pem")

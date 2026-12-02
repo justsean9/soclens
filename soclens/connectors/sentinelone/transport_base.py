@@ -12,15 +12,6 @@ from typing import TYPE_CHECKING, Any, Self
 import requests
 from requests.adapters import HTTPAdapter
 
-from soclens.config import (
-    ConfigurationError,
-    ConfiguredSession,
-    S1TierConfig,
-    SentinelOneConfig,
-    get_s1_tier_config,
-    get_sentinelone_config,
-    suppress_insecure_ssl_warnings,
-)
 from soclens.connectors.sentinelone.errors_guards import (
     _RETRYABLE_STATUS_CODES,
     _TIMESTAMP_SORT_FIELDS,
@@ -37,6 +28,15 @@ from soclens.connectors.sentinelone.errors_guards import (
     _parse_retry_after,
     logger,
     sort_s1_records_newest_first,
+)
+from soclens.core_config.config import (
+    ConfigurationError,
+    ConfiguredSession,
+    S1TierConfig,
+    SentinelOneConfig,
+    get_s1_tier_config,
+    get_sentinelone_config,
+    suppress_insecure_ssl_warnings,
 )
 
 

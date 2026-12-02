@@ -14,13 +14,7 @@ from urllib.parse import (
 import anyio
 from starlette.requests import Request
 
-from soclens.config import (
-    COPILOT_LLM_PROVIDERS,
-    ConfigurationError,
-    _normalize_llm_provider,
-    get_local_llm_config,
-)
-from soclens.copilot import (
+from soclens.copilot_runtime import (
     MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
     CopilotTokenResolver,
     clear_microsoft_auth_cache,
@@ -28,7 +22,13 @@ from soclens.copilot import (
     default_resource_for_provider,
     get_microsoft_auth_manager,
 )
-from soclens.settings import MS_COPILOT_AUTH_MODES
+from soclens.core_config.config import (
+    COPILOT_LLM_PROVIDERS,
+    ConfigurationError,
+    _normalize_llm_provider,
+    get_local_llm_config,
+)
+from soclens.core_config.settings import MS_COPILOT_AUTH_MODES
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,

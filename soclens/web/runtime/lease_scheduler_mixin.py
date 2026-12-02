@@ -10,7 +10,10 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from soclens.alert_cache import (
+from soclens.core_config.settings import (
+    is_settings_locked,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_S1,
     FAST_POLL_WINDOW_SECONDS,
@@ -20,9 +23,6 @@ from soclens.alert_cache import (
     get_source_fast_poll_seconds,
     get_source_refresh_seconds,
     timeframe_window_seconds,
-)
-from soclens.settings import (
-    is_settings_locked,
 )
 from soclens.web.runtime.helpers import (
     _PRELOAD_SOURCES_DEFAULT,

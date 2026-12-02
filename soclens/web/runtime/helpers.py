@@ -19,30 +19,28 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from soclens.agent_tools import ReadOnlyToolRegistry
-from soclens.alert_cache import (
+from soclens.agent.tools import ReadOnlyToolRegistry
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
+    SplunkESClient,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
-)
-from soclens.client import RecordedFutureClient
-from soclens.event_tracker import (
     BackgroundTriageQueue,
 )
-from soclens.filters import (
+from soclens.events.filters import (
     compute_timeframe_bounds,
 )
-from soclens.llm import LocalLLMClient
-from soclens.logging_bridge import AppLogHandler, AppLogStore
-from soclens.mock_api import MockAPIManager
-from soclens.osint import OSINTClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
-    SplunkESClient,
-)
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.llm_runtime import LocalLLMClient
+from soclens.mock_lab import MockAPIManager
+from soclens.platform.logging_bridge import AppLogHandler, AppLogStore
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web.security import (
     WebAuthManager,
     redact_web_payload,
@@ -783,8 +781,8 @@ def _resolve_or_create_instance_id(workspace_dir: Path) -> str:
 
 def _rehydrate_startup_settings(workspace_dir: Path) -> None:
     """Rehydrate persisted settings from the user store or a local settings.json near workspace_dir."""
-    from soclens import settings as settings_mod
-    from soclens.config import hydrate_secrets_from_store
+    from soclens.core_config import settings as settings_mod
+    from soclens.core_config.config import hydrate_secrets_from_store
 
     if (
         not os.environ.get("SOCLENS_SETTINGS_FILE")

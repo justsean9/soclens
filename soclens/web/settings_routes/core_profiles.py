@@ -12,13 +12,13 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.config import (
+from soclens.copilot_runtime import clear_microsoft_auth_cache
+from soclens.core_config.config import (
     ConfigurationError,
     get_database_config,
     get_effective_setting,
 )
-from soclens.copilot import clear_microsoft_auth_cache
-from soclens.settings import (
+from soclens.core_config.settings import (
     SETTING_CATEGORIES,
     SETTING_SPECS,
     SETTING_SPECS_BY_KEY,
@@ -42,7 +42,7 @@ from soclens.settings import (
     unlock_settings,
     validate_settings_values,
 )
-from soclens.storage import (
+from soclens.storage_repos import (
     _sanitize_db_error,
     test_db_connection,
 )
@@ -188,7 +188,7 @@ def _apply_setting_mutation_side_effects(
     _clear_denials_for_setting_keys(runtime, sorted(key_set))
 
     if "soclens_timezone" in key_set:
-        from soclens.timezone import reset_active_timezone, set_active_timezone
+        from soclens.platform.timezone import reset_active_timezone, set_active_timezone
 
         if tz_value:
             set_active_timezone(tz_value)
@@ -291,7 +291,7 @@ async def post_settings_endpoint(request: Request) -> JSONResponse:
                     clear_microsoft_auth_cache()
                 _clear_denials_for_setting_keys(runtime, list(cleaned_sess.keys()))
                 if "soclens_timezone" in cleaned_sess:
-                    from soclens.timezone import reset_active_timezone, set_active_timezone
+                    from soclens.platform.timezone import reset_active_timezone, set_active_timezone
 
                     tz_v = cleaned_sess.get("soclens_timezone")
                     if tz_v:
@@ -1046,7 +1046,7 @@ async def reset_settings_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 async def get_timezone_endpoint(request: Request) -> JSONResponse:
-    from soclens.timezone import describe_timezone_for_web
+    from soclens.platform.timezone import describe_timezone_for_web
 
     return JSONResponse({"ok": True, **describe_timezone_for_web()}, headers={"Cache-Control": "no-store"})
 

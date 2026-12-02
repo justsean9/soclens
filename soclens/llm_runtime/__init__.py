@@ -1,4 +1,4 @@
-"""Modular runtime subpackage backing ``soclens.llm``."""
+"""Modular runtime subpackage backing ``soclens.llm_runtime``."""
 
 from __future__ import annotations
 

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import socket as socket
 
-from soclens.config import ConfiguredSession
+from soclens.connectors.splunk import SplunkValidator
+from soclens.core_config.config import ConfiguredSession
 from soclens.logos.brand_sync import (
     calculate_brand_sync_delta,
     execute_domain_brand_sync,
     validate_domain_brand_sync,
 )
-from soclens.splunk import SplunkValidator
 
 from .admin_routes import (
     _AI_POLICY_ALLOWED_FIELDS,

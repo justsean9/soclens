@@ -11,22 +11,22 @@ from typing import Any
 
 import pytest
 
-from soclens.alert_cache import (
-    CACHE_SOURCE_RF,
-    CACHE_SOURCE_RF_PLAYBOOK,
-    CACHE_SOURCE_S1,
-)
 from soclens.cli import main as cli_main
-from soclens.client import RecordedFutureClient, RecordedFutureError
-from soclens.config import SentinelOneConfig
-from soclens.mock_api import MockAPIManager, MockDataSynthesizer
-from soclens.sentinelone import SentinelOneClient, SentinelOneError
-from soclens.settings import (
+from soclens.connectors.recorded_future import RecordedFutureClient, RecordedFutureError
+from soclens.connectors.sentinelone import SentinelOneClient, SentinelOneError
+from soclens.core_config.config import SentinelOneConfig
+from soclens.core_config.settings import (
     get_active_profile_name,
     save_profile_settings,
     set_active_profile,
 )
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.events import (
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+)
+from soclens.mock_lab import MockAPIManager, MockDataSynthesizer
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 from soclens.web.state import WebRuntimeState
 from tests.e2e_v28.mocks import ASGIWebTestClient, MockLLMHTTPServer, exchange_web_auth
@@ -787,8 +787,8 @@ def test_isolated_db_profile_overrides_postgres_settings_and_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify mock-lab uses canonical db_* keys and shadows Postgres profile/env DB settings."""
-    from soclens.config import get_database_config
-    from soclens.settings import get_profile_settings
+    from soclens.core_config.config import get_database_config
+    from soclens.core_config.settings import get_profile_settings
 
     ws_dir = tmp_path / "pg_shadow_ws"
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -855,7 +855,7 @@ def test_postgres_mock_isolation_auto_start_and_source_profile(
     import subprocess
     from types import SimpleNamespace
 
-    from soclens.settings import get_profile_settings
+    from soclens.core_config.settings import get_profile_settings
 
     ws_dir = tmp_path / "pg_auto_ws"
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -1009,8 +1009,8 @@ def test_postgres_mock_isolation_auto_start_and_source_profile(
 
 def test_mock_rf_playbook_category_alias_routes() -> None:
     """Mock RF server resolves aliased playbook category path slugs (e.g. cyber_vulnerability -> vulnerability)."""
-    from soclens.client import RecordedFutureClient, RecordedFutureError
-    from soclens.mock_api import MockEndpointConfig, MockRFHTTPServer
+    from soclens.connectors.recorded_future import RecordedFutureClient, RecordedFutureError
+    from soclens.mock_lab import MockEndpointConfig, MockRFHTTPServer
 
     rf_state = {
         "alerts_v3": [],
@@ -1066,7 +1066,7 @@ def test_mock_api_security_hardening_encrypted_config_host_check_and_cli_redacti
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Verify AES-256-GCM config persistence, exact RF host match, and non-secret CLI JSON."""
-    from soclens.mock_api import _EntityPseudonymizer
+    from soclens.mock_lab import _EntityPseudonymizer
 
     # 1. Exact domain/subdomain matching for recordedfuture.com (no substring bypass)
     pseudo = _EntityPseudonymizer(seed="host-check-seed")
@@ -1107,7 +1107,7 @@ def test_mock_api_security_hardening_encrypted_config_host_check_and_cli_redacti
 
     # 4. CLI apply-profile --json omits raw tokens & pg password
     monkeypatch.setattr(
-        "soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
+        "soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
         tmp_path / "cli_settings.json",
     )
     monkeypatch.setattr(
@@ -1148,10 +1148,10 @@ def test_mock_isolation_splunk_es_client_host_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """_get_splunk_es_client checks SplunkESClient.host/client.config without AttributeError."""
-    from soclens.splunk_es import SplunkESClient
+    from soclens.connectors.splunk_es import SplunkESClient
 
     monkeypatch.setattr(
-        "soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
+        "soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE",
         tmp_path / "settings.json",
     )
     runtime = WebRuntimeState(workspace_dir=tmp_path, session_state={"preload_alerts": False})

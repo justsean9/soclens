@@ -47,10 +47,10 @@ def test_tier5_f3_f6_unified_research_target_respects_recorded_future_disabled_p
     mock_rf_server: Any,
     mock_osint_server: MockOSINTServer,
 ) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.client import RecordedFutureClient
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     rf_client = RecordedFutureClient()
     osint_client = mock_osint_server.make_client(workspace_dir=agentic_workspace)
@@ -121,14 +121,14 @@ def test_tier5_f2_spl_adversarial_lexer_fuzz_battery(
     agentic_workspace: Path,
     mock_splunk_es_server: Any,
 ) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import (
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import (
         FORBIDDEN_SPL_COMMANDS,
         build_default_readonly_registry,
         validate_readonly_spl,
     )
-    from soclens.splunk import SplunkClient
+    from soclens.connectors.splunk import SplunkClient
 
     splunk_client = SplunkClient()
     registry = build_default_readonly_registry(splunk_client=splunk_client)
@@ -217,7 +217,7 @@ def test_tier5_f2_spl_adversarial_lexer_fuzz_battery(
 def test_tier5_f4_concurrent_audit_redaction_and_linear_cpu_budget(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore, redact_sensitive_data
+    from soclens.agent.audit import AuditEntry, AuditLogStore, redact_sensitive_data
 
     store = AuditLogStore()
     canaries = (

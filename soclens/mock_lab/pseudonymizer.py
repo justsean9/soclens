@@ -23,9 +23,9 @@ from datetime import (
 )
 from typing import Any
 
-from soclens.client import PLAYBOOK_CATEGORY_PATH_MAP
+from soclens.connectors.recorded_future import PLAYBOOK_CATEGORY_PATH_MAP
 
-logger = logging.getLogger("soclens.mock_api")
+logger = logging.getLogger("soclens.mock_lab")
 
 _ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_WIRE_LOG_ENTRIES: int = 200

@@ -22,7 +22,7 @@ from sqlalchemy import Table, insert, inspect, text
 from sqlalchemy import select as sa_select
 from sqlalchemy.exc import SQLAlchemyError
 
-logger = logging.getLogger("soclens.storage.migrations")
+logger = logging.getLogger("soclens.storage_repos.migrations")
 
 SCHEMA_VERSION: int = 2
 POSTGRES_SYNC_CHANNEL: str = "soclens_sync"
@@ -89,7 +89,7 @@ def _migration_v1_baseline(conn: Any, dialect: str) -> None:
 
 def ensure_composite_pks_and_indexes(conn: Any, dialect: str) -> None:
     """Ensure composite primary keys and multi-user/GIN indexes across dialects."""
-    _facade = sys.modules.get("soclens.storage_migrations")
+    _facade = sys.modules.get("soclens.storage_repos.migrations")
     _inspect = getattr(_facade, "inspect", inspect) if _facade is not None else inspect
     insp = _inspect(conn)
 

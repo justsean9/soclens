@@ -152,8 +152,8 @@ def _collect_tui_text(app: Any) -> str:
 def test_f11_sigma_load_rules_cache_creation_and_hit(
     e2e_workspace: Path, mock_rf_server: MockRFServer
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import load_rules
 
     repo_cache = REPO_ROOT / "sigma_rules_cache.json"
     repo_cache_before = repo_cache.read_bytes() if repo_cache.exists() else None
@@ -181,8 +181,8 @@ def test_f11_sigma_load_rules_cache_creation_and_hit(
 def test_f11_sigma_search_and_rule_filtering(
     e2e_workspace: Path, mock_rf_server: MockRFServer
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import flatten_rules, search_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import flatten_rules, search_rules
 
     client = RecordedFutureClient()
     yara_rules = client.search_detection_rules(rule_types=["yara"])
@@ -210,9 +210,9 @@ def test_f11_sigma_search_and_rule_filtering(
 def test_f11_sigma_export_splunk_parent_dir_and_configparser_roundtrip(
     e2e_workspace: Path, mock_rf_server: MockRFServer
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import export_rules_to_splunk, load_rules
-    from soclens.splunk import parse_savedsearches_files
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.connectors.splunk import parse_savedsearches_files
+    from soclens.intel_engines.sigma import export_rules_to_splunk, load_rules
 
     client = RecordedFutureClient()
     rules = load_rules(client, refresh=True, cache_dir=e2e_workspace)
@@ -248,7 +248,7 @@ def test_f11_sigma_export_splunk_parent_dir_and_configparser_roundtrip(
 
 @pytest.mark.feature("F11")
 def test_f11_sigma_tstats_leading_pipe_spl_generation(e2e_workspace: Path) -> None:
-    from soclens.sigma import convert_to_savedsearch_stanza
+    from soclens.intel_engines.sigma import convert_to_savedsearch_stanza
 
     stanza_text = convert_to_savedsearch_stanza(
         rule_id="r-tstats-1",
@@ -274,7 +274,7 @@ def test_f11_sigma_tstats_leading_pipe_spl_generation(e2e_workspace: Path) -> No
 def test_f11_sigma_configurable_table_and_suppress_fields(
     e2e_workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from soclens.sigma import (
+    from soclens.intel_engines.sigma import (
         convert_to_savedsearch_stanza,
         get_suppress_fields_for_logsource,
         get_table_fields_for_logsource,
@@ -346,7 +346,7 @@ def test_f12_splunk_validator_es_default_app_and_connection_check(
     mock_splunk_server: MockSplunkServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     monkeypatch.delenv("SPLUNK_APP", raising=False)
     with SplunkValidator(host=mock_splunk_server.base_url, token="test-splunk-token") as validator:
@@ -357,7 +357,7 @@ def test_f12_splunk_validator_es_default_app_and_connection_check(
 def test_f12_splunk_run_single_search_done_with_sample_results(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_job_behavior(
         "done",
@@ -393,7 +393,7 @@ def test_f12_splunk_run_single_search_done_with_sample_results(
 def test_f12_splunk_run_single_search_polling_queued_then_done(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_job_behavior("queued_then_done")
     with SplunkValidator(poll_interval=0.05) as validator:
@@ -424,7 +424,7 @@ def test_f12_splunk_run_single_search_polling_queued_then_done(
 def test_f12_splunk_check_connection_fallback_currentcontext(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.queue_fault("/services/server/info", status_code=403, count=1)
     with SplunkValidator() as validator:
@@ -438,7 +438,7 @@ def test_f12_splunk_check_connection_fallback_currentcontext(
 def test_f12_splunk_parse_savedsearches_files_and_basic_auth(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator, parse_savedsearches_files
+    from soclens.connectors.splunk import SplunkValidator, parse_savedsearches_files
 
     conf_file = e2e_workspace / "savedsearches_custom.conf"
     conf_file.write_text(
@@ -504,7 +504,7 @@ def test_f12_splunk_cli_validate_dry_run_and_es_app_report(
 
 @pytest.mark.feature("F13")
 def test_f13_create_bundle_default_zip_and_manifest(e2e_workspace: Path) -> None:
-    from soclens.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
+    from soclens.ops.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "bundle_ws")
     bundle_path = create_bundle(ws)
@@ -523,7 +523,7 @@ def test_f13_create_bundle_default_zip_and_manifest(e2e_workspace: Path) -> None
             "docs/RF_API_REVIEW.md",
             "scripts/soclens-brand-sync.ps1",
             "soclens/__init__.py",
-            "soclens/bundler.py",
+            "soclens/ops/bundler.py",
             "BUNDLE_MANIFEST.json",
         ):
             assert expected in names, f"Missing {expected} from bundle"
@@ -536,7 +536,8 @@ def test_f13_create_bundle_default_zip_and_manifest(e2e_workspace: Path) -> None
 
 @pytest.mark.feature("F13")
 def test_f13_utils_reexport_backward_compatibility(e2e_workspace: Path) -> None:
-    from soclens import bundler, utils
+    from soclens.ops import bundler
+    from soclens.platform import utils
 
     assert utils.create_bundle is bundler.create_bundle
     ws = _stage_bundle_workspace(e2e_workspace / "utils_ws")
@@ -551,7 +552,7 @@ def test_f13_utils_reexport_backward_compatibility(e2e_workspace: Path) -> None:
 
 @pytest.mark.feature("F13")
 def test_f13_dynamic_dependencies_include_runtime_exclude_dev(e2e_workspace: Path) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "deps_ws")
     marker_token = "# e2e-live-workspace-marker"
@@ -579,7 +580,7 @@ def test_f13_dynamic_dependencies_include_runtime_exclude_dev(e2e_workspace: Pat
 
 @pytest.mark.feature("F13")
 def test_f13_extracted_bundle_offline_imports(e2e_workspace: Path) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "offline_ws")
     bundle_path = create_bundle(ws, output_path=e2e_workspace / "offline.zip")
@@ -592,7 +593,7 @@ def test_f13_extracted_bundle_offline_imports(e2e_workspace: Path) -> None:
         "import sys; from pathlib import Path; "
         f"ext = Path({str(extracted)!r}).resolve(); "
         "sys.path.insert(0, str(ext)); "
-        "import soclens, soclens.config, soclens.client, soclens.sigma, soclens.splunk, soclens.bundler, soclens.utils, requests; "
+        "import soclens, soclens.core_config.config, soclens.connectors.recorded_future, soclens.intel_engines.sigma, soclens.connectors.splunk, soclens.ops.bundler, soclens.platform.utils, requests; "
         "assert Path(soclens.__file__).resolve().is_relative_to(ext), soclens.__file__; "
         "assert Path(requests.__file__).resolve().is_relative_to(ext), requests.__file__"
     )

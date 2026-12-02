@@ -13,16 +13,16 @@ from unittest.mock import patch
 
 import pytest
 
-from soclens.alert_cache import CACHE_SOURCE_S1
-from soclens.config import (
+from soclens.core_config.config import (
     get_rf_token_instances,
     get_sentinelone_instances,
     get_splunk_instances,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     set_session_overrides,
     validate_settings_values,
 )
+from soclens.events import CACHE_SOURCE_S1
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 
@@ -137,7 +137,7 @@ def test_validate_multi_instance_settings() -> None:
 
 
 def test_settings_api_sanitizes_and_preserves_multi_instance_secrets(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     app, runtime, auth_headers = _make_app(tmp_path)
     try:
         save_res = _req(

@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from soclens.config import PivotPayload
+from soclens.core_config.config import PivotPayload
 
 from .errors_templates import (
     _THINK_TAG_BLOCK_RE,

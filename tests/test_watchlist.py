@@ -9,8 +9,8 @@ import zlib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from soclens.client import RecordedFutureClient
-from soclens.watchlist import (
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.recorded_future.watchlist import (
     DEFAULT_IGNORED_HASHES,
     EXCLUSION_KEYWORDS,
     PROMO_KEYWORDS,
@@ -69,7 +69,7 @@ def _mock_response(*, status_code: int = 200, text: str = "", content: bytes = b
 
 
 class TestWatchlist(unittest.TestCase):
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_get_domain_image_hash_success(self, mock_get):
         mock_resp_main = _mock_response(
             text='<html><head><link rel="icon" href="/favicon.png"></head><body><img src="logo.jpg" id="logo"></body></html>',
@@ -111,7 +111,7 @@ class TestWatchlist(unittest.TestCase):
         domains = get_domains_from_watchlist(client, "list_1")
         self.assertEqual(domains, ["example.com", "test.com"])
 
-    @patch("soclens.watchlist.get_domain_image_hash")
+    @patch("soclens.connectors.recorded_future.watchlist.get_domain_image_hash")
     def test_validate_domain_brand_sync(self, mock_get_hash):
         client = MagicMock(spec=RecordedFutureClient)
         mock_get_hash.return_value = (
@@ -131,7 +131,7 @@ class TestWatchlist(unittest.TestCase):
         )
         self.assertTrue(res)
 
-    @patch("soclens.watchlist.get_domain_image_hash")
+    @patch("soclens.connectors.recorded_future.watchlist.get_domain_image_hash")
     def test_execute_domain_brand_sync(self, mock_get_hash):
         client = MagicMock(spec=RecordedFutureClient)
 
@@ -167,7 +167,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertEqual(args[2], "new_hash")
         self.assertEqual(kwargs["context"]["source"], "automated-watchlist-manager")
 
-    @patch("soclens.watchlist.socket.gethostbyname")
+    @patch("soclens.connectors.recorded_future.watchlist.socket.gethostbyname")
     def test_validate_domains_live_status_interactive(self, mock_dns):
         client = MagicMock(spec=RecordedFutureClient)
         client.get_watchlist_entities.return_value = [
@@ -190,7 +190,7 @@ class TestWatchlist(unittest.TestCase):
             context={"annotation": "some comment [noninternet]"},
         )
 
-    @patch("soclens.watchlist.socket.gethostbyname")
+    @patch("soclens.connectors.recorded_future.watchlist.socket.gethostbyname")
     def test_validate_domains_live_status_dry_run(self, mock_dns):
         client = MagicMock(spec=RecordedFutureClient)
         client.get_watchlist_entities.return_value = [
@@ -249,7 +249,7 @@ class TestWatchlist(unittest.TestCase):
             # None skips file creation cleanly
             save_discovered_locations(locs, None)
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_get_domain_image_hash_exclusions(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -320,7 +320,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertTrue(res)
         self.assertIn("bauer financial", reason.lower())
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_get_domain_image_hash_contextual_exclusions(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -614,7 +614,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertTrue(res)
         self.assertIn("giveaway", reason.lower())
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_icon_stem_deduplication(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -649,7 +649,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertFalse(any("cropped-site-icon-180x180.png" in u for u in included_urls))
         self.assertFalse(any("cropped-site-icon-32x32.png" in u for u in included_urls))
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_touch_icon_deduplication(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -686,7 +686,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertTrue(any("icon-180.png" in u for u in included_urls))
         self.assertTrue(any("logo.png" in u for u in included_urls))
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_multi_algorithm_hash_tuning(self, mock_get):
         mock_resp_main = _mock_response(
             text='<html><body><img src="/logo.png" id="logo"></body></html>',
@@ -723,7 +723,7 @@ class TestWatchlist(unittest.TestCase):
         ]
         self.assertTrue(len(excl) > 0)
 
-    @patch("soclens.watchlist.get_domain_image_hash")
+    @patch("soclens.connectors.recorded_future.watchlist.get_domain_image_hash")
     def test_calculate_brand_sync_delta_purges_tuned_out_hashes(self, mock_get_hash):
         client = MagicMock(spec=RecordedFutureClient)
         mock_get_hash.return_value = (
@@ -823,7 +823,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertTrue(res)
         self.assertIn("forbes", reason.lower())
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_schema_org_json_ld_logo_extraction(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -853,7 +853,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertTrue(len(ld_entries) > 0)
         self.assertEqual(ld_entries[0]["url"], "https://example.com/assets/canonical-brand-logo.svg")
 
-    @patch("soclens.watchlist.requests.get")
+    @patch("soclens.connectors.recorded_future.watchlist.requests.get")
     def test_picture_srcset_and_header_home_link(self, mock_get):
         mock_resp_main = _mock_response(
             text=(
@@ -905,7 +905,7 @@ class TestWatchlist(unittest.TestCase):
             out_locs = tmp / "locs.json"
             client = MagicMock(spec=RecordedFutureClient)
             client.get_watchlist_entities.return_value = []
-            with patch("soclens.watchlist.get_domain_image_hash") as mock_hash:
+            with patch("soclens.connectors.recorded_future.watchlist.get_domain_image_hash") as mock_hash:
                 mock_hash.return_value = (
                     [{"sha256": "a" * 64, "image_url": "https://example.com/logo.png"}],
                     1,

@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from soclens.bundler import create_bundle  # noqa: E402
+from soclens.ops.bundler import create_bundle  # noqa: E402
 
 DEFAULT_REPO_URL = "https://github.com/justsean9/soclens"
 CHECKSUMS_FILENAME = "SHA256SUMS.txt"
@@ -65,8 +65,8 @@ REQUIRED_BUNDLE_MEMBERS: tuple[str, ...] = (
     "CHANGELOG.md",
     "soclens/__init__.py",
     "soclens/__main__.py",
-    "soclens/research.py",
-    "soclens/logging_bridge.py",
+    "soclens/intel_engines/research/__init__.py",
+    "soclens/platform/logging_bridge.py",
     "soclens/web/__init__.py",
     "soclens/web/app.py",
     "soclens/web/static/index.html",

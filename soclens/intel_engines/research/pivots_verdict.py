@@ -6,8 +6,9 @@ import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from soclens.client import RecordedFutureAuthError, RecordedFutureError
-from soclens.config import ConfigurationError
+from soclens.connectors.osint import OSINTSectionOutcome
+from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureError
+from soclens.core_config.config import ConfigurationError
 from soclens.intel_engines.research.models_constants import (
     _SECTION_TITLES,
     ResearchDossier,
@@ -15,7 +16,6 @@ from soclens.intel_engines.research.models_constants import (
     ResearchSectionResult,
 )
 from soclens.intel_engines.research.target_resolution import _infer_pivot_kind
-from soclens.osint import OSINTSectionOutcome
 
 
 def _safe_run_section(

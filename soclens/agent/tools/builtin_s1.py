@@ -6,6 +6,9 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from soclens.agent.policy import (
+    SOURCE_CATEGORY_S1,
+)
 from soclens.agent.tools.registry import (
     ReadOnlyToolRegistry,
     ReadOnlyToolSpec,
@@ -14,10 +17,7 @@ from soclens.agent.tools.registry import (
     _opt_str_list_or_str,
     _require_str_arg,
 )
-from soclens.agent_policy import (
-    SOURCE_CATEGORY_S1,
-)
-from soclens.sentinelone import SentinelOneClient
+from soclens.connectors.sentinelone import SentinelOneClient
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None
 
@@ -38,7 +38,7 @@ def register_s1_tools(
         if stor is None:
             return items
         try:
-            from soclens.s1_site_mapper import S1SiteResolver
+            from soclens.connectors.sentinelone.site_mapper import S1SiteResolver
 
             resolver = S1SiteResolver(
                 storage=stor,

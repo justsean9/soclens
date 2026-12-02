@@ -33,7 +33,7 @@ from soclens.core_config.config.models import (
     is_copilot_d2e_url,
     normalize_llm_model_name,
 )
-from soclens.settings import MS_COPILOT_AUTH_MODES
+from soclens.core_config.settings import MS_COPILOT_AUTH_MODES
 
 
 def _normalize_llm_provider(raw_provider: str | None) -> str:

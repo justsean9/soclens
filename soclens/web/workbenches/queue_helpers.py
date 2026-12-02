@@ -6,20 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
-from soclens.alert_cache import (
-    CACHE_SOURCE_ES,
-    CACHE_SOURCE_RF,
-    CACHE_SOURCE_RF_PLAYBOOK,
-    CACHE_SOURCE_S1,
-    entry_covered_timeframe,
-    entry_covers_timeframe,
-    is_uncacheable_beyond_30d,
-)
-from soclens.event_tracker import (
-    EventSourceKind,
-)
-from soclens.note_utils import extract_item_notes, summarize_notes
-from soclens.rf_formatters import (
+from soclens.connectors.recorded_future.formatters import (
     _build_whois_rows,
     _collect_playbook_dns_rows,
     _format_playbook_log_entry,
@@ -28,18 +15,29 @@ from soclens.rf_formatters import (
     normalize_playbook_alert,
     strip_rf_prefix,
 )
-from soclens.rf_formatters import (
+from soclens.connectors.recorded_future.formatters import (
     format_timestamp as rf_format_timestamp,
 )
-from soclens.s1_formatters import (
+from soclens.connectors.sentinelone.formatters import (
     format_s1_value,
     pretty_s1_label,
     summarize_mitigation_status,
 )
-from soclens.s1_site_mapper import extract_s1_record_identifiers
-from soclens.splunk_es import (
+from soclens.connectors.sentinelone.site_mapper import extract_s1_record_identifiers
+from soclens.connectors.splunk_es import (
     extract_finding_tenant,
 )
+from soclens.events import (
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+    EventSourceKind,
+    entry_covered_timeframe,
+    entry_covers_timeframe,
+    is_uncacheable_beyond_30d,
+)
+from soclens.events.note_utils import extract_item_notes, summarize_notes
 from soclens.web.state import WebRuntimeState
 from soclens.web.workbenches.common import (
     _as_map,

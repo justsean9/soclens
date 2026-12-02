@@ -11,12 +11,12 @@ from typing import Any, ClassVar
 
 import requests
 
-from soclens.config import (
+from soclens.core_config.config import (
     ConfiguredSession,
     SecretStoreConfig,
     suppress_insecure_ssl_warnings,
 )
-from soclens.settings import SUPPORTED_SECRET_PROVIDERS
+from soclens.core_config.settings import SUPPORTED_SECRET_PROVIDERS
 
 logger = logging.getLogger("soclens.secret_stores")
 

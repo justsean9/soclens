@@ -19,14 +19,14 @@ This review establishes the canonical API baseline for the `soclens` (`soclens`)
 | **Alerts v3 Path** | Not explicitly distinguished | Canonical path is `GET https://api.recordedfuture.com/alert/v3` (`/v3/alerts` is marked `"V3 Proxy Redirect (Legacy)"`) | `search_alerts_v3` targets `/alert/v3` directly |
 | **Detection Rules Schema** | Prose mention only | `POST /detection-rule/search` uses `updated: {"after", "before"}`, returns `result` (singular) and `next_offset`, paginates with `offset` | Fixed critical schema bug in `search_detection_rules` |
 | **SOAR v3 Company Key** | Not detailed | OpenAPI `EnrichRequest` uses `"companybydomain"` (prose typo in `soar-triage-batch.md` says `"company"`) | Prevents 400 validation failures in `soar_enrich` / `soar_triage` |
-| **Entity ID Prefixes & Auto-Resolution** | Generic guidance | `available-entity-types.md` defines 16+ predictable prefixes (`idn:`, `ip:`, `hash:`, `asn:`, etc.); `{type, name}` auto-resolution works ONLY for `IpAddress`, `InternetDomainName`, `Hash`, `CyberVulnerability` | Fixed `_is_rf_entity_id` heuristic in `soclens.client` |
+| **Entity ID Prefixes & Auto-Resolution** | Generic guidance | `available-entity-types.md` defines 16+ predictable prefixes (`idn:`, `ip:`, `hash:`, `asn:`, etc.); `{type, name}` auto-resolution works ONLY for `IpAddress`, `InternetDomainName`, `Hash`, `CyberVulnerability` | Fixed `_is_rf_entity_id` heuristic in `soclens.connectors.recorded_future` |
 | **Additional API Families** | Limited to 13 workflows | Documents `Analyst Notes`, `Risk`, `Autonomous Threat Operations`, `Fusion v3`, `STIX/TAXII 1.x/2.1`, `Takedowns` (PhishFort), `RiskRecon` | Complete 21-surface architecture & out-of-scope integration guidance |
 
 ---
 
 ## 2. API Families, Base URLs & Authentication Schemes
 
-### 2.1 Environment Variables (`soclens.config`)
+### 2.1 Environment Variables (`soclens.core_config.config`)
 - **Core API Token**: `RF_API_TOKEN` (checked first) or `RECORDED_FUTURE_API_KEY` (fallback). Never hardcode tokens.
 - **Sandbox API Token**: `RF_SANDBOX_TOKEN` (optional override; falls back to Core token if unified). Note that Sandbox uses a different header scheme (`Authorization: Bearer <token>`).
 - **Base URL Overrides** (optional): `RF_BASE_URL` (default `https://api.recordedfuture.com`), `RF_SANDBOX_BASE_URL` (default `https://sandbox.recordedfuture.com/api/v0`).
@@ -65,12 +65,12 @@ This review establishes the canonical API baseline for the `soclens` (`soclens`)
 - **Quota**: **1,000 requests per 60 seconds** across Core Recorded Future APIs. Exceeding this quota returns HTTP `429 Too Many Requests`.
 - **Single-Entity Watch List Constraint**: Watch List `POST /list/{listId}/entity/add` and `POST /list/{listId}/entity/remove` accept **1 entity per request** (no bulk mutation endpoint). Large delta syncs therefore rely heavily on connection pooling and rate-limit resilience.
 
-### 3.2 Mandatory Client Resilience Rules (`soclens.client.RecordedFutureClient`)
+### 3.2 Mandatory Client Resilience Rules (`soclens.connectors.recorded_future.RecordedFutureClient`)
 1. **Persistent `requests.Session`**: Reuse TLS connections across Watch List loops, paginated searches, and risk list polls.
 2. **`Retry-After` Header Compliance**: On HTTP `429`, inspect `Retry-After` (supporting both numeric seconds, e.g., `5`, and RFC HTTP-dates via `email.utils.parsedate_to_datetime`) and honor it (capped sensibly at `60.0s`).
 3. **Exponential Backoff with Jitter**: When `Retry-After` is absent on `429`, or on transient `5xx` (`500`, `502`, `503`, `504`) and `requests.exceptions.RequestException` (connection/timeout), wait `min(backoff * 2^attempt, 60.0) * uniform(0.75, 1.25)`. Never sleep after the final failed attempt.
 4. **ETag / `HEAD` Polling for Bulk Feeds**: Use `HEAD /v2/{type}/risklist` (`v2_stat_risklist`) and `HEAD /fusion/v3/files/{path}` before downloading multi-megabyte feeds.
-5. **Typed Exceptions (No Silent `[]` / Cache Wipes)**: `_request()` raises `RecordedFutureRateLimitError`, `RecordedFutureAuthError`, or `RecordedFutureAPIError` instead of returning `None` or `[]`, preventing downstream modules (such as `soclens.sigma` cache refresh or `soclens.logos` brand sync delta) from corrupting state on transient failures.
+5. **Typed Exceptions (No Silent `[]` / Cache Wipes)**: `_request()` raises `RecordedFutureRateLimitError`, `RecordedFutureAuthError`, or `RecordedFutureAPIError` instead of returning `None` or `[]`, preventing downstream modules (such as `soclens.intel_engines.sigma` cache refresh or `soclens.logos` brand sync delta) from corrupting state on transient failures.
 
 ---
 
@@ -122,7 +122,7 @@ Recorded Future returns two materially different `403 Forbidden` messages that `
 | 7 | **ASI (`api.securitytrails.com/v2`)** | `{"detail": [{"loc": [...], "msg": str, "type": str}]}` | `trace-id` header (if present) | HTTP `422` validation array |
 | 8 | **PFI (`pfi.regemini.com/api/v1`)** | `{"message": str}` | `trace-id` header (if present) | Minimal root message |
 
-### 5.2 Persistent `traceId` Diagnostics (`soclens.config.record_api_error`)
+### 5.2 Persistent `traceId` Diagnostics (`soclens.core_config.config.record_api_error`)
 `RecordedFutureClient._log_api_error()` safely handles all 8 schemas, non-dict JSON, and plain-text/HTML error bodies (without failing on string `error` fields or `MagicMock` test objects), records `self.last_trace_id`, logs the structured error via Python `logging`, and appends a thread-safe JSONL entry to `<workspace>/logs/rf_api_errors.jsonl` containing:
 `timestamp`, `endpoint`, `method`, `status_code`, `trace_id`, `message`, `reason`, and `category`.
 
@@ -146,7 +146,7 @@ Recorded Future returns two materially different `403 Forbidden` messages that `
   - Re-adding an existing hash with a modified `context` **replaces the entire `context` object** (it does not merge keys); an identical or omitted `context` returns `{"result": "unchanged"}`.
 - **Capacity & Rate Constraints**:
   - Default Watch List limit is **1,000 entities** (increasable up to 15,000 via RF Support; Meta Company Impersonation lists have a limit of 1).
-  - `soclens.client` warns via `logger.warning` whenever a list reaches `>= 900` entities (`WATCHLIST_WARNING_THRESHOLD`) or `>= 1000` (`WATCHLIST_DEFAULT_LIMIT`).
+  - `soclens.connectors.recorded_future` warns via `logger.warning` whenever a list reaches `>= 900` entities (`WATCHLIST_WARNING_THRESHOLD`) or `>= 1000` (`WATCHLIST_DEFAULT_LIMIT`).
 
 ### 6.3 Downstream Playbook Alerts & PNG Verification Loop
 When Recorded Future crawlers detect a watched logo hash on suspicious infrastructure, **Brand Intelligence** generates Playbook Alerts in `domain_abuse` and `malicious_sites`:
@@ -161,7 +161,7 @@ When Recorded Future crawlers detect a watched logo hash on suspicious infrastru
 
 ## 7. SOC Toolkit Coverage Matrix
 
-### 7.1 Tier 1 — Implemented & Hardened in M1 (`soclens.client` & `soclens.config`)
+### 7.1 Tier 1 — Implemented & Hardened in M1 (`soclens.connectors.recorded_future` & `soclens.core_config.config`)
 
 | RF API Family | Endpoints Wrapped | `RecordedFutureClient` Methods |
 |---|---|---|
@@ -175,7 +175,7 @@ When Recorded Future crawlers detect a watched logo hash on suspicious infrastru
 | **Cases** | `POST /case/search`, `POST /case/lookup`, `POST /case/create`, `PUT /case/update`, `POST /case/assignees` | `search_cases`, `lookup_cases`, `create_case`, `update_case`, `get_case_eligible_assignees` |
 | **Sandbox v0** | `GET /search`, `GET /samples`, `GET /samples/{id}`, `GET /samples/{id}/{overview.json,summary,reports/static}`, `GET /samples/{id}/{task}/report_triage.json`, `GET /samples/{id}/urlscan1/{report_urlscan.json,screenshot.png}`, `GET /yara*` | `sandbox_search`, `sandbox_list_samples`, `sandbox_get_sample`, `sandbox_get_overview`, `sandbox_get_summary`, `sandbox_get_static_report`, `sandbox_get_dynamic_report`, `sandbox_get_url_scan_report`, `sandbox_get_url_scan_screenshot`, `sandbox_list_yara_rules`, `sandbox_get_yara_rule` |
 
-### 7.2 Tier 2 — Full-API Threat Research Engine & Toolkit Surfaces (`soclens.research`, `soclens.cli`, `soclens.web`)
+### 7.2 Tier 2 — Full-API Threat Research Engine & Toolkit Surfaces (`soclens.intel_engines.research`, `soclens.cli`, `soclens.web`)
 
 | RF API Family | Endpoints Wrapped | `RecordedFutureClient` Methods & Research Integration |
 |---|---|---|
@@ -193,8 +193,8 @@ When Recorded Future crawlers detect a watched logo hash on suspicious infrastru
 | **Payment Fraud Intel (PFI)** | `GET /task/list`, `GET /task/{id}`, `PUT /pipeline/*`, `POST /file/{id}` | `pfi_list_tasks`, `pfi_get_task_status`, `pfi_query_pipeline`, `pfi_pickup_data` |
 | **RiskRecon** | `GET /v1/toes*`, `GET /v1/toes/{id}/ratings`, `GET /v1/findings_paginated/{id}`, `GET /v1/hosts/{id}`, `GET /v1/portfolio_data_loss_events` | `riskrecon_list_toes`, `riskrecon_lookup_by_domain`, `riskrecon_lookup_by_cve`, `riskrecon_get_ratings`, `riskrecon_get_findings`, `riskrecon_get_hosts`, `riskrecon_get_breach_events` (`Bearer` auth) |
 
-- **`soclens.research` Engine**: Auto-classifies and resolves arbitrary targets (IP, domain, hash, URL, CVE, malware, threat actor, MITRE ATT&CK, ASN, email, company, free text), fans out across licensed APIs in parallel, gracefully degrades `401`/`403` module entitlement gaps, deduplicates pivot entities, probes token capabilities (`probe_api_capabilities`), and exports Markdown/JSON dossiers.
-- **Downstream Consuming Modules**: `soclens.logos` & `soclens.watchlist` (Watchlists + Brand Monitoring), `soclens.sigma` & `soclens.splunk` & `soclens.bundler` (Sigma rules, Splunk validation, air-gapped ZIPs), `soclens.cli` (`soclens research ...`), and `soclens.web` (Threat Research Web workbench).
+- **`soclens.intel_engines.research` Engine**: Auto-classifies and resolves arbitrary targets (IP, domain, hash, URL, CVE, malware, threat actor, MITRE ATT&CK, ASN, email, company, free text), fans out across licensed APIs in parallel, gracefully degrades `401`/`403` module entitlement gaps, deduplicates pivot entities, probes token capabilities (`probe_api_capabilities`), and exports Markdown/JSON dossiers.
+- **Downstream Consuming Modules**: `soclens.logos` & `soclens.connectors.recorded_future.watchlist` (Watchlists + Brand Monitoring), `soclens.intel_engines.sigma` & `soclens.connectors.splunk` & `soclens.ops.bundler` (Sigma rules, Splunk validation, air-gapped ZIPs), `soclens.cli` (`soclens research ...`), and `soclens.web` (Threat Research Web workbench).
 
 ### 7.3 Tier 3 — Documented Peripheral Surfaces
 - **STIX / TAXII 1.x (`/taxii`)**: Legacy XML service (prefer TAXII 2.1 `/taxii2` above).

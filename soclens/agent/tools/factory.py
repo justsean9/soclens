@@ -20,12 +20,12 @@ from soclens.agent.tools.registry import (
     _is_s1_configured,
     _resolve_client,
 )
-from soclens.client import RecordedFutureClient
-from soclens.osint import OSINTClient
-from soclens.research import research_target
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.intel_engines.research import research_target
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None
 
@@ -75,7 +75,7 @@ def build_default_readonly_registry(
         stor = get_storage()
         if stor is not None and callable(getattr(stor, "search_learnings", None)):
             if _fallback_learning_mgr is None:
-                from soclens.agent_learning import SOCLearningManager
+                from soclens.agent.learning import SOCLearningManager
 
                 _fallback_learning_mgr = SOCLearningManager(storage=stor)
             return _fallback_learning_mgr

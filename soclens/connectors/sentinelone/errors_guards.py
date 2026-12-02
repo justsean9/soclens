@@ -15,9 +15,9 @@ from typing import Any
 
 import requests
 
-from soclens.timezone import parse_iso_datetime
+from soclens.platform.timezone import parse_iso_datetime
 
-logger = logging.getLogger("soclens.sentinelone")
+logger = logging.getLogger("soclens.connectors.sentinelone")
 
 API_PREFIX = "/web/api/v2.1"
 MAX_PAGE_SIZE: int = 100
@@ -257,7 +257,7 @@ def _extract_error_details(response: requests.Response) -> tuple[str, list[dict[
 
 
 def _s1_monotonic() -> float:
-    mod = sys.modules.get("soclens.sentinelone")
+    mod = sys.modules.get("soclens.connectors.sentinelone")
     fn = getattr(getattr(mod, "time", None), "monotonic", None) if mod is not None else None
     return (fn or time.monotonic)()
 

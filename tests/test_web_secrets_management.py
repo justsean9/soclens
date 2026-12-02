@@ -13,8 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from soclens.secret_stores.base import SecretCatalogEntry
-from soclens.settings import (
+from soclens.core_config.settings import (
     clear_session_overrides,
     get_effective_setting,
     get_profile_settings,
@@ -22,6 +21,7 @@ from soclens.settings import (
     parse_vault_secret_map,
     save_profile_settings,
 )
+from soclens.secret_stores.base import SecretCatalogEntry
 from soclens.web import create_app
 
 

@@ -12,7 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from soclens.alert_cache import (
+from soclens.core_config.settings import (
+    is_settings_locked,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -23,11 +26,8 @@ from soclens.alert_cache import (
     is_uncacheable_beyond_30d,
     timeframe_window_seconds,
 )
-from soclens.filters import (
+from soclens.events.filters import (
     compute_timeframe_bounds,
-)
-from soclens.settings import (
-    is_settings_locked,
 )
 from soclens.web.runtime.helpers import (
     _PRELOAD_SOURCES_DEFAULT,

@@ -7,8 +7,8 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.config import (
+from soclens.agent.audit import redact_sensitive_data
+from soclens.core_config.config import (
     SUPPORTED_LLM_PROVIDERS,
     ConfigurationError,
     CopilotAgentPreset,
@@ -17,7 +17,7 @@ from soclens.config import (
     get_local_llm_config,
     parse_copilot_agent_presets,
 )
-from soclens.settings import get_effective_setting
+from soclens.core_config.settings import get_effective_setting
 
 from .client import LocalLLMClient
 from .errors_templates import logger

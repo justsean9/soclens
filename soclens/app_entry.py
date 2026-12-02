@@ -62,7 +62,7 @@ def get_desktop_workspace_dir(explicit: Path | str | None = None) -> Path:
         if raw:
             return Path(raw).expanduser().resolve()
 
-    from soclens.config import get_effective_setting
+    from soclens.core_config.config import get_effective_setting
 
     configured = get_effective_setting("soclens_home")
     if configured:
@@ -197,7 +197,7 @@ def _notify_fatal_error(title: str, message: str, *, log_path: Path | None = Non
             pass
     elif sys.platform == "darwin":
         try:
-            from soclens.config import get_clean_subprocess_env
+            from soclens.core_config.config import get_clean_subprocess_env
 
             escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
             escaped_msg = full_msg.replace("\\", "\\\\").replace('"', '\\"')
@@ -294,15 +294,15 @@ def desktop_main(argv: Sequence[str] | None = None) -> int:
     applied_insecure_env = False
     applied_ca_bundle_env = False
     try:
-        from soclens.config import (
+        from soclens.core_config.config import (
             ConfigurationError,
             configure_logging,
             ensure_utf8_console,
             get_database_config,
             suppress_insecure_ssl_warnings,
         )
-        from soclens.settings import is_settings_locked, unlock_settings
-        from soclens.settings_crypto import SettingsLockedError
+        from soclens.core_config.crypto import SettingsLockedError
+        from soclens.core_config.settings import is_settings_locked, unlock_settings
         from soclens.web import run_web_server
         from soclens.web.launcher import try_reopen_existing_desktop_session
 
@@ -310,7 +310,7 @@ def desktop_main(argv: Sequence[str] | None = None) -> int:
             raise ConfigurationError("Cannot specify both --insecure and --ca-bundle.")
 
         if args.timezone:
-            from soclens.timezone import set_active_timezone
+            from soclens.platform.timezone import set_active_timezone
 
             set_active_timezone(args.timezone)
 

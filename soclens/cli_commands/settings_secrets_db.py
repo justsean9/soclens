@@ -18,17 +18,14 @@ from soclens.cli_commands.common import (
 from soclens.cli_commands.llm_splunk import (
     _print_cli_table,
 )
-from soclens.config import (
+from soclens.core_config.config import (
     ConfigurationError,
     SecretStoreConfig,
     get_secret_store_config,
     get_workspace_dir,
 )
-from soclens.secret_stores import (
-    SecretStoreError,
-    parse_secret_ref,
-)
-from soclens.settings import (
+from soclens.core_config.crypto import get_env_passphrase
+from soclens.core_config.settings import (
     DB_SECRET_MANAGED_SETTING_KEYS,
     ENCRYPTION_MODE_OS_KEYSTORE,
     ENCRYPTION_MODE_PASSPHRASE,
@@ -66,7 +63,10 @@ from soclens.settings import (
     validate_profile_name,
     validate_settings_values,
 )
-from soclens.settings_crypto import get_env_passphrase
+from soclens.secret_stores import (
+    SecretStoreError,
+    parse_secret_ref,
+)
 
 logger = logging.getLogger("soclens.cli")
 
@@ -1031,9 +1031,9 @@ def _handle_db(args: argparse.Namespace, *, use_json: bool = False) -> int:
     """Handle `soclens db ...` commands for schema setup and Admin password config."""
     from pathlib import Path
 
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.config import get_database_config
-    from soclens.storage import StorageManager
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.core_config.config import get_database_config
+    from soclens.storage_repos import StorageManager
 
     sub = getattr(args, "db_command", None)
     if not sub:
@@ -1136,9 +1136,9 @@ def _handle_mock_api(args: argparse.Namespace, *, use_json: bool = False) -> int
     """Handle `soclens mock-api ...` commands for generating, configuring, and serving fake RF/S1 APIs."""
     import threading
 
-    from soclens.config import get_database_config
-    from soclens.mock_api import MockAPIManager
-    from soclens.storage import StorageManager
+    from soclens.core_config.config import get_database_config
+    from soclens.mock_lab import MockAPIManager
+    from soclens.storage_repos import StorageManager
 
     sub = getattr(args, "mock_command", None)
     if not sub:

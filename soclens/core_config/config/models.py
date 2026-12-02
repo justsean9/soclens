@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import urllib3
 
-from soclens.settings import (
+from soclens.core_config.settings import (
     get_effective_setting,
 )
 
@@ -23,7 +23,7 @@ _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
 
 def _facade_attr(name: str, default: Any) -> Any:
-    facade = sys.modules.get("soclens.config")
+    facade = sys.modules.get("soclens.core_config.config")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default
@@ -37,7 +37,7 @@ def _eff_setting(key: str, *args: Any, **kwargs: Any) -> str | None:
 def suppress_insecure_ssl_warnings() -> None:
     """Suppress urllib3 InsecureRequestWarning once in a thread-safe manner."""
     global _SSL_WARNINGS_SUPPRESSED
-    facade = sys.modules.get("soclens.config")
+    facade = sys.modules.get("soclens.core_config.config")
     already = getattr(facade, "_SSL_WARNINGS_SUPPRESSED", _SSL_WARNINGS_SUPPRESSED) if facade is not None else _SSL_WARNINGS_SUPPRESSED
     if already:
         return

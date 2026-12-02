@@ -8,10 +8,11 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from soclens.agent_orchestrator import InvestigationResult
-from soclens.agent_policy import AIPolicyStore
+if TYPE_CHECKING:
+    from soclens.agent.orchestrator import InvestigationResult
+from soclens.agent.policy import AIPolicyStore
 from soclens.events.ai_panel_store import EventAIStore
 from soclens.events.normalizers import (
     VALID_EVENT_SOURCE_KINDS,
@@ -23,7 +24,7 @@ from soclens.events.normalizers import (
     normalize_unique_event,
 )
 
-logger = logging.getLogger("soclens.event_tracker")
+logger = logging.getLogger("soclens.events")
 
 DEFAULT_BACKGROUND_TRIAGE_QUESTION: str = (
     "Perform an automatic read-only SOC triage of this newly observed event, "
@@ -315,6 +316,8 @@ class BackgroundTriageQueue:
                             auto_triggered=True,
                         )
                     except Exception as exc:
+                        from soclens.agent.orchestrator import InvestigationResult
+
                         logger.exception("Background triage failed for %s", event.event_key)
                         result = InvestigationResult(
                             run_id=uuid.uuid4().hex,

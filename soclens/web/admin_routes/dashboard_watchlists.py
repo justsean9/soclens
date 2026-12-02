@@ -11,15 +11,15 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.alert_cache import ALL_CACHE_SOURCES
-from soclens.client import (
+from soclens.connectors.recorded_future import (
     LIST_TYPES,
     MAX_ENTITY_TAGS,
     RF_AVAILABLE_ENTITY_TAGS,
     RF_ID_PREFIXES,
     _is_rf_entity_id,
 )
-from soclens.config import (
+from soclens.connectors.splunk import SplunkValidator
+from soclens.core_config.config import (
     format_ssl_verify_status,
     get_local_llm_config,
     get_proxy_summary,
@@ -27,9 +27,9 @@ from soclens.config import (
     get_sentinelone_config,
     get_splunk_config,
 )
-from soclens.research import classify_research_target
-from soclens.settings import get_settings_storage_info
-from soclens.splunk import SplunkValidator
+from soclens.core_config.settings import get_settings_storage_info
+from soclens.events import ALL_CACHE_SOURCES
+from soclens.intel_engines.research import classify_research_target
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,

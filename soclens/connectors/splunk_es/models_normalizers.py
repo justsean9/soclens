@@ -11,17 +11,17 @@ from typing import Any
 
 import requests
 
-from soclens.config import SplunkESTenantConfig, get_splunk_es_tenant_settings
-from soclens.note_utils import extract_item_notes, summarize_notes
-from soclens.settings import get_effective_setting, save_profile_settings
-from soclens.splunk import (
+from soclens.connectors.splunk import (
     _extract_splunk_message_list,
     _extract_splunk_messages,
     _safe_bool,
 )
-from soclens.timezone import parse_iso_datetime
+from soclens.core_config.config import SplunkESTenantConfig, get_splunk_es_tenant_settings
+from soclens.core_config.settings import get_effective_setting, save_profile_settings
+from soclens.events.note_utils import extract_item_notes, summarize_notes
+from soclens.platform.timezone import parse_iso_datetime
 
-logger = logging.getLogger("soclens.splunk_es")
+logger = logging.getLogger("soclens.connectors.splunk_es")
 
 SPLUNK_ES_APP = "SplunkEnterpriseSecuritySuite"
 SPLUNK_TI_APP = "DA-ESS-ThreatIntelligence"

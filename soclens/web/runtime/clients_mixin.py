@@ -21,18 +21,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from soclens.alert_cache import (
-    CACHE_SOURCE_ES,
-    CACHE_SOURCE_RF,
-    CACHE_SOURCE_RF_PLAYBOOK,
-    CACHE_SOURCE_S1,
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
+    SPLUNK_ES_APP,
+    SplunkESClient,
 )
-from soclens.api_access import (
-    credential_fingerprint,
-    is_permanent_access_denial,
-)
-from soclens.client import RecordedFutureClient
-from soclens.config import (
+from soclens.core_config.config import (
     ConfigurationError,
     OSINTConfig,
     SentinelOneConfig,
@@ -53,17 +50,20 @@ from soclens.config import (
     normalize_llm_model_name,
     suppress_insecure_ssl_warnings,
 )
-from soclens.llm import LocalLLMClient, discover_available_ai_models
-from soclens.osint import OSINTClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import (
+from soclens.core_config.settings import (
     LLM_PROVIDER_CHOICES,
     get_effective_setting,
 )
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
-    SPLUNK_ES_APP,
-    SplunkESClient,
+from soclens.events import (
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+)
+from soclens.llm_runtime import LocalLLMClient, discover_available_ai_models
+from soclens.platform.api_access import (
+    credential_fingerprint,
+    is_permanent_access_denial,
 )
 from soclens.web.runtime.helpers import (
     WebRuntimeAttrs,
@@ -968,7 +968,7 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             return None
         fallback_tok: str | None = None
         try:
-            from soclens.settings import get_profile_settings
+            from soclens.core_config.settings import get_profile_settings
 
             def_settings = get_profile_settings(profile="default")
             cand = str(def_settings.get("rf_api_token") or "").strip()

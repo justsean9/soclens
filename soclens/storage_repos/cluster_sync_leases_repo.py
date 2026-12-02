@@ -19,8 +19,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.identity import normalize_analyst_id
+from soclens.agent.audit import redact_sensitive_data
+from soclens.platform.identity import normalize_analyst_id
 from soclens.storage_repos.ai_runs_repo import AIRunsRepoMixin
 from soclens.storage_repos.tables import (
     ai_runs_table,
@@ -40,7 +40,7 @@ from soclens.storage_repos.tables import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 
 class ClusterSyncLeasesRepoMixin(AIRunsRepoMixin):

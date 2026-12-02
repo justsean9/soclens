@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_audit import redact_sensitive_data
+from soclens.agent.audit import redact_sensitive_data
 from soclens.events.cache_item_state import (
     build_cached_item_current_state,
     build_source_item_states,
@@ -31,12 +31,12 @@ from soclens.events.cache_timeframes import (
     normalize_covered_ranges,
     timeframe_window_seconds,
 )
-from soclens.perf import fast_json_dumps, fast_json_loads
+from soclens.platform.perf import fast_json_dumps, fast_json_loads
 
 if TYPE_CHECKING:
-    from soclens.storage import StorageManager
+    from soclens.storage_repos import StorageManager
 
-logger = logging.getLogger("soclens.alert_cache")
+logger = logging.getLogger("soclens.events")
 
 def _atomic_write_text(path: Path, text: str, *, prefix: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

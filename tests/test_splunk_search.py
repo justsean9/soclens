@@ -11,7 +11,7 @@ import pytest
 import requests
 
 import soclens.cli as cli_mod
-from soclens.splunk import (
+from soclens.connectors.splunk import (
     SplunkClient,
     SplunkValidator,
     export_results_csv,
@@ -44,7 +44,7 @@ class TestSplunkClient:
         assert issubclass(SplunkValidator, SplunkClient)
 
     def test_run_search_success_with_progress_cb(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("soclens.splunk.time.sleep", lambda _: None)
+        monkeypatch.setattr("soclens.connectors.splunk.search_jobs_mixin.time.sleep", lambda _: None)
         session = MagicMock(spec=requests.Session)
         session.request.side_effect = [
             _make_response(201, {"sid": "sid_999"}),

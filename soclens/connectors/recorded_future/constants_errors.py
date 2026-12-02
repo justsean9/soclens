@@ -12,7 +12,7 @@ from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from typing import Any
 
-logger = logging.getLogger("soclens.client")
+logger = logging.getLogger("soclens.connectors.recorded_future")
 
 WATCHLIST_DEFAULT_LIMIT = 1000
 WATCHLIST_WARNING_THRESHOLD = 900

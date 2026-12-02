@@ -70,7 +70,7 @@ def test_t4_s01_brand_onboarding_and_idempotent_continuous_sync(
     brand_http_server: BrandHTTPServer,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import (
         calculate_brand_sync_delta,
         load_brand_sync_state,
@@ -181,7 +181,7 @@ def test_t4_s02_partial_failure_and_grace_period_brand_watch_recovery(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync, load_brand_sync_state
 
     gamma_host = brand_http_server.site_url("brand-gamma.local").removeprefix("http://")
@@ -283,7 +283,7 @@ def test_t4_s03_rate_limit_and_permission_incident_diagnostics(
     mock_rf_server: MockRFServer,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.client import RecordedFutureAuthError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureClient
 
     mock_rf_server.queue_fault(
         "/v2/ip/",
@@ -350,7 +350,7 @@ def test_t4_s04_sigma_sync_to_splunk_es_validation_pipeline(
     mock_splunk_server: MockSplunkServer,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.splunk import parse_savedsearches_files
+    from soclens.connectors.splunk import parse_savedsearches_files
 
     repo_cache = REPO_ROOT / "sigma_rules_cache.json"
     repo_cache_before = repo_cache.read_bytes() if repo_cache.is_file() else None
@@ -477,9 +477,9 @@ def test_t4_s05_air_gapped_bundle_build_and_extracted_offline_verification(
                 "import sys; from pathlib import Path; "
                 f"ext = Path({str(extract_dir)!r}).resolve(); "
                 "sys.path.insert(0, str(ext)); "
-                "import soclens.config, soclens.client, soclens.logos, soclens.sigma, "
-                "soclens.splunk, soclens.bundler; "
-                "assert soclens.config.get_workspace_dir().resolve() == ext"
+                "import soclens.core_config.config, soclens.connectors.recorded_future, soclens.logos, soclens.intel_engines.sigma, "
+                "soclens.connectors.splunk, soclens.ops.bundler; "
+                "assert soclens.core_config.config.get_workspace_dir().resolve() == ext"
             ),
         ],
         cwd=extract_dir,
@@ -504,7 +504,7 @@ def test_t4_s06_playbook_alert_logo_hash_investigation_soar_and_sandbox(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     pb_hash = "b" * 64
@@ -633,7 +633,7 @@ def test_t4_s09_multi_brand_shared_logo_attribution_and_ignored_hash_tuning(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync, load_brand_sync_state
 
     alpha_host = brand_http_server.site_url("brand-alpha.local").removeprefix("http://")
@@ -720,10 +720,10 @@ def test_t4_s09_multi_brand_shared_logo_attribution_and_ignored_hash_tuning(
 def test_t4_s10_api_surface_parity_and_cross_platform_path_audit(
     e2e_workspace: Path,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.config import ensure_utf8_console, get_workspace_dir
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.core_config.config import ensure_utf8_console, get_workspace_dir
+    from soclens.intel_engines.sigma import get_split_output_path
     from soclens.logos.brand_sync import resolve_state_path
-    from soclens.sigma import get_split_output_path
 
     review_doc = REPO_ROOT / "docs" / "RF_API_REVIEW.md"
     assert review_doc.is_file()

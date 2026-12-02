@@ -7,10 +7,10 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     _normalize_learning_mode,
 )
-from soclens.knowledge_ai import (
+from soclens.knowledge import (
     draft_lesson_with_ai,
     is_concrete_splunk_index,
     sanitize_knowledge_tags,

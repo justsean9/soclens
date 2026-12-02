@@ -14,7 +14,7 @@ from typing import Any
 
 from starlette.requests import Request
 
-from soclens.client import (
+from soclens.connectors.recorded_future import (
     MAX_ENTITY_TAGS,
     RF_AVAILABLE_ENTITY_TAGS,
 )

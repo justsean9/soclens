@@ -74,7 +74,7 @@ def _default_args_for_tool(tool: Any, seeded: dict[str, str]) -> dict[str, Any]:
 def test_tier1_f2_default_registry_covers_all_five_source_categories(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import (
+    from soclens.agent.policy import (
         SOURCE_CATEGORY_LOCAL,
         SOURCE_CATEGORY_OSINT,
         SOURCE_CATEGORY_RF,
@@ -82,7 +82,7 @@ def test_tier1_f2_default_registry_covers_all_five_source_categories(
         SOURCE_CATEGORY_SPLUNK,
         SOURCE_CATEGORY_SPLUNK_ES,
     )
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     tools = registry.list_tools()
@@ -100,7 +100,7 @@ def test_tier1_f2_default_registry_covers_all_five_source_categories(
 def test_tier1_f2_zero_forbidden_mutating_methods_registered(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_tools import (
+    from soclens.agent.tools import (
         FORBIDDEN_MUTATING_METHOD_NAMES,
         build_default_readonly_registry,
     )
@@ -115,7 +115,7 @@ def test_tier1_f2_zero_forbidden_mutating_methods_registered(
 
 @pytest.mark.feature("F2")
 def test_tier1_f2_validate_readonly_spl_accepts_safe_queries() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     safe_queries = [
         'search index=main src="198.51.100.10" | head 20',
@@ -131,7 +131,7 @@ def test_tier1_f2_validate_readonly_spl_accepts_safe_queries() -> None:
 def test_tier1_f2_openai_schemas_generated_for_advertised_tools(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     tools = registry.list_tools()
@@ -154,14 +154,14 @@ def test_tier1_f2_readonly_wrappers_query_mock_servers_safely(
     mock_splunk_es_server: Any,
     mock_s1_server: Any,
 ) -> None:
-    from soclens.agent_policy import (
+    from soclens.agent.policy import (
         SOURCE_CATEGORY_RF,
         SOURCE_CATEGORY_S1,
         SOURCE_CATEGORY_SPLUNK,
         SOURCE_CATEGORY_SPLUNK_ES,
         AIPolicyConfig,
     )
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.tools import build_default_readonly_registry
 
     seeded = build_correlated_soc_scenario(mock_rf_server, mock_splunk_es_server, mock_s1_server)
     registry = build_default_readonly_registry()
@@ -191,7 +191,7 @@ def test_tier1_f2_readonly_wrappers_query_mock_servers_safely(
 
 @pytest.mark.feature("F2")
 def test_tier1_f2_get_tool_returns_spec_by_name(agentic_workspace: Path) -> None:
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     first = registry.list_tools()[0]
@@ -206,7 +206,7 @@ def test_tier1_f2_get_tool_returns_spec_by_name(agentic_workspace: Path) -> None
 
 @pytest.mark.feature("F3")
 def test_tier1_f3_policy_config_safe_defaults() -> None:
-    from soclens.agent_policy import AIPolicyConfig
+    from soclens.agent.policy import AIPolicyConfig
 
     cfg = AIPolicyConfig()
     assert cfg.background_triage_enabled is False
@@ -226,7 +226,7 @@ def test_tier1_f3_policy_config_safe_defaults() -> None:
 
 @pytest.mark.feature("F3")
 def test_tier1_f3_policy_store_save_and_load_roundtrip(agentic_workspace: Path) -> None:
-    from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
+    from soclens.agent.policy import AIPolicyConfig, AIPolicyStore
 
     store = AIPolicyStore()
     cfg = AIPolicyConfig(
@@ -248,7 +248,7 @@ def test_tier1_f3_policy_store_save_and_load_roundtrip(agentic_workspace: Path) 
 
 @pytest.mark.feature("F3")
 def test_tier1_f3_policy_store_update_atomic_persistence(agentic_workspace: Path) -> None:
-    from soclens.agent_policy import AIPolicyStore
+    from soclens.agent.policy import AIPolicyStore
 
     custom_path = agentic_workspace / ".soclens_cache" / "custom_policy.json"
     store = AIPolicyStore(path=custom_path)
@@ -263,7 +263,7 @@ def test_tier1_f3_policy_store_update_atomic_persistence(agentic_workspace: Path
 
 @pytest.mark.feature("F3")
 def test_tier1_f3_evaluate_tool_permission_allows_enabled_readonly_tool() -> None:
-    from soclens.agent_policy import (
+    from soclens.agent.policy import (
         SOURCE_CATEGORY_RF,
         AIPolicyConfig,
         evaluate_tool_permission,
@@ -281,7 +281,7 @@ def test_tier1_f3_evaluate_tool_permission_allows_enabled_readonly_tool() -> Non
 
 @pytest.mark.feature("F3")
 def test_tier1_f3_source_category_constants_match_contract() -> None:
-    from soclens.agent_policy import (
+    from soclens.agent.policy import (
         SOURCE_CATEGORY_OSINT,
         SOURCE_CATEGORY_RF,
         SOURCE_CATEGORY_S1,
@@ -301,7 +301,7 @@ def test_tier1_f3_source_category_constants_match_contract() -> None:
 
 @pytest.mark.feature("F4")
 def test_tier1_f4_audit_store_appends_to_default_jsonl(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store = AuditLogStore()
     entry = AuditEntry(
@@ -324,7 +324,7 @@ def test_tier1_f4_audit_store_appends_to_default_jsonl(agentic_workspace: Path) 
 
 @pytest.mark.feature("F4")
 def test_tier1_f4_audit_store_query_filters(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store = AuditLogStore()
     store.append(
@@ -373,7 +373,7 @@ def test_tier1_f4_audit_store_query_filters(agentic_workspace: Path) -> None:
 
 @pytest.mark.feature("F4")
 def test_tier1_f4_redact_sensitive_data_scrubs_tokens_and_keys() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     secret_bearer = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.signature"
     secret_openai = "sk-proj-TestSecretKeyValue1234567890"
@@ -393,7 +393,7 @@ def test_tier1_f4_redact_sensitive_data_scrubs_tokens_and_keys() -> None:
 
 @pytest.mark.feature("F4")
 def test_tier1_f4_audit_store_thread_safe_concurrent_appends(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store = AuditLogStore()
     errors: list[Exception] = []
@@ -438,7 +438,7 @@ def test_tier1_f4_audit_store_thread_safe_concurrent_appends(agentic_workspace: 
 
 @pytest.mark.feature("F7")
 def test_tier1_f7_make_event_key_canonical_across_all_streams() -> None:
-    from soclens.event_tracker import make_event_key
+    from soclens.events import make_event_key
 
     k_rf = make_event_key("rf_alert", "a-1")
     k_pb = make_event_key("rf_playbook", "pb-1")
@@ -456,7 +456,7 @@ def test_tier1_f7_make_event_key_canonical_across_all_streams() -> None:
 
 @pytest.mark.feature("F7")
 def test_tier1_f7_normalize_unique_event_across_four_streams() -> None:
-    from soclens.event_tracker import normalize_unique_event
+    from soclens.events import normalize_unique_event
 
     ev_rf = normalize_unique_event("rf_alert", {"id": "alert-1", "title": "RF Alert"})
     ev_pb = normalize_unique_event(
@@ -479,7 +479,7 @@ def test_tier1_f7_normalize_unique_event_across_four_streams() -> None:
 
 @pytest.mark.feature("F7")
 def test_tier1_f7_event_ai_store_upsert_and_mark_seen_batch(agentic_workspace: Path) -> None:
-    from soclens.event_tracker import EventAIStore, normalize_unique_event
+    from soclens.events import EventAIStore, normalize_unique_event
 
     store = EventAIStore()
     ev1 = normalize_unique_event("rf_alert", {"id": "a1", "title": "First"})
@@ -494,8 +494,8 @@ def test_tier1_f7_event_ai_store_upsert_and_mark_seen_batch(agentic_workspace: P
 
 @pytest.mark.feature("F7")
 def test_tier1_f7_attach_ai_response_persists_to_disk(agentic_workspace: Path) -> None:
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.event_tracker import EventAIStore, normalize_unique_event
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.events import EventAIStore, normalize_unique_event
 
     store = EventAIStore()
     ev = normalize_unique_event("s1_threat", {"id": "thr-99", "title": "Ransomware"})

@@ -29,7 +29,7 @@ import pytest
 
 import tests.e2e.agentic_mocks as _agentic_mocks
 import tests.e2e.conftest as _e2e_conftest
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
 from tests.e2e.agentic_mocks import (
     MockAgenticLLMAndCopilotServer,
     MockOSINTServer,

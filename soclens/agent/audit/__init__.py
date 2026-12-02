@@ -1,4 +1,4 @@
-"""Modular subpackage backing `soclens.agent_audit`."""
+"""Modular subpackage backing `soclens.agent.audit`."""
 
 from __future__ import annotations
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from soclens.settings import (
+from soclens.core_config.settings import (
     SUPPORTED_ENCRYPTION_MODES,
     SUPPORTED_SECRET_PROVIDERS,
 )

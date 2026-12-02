@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from soclens import cli
-from soclens.splunk_rf_enrichment import (
+from soclens.connectors.splunk.rf_enrichment import (
     DEFAULT_SPLUNK_RF_FIELD_MAP,
     ExtractedObservable,
     SplunkRFEnricher,
@@ -454,7 +454,7 @@ class TestSplunkRFCustomFieldsAndMCv2:
         ]
 
     def test_write_enrichment_to_notable_mc_v2_and_404_fallback(self) -> None:
-        from soclens.splunk_es import SplunkESError
+        from soclens.connectors.splunk_es import SplunkESError
 
         enriched_ev = {
             "event_id": "ev@@notable@@1",

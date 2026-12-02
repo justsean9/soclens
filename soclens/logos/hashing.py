@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from soclens.config import (
+from soclens.core_config.config import (
     get_ignored_hashes,
     get_ignored_hashes_file,
     get_workspace_dir,

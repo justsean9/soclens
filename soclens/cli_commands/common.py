@@ -14,29 +14,29 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.client import (
+from soclens.agent.audit import redact_sensitive_data
+from soclens.connectors.recorded_future import (
     RecordedFutureAuthError,
     RecordedFutureError,
     RecordedFutureRateLimitError,
 )
-from soclens.config import (
-    get_auto_approve,
-)
-from soclens.secret_stores import (
-    SecretStoreError,
-)
-from soclens.sentinelone import (
+from soclens.connectors.sentinelone import (
     SentinelOneAuthError,
     SentinelOneError,
     SentinelOneRateLimitError,
 )
-from soclens.settings import (
+from soclens.connectors.splunk_es import (
+    SplunkESError,
+)
+from soclens.core_config.config import (
+    get_auto_approve,
+)
+from soclens.core_config.settings import (
     SettingsCryptoError,
     SettingsLockedError,
 )
-from soclens.splunk_es import (
-    SplunkESError,
+from soclens.secret_stores import (
+    SecretStoreError,
 )
 
 logger = logging.getLogger("soclens.cli")
