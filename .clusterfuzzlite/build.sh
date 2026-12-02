@@ -10,14 +10,16 @@ fi
 for fuzzer in "$SRC"/soclens/tests/fuzz/fuzz_*.py; do
   compile_python_fuzzer "$fuzzer" \
     --paths "$SRC/soclens" \
-    --hidden-import soclens.agent_audit \
-    --hidden-import soclens.agent_guards \
-    --hidden-import soclens.ocsf \
-    --exclude-module soclens.config \
-    --exclude-module soclens.settings \
-    --exclude-module soclens.settings_crypto \
-    --exclude-module soclens.storage \
+    --hidden-import soclens.agent.audit \
+    --hidden-import soclens.agent.guards \
+    --hidden-import soclens.events.ocsf \
+    --hidden-import soclens.platform.perf \
+    --exclude-module soclens.core_config \
+    --exclude-module soclens.storage_repos \
+    --exclude-module soclens.connectors \
+    --exclude-module soclens.web \
     --exclude-module requests \
     --exclude-module urllib3 \
-    --exclude-module cryptography
+    --exclude-module cryptography \
+    --exclude-module sqlalchemy
 done
