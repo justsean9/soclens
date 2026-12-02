@@ -17,6 +17,7 @@ from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_S1,
     FAST_POLL_WINDOW_SECONDS,
+    cached_item_id,
     entry_covered_seconds,
     entry_covered_timeframe,
     entry_covers_timeframe,
@@ -28,6 +29,10 @@ from soclens.web.runtime.helpers import (
     _PRELOAD_SOURCES_DEFAULT,
     _get_session_override_obj,
     resolve_queue_timeframe,
+)
+from soclens.web.runtime.hydration_helpers import (
+    compute_incremental_poll_window,
+    should_run_full_24h_sweep,
 )
 
 if TYPE_CHECKING:
@@ -75,22 +80,25 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
             return "locked_by_peer"
 
         now = time.time()
+        poll_started_at = now
         entry = self.alert_cache.get(source)
         prev_poll_ts = float((lease_info or {}).get("last_fetched_at") or 0.0)
         if prev_poll_ts <= 0.0 and entry is not None and isinstance(entry.meta, Mapping):
             prev_poll_ts = float(
                 entry.meta.get("last_15m_poll_at")
+                or entry.meta.get("last_collected_at")
                 or entry.meta.get("last_24h_refreshed_at")
                 or entry.fetched_at
                 or 0.0
             )
-        lookback_secs = FAST_POLL_WINDOW_SECONDS
-        if prev_poll_ts > 0.0:
-            elapsed = max(0.0, now - prev_poll_ts)
-            if elapsed > (FAST_POLL_WINDOW_SECONDS - 120.0):
-                lookback_secs = min(86400.0, elapsed + 120.0)
+        lookback_secs = compute_incremental_poll_window(
+            poll_started_at,
+            prev_poll_ts,
+            has_warm_cache=(entry is not None and bool(entry.items)),
+            default_window_seconds=FAST_POLL_WINDOW_SECONDS,
+        )
         query_from = datetime.fromtimestamp(
-            max(0.0, now - lookback_secs), tz=UTC
+            max(0.0, poll_started_at - lookback_secs), tz=UTC
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         status = "error"
@@ -160,7 +168,11 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
                 fetched_items,
                 canon_tf="last_15m",
                 cache_tf="last_15m",
-                meta={**fetch_meta, "last_15m_checked_at": now},
+                meta={
+                    **fetch_meta,
+                    "last_15m_checked_at": poll_started_at,
+                    "last_collected_at": poll_started_at,
+                },
                 poll_kind="15m",
                 skip_if_unchanged=True,
             )
@@ -168,6 +180,9 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
                 cur_entry = self.alert_cache.get(source)
                 cov_tf = entry_covered_timeframe(cur_entry) if cur_entry is not None else stored_tf
                 cov_secs = entry_covered_seconds(cur_entry) if cur_entry is not None else 0.0
+                changed_ids_list = [
+                    cid for cid in (cached_item_id(x) for x in fetched_items[:100]) if cid
+                ]
                 if not self.shutdown_event.is_set():
                     self.sse_bus.publish(
                         "cache_updated",
@@ -178,6 +193,7 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
                             "covered_timeframe": cov_tf,
                             "covered_seconds": cov_secs,
                             "poll": "15m",
+                            "changed_ids": changed_ids_list,
                         },
                     )
                 if source == CACHE_SOURCE_ES:
@@ -195,7 +211,7 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
                     lease_key,
                     instance_id=self._instance_id,
                     status="error" if (not poll_ok and status == "error") else "idle",
-                    last_fetched_at=now if poll_ok else None,
+                    last_fetched_at=poll_started_at if poll_ok else None,
                     error_message=err_msg,
                 )
             except Exception as exc:
@@ -415,7 +431,8 @@ class LeaseSchedulerMixin(SourceFetchersMixin):
             if not (is_owner or is_fallback):
                 continue
 
-            if self._spawn_background_refresh(src, delta_only=False):
+            use_delta = not should_run_full_24h_sweep(entry, now=now)
+            if self._spawn_background_refresh(src, delta_only=use_delta):
                 triggered.append(src)
 
         try:

@@ -25,6 +25,7 @@ from soclens.events.cache_timeframes import (
     CACHE_SOURCE_RF_PLAYBOOK,
     MAX_ALERT_CACHE_SECONDS,
     AlertCacheEntry,
+    _build_item_search_blob,
     canonical_timeframe_for_seconds,
     entry_covered_seconds,
     filter_items_within_max_age,
@@ -345,6 +346,7 @@ class AlertCacheStore:
         timeframe: str = "last_24h",
         meta: Mapping[str, Any] | None = None,
         fetched_at: float | None = None,
+        changed_ids: Sequence[str] | set[str] | None = None,
     ) -> AlertCacheEntry:
         """Store ``items`` (capped at 30d max age) in memory and persist to disk/DB."""
         ts = time.time() if fetched_at is None else float(fetched_at)
@@ -385,7 +387,7 @@ class AlertCacheStore:
         )
         with self._lock:
             self._entries[source] = entry
-        self._persist_entry(entry)
+        self._persist_entry(entry, changed_ids=changed_ids)
         return entry
 
     @staticmethod
@@ -451,6 +453,7 @@ class AlertCacheStore:
         *,
         path: Path | None,
         payload: Mapping[str, Any] | None,
+        changed_ids: Sequence[str] | set[str] | None = None,
     ) -> None:
         """Persist serialized cache entry to disk and SQLite/Postgres storage outside ``_lock``."""
         if path is not None and payload is not None:
@@ -463,13 +466,23 @@ class AlertCacheStore:
         stor = self._storage
         if stor is not None:
             try:
-                stor.upsert_alerts_snapshot(
-                    updated_entry.source,
-                    updated_entry.items,
-                    timeframe=updated_entry.timeframe,
-                    meta=updated_entry.meta,
-                    fetched_at=updated_entry.fetched_at,
-                )
+                try:
+                    stor.upsert_alerts_snapshot(
+                        updated_entry.source,
+                        updated_entry.items,
+                        timeframe=updated_entry.timeframe,
+                        meta=updated_entry.meta,
+                        fetched_at=updated_entry.fetched_at,
+                        changed_ids=changed_ids,
+                    )
+                except TypeError:
+                    stor.upsert_alerts_snapshot(
+                        updated_entry.source,
+                        updated_entry.items,
+                        timeframe=updated_entry.timeframe,
+                        meta=updated_entry.meta,
+                        fetched_at=updated_entry.fetched_at,
+                    )
             except Exception as exc:
                 logger.debug("Failed to persist alert cache %s to storage: %s", updated_entry.source, exc)
 
@@ -487,8 +500,7 @@ class AlertCacheStore:
         if not clean_id:
             return False
         clean_inst = str(instance_id or "").strip()
-        payload: dict[str, Any] | None = None
-        path: Path | None = None
+        updated_entry: AlertCacheEntry | None = None
         with self._lock:
             entry = self._entries.get(source)
             if entry is None:
@@ -529,16 +541,25 @@ class AlertCacheStore:
                 )
             if states_map:
                 updated_meta["item_states"] = states_map
+            next_blobs: tuple[str, ...] | None = None
+            if len(entry.search_blobs) == len(updated_items):
+                blob_list = list(entry.search_blobs)
+                for idx in matched_idxs:
+                    blob_list[idx] = _build_item_search_blob(updated_items[idx])
+                next_blobs = tuple(blob_list)
             updated_entry = AlertCacheEntry(
                 source=entry.source,
                 items=updated_items,
                 fetched_at=max(entry.fetched_at, now_ts),
                 timeframe=entry.timeframe,
                 meta=updated_meta,
+                _precomputed_blobs=next_blobs,
             )
             self._entries[source] = updated_entry
-            path, payload = self._serialize_entry_for_disk(updated_entry)
-        self._write_entry_to_disk_and_storage(updated_entry, path=path, payload=payload)
+        path, payload = self._serialize_entry_for_disk(updated_entry)
+        self._write_entry_to_disk_and_storage(
+            updated_entry, path=path, payload=payload, changed_ids={clean_id}
+        )
         return True
 
     def get_item_current_states(self, source: str) -> dict[str, dict[str, Any]]:
@@ -567,9 +588,10 @@ class AlertCacheStore:
         """Apply multiple item/detail updates atomically in one persistence cycle."""
         if not updates and not extra_meta:
             return 0
-        payload: dict[str, Any] | None = None
-        path: Path | None = None
         updated_count = 0
+        dirty_idxs: set[int] = set()
+        touched_ids: set[str] = set()
+        updated_entry: AlertCacheEntry | None = None
         with self._lock:
             entry = self._entries.get(source)
             if entry is None:
@@ -595,6 +617,7 @@ class AlertCacheStore:
                     if isinstance(item_updates, Mapping) and item_updates:
                         copy_it.update(item_updates)
                     updated_items[idx] = copy_it
+                    dirty_idxs.add(idx)
                     it_inst = str(copy_it.get("_instance_id") or "").strip() or "primary"
                     skey = item_state_key(cached_item_id(copy_it) or clean_id, it_inst)
                     if clear_detail:
@@ -619,9 +642,11 @@ class AlertCacheStore:
                     )
                 if matched_idxs:
                     updated_count += 1
+                    touched_ids.add(clean_id)
                 elif isinstance(detail, Mapping):
                     details_map[clean_id] = dict(detail)
                     updated_count += 1
+                    touched_ids.add(clean_id)
 
             if updated_count == 0 and not extra_meta:
                 return 0
@@ -634,19 +659,33 @@ class AlertCacheStore:
                     if mk in ("details", "item_states"):
                         continue
                     updated_meta[mk] = mv
+            next_blobs: tuple[str, ...] | None = None
+            if len(entry.search_blobs) == len(updated_items):
+                blob_list = list(entry.search_blobs)
+                for idx in dirty_idxs:
+                    blob_list[idx] = _build_item_search_blob(updated_items[idx])
+                next_blobs = tuple(blob_list)
             updated_entry = AlertCacheEntry(
                 source=entry.source,
                 items=updated_items,
                 fetched_at=max(entry.fetched_at, now_ts) if touch_fetched_at else entry.fetched_at,
                 timeframe=entry.timeframe,
                 meta=updated_meta,
+                _precomputed_blobs=next_blobs,
             )
             self._entries[source] = updated_entry
-            path, payload = self._serialize_entry_for_disk(updated_entry)
-        self._write_entry_to_disk_and_storage(updated_entry, path=path, payload=payload)
+        path, payload = self._serialize_entry_for_disk(updated_entry)
+        self._write_entry_to_disk_and_storage(
+            updated_entry, path=path, payload=payload, changed_ids=touched_ids
+        )
         return updated_count
 
-    def _persist_entry(self, entry: AlertCacheEntry) -> None:
+    def _persist_entry(
+        self,
+        entry: AlertCacheEntry,
+        *,
+        changed_ids: Sequence[str] | set[str] | None = None,
+    ) -> None:
         path = self._entry_path(entry.source)
         if path is not None:
             try:
@@ -659,13 +698,23 @@ class AlertCacheStore:
         stor = self._storage
         if stor is not None:
             try:
-                stor.upsert_alerts_snapshot(
-                    entry.source,
-                    entry.items,
-                    timeframe=entry.timeframe,
-                    meta=entry.meta,
-                    fetched_at=entry.fetched_at,
-                )
+                try:
+                    stor.upsert_alerts_snapshot(
+                        entry.source,
+                        entry.items,
+                        timeframe=entry.timeframe,
+                        meta=entry.meta,
+                        fetched_at=entry.fetched_at,
+                        changed_ids=changed_ids,
+                    )
+                except TypeError:
+                    stor.upsert_alerts_snapshot(
+                        entry.source,
+                        entry.items,
+                        timeframe=entry.timeframe,
+                        meta=entry.meta,
+                        fetched_at=entry.fetched_at,
+                    )
             except Exception as exc:
                 logger.debug("Failed to persist alert cache %s to storage: %s", entry.source, exc)
 

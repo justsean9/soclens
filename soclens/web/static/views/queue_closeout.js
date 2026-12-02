@@ -190,6 +190,7 @@
   let pendingForceRefresh = false;
   const detailsCacheByKey = new Map();
   const detailLoadingKeys = new Set();
+  const recentlyLoadedDetailAt = new Map();
   const triagingKeys = new Set();
   const closeModalDetailedByKey = new Map();
   const queueChatsByEventKey = new Map();
@@ -1312,14 +1313,22 @@
     banner.appendChild(actionsEl);
   }
 
-  function invalidateDetailsCacheForSource(updSrcUi) {
-    if (!updSrcUi) {
+  function invalidateDetailsCacheForSource(updSrcUi, changedIds) {
+    const idSet = Array.isArray(changedIds) && changedIds.length > 0
+      ? new Set(changedIds.map(function (x) { return String(x || "").trim(); }).filter(Boolean))
+      : null;
+    if (!updSrcUi && !idSet) {
       detailsCacheByKey.clear();
       return;
     }
     const matchingKeys = new Set(
       queueItems
-        .filter(function (it) { return it && it.source === updSrcUi; })
+        .filter(function (it) {
+          if (!it) return false;
+          if (updSrcUi && it.source !== updSrcUi) return false;
+          if (idSet && !idSet.has(String(it.native_id || "")) && !idSet.has(String(it.event_key || ""))) return false;
+          return true;
+        })
         .map(function (it) { return it.event_key; })
     );
     for (const k of Array.from(detailsCacheByKey.keys())) {
@@ -2995,6 +3004,42 @@
     return card;
   }
 
+  function updateSingleQueueRowDom(item) {
+    if (!item || !item.id) {
+      renderQueue();
+      return;
+    }
+    const tbody = document.getElementById("queueTableBody");
+    const existingTr = tbody ? document.getElementById("qrow-" + domSafeId(item.id)) : null;
+    if (!tbody || !existingTr) {
+      renderQueue();
+      return;
+    }
+    const visibleCols = getVisibleQueueColumns();
+    const rows = sortQueueRows(getFilteredItems());
+    if (!rows.some(function (r) { return r && r.id === item.id; })) {
+      renderQueue();
+      return;
+    }
+    const tableWrap = tbody.closest(".queue-table-wrap");
+    const savedScrollTop = tableWrap ? tableWrap.scrollTop : 0;
+    existingTr.classList.toggle("focused", item.id === focusedItemId);
+    existingTr.classList.toggle("jumped", item.id === jumpedItemId);
+    while (existingTr.children.length > 1) {
+      existingTr.removeChild(existingTr.lastChild);
+    }
+    for (const col of visibleCols) {
+      existingTr.appendChild(renderQueueCell(item, col.key, rows));
+    }
+    if (tableWrap) tableWrap.scrollTop = savedScrollTop;
+    if (focusedItemId === item.id && detailsDrawerOpen) {
+      renderInspector();
+    }
+    if (focusedItemId === item.id && chatPopoutOpen) {
+      renderQueueChat();
+    }
+  }
+
   async function loadQueueDetail(item, opts) {
     if (!item || !item.event_key) return null;
     const o = opts || {};
@@ -3018,6 +3063,7 @@
       }
       if (res && res.ok) {
         detailsCacheByKey.set(item.event_key, res);
+        recentlyLoadedDetailAt.set(item.event_key, Date.now());
         if (Array.isArray(res.image_keys) && res.image_keys.length > 0) {
           item.imageKeys = res.image_keys.slice();
         }
@@ -3054,10 +3100,7 @@
           if (item.source === "SentinelOne") item.summaryFields.analyst_verdict = String(res.platform_verdict);
           else if (item.source === "Splunk ES") item.summaryFields.disposition = String(res.platform_verdict);
         }
-        renderQueue();
-        if (focusedItemId === item.id && chatPopoutOpen) {
-          renderQueueChat();
-        }
+        updateSingleQueueRowDom(item);
       }
       return res;
     } catch (_err) {
@@ -3685,7 +3728,9 @@
     // Structured detail sections (skip static notes tables superseded by interactive card above)
     const sections = (cachedDet && Array.isArray(cachedDet.sections) && cachedDet.sections.length > 0)
       ? cachedDet.sections
-      : buildFallbackDetailSections(a);
+      : ((QModels && typeof QModels.buildRichOptimisticSections === "function")
+          ? QModels.buildRichOptimisticSections(a, shell && shell.formatTimestamp)
+          : buildFallbackDetailSections(a));
     let renderedShots = false;
     for (const sec of sections) {
       if (sec && (sec.id === "rf_v3_notes" || sec.id === "rf_pb_notes" || sec.id === "s1_notes" || sec.id === "es_notes")) {
@@ -7437,7 +7482,7 @@
         const coveredTf = data && data.covered_timeframe ? String(data.covered_timeframe) : "";
         const coveredSecs = Number((data && data.covered_seconds) || 0);
         const selSecs = timeframeWindowSeconds(selectedTimeframe);
-        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || pollKind === "sync" || liveRefreshActive)
+        const isPollMatch = (pollKind === "15m" || pollKind === "24h" || pollKind === "sync" || pollKind === "detail" || liveRefreshActive)
           && selectedTimeframe !== "custom"
           && !String(selectedTimeframe || "").startsWith("older_");
         const sameTf = !data || !data.timeframe || data.timeframe === scopeKey
@@ -7448,7 +7493,23 @@
         if (!isSrcEnabled || !sameTf) {
           return;
         }
-        invalidateDetailsCacheForSource(updSrcUi);
+        const updId = data && data.updated_id ? String(data.updated_id) : "";
+        if (pollKind === "detail" && updId) {
+          const matchingLocal = queueItems.find(function (it) {
+            return it && (!updSrcUi || it.source === updSrcUi) && (it.native_id === updId || it.event_key === updId);
+          });
+          if (matchingLocal) {
+            const recentAt = recentlyLoadedDetailAt.get(matchingLocal.event_key) || 0;
+            if ((Date.now() - recentAt) < 2500) {
+              return;
+            }
+          }
+          invalidateDetailsCacheForSource(updSrcUi, [updId]);
+        } else if (Array.isArray(data && data.changed_ids) && data.changed_ids.length > 0) {
+          invalidateDetailsCacheForSource(updSrcUi, data.changed_ids);
+        } else {
+          invalidateDetailsCacheForSource(updSrcUi);
+        }
         if (shell && shell.getState().activeView === "queue-chat") {
           scheduleSseCacheReload(updSrcUi);
         } else {

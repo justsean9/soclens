@@ -22,6 +22,7 @@ from soclens.connectors.splunk_es.models_normalizers import (
     NOTABLE_STATUS_LABELS,
     NOTABLE_STATUS_MAP,
     NOTABLE_URGENCIES,
+    SplunkESCapabilityCacheMixin,
     SplunkESError,
     _raise_for_es_response,
     disposition_label,
@@ -39,7 +40,7 @@ def _splunk_monotonic() -> float:
     return (fn or time.monotonic)()
 
 
-class SplunkESMCSchemaFindingsMixin:
+class SplunkESMCSchemaFindingsMixin(SplunkESCapabilityCacheMixin):
     """Mixin for Mission Control v2 closing schema, findings CRUD, and status resolution."""
 
     client: Any
@@ -174,6 +175,8 @@ class SplunkESMCSchemaFindingsMixin:
         on errors without poisoning the 5-minute live cache.
         """
         now_mono = _splunk_monotonic()
+        if force_refresh:
+            self.reset_capability_cache()
         if not force_refresh and self._closing_schema_cache is not None:
             cached_ts, cached_val = self._closing_schema_cache
             if (

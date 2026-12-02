@@ -42,6 +42,7 @@ from soclens.events.filters import (
     compute_timeframe_bounds,
 )
 from soclens.events.note_utils import merge_normalized_notes, summarize_notes
+from soclens.web.runtime.helpers import _accepts_kwarg
 from soclens.web.runtime.notes_identity_mixin import RuntimeNotesIdentityMixin
 from soclens.web.security import (
     redact_web_payload,
@@ -662,17 +663,32 @@ class SnapshotPersistenceMixin(RuntimeNotesIdentityMixin):
             notes_synced_ids=auth_ids_set or None,
         )
 
+        merged_meta["last_collected_at"] = now
         if poll_kind == "15m":
             merged_meta["last_15m_poll_at"] = now
         elif (req_secs is not None and req_secs >= 86400.0) or canon_tf == "last_24h":
             merged_meta["last_24h_refreshed_at"] = now
+            if poll_kind in ("24h", "full") and delta_base_entry is None:
+                merged_meta["last_full_24h_sweep_at"] = now
             if (req_secs is not None and req_secs > 86400.0):
                 merged_meta["last_full_refresh_at"] = now
         elif canon_tf == "custom":
             merged_meta["last_full_refresh_at"] = now
 
+        changed_ids_arg: set[str] | None = (
+            {cid for cid in (cached_item_id(x) for x in incoming) if cid}
+            if is_partial_merge
+            else None
+        )
+        put_kw: dict[str, Any] = {
+            "timeframe": stored_tf,
+            "meta": merged_meta,
+            "fetched_at": now,
+        }
+        if _accepts_kwarg(self.alert_cache.put, "changed_ids"):
+            put_kw["changed_ids"] = changed_ids_arg
         self.alert_cache.put(
-            source, stored_items, timeframe=stored_tf, meta=merged_meta, fetched_at=now
+            source, stored_items, **put_kw
         )
         self._sync_existing_unique_events_from_items(
             source,

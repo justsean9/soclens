@@ -463,6 +463,103 @@
     };
   }
 
+  function buildRichOptimisticSections(a, formatTsFn) {
+    if (!a || typeof a !== "object") return [];
+    const raw = (a.raw && typeof a.raw === "object") ? a.raw : {};
+    const rawSub = (raw.raw && typeof raw.raw === "object") ? raw.raw : {};
+    const merged = Object.assign({}, rawSub, raw);
+    const sf = (a.summaryFields && typeof a.summaryFields === "object") ? a.summaryFields : {};
+    const fmtTs = function (v) {
+      if (!v) return "";
+      return (typeof formatTsFn === "function") ? formatTsFn(v, { includeSeconds: true }) : String(v);
+    };
+    const kv = function (id, title, pairs) {
+      const rows = [];
+      for (const pair of pairs) {
+        const val = pair[1];
+        if (val === undefined || val === null) continue;
+        const txt = Array.isArray(val) ? val.filter(Boolean).join(", ") : String(val).trim();
+        if (!txt || txt === "-" || txt === "—") continue;
+        rows.push({ label: pair[0], value: txt });
+      }
+      return rows.length > 0 ? { id: id, title: title, kind: "kv", rows: rows } : null;
+    };
+
+    const sections = [];
+    if (a.source === "SPLUNK") {
+      const ov = kv("es_overview", "Splunk ES Finding Overview", [
+        ["Tenant", a.tenant || merged.tenant_id || merged.tenant],
+        ["Event ID", a.native_id || merged.event_id || merged.id],
+        ["Rule Title", merged.rule_title || a.rule],
+        ["Urgency", sf.urgency || merged.urgency || a.severity],
+        ["Status", a.platformStatus || merged.status_label || merged.status],
+        ["Disposition", sf.disposition || merged.disposition],
+        ["Owner", a.assignee || sf.owner || merged.owner || "Unassigned"],
+        ["Risk Score", sf.risk_score !== undefined ? sf.risk_score : merged.risk_score],
+        ["Security Domain", sf.security_domain || merged.security_domain],
+        ["Time", fmtTs(a.time || merged._time || merged.timestamp)],
+        ["Rule Description", sf.rule_description || merged.rule_description || a.summary],
+      ]);
+      if (ov) sections.push(ov);
+      const sd = kv("es_srcdest", "Source, Destination & Entities", [
+        ["src", merged.src], ["src_ip", merged.src_ip], ["src_host", merged.src_host], ["src_user", merged.src_user],
+        ["dest", merged.dest], ["dest_ip", merged.dest_ip], ["dest_host", merged.dest_host],
+        ["user", merged.user], ["host", merged.host], ["domain", merged.domain], ["dvc", merged.dvc],
+        ["risk_object", merged.risk_object], ["risk_object_type", merged.risk_object_type],
+      ]);
+      if (sd) sections.push(sd);
+      return sections;
+    }
+
+    if (a.source === "S1") {
+      const tinfo = (merged.threatInfo && typeof merged.threatInfo === "object") ? merged.threatInfo : {};
+      const rt = (merged.agentRealtimeInfo && typeof merged.agentRealtimeInfo === "object") ? merged.agentRealtimeInfo : {};
+      const det = (merged.agentDetectionInfo && typeof merged.agentDetectionInfo === "object") ? merged.agentDetectionInfo : {};
+      const ov = kv("s1_overview", "SentinelOne Alert Overview", [
+        ["Alert ID", a.native_id],
+        ["Threat / Rule", a.rule],
+        ["Tenant / Site", a.tenant + (a.siteCode && a.siteCode !== a.tenant ? (" • " + a.siteCode) : "")],
+        ["Severity", a.severity],
+        ["Analyst Verdict", sf.analyst_verdict || tinfo.analystVerdict],
+        ["Incident Status", a.platformStatus || tinfo.incidentStatus],
+        ["Mitigation Status", sf.mitigation_status || tinfo.mitigationStatus],
+        ["Classification", sf.classification || tinfo.classification],
+        ["Owner", a.assignee || sf.assigned_to || "Unassigned"],
+        ["Created", fmtTs(a.time || tinfo.createdAt)],
+      ]);
+      if (ov) sections.push(ov);
+      const ep = kv("s1_endpoint_process", "Endpoint, Process & Hash Context", [
+        ["Hostname", a.host || rt.agentComputerName || det.agentComputerName],
+        ["OS", sf.os_name || rt.agentOsName || det.agentOsName],
+        ["IP Address", a.ip || det.agentIpV4 || det.externalIp],
+        ["User", a.user || det.agentLastLoggedInUserName],
+        ["File Path", sf.file_path || tinfo.filePath],
+        ["Command Line", sf.command_line || tinfo.commandLine],
+        ["SHA-256", sf.sha256 || tinfo.sha256],
+        ["SHA-1", sf.sha1 || tinfo.sha1],
+      ]);
+      if (ep) sections.push(ep);
+      return sections;
+    }
+
+    const gen = kv("summary", "Alert Summary (" + a.source + ")", [
+      ["Finding ID", a.native_id],
+      ["Source", a.source + " (" + a.source_kind + ")"],
+      ["Tenant / Site", a.tenant + (a.siteCode && a.siteCode !== a.tenant ? (" • " + a.siteCode) : "")],
+      ["Rule / Title", a.rule],
+      ["Severity", a.severity],
+      ["Platform Status", a.platformStatus],
+      ["Timestamp", fmtTs(a.time)],
+      ["Category", sf.category || a.category],
+      ["Assignee / Owner", a.assignee || sf.assignee || sf.owner || "Unassigned"],
+      ["Risk Score", sf.risk_score !== undefined ? sf.risk_score : merged.risk_score],
+      ["Matched URL", sf.matched_url],
+      ["Rule Description", sf.rule_description || a.summary],
+    ]);
+    if (gen) sections.push(gen);
+    return sections;
+  }
+
   function inferSettingsCatFromErrors(errMap) {
     const keys = Object.keys(errMap || {}).map(function (k) { return k.toLowerCase(); });
     if (keys.some(function (k) { return k.includes("rf") || k.includes("recorded_future"); })) return "recorded_future";
@@ -501,6 +598,7 @@
     getItemInstanceLabel: getItemInstanceLabel,
     groupItemsByInstance: groupItemsByInstance,
     normalizeQueueItem: normalizeQueueItem,
+    buildRichOptimisticSections: buildRichOptimisticSections,
     inferSettingsCatFromErrors: inferSettingsCatFromErrors,
   };
 })();

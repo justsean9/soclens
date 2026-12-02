@@ -14,8 +14,10 @@ from soclens.events import (
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
+    cached_item_id,
     entry_covered_seconds,
     entry_covered_timeframe,
+    item_state_key,
     timeframe_window_seconds,
 )
 from soclens.events.filters import (
@@ -30,6 +32,7 @@ from soclens.web.runtime.helpers import (
     _log_source_fetch_start,
     resolve_queue_timeframe,
 )
+from soclens.web.runtime.hydration_helpers import carry_forward_unchanged_item_notes
 from soclens.web.runtime.snapshot_persistence_mixin import SnapshotPersistenceMixin
 
 if TYPE_CHECKING:
@@ -294,8 +297,21 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                 query_tf, date_from=query_from, date_to=query_to
             )
             _log_source_fetch_start(source, query_tf, len(es_clients), is_fast_poll=is_fast_poll)
-            page_limit = min(100, max(1, int(limit or 100)))
+            page_limit = min(250 if want_paginate else 100, max(1, int(limit or 100)))
             all_es_items: list[dict[str, Any]] = []
+            es_det_updates: dict[str, dict[str, Any]] = {}
+            es_auth_note_ids: set[str] = set()
+            prev_es_entry = self.alert_cache.get(source)
+            prev_es_by_key: dict[str, Mapping[str, Any]] = {}
+            if prev_es_entry is not None and prev_es_entry.items:
+                for pit in prev_es_entry.items:
+                    if not isinstance(pit, Mapping):
+                        continue
+                    pid = cached_item_id(pit)
+                    if not pid:
+                        continue
+                    prev_es_by_key[item_state_key(pid, str(pit.get("_instance_id") or "").strip())] = pit
+                    prev_es_by_key.setdefault(pid, pit)
             truncated = False
             last_exc = None
             any_ok = False
@@ -387,6 +403,10 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                             )
                             if not expect_notes or item.get("notes"):
                                 continue
+                            if carry_forward_unchanged_item_notes(
+                                item, prev_es_by_key, source=CACHE_SOURCE_ES
+                            ):
+                                continue
                             eid = str(item.get("event_id") or item.get("finding_id") or item.get("id") or "").strip()
                             if eid:
                                 notes_targets.append((item, eid))
@@ -424,9 +444,10 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                             for it_ref, eid_val in notes_targets:
                                 if eid_val not in fetched_map:
                                     continue
+                                raw_note_rows = fetched_map[eid_val]
                                 merged = merge_normalized_notes(
                                     it_ref.get("notes") or [],
-                                    fetched_map[eid_val],
+                                    raw_note_rows,
                                     default_source="splunk_es",
                                 )
                                 if merged:
@@ -434,6 +455,12 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                                     cnt, latest = summarize_notes(merged)
                                     it_ref["notes_count"] = cnt
                                     it_ref["latest_note"] = latest
+                                es_det_updates[eid_val] = {
+                                    "notes": list(merged),
+                                    "items": list(raw_note_rows),
+                                }
+                                es_auth_note_ids.add(eid_val)
+                                es_auth_note_ids.add(item_state_key(eid_val, inst_id))
                     all_es_items.extend(es_inst_items)
                     any_ok = True
                 except Exception as exc:
@@ -441,7 +468,12 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                     logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
             if not any_ok:
                 return "error", [], {}, False, last_exc
-            return "ok", all_es_items, {"earliest": es_earliest}, truncated, None
+            es_ret_meta: dict[str, Any] = {"earliest": es_earliest}
+            if es_det_updates:
+                es_ret_meta["details"] = es_det_updates
+            if es_auth_note_ids:
+                es_ret_meta["_authoritative_note_ids"] = sorted(es_auth_note_ids)
+            return "ok", all_es_items, es_ret_meta, truncated, None
 
         if source == CACHE_SOURCE_S1:
             s1_clients = self.get_s1_clients()
@@ -461,6 +493,19 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                 else int(limit or 100)
             )
             all_s1_items: list[dict[str, Any]] = []
+            s1_det_updates: dict[str, dict[str, Any]] = {}
+            s1_auth_note_ids: set[str] = set()
+            prev_s1_entry = self.alert_cache.get(source)
+            prev_s1_by_key: dict[str, Mapping[str, Any]] = {}
+            if prev_s1_entry is not None and prev_s1_entry.items:
+                for pit in prev_s1_entry.items:
+                    if not isinstance(pit, Mapping):
+                        continue
+                    pid = cached_item_id(pit)
+                    if not pid:
+                        continue
+                    prev_s1_by_key[item_state_key(pid, str(pit.get("_instance_id") or "").strip())] = pit
+                    prev_s1_by_key.setdefault(pid, pit)
             truncated = False
             last_exc = None
             any_ok = False
@@ -495,6 +540,10 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                             tinfo: Mapping[Any, Any] = raw_ti_val if isinstance(raw_ti_val, Mapping) else {}
                             if not (item.get("noteExists") or tinfo.get("noteExists")):
                                 continue
+                            if carry_forward_unchanged_item_notes(
+                                item, prev_s1_by_key, source=CACHE_SOURCE_S1
+                            ):
+                                continue
                             tid = str(item.get("id") or "").strip()
                             if tid and not item.get("notes"):
                                 s1_note_targets.append((item, tid))
@@ -510,9 +559,10 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                             for it_ref, tid_val in s1_note_targets:
                                 if tid_val not in fetched_s1_map:
                                     continue
+                                raw_s1_notes = fetched_s1_map[tid_val]
                                 merged = merge_normalized_notes(
                                     it_ref.get("notes") or [],
-                                    fetched_s1_map[tid_val],
+                                    raw_s1_notes,
                                     default_source="sentinelone",
                                 )
                                 if merged:
@@ -520,13 +570,24 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
                                     cnt, latest = summarize_notes(merged)
                                     it_ref["notes_count"] = cnt
                                     it_ref["latest_note"] = latest
+                                s1_det_updates[tid_val] = {
+                                    "notes": list(merged),
+                                    "data": list(raw_s1_notes),
+                                }
+                                s1_auth_note_ids.add(tid_val)
+                                s1_auth_note_ids.add(item_state_key(tid_val, inst_id))
                     any_ok = True
                 except Exception as exc:
                     last_exc = exc
                     logger.warning("Alert fetch %s (%s) failed: %s", source, inst_label, exc)
             if not any_ok:
                 return "error", [], {}, False, last_exc
-            return "ok", all_s1_items, {}, truncated, None
+            s1_ret_meta: dict[str, Any] = {}
+            if s1_det_updates:
+                s1_ret_meta["details"] = s1_det_updates
+            if s1_auth_note_ids:
+                s1_ret_meta["_authoritative_note_ids"] = sorted(s1_auth_note_ids)
+            return "ok", all_s1_items, s1_ret_meta, truncated, None
 
         return "unknown_source", [], {}, False, None
 

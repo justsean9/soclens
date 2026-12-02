@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC
 from pathlib import Path
@@ -739,6 +741,67 @@ def compute_es_earliest_for_items(
     if min_ep is not None:
         return str(max(1, int(min_ep) - max(0, int(buffer_seconds))))
     return default
+
+
+def extract_es_finding_time(item: Mapping[str, Any] | None) -> str | None:
+    """Return a clean epoch string for ``finding_time`` from an ES finding dict, or ``None``."""
+    if not isinstance(item, Mapping):
+        return None
+    raw_val = item.get("raw")
+    raw_sub: Mapping[str, Any] = raw_val if isinstance(raw_val, Mapping) else {}
+    for container in (item, raw_sub):
+        for key in ("_time", "time", "timestamp", "create_time", "created"):
+            val = container.get(key)
+            if val is None or val == "":
+                continue
+            try:
+                num = float(val)
+                if num > 1_000_000_000:
+                    return str(int(num))
+            except (TypeError, ValueError):
+                parsed = parse_iso_datetime(str(val).strip())
+                if parsed is not None:
+                    ep = parsed[0].astimezone(UTC).timestamp()
+                    if ep > 1_000_000_000:
+                        return str(int(ep))
+    return None
+
+
+class SplunkESCapabilityCacheMixin:
+    """Thread-safe TTL cache for Mission Control v2 / KVStore endpoint availability."""
+
+    def _cap_state(self) -> tuple[dict[str, tuple[bool, float]], threading.Lock]:
+        cache = getattr(self, "_cap_cache", None)
+        lock = getattr(self, "_cap_lock", None)
+        if cache is None or lock is None:
+            cache = {}
+            lock = threading.Lock()
+            self._cap_cache = cache
+            self._cap_lock = lock
+        return cache, lock
+
+    def _get_cap(self, name: str, ttl_seconds: float = 600.0) -> bool | None:
+        cache, lock = self._cap_state()
+        with lock:
+            rec = cache.get(name)
+            if rec is None:
+                return None
+            supported, ts = rec
+            if (time.monotonic() - ts) >= ttl_seconds:
+                cache.pop(name, None)
+                return None
+            return supported
+
+    def _set_cap(self, name: str, supported: bool) -> None:
+        cache, lock = self._cap_state()
+        with lock:
+            cache[name] = (bool(supported), time.monotonic())
+
+    def reset_capability_cache(self) -> None:
+        """Clear memoized MC v2 / KVStore endpoint capability flags."""
+        cache, lock = self._cap_state()
+        with lock:
+            cache.clear()
 
 
 def load_splunk_es_saved_views(

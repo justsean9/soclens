@@ -458,6 +458,7 @@ class AlertsMappingsMixin(UsersAuthMixin):
         timeframe: str = "last_24h",
         meta: Mapping[str, Any] | None = None,
         fetched_at: float | None = None,
+        changed_ids: set[str] | Sequence[str] | None = None,
     ) -> int:
         """Persist redacted alert snapshot, rolling historical records, and IOC/CVE sightings."""
         self._ensure_ready()
@@ -481,34 +482,42 @@ class AlertsMappingsMixin(UsersAuthMixin):
         items_json = _json_dumps_safe(redacted_items)
         meta_json = _json_dumps_safe(redacted_meta)
 
+        changed_id_set: set[str] | None = (
+            {str(x).strip() for x in changed_ids if str(x).strip()}
+            if changed_ids is not None
+            else None
+        )
         history_by_id: dict[str, dict[str, Any]] = {}
         deduped_iocs: list[tuple[str, str, str, str]] = []
         seen_ioc_keys: set[tuple[str, str]] = set()
-        for idx, item in enumerate(redacted_items):
-            alert_id = self._extract_alert_id(item, idx)
-            history_by_id[alert_id] = {
-                "source": clean_src,
-                "alert_id": alert_id,
-                "title": self._extract_alert_title(item),
-                "severity": self._extract_alert_severity(item),
-                "status": self._extract_alert_status(item),
-                "occurred_at": self._extract_alert_occurred_at(item, fetched_at=ts),
-                "fetched_at": ts,
-                "payload_json": _json_dumps_safe(item),
-                "search_text": " ".join(_flatten_search_strings(item)),
-            }
-            ev_key = f"{clean_src}::{alert_id}"
-            for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(item)):
-                raw_ind = str(ind_raw or "").strip()
-                norm_ind = raw_ind.lower()
-                if not norm_ind:
+        if changed_id_set is None or changed_id_set:
+            for idx, item in enumerate(redacted_items):
+                alert_id = self._extract_alert_id(item, idx)
+                if changed_id_set is not None and alert_id not in changed_id_set:
                     continue
-                dedup_key = (norm_ind, ev_key)
-                if dedup_key in seen_ioc_keys:
-                    continue
-                seen_ioc_keys.add(dedup_key)
-                clean_type = str(ind_type or "").strip().lower() or "ioc"
-                deduped_iocs.append((norm_ind, raw_ind, clean_type, ev_key))
+                history_by_id[alert_id] = {
+                    "source": clean_src,
+                    "alert_id": alert_id,
+                    "title": self._extract_alert_title(item),
+                    "severity": self._extract_alert_severity(item),
+                    "status": self._extract_alert_status(item),
+                    "occurred_at": self._extract_alert_occurred_at(item, fetched_at=ts),
+                    "fetched_at": ts,
+                    "payload_json": _json_dumps_safe(item),
+                    "search_text": " ".join(_flatten_search_strings(item)),
+                }
+                ev_key = f"{clean_src}::{alert_id}"
+                for ind_raw, ind_type in _dedupe_iocs(_extract_iocs_from_value(item)):
+                    raw_ind = str(ind_raw or "").strip()
+                    norm_ind = raw_ind.lower()
+                    if not norm_ind:
+                        continue
+                    dedup_key = (norm_ind, ev_key)
+                    if dedup_key in seen_ioc_keys:
+                        continue
+                    seen_ioc_keys.add(dedup_key)
+                    clean_type = str(ind_type or "").strip().lower() or "ioc"
+                    deduped_iocs.append((norm_ind, raw_ind, clean_type, ev_key))
         history_rows = list(history_by_id.values())
 
         clean_prof = self._effective_profile()

@@ -963,7 +963,13 @@ def _resolve_actor_labels(runtime: WebRuntimeState, request: Request) -> tuple[s
     return analyst_id, display_name or analyst_id
 
 
-def _publish_queue_cache_update(runtime: WebRuntimeState, cache_key: str | None) -> None:
+def _publish_queue_cache_update(
+    runtime: WebRuntimeState,
+    cache_key: str | None,
+    *,
+    poll: str | None = None,
+    updated_id: str | None = None,
+) -> None:
     if not cache_key or runtime.shutdown_event.is_set():
         return
     ent = runtime.alert_cache.get(cache_key)
@@ -972,6 +978,11 @@ def _publish_queue_cache_update(runtime: WebRuntimeState, cache_key: str | None)
         "count": len(ent.items) if ent is not None else 0,
         "timeframe": ent.timeframe if ent is not None else "last_24h",
     }
+    if poll:
+        payload["poll"] = poll
+    if updated_id:
+        payload["updated_id"] = updated_id
+        payload["changed_ids"] = [updated_id]
     if ent is not None:
         cov_tf = entry_covered_timeframe(ent)
         cov_secs = entry_covered_seconds(ent)

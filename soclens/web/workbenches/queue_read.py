@@ -22,6 +22,7 @@ from soclens.connectors.sentinelone.site_mapper import extract_s1_record_identif
 from soclens.connectors.splunk_es import (
     compute_es_earliest_for_items,
     extract_es_finding_rows,
+    extract_es_finding_time,
     extract_finding_tenant,
 )
 from soclens.core_config.settings import is_settings_locked
@@ -1073,7 +1074,9 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             runtime._sync_existing_unique_events_from_items(
                                 CACHE_SOURCE_RF, [matched_item], prev_items=prev_snap
                             )
-                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF)
+                            _publish_queue_cache_update(
+                                runtime, CACHE_SOURCE_RF, poll="detail", updated_id=eff_native_id
+                            )
                             runtime.api_access.record_available("alerts_v3", credential_fp=core_fp)
                     except Exception as exc:
                         fetch_error = str(redact_web_payload(str(exc)))
@@ -1170,7 +1173,9 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                             runtime._sync_existing_unique_events_from_items(
                                 CACHE_SOURCE_RF_PLAYBOOK, [matched_item], prev_items=prev_snap
                             )
-                            _publish_queue_cache_update(runtime, CACHE_SOURCE_RF_PLAYBOOK)
+                            _publish_queue_cache_update(
+                                runtime, CACHE_SOURCE_RF_PLAYBOOK, poll="detail", updated_id=eff_native_id
+                            )
                             runtime.api_access.record_available("playbook_alerts", credential_fp=core_fp)
 
                             eff_cat = str(
@@ -1273,75 +1278,109 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     prev_snap = [dict(matched_item)]
                     live_touched = False
                     s1_item_updates: dict[str, Any] = {}
-                    # Refresh current threat / cloud-alert state first
+                    need_state_s1 = bool(
+                        refresh or matched_entry is None or matched_entry.age_seconds() >= 45.0
+                    )
                     state_fn = (
                         getattr(s1, "list_cloud_alerts", None)
                         if matched_kind == "s1_cloud_alert"
                         else getattr(s1, "list_threats", None)
                     )
-                    if callable(state_fn):
-                        try:
-                            sig = inspect.signature(state_fn)
-                            if "ids" in sig.parameters:
-                                live_rows = state_fn(ids=[eff_native_id], limit=5)
-                                if isinstance(live_rows, Sequence) and live_rows:
-                                    raw_row = dict(live_rows[0])
-                                    norm_fn = getattr(s1, "normalize_alert", None)
-                                    fresh_s1 = (
-                                        norm_fn(raw_row, source_kind=matched_kind)
-                                        if callable(norm_fn)
-                                        else raw_row
-                                    )
-                                    prev_assigned = str(matched_item.get("assignedTo") or "").strip()
-                                    prev_notes = matched_item.get("notes")
-                                    matched_item.update(fresh_s1)
-                                    fr_val = fresh_s1.get("raw")
-                                    fresh_raw: Mapping[str, Any] = fr_val if isinstance(fr_val, Mapping) else raw_row
-                                    for sub_k in ("threatInfo", "alertInfo"):
-                                        fr_sub = fresh_raw.get(sub_k)
-                                        if isinstance(fr_sub, Mapping):
-                                            matched_item[sub_k] = dict(fr_sub)
-                                        elif isinstance(matched_item.get(sub_k), Mapping):
-                                            sub_copy = dict(matched_item[sub_k])
-                                            for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
-                                                if fk in fresh_s1 and fresh_s1.get(fk) not in (None, ""):
-                                                    sub_copy[fk] = fresh_s1[fk]
-                                            matched_item[sub_k] = sub_copy
-                                    if _det_inst:
-                                        matched_item["_instance_id"] = _det_inst
-                                    if not str(fresh_s1.get("assignedTo") or "").strip() and prev_assigned:
-                                        matched_item["assignedTo"] = prev_assigned
-                                    if not fresh_s1.get("notes") and isinstance(prev_notes, list):
-                                        matched_item["notes"] = prev_notes
-                                    s1_item_updates.update(matched_item)
-                                    live_touched = True
-                        except Exception as st_exc:
-                            logger.debug("S1 live state lookup skipped for %s: %s", eff_native_id, st_exc)
+                    can_state_s1 = False
+                    if need_state_s1 and callable(state_fn):
+                        with contextlib.suppress(TypeError, ValueError):
+                            can_state_s1 = "ids" in inspect.signature(state_fn).parameters
+
+                    def _fetch_s1_state() -> Any:
+                        return state_fn(ids=[eff_native_id], limit=5)  # type: ignore[misc]
+
+                    def _fetch_s1_notes() -> Any:
+                        return list_s1_notes(eff_native_id, limit=100, max_pages=3)  # type: ignore[misc]
+
+                    live_rows_s1: Any = None
+                    raw_notes_s1: Any = None
+                    s1_state_ok = False
+                    s1_notes_ok = False
+                    if can_state_s1 and callable(list_s1_notes):
+                        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="soclens-s1-det") as det_pool:
+                            st_fut = det_pool.submit(_fetch_s1_state)
+                            nt_fut = det_pool.submit(_fetch_s1_notes)
+                            try:
+                                live_rows_s1 = st_fut.result()
+                                s1_state_ok = True
+                            except Exception as st_exc:
+                                logger.debug("S1 live state lookup skipped for %s: %s", eff_native_id, st_exc)
+                            try:
+                                raw_notes_s1 = nt_fut.result()
+                                s1_notes_ok = True
+                            except Exception as exc:
+                                logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                    else:
+                        if can_state_s1:
+                            try:
+                                live_rows_s1 = _fetch_s1_state()
+                                s1_state_ok = True
+                            except Exception as st_exc:
+                                logger.debug("S1 live state lookup skipped for %s: %s", eff_native_id, st_exc)
+                        if callable(list_s1_notes):
+                            try:
+                                raw_notes_s1 = _fetch_s1_notes()
+                                s1_notes_ok = True
+                            except Exception as exc:
+                                logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+
+                    if s1_state_ok and isinstance(live_rows_s1, Sequence) and live_rows_s1:
+                        raw_row = dict(live_rows_s1[0])
+                        norm_fn = getattr(s1, "normalize_alert", None)
+                        fresh_s1 = (
+                            norm_fn(raw_row, source_kind=matched_kind)
+                            if callable(norm_fn)
+                            else raw_row
+                        )
+                        prev_assigned = str(matched_item.get("assignedTo") or "").strip()
+                        prev_notes = matched_item.get("notes")
+                        matched_item.update(fresh_s1)
+                        fr_val = fresh_s1.get("raw")
+                        fresh_raw: Mapping[str, Any] = fr_val if isinstance(fr_val, Mapping) else raw_row
+                        for sub_k in ("threatInfo", "alertInfo"):
+                            fr_sub = fresh_raw.get(sub_k)
+                            if isinstance(fr_sub, Mapping):
+                                matched_item[sub_k] = dict(fr_sub)
+                            elif isinstance(matched_item.get(sub_k), Mapping):
+                                sub_copy = dict(matched_item[sub_k])
+                                for fk in ("incidentStatus", "analystVerdict", "mitigationStatus", "updatedAt", "noteExists"):
+                                    if fk in fresh_s1 and fresh_s1.get(fk) not in (None, ""):
+                                        sub_copy[fk] = fresh_s1[fk]
+                                matched_item[sub_k] = sub_copy
+                        if _det_inst:
+                            matched_item["_instance_id"] = _det_inst
+                        if not str(fresh_s1.get("assignedTo") or "").strip() and prev_assigned:
+                            matched_item["assignedTo"] = prev_assigned
+                        if not fresh_s1.get("notes") and isinstance(prev_notes, list):
+                            matched_item["notes"] = prev_notes
+                        s1_item_updates.update(matched_item)
+                        live_touched = True
 
                     new_det_s1: dict[str, Any] | None = None
-                    if callable(list_s1_notes):
-                        try:
-                            raw_notes = list_s1_notes(eff_native_id, limit=100, max_pages=3)
-                            merged_notes = merge_normalized_notes(
-                                raw_notes or [],
-                                [],
-                                default_source="sentinelone",
-                                author_resolver=det_author_resolver,
-                            )
-                            cnt, latest = summarize_notes(merged_notes)
-                            matched_item["notes"] = merged_notes
-                            matched_item["notes_count"] = cnt
-                            matched_item["latest_note"] = latest
-                            matched_item["noteExists"] = bool(cnt > 0)
-                            s1_item_updates["notes"] = merged_notes
-                            s1_item_updates["notes_count"] = cnt
-                            s1_item_updates["latest_note"] = latest
-                            s1_item_updates["noteExists"] = bool(cnt > 0)
-                            new_det_s1 = {"notes": merged_notes, "data": list(raw_notes or [])}
-                            cached_det = new_det_s1
-                            live_touched = True
-                        except Exception as exc:
-                            logger.debug("S1 threat notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if s1_notes_ok:
+                        merged_notes = merge_normalized_notes(
+                            raw_notes_s1 or [],
+                            [],
+                            default_source="sentinelone",
+                            author_resolver=det_author_resolver,
+                        )
+                        cnt, latest = summarize_notes(merged_notes)
+                        matched_item["notes"] = merged_notes
+                        matched_item["notes_count"] = cnt
+                        matched_item["latest_note"] = latest
+                        matched_item["noteExists"] = bool(cnt > 0)
+                        s1_item_updates["notes"] = merged_notes
+                        s1_item_updates["notes_count"] = cnt
+                        s1_item_updates["latest_note"] = latest
+                        s1_item_updates["noteExists"] = bool(cnt > 0)
+                        new_det_s1 = {"notes": merged_notes, "data": list(raw_notes_s1 or [])}
+                        cached_det = new_det_s1
+                        live_touched = True
                     if live_touched:
                         detail_source = "live"
                         detail_loaded = True
@@ -1355,7 +1394,9 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                         runtime._sync_existing_unique_events_from_items(
                             CACHE_SOURCE_S1, [matched_item], prev_items=prev_snap
                         )
-                        _publish_queue_cache_update(runtime, CACHE_SOURCE_S1)
+                        _publish_queue_cache_update(
+                            runtime, CACHE_SOURCE_S1, poll="detail", updated_id=eff_native_id
+                        )
                     else:
                         detail_source = "cache"
                         detail_loaded = True
@@ -1405,6 +1446,9 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                     prev_snap = [dict(matched_item)]
                     live_touched = False
                     es_item_updates: dict[str, Any] = {}
+                    need_state_es = bool(
+                        refresh or matched_entry is None or matched_entry.age_seconds() >= 45.0
+                    )
                     is_inv = (
                         str(matched_item.get("record_type") or "").strip().lower() == "investigation"
                         or bool(matched_item.get("is_investigation"))
@@ -1415,62 +1459,113 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                         else getattr(es, "list_findings", None)
                     )
                     id_param = "ids" if is_inv else "finding_ids"
-                    if callable(state_fn):
-                        try:
+                    kw_es: dict[str, Any] = {}
+                    can_state_es = False
+                    if need_state_es and callable(state_fn):
+                        with contextlib.suppress(TypeError, ValueError):
                             sig = inspect.signature(state_fn)
                             if id_param in sig.parameters:
-                                kw_es: dict[str, Any] = {id_param: [eff_native_id], "limit": 5}
+                                can_state_es = True
+                                kw_es = {id_param: [eff_native_id], "limit": 5}
                                 if not is_inv and "earliest" in sig.parameters:
                                     kw_es["earliest"] = compute_es_earliest_for_items([matched_item])
                                 if not is_inv and "latest" in sig.parameters:
                                     kw_es["latest"] = "now"
-                                live_es = state_fn(**kw_es)
-                                live_es_rows = extract_es_finding_rows(live_es)
-                                if live_es_rows:
-                                    fresh_es = dict(live_es_rows[0])
-                                    prev_notes = matched_item.get("notes")
-                                    matched_item.update(fresh_es)
-                                    if _det_inst:
-                                        matched_item["_instance_id"] = _det_inst
-                                    if not fresh_es.get("notes") and isinstance(prev_notes, list):
-                                        matched_item["notes"] = prev_notes
-                                    es_item_updates.update(matched_item)
-                                    live_touched = True
-                        except Exception as es_st_exc:
-                            logger.debug("ES live state lookup skipped for %s: %s", eff_native_id, es_st_exc)
+
+                    es_ft = extract_es_finding_time(matched_item)
+                    notes_accepts_ft = False
+                    if callable(list_es_notes):
+                        with contextlib.suppress(TypeError, ValueError):
+                            notes_sig = inspect.signature(list_es_notes)
+                            notes_accepts_ft = (
+                                "finding_time" in notes_sig.parameters
+                                or any(
+                                    p.kind == inspect.Parameter.VAR_KEYWORD
+                                    for p in notes_sig.parameters.values()
+                                )
+                            )
+
+                    def _fetch_es_state() -> Any:
+                        return state_fn(**kw_es)  # type: ignore[misc]
+
+                    def _fetch_es_notes_one() -> Any:
+                        if notes_accepts_ft and es_ft:
+                            return list_es_notes(eff_native_id, finding_time=es_ft)  # type: ignore[misc]
+                        return list_es_notes(eff_native_id)  # type: ignore[misc]
+
+                    live_es: Any = None
+                    res_notes_es: Any = None
+                    es_state_ok = False
+                    es_notes_ok = False
+                    if can_state_es and callable(list_es_notes):
+                        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="soclens-es-det") as det_pool:
+                            st_fut = det_pool.submit(_fetch_es_state)
+                            nt_fut = det_pool.submit(_fetch_es_notes_one)
+                            try:
+                                live_es = st_fut.result()
+                                es_state_ok = True
+                            except Exception as es_st_exc:
+                                logger.debug("ES live state lookup skipped for %s: %s", eff_native_id, es_st_exc)
+                            try:
+                                res_notes_es = nt_fut.result()
+                                es_notes_ok = True
+                            except Exception as exc:
+                                logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                    else:
+                        if can_state_es:
+                            try:
+                                live_es = _fetch_es_state()
+                                es_state_ok = True
+                            except Exception as es_st_exc:
+                                logger.debug("ES live state lookup skipped for %s: %s", eff_native_id, es_st_exc)
+                        if callable(list_es_notes):
+                            try:
+                                res_notes_es = _fetch_es_notes_one()
+                                es_notes_ok = True
+                            except Exception as exc:
+                                logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+
+                    if es_state_ok:
+                        live_es_rows = extract_es_finding_rows(live_es)
+                        if live_es_rows:
+                            fresh_es = dict(live_es_rows[0])
+                            prev_notes = matched_item.get("notes")
+                            matched_item.update(fresh_es)
+                            if _det_inst:
+                                matched_item["_instance_id"] = _det_inst
+                            if not fresh_es.get("notes") and isinstance(prev_notes, list):
+                                matched_item["notes"] = prev_notes
+                            es_item_updates.update(matched_item)
+                            live_touched = True
 
                     new_det_es: dict[str, Any] | None = None
-                    if callable(list_es_notes):
-                        try:
-                            res_notes = list_es_notes(eff_native_id)
-                            raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
-                            prior_es_notes = (
-                                cached_det.get("notes")
-                                if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list)
-                                else matched_item.get("notes")
-                            )
-                            merged_notes = merge_normalized_notes(
-                                raw_notes or [],
-                                prior_es_notes if isinstance(prior_es_notes, list) else [],
-                                default_source="splunk_es",
-                                author_resolver=det_author_resolver,
-                            )
-                            cnt, latest = summarize_notes(merged_notes)
-                            matched_item["notes"] = merged_notes
-                            matched_item["notes_count"] = cnt
-                            matched_item["latest_note"] = latest
-                            matched_item["has_notes"] = bool(cnt > 0)
-                            matched_item["note_count"] = cnt
-                            es_item_updates["notes"] = merged_notes
-                            es_item_updates["notes_count"] = cnt
-                            es_item_updates["latest_note"] = latest
-                            es_item_updates["has_notes"] = bool(cnt > 0)
-                            es_item_updates["note_count"] = cnt
-                            new_det_es = {"notes": merged_notes, "items": list(raw_notes or [])}
-                            cached_det = new_det_es
-                            live_touched = True
-                        except Exception as exc:
-                            logger.debug("ES notes lookup skipped for %s: %s", eff_native_id, exc)
+                    if es_notes_ok:
+                        raw_notes = res_notes_es.get("items") if isinstance(res_notes_es, Mapping) else []
+                        prior_es_notes = (
+                            cached_det.get("notes")
+                            if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list)
+                            else matched_item.get("notes")
+                        )
+                        merged_notes = merge_normalized_notes(
+                            raw_notes or [],
+                            prior_es_notes if isinstance(prior_es_notes, list) else [],
+                            default_source="splunk_es",
+                            author_resolver=det_author_resolver,
+                        )
+                        cnt, latest = summarize_notes(merged_notes)
+                        matched_item["notes"] = merged_notes
+                        matched_item["notes_count"] = cnt
+                        matched_item["latest_note"] = latest
+                        matched_item["has_notes"] = bool(cnt > 0)
+                        matched_item["note_count"] = cnt
+                        es_item_updates["notes"] = merged_notes
+                        es_item_updates["notes_count"] = cnt
+                        es_item_updates["latest_note"] = latest
+                        es_item_updates["has_notes"] = bool(cnt > 0)
+                        es_item_updates["note_count"] = cnt
+                        new_det_es = {"notes": merged_notes, "items": list(raw_notes or [])}
+                        cached_det = new_det_es
+                        live_touched = True
                     if live_touched:
                         detail_source = "live"
                         detail_loaded = True
@@ -1484,7 +1579,9 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                         runtime._sync_existing_unique_events_from_items(
                             CACHE_SOURCE_ES, [matched_item], prev_items=prev_snap
                         )
-                        _publish_queue_cache_update(runtime, CACHE_SOURCE_ES)
+                        _publish_queue_cache_update(
+                            runtime, CACHE_SOURCE_ES, poll="detail", updated_id=eff_native_id
+                        )
                     else:
                         detail_source = "cache"
                         detail_loaded = True

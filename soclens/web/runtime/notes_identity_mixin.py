@@ -20,6 +20,7 @@ from soclens.connectors.splunk_es import (
     NOTABLE_STATUS_MAP,
     compute_es_earliest_for_items,
     extract_es_finding_rows,
+    extract_es_finding_time,
 )
 from soclens.events import (
     CACHE_SOURCE_ES,
@@ -32,12 +33,14 @@ from soclens.events import (
     entry_covered_timeframe,
     item_state_key,
 )
+from soclens.events.cache_timeframes import _alert_item_epoch
 from soclens.events.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.web.runtime.clients_mixin import RuntimeClientsMixin
 from soclens.web.runtime.helpers import (
     _ES_CLOSING_SCHEMA_TTL_SECONDS,
     _accepts_kwarg,
 )
+from soclens.web.runtime.hydration_helpers import select_poll_reconcile_keys
 from soclens.web.security import (
     redact_web_payload,
 )
@@ -971,9 +974,6 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                     tid = cached_item_id(it)
                     if not tid:
                         continue
-                    raw_ti = it.get("threatInfo")
-                    tinfo = raw_ti if isinstance(raw_ti, Mapping) else {}
-                    note_flagged = bool(it.get("noteExists") or tinfo.get("noteExists"))
                     after_sig = str(
                         build_cached_item_current_state(it, source=CACHE_SOURCE_S1).get("signature") or ""
                     )
@@ -981,7 +981,6 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                         force_all_notes
                         or not before_hydrated[pos]
                         or after_sig != before_sigs[pos]
-                        or (pos in state_refreshed_idxs and note_flagged)
                     ):
                         note_ids.append(tid)
                 if note_ids:
@@ -1094,19 +1093,32 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                     and callable(list_findings_fn)
                     and _accepts_kwarg(list_findings_fn, "finding_ids")
                 ):
-                    for chunk in self._chunk_ids(finding_ids, size=50):
-                        checked += len(chunk)
+                    sorted_fids = sorted(
+                        finding_ids,
+                        key=lambda fid: _alert_item_epoch(items_by_eid.get(fid, {})) or 0.0,
+                        reverse=True,
+                    )
+                    fid_chunks = self._chunk_ids(sorted_fids, size=50)
+                    es_abort = threading.Event()
+
+                    def _fetch_es_chunk(chunk_ids: list[str]) -> list[dict[str, Any]]:
+                        if es_abort.is_set() or self.shutdown_event.is_set() or self._cleaned_up:
+                            return []
                         chunk_earliest = compute_es_earliest_for_items(
-                            [items_by_eid[eid_k] for eid_k in chunk if eid_k in items_by_eid]
+                            [items_by_eid[eid_k] for eid_k in chunk_ids if eid_k in items_by_eid]
                         )
+                        raw_res = list_findings_fn(
+                            finding_ids=chunk_ids,
+                            earliest=chunk_earliest,
+                            latest="now",
+                            limit=max(50, len(chunk_ids)),
+                        )
+                        return extract_es_finding_rows(raw_res)
+
+                    if len(fid_chunks) == 1:
+                        checked += len(fid_chunks[0])
                         try:
-                            raw_res = list_findings_fn(
-                                finding_ids=chunk,
-                                earliest=chunk_earliest,
-                                latest="now",
-                                limit=max(50, len(chunk)),
-                            )
-                            rows = extract_es_finding_rows(raw_res)
+                            rows = _fetch_es_chunk(fid_chunks[0])
                             if rows:
                                 _apply_es_rows(rows)
                         except Exception as exc:
@@ -1119,10 +1131,41 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                                     inst_lbl,
                                     exc,
                                 )
-                                break
-                            if sc in (401, 403):
-                                break
-                            logger.debug("ES finding state chunk skipped (%s): %s", inst_lbl, exc)
+                            elif sc not in (401, 403):
+                                logger.debug("ES finding state chunk skipped (%s): %s", inst_lbl, exc)
+                    else:
+                        with ThreadPoolExecutor(
+                            max_workers=min(3, len(fid_chunks)),
+                            thread_name_prefix="soclens-es-state-sync",
+                        ) as es_pool:
+                            futs = {es_pool.submit(_fetch_es_chunk, ch): ch for ch in fid_chunks}
+                            for fut in as_completed(futs):
+                                ch = futs[fut]
+                                checked += len(ch)
+                                try:
+                                    rows = fut.result()
+                                    if rows:
+                                        _apply_es_rows(rows)
+                                except Exception as exc:
+                                    sc, _cat = self._classify_source_exception(exc)
+                                    if sc == 429:
+                                        es_abort.set()
+                                        sync_rate_limited = True
+                                        state_rate_limited = True
+                                        logger.warning(
+                                            "ES finding state sync paused after HTTP 429 (%s): %s",
+                                            inst_lbl,
+                                            exc,
+                                        )
+                                        for pend in futs:
+                                            pend.cancel()
+                                        break
+                                    if sc in (401, 403):
+                                        es_abort.set()
+                                        for pend in futs:
+                                            pend.cancel()
+                                        break
+                                    logger.debug("ES finding state chunk skipped (%s): %s", inst_lbl, exc)
 
                 list_inv_fn = getattr(es_cli, "list_investigations", None)
                 if (
@@ -1176,19 +1219,6 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                     eid = cached_item_id(it)
                     if not eid:
                         continue
-                    r_val = it.get("raw")
-                    raw_sub: Mapping[str, Any] = r_val if isinstance(r_val, Mapping) else {}
-                    expect_notes = bool(
-                        it.get("has_notes")
-                        or raw_sub.get("has_notes")
-                        or int(
-                            it.get("note_count")
-                            or raw_sub.get("note_count")
-                            or raw_sub.get("count_notes")
-                            or 0
-                        )
-                        > 0
-                    )
                     after_sig = str(
                         build_cached_item_current_state(it, source=CACHE_SOURCE_ES).get("signature")
                         or ""
@@ -1197,7 +1227,6 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                         force_all_notes
                         or not before_hydrated[pos]
                         or after_sig != before_sigs[pos]
-                        or (pos in state_refreshed_idxs and expect_notes)
                     ):
                         note_items.append(it)
                         note_ids.append(eid)
@@ -1224,8 +1253,20 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                             }
                     elif callable(list_notes_fn):
                         batch_status: dict[str, Any] = {}
-                        def _sync_es_notes(eid_val: str, fn: Any = list_notes_fn) -> Any:
-                            res = fn(eid_val)
+                        accepts_ft = _accepts_kwarg(list_notes_fn, "finding_time")
+                        ft_by_eid = {
+                            eid_v: extract_es_finding_time(it_v)
+                            for it_v, eid_v in zip(note_items, note_ids, strict=False)
+                        }
+
+                        def _sync_es_notes(
+                            eid_val: str,
+                            fn: Any = list_notes_fn,
+                            use_ft: bool = accepts_ft,
+                            ft_map: dict[str, str | None] = ft_by_eid,
+                        ) -> Any:
+                            ft_val = ft_map.get(eid_val) if use_ft else None
+                            res = fn(eid_val, finding_time=ft_val) if (use_ft and ft_val) else fn(eid_val)
                             return res.get("items") if isinstance(res, Mapping) else []
 
                         raw_notes_map = self._fetch_notes_batch_concurrent(
@@ -1281,7 +1322,7 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
         auth_note_ids: set[str],
         details_updates: dict[str, dict[str, Any]],
     ) -> int:
-        del before_sigs, before_hydrated, sync_state, fetch_notes, force_all_notes
+        del before_sigs, before_hydrated, sync_state, fetch_notes
         from soclens.connectors.recorded_future.formatters import (
             extract_alerts_v3,
             normalize_alert_v3,
@@ -1302,8 +1343,9 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
             inst_lbl = rf_labels.get(inst_id, inst_id)
             get_v3 = getattr(rf_cli, "get_alert_v3", None)
             if callable(get_v3):
+                target_rows = inst_rows if force_all_notes else inst_rows[:40]
                 detail_targets = [
-                    (cached_item_id(r), cached_item_id(r)) for r in inst_rows if cached_item_id(r)
+                    (cached_item_id(r), cached_item_id(r)) for r in target_rows if cached_item_id(r)
                 ]
                 if not detail_targets:
                     continue
@@ -1714,16 +1756,31 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
             fetched_keys.add(item_state_key(iid, inst))
             fetched_keys.add(iid)
 
-        missing_keys: set[str] = set()
-        for it in cur_entry.items:
-            iid = cached_item_id(it)
-            if not iid:
-                continue
-            inst = str(it.get("_instance_id") or "").strip()
-            skey = item_state_key(iid, inst)
-            if iid not in fetched_keys and skey not in fetched_keys:
-                missing_keys.add(skey)
-                missing_keys.add(iid)
+        missing_keys = select_poll_reconcile_keys(
+            cur_entry,
+            fetched_keys=fetched_keys,
+            now=time.time(),
+        )
+        if source == CACHE_SOURCE_RF_PLAYBOOK and missing_keys and not self._pb_updated_range_unsupported:
+            raw_prev_st = (
+                cur_entry.meta.get("item_states") if isinstance(cur_entry.meta, Mapping) else None
+            )
+            prev_st_map = raw_prev_st if isinstance(raw_prev_st, Mapping) else {}
+            unhydrated_only: set[str] = set()
+            for it in cur_entry.items:
+                if not isinstance(it, Mapping):
+                    continue
+                iid = cached_item_id(it)
+                if not iid:
+                    continue
+                skey = item_state_key(iid, str(it.get("_instance_id") or "").strip())
+                if iid not in missing_keys and skey not in missing_keys:
+                    continue
+                st = prev_st_map.get(skey) or prev_st_map.get(iid)
+                if not (isinstance(st, Mapping) and st.get("notes_hydrated")):
+                    unhydrated_only.add(skey)
+                    unhydrated_only.add(iid)
+            missing_keys = unhydrated_only
 
         existing_details = (
             cur_entry.meta.get("details") if isinstance(cur_entry.meta, Mapping) else None
@@ -1905,12 +1962,36 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
                     return 0, 0
                 existing_details = entry.meta.get("details") if isinstance(entry.meta, Mapping) else None
                 prev_states = entry.meta.get("item_states") if isinstance(entry.meta, Mapping) else None
+                target_keys_arg: set[str] | None = None
+                if not force_all_notes and isinstance(prev_states, Mapping):
+                    now_check = time.time()
+                    needed_keys: set[str] = set()
+                    for it in entry.items:
+                        if not isinstance(it, Mapping):
+                            continue
+                        iid = cached_item_id(it)
+                        if not iid:
+                            continue
+                        skey = item_state_key(iid, str(it.get("_instance_id") or "").strip())
+                        st = prev_states.get(skey) or prev_states.get(iid)
+                        if isinstance(st, Mapping) and st.get("notes_hydrated"):
+                            try:
+                                synced_at = float(st.get("state_synced_at") or 0.0)
+                            except (TypeError, ValueError):
+                                synced_at = 0.0
+                            if synced_at > 0.0 and (now_check - synced_at) < 30.0:
+                                continue
+                        needed_keys.add(skey)
+                        needed_keys.add(iid)
+                    if not needed_keys:
+                        return 0, 0
+                    target_keys_arg = needed_keys
                 res = self._collect_source_state_and_note_updates(
                     cache_key,
                     entry.items,
                     existing_details=existing_details,
                     prev_states=prev_states,
-                    target_keys=None,
+                    target_keys=target_keys_arg,
                     sync_state=sync_state,
                     fetch_notes=True,
                     force_all_notes=force_all_notes,
