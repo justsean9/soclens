@@ -3,31 +3,48 @@
 
   const activeInstances = new WeakMap();
 
+  function cleanupInstance(tbody) {
+    const prev = activeInstances.get(tbody);
+    if (!prev) return;
+    if (prev.rafId && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(prev.rafId);
+      prev.rafId = 0;
+    }
+    if (prev.onScroll && prev.container) {
+      prev.container.removeEventListener("scroll", prev.onScroll);
+    }
+    prev.onScroll = null;
+    prev.container = null;
+  }
+
   function renderVirtualTable(opts) {
     const container = opts.container;
     const tbody = opts.tbody;
     const rows = Array.isArray(opts.rows) ? opts.rows : [];
     const threshold = typeof opts.threshold === "number" ? opts.threshold : 120;
-    const rowHeight = typeof opts.rowHeight === "number" ? opts.rowHeight : 38;
-    const overscan = typeof opts.overscan === "number" ? opts.overscan : 12;
+    const chunkSize = typeof opts.chunkSize === "number" && opts.chunkSize > 0 ? opts.chunkSize : 100;
     const colSpan = typeof opts.colSpan === "number" ? opts.colSpan : 10;
     const renderRow = opts.renderRow;
-    const getFocusedIndex = opts.getFocusedIndex;
 
     if (!tbody || typeof renderRow !== "function") return;
 
-    function renderAllDirect() {
+    cleanupInstance(tbody);
+
+    function renderRange(startIdx, endIdx) {
       const frag = document.createDocumentFragment();
-      for (let i = 0; i < rows.length; i++) {
+      for (let i = startIdx; i < endIdx; i++) {
         const tr = renderRow(rows[i], i);
-        if (tr) frag.appendChild(tr);
+        if (tr) {
+          tr.dataset.vIdx = String(i);
+          frag.appendChild(tr);
+        }
       }
-      tbody.innerHTML = "";
-      tbody.appendChild(frag);
+      return frag;
     }
 
     if (!container || rows.length <= threshold) {
-      renderAllDirect();
+      tbody.innerHTML = "";
+      tbody.appendChild(renderRange(0, rows.length));
       return {
         scrollToIndex: function (idx) {
           const tr = tbody.children[idx];
@@ -38,95 +55,90 @@
       };
     }
 
-    let state = activeInstances.get(tbody);
-    if (!state) {
-      state = { rafId: 0, lastStart: -1, lastEnd: -1, onScroll: null };
-      activeInstances.set(tbody, state);
-    }
+    let renderedCount = Math.min(rows.length, chunkSize);
+    const loadMoreTr = document.createElement("tr");
+    loadMoreTr.className = "virtual-load-more-row";
+    const loadMoreTd = document.createElement("td");
+    loadMoreTd.colSpan = colSpan;
+    const loadMoreBtn = document.createElement("button");
+    loadMoreBtn.type = "button";
+    loadMoreBtn.className = "btn btn-xs btn-ghost virtual-load-more-btn";
+    loadMoreTd.appendChild(loadMoreBtn);
+    loadMoreTr.appendChild(loadMoreTd);
 
-    function paintWindow(force) {
-      const scrollTop = container.scrollTop || 0;
-      const viewH = container.clientHeight || 600;
-      const startIdx = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
-      const visibleCount = Math.ceil(viewH / rowHeight) + overscan * 2;
-      const endIdx = Math.min(rows.length, startIdx + visibleCount);
-
-      if (!force && startIdx === state.lastStart && endIdx === state.lastEnd) {
+    function updateLoadMoreLabel() {
+      const remaining = rows.length - renderedCount;
+      if (remaining <= 0) {
+        if (loadMoreTr.parentNode === tbody) loadMoreTr.remove();
         return;
       }
-      state.lastStart = startIdx;
-      state.lastEnd = endIdx;
-
-      const topH = startIdx * rowHeight;
-      const botH = Math.max(0, (rows.length - endIdx) * rowHeight);
-      const frag = document.createDocumentFragment();
-
-      if (topH > 0) {
-        const topTr = document.createElement("tr");
-        topTr.className = "virtual-spacer-row";
-        const topTd = document.createElement("td");
-        topTd.colSpan = colSpan;
-        topTd.style.height = topH + "px";
-        topTr.appendChild(topTd);
-        frag.appendChild(topTr);
-      }
-
-      const focusedIdx = typeof getFocusedIndex === "function" ? getFocusedIndex() : -1;
-      for (let i = startIdx; i < endIdx; i++) {
-        const tr = renderRow(rows[i], i);
-        if (tr) {
-          tr.dataset.vIdx = String(i);
-          frag.appendChild(tr);
-        }
-      }
-
-      if (botH > 0) {
-        const botTr = document.createElement("tr");
-        botTr.className = "virtual-spacer-row";
-        const botTd = document.createElement("td");
-        botTd.colSpan = colSpan;
-        botTd.style.height = botH + "px";
-        botTr.appendChild(botTd);
-        frag.appendChild(botTr);
-      }
-
-      tbody.innerHTML = "";
-      tbody.appendChild(frag);
-
-      if (focusedIdx >= startIdx && focusedIdx < endIdx) {
-        const focusedRow = tbody.querySelector('tr[data-v-idx="' + focusedIdx + '"]');
-        if (focusedRow && document.activeElement === tbody) {
-          focusedRow.focus({ preventScroll: true });
-        }
-      }
+      loadMoreBtn.textContent =
+        "Showing " +
+        renderedCount +
+        " of " +
+        rows.length +
+        " alerts — scroll or click to load " +
+        Math.min(remaining, chunkSize) +
+        " more";
     }
 
-    if (state.onScroll) {
-      container.removeEventListener("scroll", state.onScroll);
+    function appendNextChunk(targetEnd) {
+      if (renderedCount >= rows.length) return;
+      const nextEnd = Math.min(
+        rows.length,
+        typeof targetEnd === "number" ? Math.max(targetEnd, renderedCount) : renderedCount + chunkSize
+      );
+      if (nextEnd <= renderedCount) return;
+      const frag = renderRange(renderedCount, nextEnd);
+      renderedCount = nextEnd;
+      if (loadMoreTr.parentNode === tbody) {
+        tbody.insertBefore(frag, loadMoreTr);
+      } else {
+        tbody.appendChild(frag);
+      }
+      updateLoadMoreLabel();
     }
+
+    loadMoreBtn.addEventListener("click", function () {
+      appendNextChunk();
+    });
+
+    tbody.innerHTML = "";
+    tbody.appendChild(renderRange(0, renderedCount));
+    if (renderedCount < rows.length) {
+      updateLoadMoreLabel();
+      tbody.appendChild(loadMoreTr);
+    }
+
+    const state = { rafId: 0, onScroll: null, container: container };
     state.onScroll = function () {
+      if (renderedCount >= rows.length) {
+        cleanupInstance(tbody);
+        return;
+      }
       if (state.rafId) return;
       state.rafId = window.requestAnimationFrame(function () {
         state.rafId = 0;
-        paintWindow(false);
+        const bottom = (container.scrollTop || 0) + (container.clientHeight || 600);
+        const totalH = container.scrollHeight || 0;
+        if (totalH > 0 && bottom >= totalH - 400) {
+          appendNextChunk();
+        }
       });
     };
+    activeInstances.set(tbody, state);
     container.addEventListener("scroll", state.onScroll, { passive: true });
-    state.lastStart = -1;
-    state.lastEnd = -1;
-    paintWindow(true);
 
     return {
       scrollToIndex: function (idx) {
         if (idx < 0 || idx >= rows.length) return;
-        const targetTop = idx * rowHeight;
-        const viewH = container.clientHeight || 600;
-        if (targetTop < container.scrollTop) {
-          container.scrollTop = targetTop;
-        } else if (targetTop + rowHeight > container.scrollTop + viewH) {
-          container.scrollTop = targetTop + rowHeight - viewH;
+        if (idx >= renderedCount) {
+          appendNextChunk(Math.min(rows.length, idx + 20));
         }
-        paintWindow(true);
+        const tr = tbody.querySelector('tr[data-v-idx="' + idx + '"]');
+        if (tr && typeof tr.scrollIntoView === "function") {
+          tr.scrollIntoView({ block: "nearest" });
+        }
       },
     };
   }

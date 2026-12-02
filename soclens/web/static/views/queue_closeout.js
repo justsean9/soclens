@@ -2137,9 +2137,12 @@
 
     if (colKey === "host" || colKey === "user" || colKey === "ip") {
       const tdField = document.createElement("td");
+      tdField.className = "q-cell-truncate";
       tdField.style.fontFamily = "var(--font-mono)";
       tdField.style.fontSize = "11px";
-      tdField.textContent = a[colKey] || "—";
+      const val = a[colKey] || "—";
+      tdField.textContent = val;
+      if (a[colKey]) tdField.title = String(a[colKey]);
       return tdField;
     }
 
@@ -2226,11 +2229,16 @@
 
     if (colKey === "entities") {
       const tdEnt = document.createElement("td");
-      for (const entVal of a.entities) {
+      const wrap = document.createElement("div");
+      wrap.className = "q-entities-cell";
+      const MAX_VISIBLE_ENTITY_CHIPS = 3;
+      const allEntities = Array.isArray(a.entities) ? a.entities : [];
+
+      function buildEntityChip(entVal) {
         const chip = document.createElement("span");
-        chip.className = "pivot-entity";
+        chip.className = "pivot-entity q-entity-chip";
         chip.textContent = entVal;
-        chip.title = "Click to filter • Right-click for pivot actions";
+        chip.title = entVal + " — Click to filter • Right-click for pivot actions";
         chip.addEventListener("click", function (ev) {
           ev.stopPropagation();
           const sEl = document.getElementById("qSearch");
@@ -2242,8 +2250,40 @@
         if (Ctx) {
           Ctx.attachContextTrigger(chip, function () { return buildEntityChipMenu(entVal, a); });
         }
-        tdEnt.appendChild(chip);
+        return chip;
       }
+
+      let expanded = false;
+      function renderEntityChips() {
+        wrap.innerHTML = "";
+        wrap.classList.toggle("expanded", expanded);
+        const visible = expanded ? allEntities : allEntities.slice(0, MAX_VISIBLE_ENTITY_CHIPS);
+        for (const entVal of visible) {
+          wrap.appendChild(buildEntityChip(entVal));
+        }
+        if (allEntities.length > MAX_VISIBLE_ENTITY_CHIPS) {
+          const hiddenCount = allEntities.length - MAX_VISIBLE_ENTITY_CHIPS;
+          const toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "q-entities-more-pill";
+          toggleBtn.textContent = expanded ? "Show less" : ("+" + hiddenCount + " more");
+          if (!expanded) {
+            const preview = allEntities.slice(MAX_VISIBLE_ENTITY_CHIPS, MAX_VISIBLE_ENTITY_CHIPS + 8).join(", ");
+            toggleBtn.title = "Show all " + allEntities.length + " entities (" + preview + (hiddenCount > 8 ? ", …" : "") + ")";
+          } else {
+            toggleBtn.title = "Collapse entity list";
+          }
+          toggleBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            expanded = !expanded;
+            renderEntityChips();
+          });
+          wrap.appendChild(toggleBtn);
+        }
+      }
+
+      renderEntityChips();
+      tdEnt.appendChild(wrap);
       return tdEnt;
     }
 
