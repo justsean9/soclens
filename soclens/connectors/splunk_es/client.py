@@ -69,6 +69,8 @@ class SplunkESClient(SplunkESNotesHybridMixin):
         self.host = self.client.host
         self._discovered_custom_fields: list[dict[str, str]] | None = None
         self._closing_schema_cache: tuple[float, dict[str, Any]] | None = None
+        self._cap_cache: dict[str, tuple[bool, float]] = {}
+        self._cap_lock = threading.Lock()
 
 
     def close(self) -> None:

@@ -898,6 +898,8 @@ async def queue_hydrate_notes_endpoint(request: Request) -> JSONResponse:
         else True
     )
     background = parse_strict_bool(body.get("background"), default=False) if "background" in body else False
+    if background and max_per_source is None:
+        max_per_source = 150
     force_all_notes = (
         parse_strict_bool(body.get("force_all_notes"), default=not background)
         if "force_all_notes" in body
