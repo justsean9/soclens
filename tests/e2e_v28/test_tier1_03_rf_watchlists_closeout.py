@@ -6,7 +6,7 @@ import socket
 
 import pytest
 
-from soclens.alert_cache import CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK
+from soclens.events import CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import RF_OFFICIAL_21_LIST_TYPES, RF_OFFICIAL_57_TAG_SLUGS
 

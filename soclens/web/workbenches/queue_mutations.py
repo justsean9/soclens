@@ -11,13 +11,13 @@ from urllib.parse import quote
 import anyio
 from starlette.requests import Request
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.core_config.settings import is_settings_locked
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_S1,
 )
-from soclens.client import RecordedFutureClient
-from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
-from soclens.settings import is_settings_locked
+from soclens.events.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,

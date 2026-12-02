@@ -19,14 +19,21 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import requests
 
-from soclens.config import (
+from soclens.core_config.config import (
     ConfiguredSession,
     get_local_llm_config,
     get_sentinelone_config,
     get_splunk_config,
     hydrate_secrets_from_store,
 )
-from soclens.config import SecretStoreConfig as ConfigSecretStoreConfig
+from soclens.core_config.config import SecretStoreConfig as ConfigSecretStoreConfig
+from soclens.core_config.settings import (
+    get_effective_setting,
+    get_profile_settings,
+    get_settings_path,
+    save_profile_settings,
+    serialize_vault_secret_map,
+)
 from soclens.secret_stores import (
     SecretCatalogEntry,
     SecretStoreAuthError,
@@ -44,13 +51,6 @@ from soclens.secret_stores.bitwarden import BitwardenProvider
 from soclens.secret_stores.hashicorp_vault import HashiCorpVaultProvider
 from soclens.secret_stores.onepassword_connect import OnePasswordConnectProvider
 from soclens.secret_stores.secret_server import SecretServerProvider
-from soclens.settings import (
-    get_effective_setting,
-    get_profile_settings,
-    get_settings_path,
-    save_profile_settings,
-    serialize_vault_secret_map,
-)
 
 
 class _BatchingTestProvider(SecretStoreProvider):

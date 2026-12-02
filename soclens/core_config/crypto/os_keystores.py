@@ -20,20 +20,20 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from soclens.perf import HAS_KEYRING, keyring_get_secret, keyring_set_secret
+from soclens.platform.perf import HAS_KEYRING, keyring_get_secret, keyring_set_secret
 
-logger = logging.getLogger("soclens.settings_crypto")
+logger = logging.getLogger("soclens.core_config.crypto")
 
 
 def _facade_attr(name: str, default: Any) -> Any:
-    facade = sys.modules.get("soclens.settings_crypto")
+    facade = sys.modules.get("soclens.core_config.crypto")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default
 
 def _clean_subprocess_env() -> dict[str, str]:
-    """Lazy-import ``get_clean_subprocess_env`` to avoid circular import with ``soclens.config``."""
-    from soclens.config import get_clean_subprocess_env
+    """Lazy-import ``get_clean_subprocess_env`` to avoid circular import with ``soclens.core_config.config``."""
+    from soclens.core_config.config import get_clean_subprocess_env
 
     return get_clean_subprocess_env()
 
@@ -75,7 +75,7 @@ MIN_SCRYPT_N = 2**12
 MAX_SCRYPT_N = 2**20
 MIN_PASSPHRASE_LENGTH = 8
 
-KEYCHAIN_SERVICE_NAME = "soclens.settings"
+KEYCHAIN_SERVICE_NAME = "soclens.core_config.settings"
 DEFAULT_KEYCHAIN_ACCOUNT = "master-kek-v1"
 KEYFILE_FILENAME = ".settings.key"
 

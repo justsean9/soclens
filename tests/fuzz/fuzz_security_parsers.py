@@ -15,19 +15,19 @@ import atheris
 def _ensure_config_stub() -> None:
     """Provide a minimal config stub when fuzzing outside the full Python 3.12 runtime."""
     try:
-        import soclens.config  # noqa: F401
+        import soclens.core_config.config  # noqa: F401
     except ModuleNotFoundError:
-        stub = types.ModuleType("soclens.config")
+        stub = types.ModuleType("soclens.core_config.config")
         stub.get_workspace_dir = lambda: Path.cwd()  # type: ignore[attr-defined]
-        sys.modules["soclens.config"] = stub
+        sys.modules["soclens.core_config.config"] = stub
 
 
 _ensure_config_stub()
 
 with atheris.instrument_imports():
-    from soclens.agent_audit import redact_sensitive_data
-    from soclens.agent_guards import mask_negated_injection_verbs, scan_candidate
-    from soclens.ocsf import (
+    from soclens.agent.audit import redact_sensitive_data
+    from soclens.agent.guards import mask_negated_injection_verbs, scan_candidate
+    from soclens.events.ocsf import (
         api_error_to_ocsf,
         audit_entry_to_ocsf,
         http_wire_to_ocsf,

@@ -11,8 +11,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from soclens.agent_tools import ReadOnlyToolSpec
-from soclens.config import get_effective_setting
+from soclens.agent.tools import ReadOnlyToolSpec
+from soclens.core_config.config import get_effective_setting
+from soclens.core_config.settings import SettingSpec
 from soclens.integrations.base import (
     BaseSecurityConnector,
     CloseoutFieldOption,
@@ -20,7 +21,6 @@ from soclens.integrations.base import (
     ConnectorCloseoutSchema,
     NormalizedQueueFinding,
 )
-from soclens.settings import SettingSpec
 
 
 class ExampleEDRConnector(BaseSecurityConnector):

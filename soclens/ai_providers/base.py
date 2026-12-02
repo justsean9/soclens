@@ -7,10 +7,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from soclens.settings import SettingSpec
+from soclens.core_config.settings import SettingSpec
 
 if TYPE_CHECKING:
-    from soclens.config import LocalLLMConfig
+    from soclens.core_config.config import LocalLLMConfig
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ class BaseAIProvider(ABC):
         return ()
 
     def resolve_api_key(self, explicit: str | None = None) -> str | None:
-        """Resolve an optional API key/token from explicit arg or ``soclens.config``."""
+        """Resolve an optional API key/token from explicit arg or ``soclens.core_config.config``."""
         if explicit and explicit.strip():
             return explicit.strip()
         return None

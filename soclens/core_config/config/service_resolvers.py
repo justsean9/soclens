@@ -27,7 +27,7 @@ from soclens.core_config.config.models import (
     _clean_optional_str,
     _eff_setting,
 )
-from soclens.settings import SETTING_SPECS_BY_KEY
+from soclens.core_config.settings import SETTING_SPECS_BY_KEY
 
 
 def get_workspace_dir(explicit: Path | str | None = None) -> Path:

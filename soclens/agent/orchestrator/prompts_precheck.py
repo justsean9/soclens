@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_policy import AIPolicyConfig, InvestigationMode
-from soclens.agent_tools import ReadOnlyToolSpec
-from soclens.knowledge_ai import extract_tenant_info
-from soclens.llm import SOC_PROMPT_TEMPLATES
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.policy import AIPolicyConfig, InvestigationMode
+from soclens.agent.tools import ReadOnlyToolSpec
+from soclens.knowledge import extract_tenant_info
+from soclens.llm_runtime import SOC_PROMPT_TEMPLATES
 
 from .models_findings import _callable_accepts_kwarg
 from .parsing import (
@@ -798,7 +798,7 @@ class OrchestratorPromptsMixin:
         is_copilot: bool,
         source: str = "native",
     ) -> dict[str, Any]:
-        from soclens.agent_guards import frame_untrusted_tool_output
+        from soclens.agent.guards import frame_untrusted_tool_output
 
         safe_body = _TOOL_RESULT_CLOSE_RE.sub("[escaped:/tool_result]", body)
         framed_body, _findings = frame_untrusted_tool_output(tool_name, safe_body, ok=ok)

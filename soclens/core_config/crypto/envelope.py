@@ -63,7 +63,7 @@ from soclens.core_config.crypto.os_keystores import (
     is_encrypted_envelope,
 )
 
-logger = logging.getLogger("soclens.settings_crypto")
+logger = logging.getLogger("soclens.core_config.crypto")
 
 _CRYPTO_LOCK = threading.RLock()
 

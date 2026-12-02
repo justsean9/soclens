@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from soclens.sentinelone import (
+from soclens.connectors.sentinelone import (
     ANALYST_VERDICTS,
     CLOUD_ALERT_SCOPES,
     CLOUD_ALERT_SEVERITIES,

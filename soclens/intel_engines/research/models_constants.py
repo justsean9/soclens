@@ -7,9 +7,9 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from soclens.osint import OSINT_MODULES, OSINT_SOURCE_CATALOG
+from soclens.connectors.osint import OSINT_MODULES, OSINT_SOURCE_CATALOG
 
-logger = logging.getLogger("soclens.research")
+logger = logging.getLogger("soclens.intel_engines.research")
 
 RESEARCH_MODULES: tuple[str, ...] = (
     "v2_intel",

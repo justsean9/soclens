@@ -11,15 +11,23 @@ SOCLens operates **two** primary interactive AI chat experiences:
    - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/investigate`, `/api/queue/chats*`), `soclens/event_tracker.py`, `soclens/storage_repos/` (facade `soclens/storage.py`: `queue_item_chats*`)
    - Frontend: `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`), `soclens/web/static/index.html`
 
-## Modular Architecture & Plugin Registries
+## Modular Architecture & Clean-Root Boundaries
 
-SOCLens is organized into focused domain subpackages with backwards-compatible top-level facades:
+SOCLens enforces a **4-entrypoint package root** (`soclens/__init__.py`, `soclens/__main__.py`, `soclens/cli.py`, `soclens/app_entry.py`) with all domain logic organized into canonical subpackages (verified by `tests/test_modular_architecture.py`):
 
-- **Security Tool Connectors (`soclens/integrations/`)**: Implement `BaseSecurityConnector` (or `soclens.connectors` entry points) to auto-register encrypted settings, read-only AI tools, Unified Queue ingestion, REST actions (`/api/integrations*`), and `soclens doctor` checks. See `docs/EXTENDING_CONNECTORS_AND_AI.md`.
-- **AI / LLM Providers (`soclens/ai_providers/`)**: Implement `BaseAIProvider` (or `soclens.ai_providers` entry points) to register custom chat/streaming/tool-calling transports alongside built-in Ollama, OpenAI-compatible, Anthropic Claude (`anthropic`), Gemini, and Microsoft Copilot providers.
-- **Decomposed Core Subpackages**:
-  - `soclens/cli_commands/` (facade `soclens/cli.py`), `soclens/storage_repos/` (facade `soclens/storage.py`), `soclens/agent/` & `soclens/agent/audit/` (facade `soclens/agent_audit.py`), `soclens/mock_lab/` (facade `soclens/mock_api.py`).
-  - `soclens/web/runtime/` (`state.py`), `soclens/web/workbenches/` (`api_workbenches.py`), `soclens/web/ai_routes/` (`api_ai.py`), `soclens/web/settings_routes/` (`api_settings.py`), `soclens/web/admin_routes/` (`api_admin.py`).
+- **Canonical Subpackages:**
+  - `soclens/core_config/` (`config/`, `settings/`, `crypto/`), `soclens/platform/` (`api_access`, `http_async`, `identity`, `logging_bridge`, `perf`, `timezone`, `utils`), `soclens/ops/` (`bundler`, `doctor`).
+  - `soclens/storage_repos/` (`manager`, `tables`, `migrations`, domain repos), `soclens/events/` (`normalizers`, `ai_panel_store`, `triage_queue`, `cache_store`, `filters`, `note_utils`, `ocsf`).
+  - `soclens/connectors/` (`splunk/`, `splunk_es/`, `sentinelone/`, `recorded_future/`, `osint/`), `soclens/ai_providers/`, `soclens/copilot_runtime/`, `soclens/llm_runtime/`.
+  - `soclens/agent/` (`orchestrator/`, `tools/`, `audit/`, `learning/`, `policy`, `guards`), `soclens/knowledge/`, `soclens/intel_engines/` (`research/`, `sigma/`), `soclens/logos/`, `soclens/secret_stores/`, `soclens/mock_lab/`, `soclens/cli_commands/`.
+  - `soclens/web/` (`runtime/`, `workbenches/`, `ai_routes/`, `settings_routes/`, `admin_routes/`, `static/`).
+- **DO / DON'T Architectural Boundaries:**
+  - **DO** import directly from canonical subpackages (e.g., `from soclens.storage_repos import StorageManager`, `from soclens.connectors.splunk import SplunkClient`, `from soclens.core_config.config import get_splunk_config`).
+  - **DO** keep modules target **<= 500 LOC** (strictly **<= 1,100 LOC**; `tests/test_modular_architecture.py` fails above 1,100 LOC).
+  - **DO NOT** add new `.py` files or legacy compatibility shims to `soclens/` root; only the 4 entrypoints are permitted.
+  - **DO NOT** import `soclens.web` from lower domain/storage/connector/platform layers (`connectors/`, `core_config/`, `platform/`, `events/`, `intel_engines/`, `storage_repos/`).
+  - **Security Tool Connectors (`soclens/integrations/`):** Implement `BaseSecurityConnector` (or `soclens.connectors` entry points) to auto-register settings, read-only AI tools, Unified Queue ingestion, REST actions, and `soclens doctor` checks. See `docs/EXTENDING_CONNECTORS_AND_AI.md`.
+  - **AI / LLM Providers (`soclens/ai_providers/`):** Implement `BaseAIProvider` (or `soclens.ai_providers` entry points) to register custom chat/streaming/tool-calling transports.
 
 **Rule:** Whenever you implement, modify, or fix ANY feature related to AI chat, streaming responses, live reasoning/thinking display, tool traces, cross-instance Postgres live sync (`chat_live_states` / `/api/chat/presence` / `chat_live_state` SSE), analyst identity/attribution, timezone formatting, copy/export/redaction, or chat UX controls, **always apply equivalent parity updates to BOTH Free-Form Chat and Queue Triage Chats in the same task** (unless the user explicitly narrows a change to only one chat surface).
 
@@ -53,6 +61,6 @@ Read `.agents/skills/knowledge-integration-parity/SKILL.md` before adding or ext
   - Ensure `.githooks` is active (`git config core.hooksPath .githooks`) and explicitly run the repository secrets & anti-leak scanner BEFORE committing (`python3 scripts/check_leaks.py --staged`) and BEFORE pushing (`python3 scripts/check_leaks.py` and `uv run pytest tests/test_leak_guardrails.py`).
   - Never hardcode credentials, tokens, private keys, internal/customer domains, or org-specific identifiers (such as employer Splunk tenant field names) as built-in defaults in code, UI defaults, or documentation.
   - CI/CD enforces `scripts/check_leaks.py` automatically in `.github/workflows/leak-guard.yml` (push/PR + commit diff range), `.github/workflows/ci.yml`, and `.github/workflows/release.yml`.
-- After JS edits: run `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`
-- After Python edits: run `uv run ruff check soclens tests` and `uv run pytest` covering affected suites (including `tests/test_identity.py` and `tests/test_web_server.py`); add `--offline` only when intentionally verifying air-gapped behavior after dependencies are synced.
+- After JS edits: run `uv run python scripts/dev.py js` (or `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`)
+- After Python edits: run `uv run ruff check soclens tests scripts`, `uv run mypy soclens`, and `uv run pytest` covering affected suites (including `tests/test_modular_architecture.py`, `tests/test_identity.py`, and `tests/test_web_server.py`); add `--offline` only when intentionally verifying air-gapped behavior after dependencies are synced.
 - Preserve unrelated working-tree edits from parallel tasks; inspect `git status --short` and stage only explicit files belonging to your change.

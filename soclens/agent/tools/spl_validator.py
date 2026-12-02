@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     register_readonly_tool_names,
 )
 

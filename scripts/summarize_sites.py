@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from soclens.config import ensure_utf8_console, get_workspace_dir
+    from soclens.core_config.config import ensure_utf8_console, get_workspace_dir
 except ImportError:  # pragma: no cover - fallback when executed standalone
     def ensure_utf8_console() -> None:
         return None

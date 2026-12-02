@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from soclens.client import RecordedFutureClient
-from soclens.llm import LocalLLMClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.llm_runtime import LocalLLMClient
 from soclens.web import create_app
 from tests.e2e_v28.mocks import (
     ASGIWebTestClient,

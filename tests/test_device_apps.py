@@ -72,7 +72,7 @@ class TestAppEntrypointAndDesktopRouting:
         assert app_entry.get_desktop_workspace_dir() == env_ws.resolve()
 
         monkeypatch.delenv("SOCLENS_HOME", raising=False)
-        monkeypatch.setattr("soclens.config.get_effective_setting", lambda _k: None)
+        monkeypatch.setattr("soclens.core_config.config.get_effective_setting", lambda _k: None)
 
         monkeypatch.setattr(app_entry.sys, "platform", "win32")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
@@ -732,8 +732,10 @@ class TestAppIconsAndDeviceAppPackager:
         (ws / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
         (ws / "soclens" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
         (ws / "soclens" / "__main__.py").write_text("from soclens.cli import main\n", encoding="utf-8")
-        (ws / "soclens" / "research.py").write_text("X = 1\n", encoding="utf-8")
-        (ws / "soclens" / "logging_bridge.py").write_text("X = 1\n", encoding="utf-8")
+        (ws / "soclens" / "intel_engines" / "research").mkdir(parents=True, exist_ok=True)
+        (ws / "soclens" / "intel_engines" / "research" / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+        (ws / "soclens" / "platform").mkdir(parents=True, exist_ok=True)
+        (ws / "soclens" / "platform" / "logging_bridge.py").write_text("X = 1\n", encoding="utf-8")
         (ws / "soclens" / "web" / "__init__.py").write_text("X = 1\n", encoding="utf-8")
         (ws / "soclens" / "web" / "app.py").write_text("X = 1\n", encoding="utf-8")
         (ws / "soclens" / "web" / "static" / "index.html").write_text(
@@ -848,7 +850,7 @@ def test_clean_subprocess_env_restores_frozen_library_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Frozen builds must strip PyInstaller library overrides before spawning host binaries."""
-    from soclens.config import get_clean_subprocess_env
+    from soclens.core_config.config import get_clean_subprocess_env
 
     sample = {
         "PATH": "/usr/bin",

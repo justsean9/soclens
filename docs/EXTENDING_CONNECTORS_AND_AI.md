@@ -22,8 +22,8 @@ Create a single file under `soclens/integrations/` (start from `soclens/integrat
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from soclens.agent_tools import ReadOnlyToolSpec
-from soclens.config import get_effective_setting
+from soclens.agent.tools import ReadOnlyToolSpec
+from soclens.core_config.config import get_effective_setting
 from soclens.integrations import (
     BaseSecurityConnector,
     CloseoutFieldOption,
@@ -31,7 +31,7 @@ from soclens.integrations import (
     NormalizedQueueFinding,
     register_connector,
 )
-from soclens.settings import SettingSpec
+from soclens.core_config.settings import SettingSpec
 
 
 @register_connector
@@ -109,7 +109,7 @@ class CrowdStrikeFalconConnector(BaseSecurityConnector):
 ```
 
 ### What Automatically Wires Up
-1. **Encrypted Settings & Env Vars**: `setting_specs()` registers into `soclens.settings` so `soclens settings`, AES-256-GCM `settings.json`, and PAM secret stores support your keys immediately.
+1. **Encrypted Settings & Env Vars**: `setting_specs()` registers into `soclens.core_config.settings` so `soclens settings`, AES-256-GCM `settings.json`, and PAM secret stores support your keys immediately.
 2. **Unified Queue (`GET /api/queue`)**: Configured connectors automatically feed `NormalizedQueueFinding` items into the Queue.
 3. **AI Read-Only Tools**: `readonly_tools()` passes fail-closed mutating-name validation and registers onto `ReadOnlyToolRegistry` for AI Threat Hunt and Queue Triage.
 4. **Unified REST Dispatch**: `GET /api/integrations` advertises your `closeout_schema`, and `POST /api/integrations/<connector_id>/action` dispatches `health_check`, `fetch_findings`, `fetch_detail`, `add_note`, `assign`, and `close`.
@@ -124,8 +124,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from soclens.ai_providers import AIProviderCapabilities, BaseAIProvider, register_ai_provider
-from soclens.config import get_effective_setting
-from soclens.settings import SettingSpec
+from soclens.core_config.config import get_effective_setting
+from soclens.core_config.settings import SettingSpec
 
 
 @register_ai_provider

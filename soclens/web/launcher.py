@@ -26,7 +26,7 @@ import uvicorn.loops.asyncio as _uvicorn_loops_asyncio  # noqa: F401
 import uvicorn.protocols.http.h11_impl as _uvicorn_h11_impl  # noqa: F401
 
 from soclens import __version__
-from soclens.config import get_clean_subprocess_env
+from soclens.core_config.config import get_clean_subprocess_env
 from soclens.web.app import create_app
 from soclens.web.state import WebRuntimeState
 

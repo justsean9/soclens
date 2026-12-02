@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import requests
 
-from soclens.config import SecretStoreConfig
+from soclens.core_config.config import SecretStoreConfig
 from soclens.secret_stores.base import (
     SecretCatalogEntry,
     SecretStoreAuthError,

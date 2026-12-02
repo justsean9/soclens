@@ -13,8 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from soclens.config import build_copilot_d2e_url, get_local_llm_config, parse_copilot_agent_presets
-from soclens.copilot import (
+from soclens.copilot_runtime import (
     MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
     CopilotDirectLineTransport,
     CopilotStudioD2ETransport,
@@ -28,10 +27,15 @@ from soclens.copilot import (
     extract_m365_reply_text,
     get_microsoft_auth_manager,
     inspect_jwt_expiry,
-    is_copilot_d2e_url,
     is_transitional_copilot_text,
 )
-from soclens.llm import (
+from soclens.core_config.config import (
+    build_copilot_d2e_url,
+    get_local_llm_config,
+    is_copilot_d2e_url,
+    parse_copilot_agent_presets,
+)
+from soclens.llm_runtime import (
     LocalLLMClient,
     LocalLLMConnectionError,
     LocalLLMError,
@@ -189,7 +193,7 @@ def test_token_resolver_az_cli_caches_token() -> None:
         stderr="",
     )
     resolver = CopilotTokenResolver(auth_mode="az_cli")
-    with patch("soclens.copilot.subprocess.run", return_value=proc) as mock_run:
+    with patch("soclens.copilot_runtime.auth.subprocess.run", return_value=proc) as mock_run:
         assert resolver.get_token() == "tok-az-123"
         assert resolver.get_token() == "tok-az-123"
         assert mock_run.call_count == 1
@@ -785,7 +789,7 @@ def test_microsoft_auth_manager_device_code_and_pkce_flows(tmp_path: Path, monke
             raise AssertionError(f"Unexpected grant_type: {gt}")
 
         sess = _build_msal_entra_session(token_responder=_on_token)
-        with patch("soclens.copilot.msal.PublicClientApplication", side_effect=_spy_pca):
+        with patch("soclens.copilot_runtime.auth.msal.PublicClientApplication", side_effect=_spy_pca):
             started = mgr.start_device_code_flow(
                 authority_host="https://login.microsoftonline.com",
                 tenant_id=tid,
@@ -836,7 +840,7 @@ def test_microsoft_auth_manager_device_code_and_pkce_flows(tmp_path: Path, monke
                 return False
 
         # Silent refresh via MSAL refresh_token grant on force_refresh=True
-        with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
+        with patch("soclens.copilot_runtime.auth.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
             refreshed = mgr.get_token(
                 auth_mode="entra_device_code",
                 authority_host="https://login.microsoftonline.com",
@@ -870,7 +874,7 @@ def test_microsoft_auth_manager_device_code_and_pkce_flows(tmp_path: Path, monke
         state_holder["pkce_nonce"] = auth_qs["nonce"][0]
         state_val = auth_qs["state"][0]
 
-        with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
+        with patch("soclens.copilot_runtime.auth.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
             cb_resp = req_mod.post(
                 pkce_start["redirect_uri"],
                 data={"code": "auth-code-xyz", "state": state_val},
@@ -1115,7 +1119,7 @@ def test_cli_llm_auth_subcommands(
             return False
 
     monkeypatch.setattr(sys, "argv", ["soclens", "--json", "llm", "auth", "login", "--provider", "copilot_studio"])
-    with patch("soclens.copilot.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
+    with patch("soclens.copilot_runtime.auth.ConfiguredSession", side_effect=lambda *a, **kw: _ConfiguredSessCM()):
         assert cli_mod.main() is None
     login_out = json.loads(capsys.readouterr().out)
     assert login_out["signed_in"] is True
@@ -1171,7 +1175,7 @@ def test_m365_copilot_enterprise_scopes_delegated_only_tz_and_401_retry(
             client.chat([{"role": "user", "content": "Hello"}])
 
     # 3. Delegated user session uses active IANA timezone and retries once with force_refresh=True on HTTP 401
-    monkeypatch.setattr("soclens.copilot.get_active_timezone", lambda: "America/Chicago")
+    monkeypatch.setattr("soclens.copilot_runtime.m365_security.get_active_timezone", lambda: "America/Chicago")
     tid = "11111111-1111-1111-1111-111111111111"
     cid = "22222222-2222-2222-2222-222222222222"
     uid = "33333333-3333-3333-3333-333333333339"
@@ -2182,7 +2186,7 @@ def test_sandbox_self_talk_treated_as_transitional_and_waits_for_final_reply(
             },
         ),
     ]
-    monkeypatch.setattr("soclens.copilot.time.sleep", lambda *_: None)
+    monkeypatch.setattr("time.sleep", lambda *_: None)
     thinking_chunks: list[str] = []
     tr = CopilotDirectLineTransport(
         cfg,
@@ -2269,7 +2273,7 @@ def test_directline_harness_entities_and_expired_conversation_404_recovery(
         )
 
     session.request.side_effect = _side_effect
-    monkeypatch.setattr("soclens.copilot.time.sleep", lambda *_: None)
+    monkeypatch.setattr("time.sleep", lambda *_: None)
     tr = CopilotDirectLineTransport(
         cfg,
         session,

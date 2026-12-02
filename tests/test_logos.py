@@ -16,7 +16,7 @@ import pytest
 import requests
 
 from scripts.summarize_sites import summarize_file
-from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 from soclens.logos.brand_sync import (
     BRAND_SYNC_ISSUE_CATEGORIES,
     SyncLock,

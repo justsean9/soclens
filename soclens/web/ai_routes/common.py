@@ -13,13 +13,13 @@ from typing import Any
 
 from starlette.requests import Request
 
-from soclens.config import (
+from soclens.core_config.config import (
     DEFAULT_GEMINI_MODEL,
     ConfigurationError,
     _normalize_llm_provider,
     normalize_llm_model_name,
 )
-from soclens.settings import LLM_PROVIDER_CHOICES
+from soclens.core_config.settings import LLM_PROVIDER_CHOICES
 from soclens.web.security import (
     get_request_user_context,
     redact_web_payload,

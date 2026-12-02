@@ -17,21 +17,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soclens import __version__
-from soclens.config import (
+from soclens.agent.orchestrator import InvestigationResult
+from soclens.core_config.config import (
     get_database_config,
 )
-from soclens.event_tracker import (
-    InvestigationResult,
-    UniqueEvent,
-)
-from soclens.llm import LocalLLMClient
-from soclens.logging_bridge import LogEntry
-from soclens.settings import (
+from soclens.core_config.settings import (
     clear_session_overrides,
     clear_unlocked_keys,
     is_settings_locked,
 )
-from soclens.storage import StorageManager, _sanitize_db_error
+from soclens.events import UniqueEvent
+from soclens.llm_runtime import LocalLLMClient
+from soclens.platform.logging_bridge import LogEntry
+from soclens.storage_repos import StorageManager, _sanitize_db_error
 from soclens.web.runtime.helpers import (
     _UI_THEME_ID_RE,
     _poll_live_sync_step,
@@ -183,7 +181,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
         if self.storage_error is not None:
             return 0
         try:
-            from soclens.settings import (
+            from soclens.core_config.settings import (
                 clear_session_overrides,
                 is_vault_hydrated_setting,
                 set_session_overrides,
@@ -614,9 +612,9 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
             auto_splunk_learning_enabled = False
             auto_s1_learning_enabled = False
             env_tenant_fields = []
-        from soclens.identity import normalize_analyst_id
-        from soclens.storage import normalize_ui_branding
-        from soclens.timezone import describe_timezone_for_web
+        from soclens.platform.identity import normalize_analyst_id
+        from soclens.platform.timezone import describe_timezone_for_web
+        from soclens.storage_repos import normalize_ui_branding
 
         tz_info = describe_timezone_for_web()
         id_info = self.get_analyst_identity()
@@ -877,7 +875,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
 
     def get_analyst_identity(self) -> dict[str, Any]:
         """Return resolved analyst identity metadata for this runtime instance."""
-        from soclens.identity import normalize_analyst_id, resolve_analyst_identity
+        from soclens.platform.identity import normalize_analyst_id, resolve_analyst_identity
 
         resolved = resolve_analyst_identity()
         source = str(resolved.get("source") or "")
@@ -915,7 +913,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
         broadcast_status: bool = True,
     ) -> dict[str, Any]:
         """Apply, optionally persist, and broadcast the instance analyst identity."""
-        from soclens.settings import save_profile_settings, set_session_overrides
+        from soclens.core_config.settings import save_profile_settings, set_session_overrides
 
         cleaned = "" if analyst_id is None else str(analyst_id).strip()[:128]
         persisted = False
@@ -936,7 +934,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
                 if cleaned:
                     storage_cfg.analyst_id = cleaned
                 else:
-                    from soclens.identity import detect_system_analyst_identity
+                    from soclens.platform.identity import detect_system_analyst_identity
 
                     auto_id, _is_ad, _auto_src = detect_system_analyst_identity()
                     storage_cfg.analyst_id = auto_id
@@ -950,8 +948,8 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
 
     def set_display_timezone(self, tz_name: str, *, persist: bool = True) -> dict[str, Any]:
         """Validate, apply, optionally persist, and broadcast the active display timezone."""
-        from soclens.settings import save_profile_settings, set_session_overrides
-        from soclens.timezone import (
+        from soclens.core_config.settings import save_profile_settings, set_session_overrides
+        from soclens.platform.timezone import (
             describe_timezone_for_web,
             resolve_timezone,
             set_active_timezone,
@@ -1035,7 +1033,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
         """Return or lazily initialize the shared ``AsyncHTTPPool`` instance."""
         with self._lock:
             if self._async_http_pool is None:
-                from soclens.http_async import AsyncHTTPPool
+                from soclens.platform.http_async import AsyncHTTPPool
 
                 self._async_http_pool = AsyncHTTPPool(
                     shutdown_event=self.shutdown_event,

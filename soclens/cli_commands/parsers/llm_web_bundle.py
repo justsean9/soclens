@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from soclens.llm import SOC_PROMPT_TEMPLATES
+from soclens.llm_runtime import SOC_PROMPT_TEMPLATES
 
 
 def register_llm_web_bundle_parsers(subparsers: Any) -> None:

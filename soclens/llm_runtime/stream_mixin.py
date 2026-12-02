@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from soclens.config import LocalLLMConfig, iter_cancellable_lines
+from soclens.core_config.config import LocalLLMConfig, iter_cancellable_lines
 
 from .errors_templates import LocalLLMError
 from .thinking_context import (

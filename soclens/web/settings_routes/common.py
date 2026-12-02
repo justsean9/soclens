@@ -9,12 +9,12 @@ from typing import Any
 
 from starlette.requests import Request
 
-from soclens.config import (
+from soclens.core_config.config import (
     ConfigurationError,
     _normalize_llm_provider,
     normalize_llm_model_name,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     SETTING_CATEGORIES,
     SETTING_SPECS,
     describe_all_settings,

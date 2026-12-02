@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from soclens.settings import encrypt_settings_store
+from soclens.core_config.settings import encrypt_settings_store
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import (
     READONLY_32_TOOLS,

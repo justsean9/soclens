@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from soclens.llm import SOC_PROMPT_TEMPLATES
+from soclens.llm_runtime import SOC_PROMPT_TEMPLATES
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import parse_sse_events
 

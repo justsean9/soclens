@@ -18,36 +18,36 @@ from soclens.cli_commands.common import (
     _stdin_is_tty,
     is_auto_approved,
 )
-from soclens.config import (
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.sentinelone import (
+    SentinelOneClient,
+)
+from soclens.connectors.splunk import (
+    SplunkClient,
+    export_results_csv,
+    export_results_json,
+)
+from soclens.connectors.splunk.rf_enrichment import (
+    load_splunk_rf_field_map,
+    write_enrichment_to_notable,
+)
+from soclens.connectors.splunk_es import (
+    SPLUNK_ES_APP,
+    SplunkESClient,
+    SplunkESError,
+    extract_finding_tenant,
+)
+from soclens.core_config.config import (
     ConfigurationError,
     get_sentinelone_config,
     get_splunk_config,
     get_splunk_es_tenant_settings,
     get_workspace_dir,
 )
-from soclens.llm import SOC_PROMPT_TEMPLATES, LocalLLMError
-from soclens.osint import OSINTClient
-from soclens.sentinelone import (
-    SentinelOneClient,
-)
-from soclens.sigma import (
+from soclens.intel_engines.sigma import (
     load_rules,
 )
-from soclens.splunk import (
-    SplunkClient,
-    export_results_csv,
-    export_results_json,
-)
-from soclens.splunk_es import (
-    SPLUNK_ES_APP,
-    SplunkESClient,
-    SplunkESError,
-    extract_finding_tenant,
-)
-from soclens.splunk_rf_enrichment import (
-    load_splunk_rf_field_map,
-    write_enrichment_to_notable,
-)
+from soclens.llm_runtime import SOC_PROMPT_TEMPLATES, LocalLLMError
 
 logger = logging.getLogger("soclens.cli")
 
@@ -97,8 +97,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
     if subcmd == "auth":
         import time as _time
 
-        from soclens.config import get_local_llm_config
-        from soclens.copilot import (
+        from soclens.copilot_runtime import (
             MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
             CopilotTokenResolver,
             clear_microsoft_auth_cache,
@@ -106,6 +105,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             default_resource_for_provider,
             get_microsoft_auth_manager,
         )
+        from soclens.core_config.config import get_local_llm_config
 
         action = getattr(args, "llm_auth_action", None) or "status"
         mgr = get_microsoft_auth_manager()
@@ -293,10 +293,10 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
         return 1
 
     if subcmd == "kill":
-        from soclens.agent_audit import AuditEntry, AuditLogStore
-        from soclens.agent_policy import AIPolicyStore
-        from soclens.config import get_database_config
-        from soclens.storage import StorageManager
+        from soclens.agent.audit import AuditEntry, AuditLogStore
+        from soclens.agent.policy import AIPolicyStore
+        from soclens.core_config.config import get_database_config
+        from soclens.storage_repos import StorageManager
 
         ws_dir = get_workspace_dir(getattr(args, "workspace", None))
         cache_root = ws_dir / ".soclens_cache"
@@ -369,10 +369,10 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 storage.dispose()
 
     if subcmd == "policy":
-        from soclens.agent_audit import AuditEntry, AuditLogStore
-        from soclens.agent_policy import AIPolicyStore
-        from soclens.config import get_database_config
-        from soclens.storage import StorageManager
+        from soclens.agent.audit import AuditEntry, AuditLogStore
+        from soclens.agent.policy import AIPolicyStore
+        from soclens.core_config.config import get_database_config
+        from soclens.storage_repos import StorageManager
 
         ws_dir = get_workspace_dir(getattr(args, "workspace", None))
         cache_root = ws_dir / ".soclens_cache"
@@ -437,7 +437,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 storage_pol.dispose()
 
     if subcmd == "agents":
-        from soclens.config import get_local_llm_config
+        from soclens.core_config.config import get_local_llm_config
 
         cfg = get_local_llm_config()
         payload_agents = [
@@ -498,7 +498,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             return 0
 
         if subcmd == "chat":
-            from soclens.agent_policy import AIPolicyStore
+            from soclens.agent.policy import AIPolicyStore
 
             cache_root = get_workspace_dir(getattr(args, "workspace", None)) / ".soclens_cache"
             policy_store = AIPolicyStore(path=cache_root / "ai_policy.json")
@@ -526,14 +526,14 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             use_tools = bool(getattr(args, "tools", False))
 
             if use_tools and template_key == "freeform":
-                from soclens.agent_audit import AuditLogStore
-                from soclens.agent_orchestrator import SocAgentOrchestrator
-                from soclens.agent_policy import AIPolicyStore
-                from soclens.agent_tools import build_default_readonly_registry
-                from soclens.config import get_database_config
-                from soclens.splunk import SplunkClient
-                from soclens.splunk_es import SPLUNK_ES_APP, SplunkESClient
-                from soclens.storage import StorageManager
+                from soclens.agent.audit import AuditLogStore
+                from soclens.agent.orchestrator import SocAgentOrchestrator
+                from soclens.agent.policy import AIPolicyStore
+                from soclens.agent.tools import build_default_readonly_registry
+                from soclens.connectors.splunk import SplunkClient
+                from soclens.connectors.splunk_es import SPLUNK_ES_APP, SplunkESClient
+                from soclens.core_config.config import get_database_config
+                from soclens.storage_repos import StorageManager
 
                 ws_dir = get_workspace_dir(getattr(args, "workspace", None))
                 cache_root = ws_dir / ".soclens_cache"
@@ -545,7 +545,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 except Exception:
                     cli_storage = None
                 try:
-                    from soclens.agent_learning import SOCLearningManager
+                    from soclens.agent.learning import SOCLearningManager
 
                     policy_store = AIPolicyStore(path=cache_root / "ai_policy.json", storage=cli_storage)
                     audit_store = AuditLogStore(path=cache_root / "ai_audit.jsonl", storage=cli_storage)
@@ -699,9 +699,9 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             return 0
 
         if subcmd == "explain-sigma":
-            from soclens.agent_policy import AIPolicyStore
-            from soclens.config import get_database_config
-            from soclens.storage import StorageManager
+            from soclens.agent.policy import AIPolicyStore
+            from soclens.core_config.config import get_database_config
+            from soclens.storage_repos import StorageManager
 
             ws_dir = get_workspace_dir(getattr(args, "workspace", None))
             cache_root = ws_dir / ".soclens_cache"

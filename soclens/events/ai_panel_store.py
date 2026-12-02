@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_policy import VALID_INVESTIGATION_MODES, InvestigationMode
-from soclens.config import get_workspace_dir
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.policy import VALID_INVESTIGATION_MODES, InvestigationMode
+from soclens.core_config.config import get_workspace_dir
 from soclens.events.normalizers import (
     UniqueEvent,
     _first_str,
@@ -28,10 +28,10 @@ from soclens.events.normalizers import (
 )
 
 if TYPE_CHECKING:
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.storage import StorageManager
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.storage_repos import StorageManager
 
-logger = logging.getLogger("soclens.event_tracker")
+logger = logging.getLogger("soclens.events")
 
 def _sanitize_thinking_steps(raw: Any) -> list[str]:
     """Normalize and redact persisted ``thinking_steps`` lists."""

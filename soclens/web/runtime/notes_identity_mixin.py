@@ -12,7 +12,16 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.connectors.splunk_es import (
+    MC_DISPOSITIONS,
+    MC_FINDING_STATUSES,
+    NOTABLE_STATUS_LABELS,
+    NOTABLE_STATUS_MAP,
+    compute_es_earliest_for_items,
+    extract_es_finding_rows,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -23,16 +32,7 @@ from soclens.alert_cache import (
     entry_covered_timeframe,
     item_state_key,
 )
-from soclens.client import RecordedFutureError
-from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
-from soclens.splunk_es import (
-    MC_DISPOSITIONS,
-    MC_FINDING_STATUSES,
-    NOTABLE_STATUS_LABELS,
-    NOTABLE_STATUS_MAP,
-    compute_es_earliest_for_items,
-    extract_es_finding_rows,
-)
+from soclens.events.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
 from soclens.web.runtime.clients_mixin import RuntimeClientsMixin
 from soclens.web.runtime.helpers import (
     _ES_CLOSING_SCHEMA_TTL_SECONDS,
@@ -211,7 +211,7 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
         if profile_es_user:
             return profile_es_user
         try:
-            from soclens.settings import get_effective_setting
+            from soclens.core_config.settings import get_effective_setting
 
             configured = str(get_effective_setting("splunk_es_default_owner") or "").strip()
             if configured:
@@ -289,7 +289,7 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
 
         if allow_auto_discover and rf_client is not None:
             try:
-                from soclens.rf_user_mapping import match_analyst_to_rf_user
+                from soclens.connectors.recorded_future.user_mapping import match_analyst_to_rf_user
 
                 discover_fn = getattr(rf_client, "discover_rf_users", None)
                 rf_users: list[dict[str, str]] = []
@@ -1282,7 +1282,10 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
         details_updates: dict[str, dict[str, Any]],
     ) -> int:
         del before_sigs, before_hydrated, sync_state, fetch_notes, force_all_notes
-        from soclens.rf_formatters import extract_alerts_v3, normalize_alert_v3
+        from soclens.connectors.recorded_future.formatters import (
+            extract_alerts_v3,
+            normalize_alert_v3,
+        )
 
         client_rows = self.get_rf_clients(scope="global")
         if not client_rows:
@@ -1418,7 +1421,10 @@ class RuntimeNotesIdentityMixin(RuntimeClientsMixin):
         det_map: Mapping[str, Any] | None = None,
     ) -> int:
         del before_sigs, sync_state, fetch_notes, allow_list_fallback
-        from soclens.rf_formatters import is_playbook_detail_stale, normalize_playbook_alert
+        from soclens.connectors.recorded_future.formatters import (
+            is_playbook_detail_stale,
+            normalize_playbook_alert,
+        )
 
         client_rows = self.get_rf_clients(scope="global")
         if not client_rows:

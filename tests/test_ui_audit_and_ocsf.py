@@ -10,16 +10,16 @@ from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
 
-from soclens.agent_audit import UI_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
-from soclens.logging_bridge import LogEntry
-from soclens.ocsf import (
+from soclens.agent.audit import UI_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
+from soclens.events.ocsf import (
     OCSF_SCHEMA_VERSION,
     api_error_to_ocsf,
     audit_entry_to_ocsf,
     http_wire_to_ocsf,
     runtime_log_to_ocsf,
 )
-from soclens.storage import DatabaseConfig, StorageManager, audit_logs_table
+from soclens.platform.logging_bridge import LogEntry
+from soclens.storage_repos import DatabaseConfig, StorageManager, audit_logs_table
 from soclens.web.app import create_app
 
 
@@ -485,8 +485,8 @@ def test_full_llm_audit_written_uncapped_to_local_disk_while_db_keeps_preview(tm
 
 
 def test_readable_markdown_ai_response_logs_written_without_db_writes(tmp_path: Path) -> None:
-    from soclens.agent_audit import append_standalone_llm_transcript
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import append_standalone_llm_transcript
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = tmp_path / "soclens_readable.db"
     mgr = StorageManager(DatabaseConfig(backend="sqlite", sqlite_path=db_path))

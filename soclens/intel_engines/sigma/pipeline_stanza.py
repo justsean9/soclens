@@ -46,7 +46,7 @@ from soclens.intel_engines.sigma.field_mappings import (
     normalize_index_values,
 )
 
-logger = logging.getLogger("soclens.sigma")
+logger = logging.getLogger("soclens.intel_engines.sigma")
 
 
 def _build_logsource_condition(key: str) -> LogsourceCondition | None:

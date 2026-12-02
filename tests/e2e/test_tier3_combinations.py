@@ -166,7 +166,7 @@ def test_t3_a02_cli_and_client_403_module_vs_data_permission_diagnostics(
     mock_rf_server: MockRFServer,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.client import RecordedFutureAuthError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureClient
 
     mock_rf_server.queue_fault(
         "/soar/v3/enrichment",
@@ -224,7 +224,7 @@ def test_t3_a03_alpha_multi_source_extraction_and_delta_sync_lifecycle(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import calculate_brand_sync_delta, execute_domain_brand_sync
     from soclens.logos.extractor import ExtractorConfig, extract_domain_logos
 
@@ -351,7 +351,7 @@ def test_t3_a03_beta_decoy_and_widget_exclusion_during_sync(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync
 
     beta_host = brand_http_server.site_url("brand-beta.local").removeprefix("http://")
@@ -393,7 +393,7 @@ def test_t3_a03_ignored_hashes_cross_algorithm_removal(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync
 
     flaky_host = brand_http_server.site_url("brand-flaky.local").removeprefix("http://")
@@ -453,7 +453,7 @@ def test_t3_a04_scoped_domains_subset_and_load_domains_file_bom_edge(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync
     from soclens.logos.extractor import load_domains_file
 
@@ -515,7 +515,7 @@ def test_t3_a04_continuous_watch_max_runs_state_and_lock_cleanup(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import (
         SyncLock,
         SyncLockError,
@@ -568,7 +568,7 @@ def test_t3_a04_cli_watch_flag_and_grace_period_preservation(
     brand_http_server: BrandHTTPServer,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
     from soclens.logos.brand_sync import execute_domain_brand_sync, load_brand_sync_state
 
     flaky_host = brand_http_server.site_url("brand-flaky.local").removeprefix("http://")
@@ -638,8 +638,8 @@ def test_t3_a05_detection_rules_pagination_cache_and_splunk_export(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import export_rules_to_splunk, load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import export_rules_to_splunk, load_rules
 
     client = RecordedFutureClient()
     paginated = client.search_detection_rules(days=3650, rule_types=["sigma"], limit=1)
@@ -673,10 +673,10 @@ def test_t3_a05_sigma_cache_preserved_on_api_500_and_tstats_multiline_ini(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import convert_to_savedsearch_stanza, load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import convert_to_savedsearch_stanza, load_rules
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
 
     sentinel_rules: list[dict[str, Any]] = [
         {
@@ -732,9 +732,9 @@ def test_t3_a06_sigma_export_parsed_and_validated_in_es_context(
     mock_rf_server: MockRFServer,
     mock_splunk_server: MockSplunkServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import export_rules_to_splunk, load_rules
-    from soclens.splunk import SplunkValidator, parse_savedsearches_files
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.connectors.splunk import SplunkValidator, parse_savedsearches_files
+    from soclens.intel_engines.sigma import export_rules_to_splunk, load_rules
 
     client = RecordedFutureClient()
     rules = load_rules(client, refresh=True, cache_dir=e2e_workspace)
@@ -767,7 +767,7 @@ def test_t3_a06_splunk_validator_cancel_url_and_none_stanza_guard(
     e2e_workspace: Path,
     mock_splunk_server: MockSplunkServer,
 ) -> None:
-    from soclens.splunk import SplunkValidator, parse_savedsearches_files
+    from soclens.connectors.splunk import SplunkValidator, parse_savedsearches_files
 
     conf_file = e2e_workspace / "edge_savedsearches.conf"
     conf_file.write_text(
@@ -860,8 +860,8 @@ def test_t3_a07_cli_bundle_creates_airgap_zip_and_offline_import(
                 "import sys; from pathlib import Path; "
                 f"ext = Path({str(extract_dir)!r}).resolve(); "
                 "sys.path.insert(0, str(ext)); "
-                "import soclens.config, soclens.client, soclens.logos, soclens.sigma, soclens.splunk; "
-                "assert soclens.config.get_workspace_dir().resolve() == ext"
+                "import soclens.core_config.config, soclens.connectors.recorded_future, soclens.logos, soclens.intel_engines.sigma, soclens.connectors.splunk; "
+                "assert soclens.core_config.config.get_workspace_dir().resolve() == ext"
             ),
         ],
         cwd=extract_dir,
@@ -885,7 +885,7 @@ def test_t3_a07_bundle_pure_platform_and_offline_wheelhouse_error(
     import importlib.util
     import shutil
 
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _copy_minimal_bundle_workspace(e2e_workspace / "pure_ws")
     pure_zip = e2e_workspace / "dist" / "pure_bundle.zip"
@@ -926,7 +926,7 @@ def test_t3_a09_playbook_alert_logo_hash_match_and_png_retrieval(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     pb1_hash = "b" * 64
@@ -971,7 +971,7 @@ def test_t3_a09_playbook_alert_category_mismatch_and_brand_orphan_detection(
     mock_rf_server: MockRFServer,
     brand_http_server: BrandHTTPServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
     from soclens.logos.brand_sync import validate_domain_brand_sync
 
     client = RecordedFutureClient()
@@ -1005,7 +1005,7 @@ def test_t3_a10_entity_match_resolve_company_add_and_replace_tags(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     matches = client.entity_match("Acme Financial", types=["Company"])
@@ -1034,7 +1034,7 @@ def test_t3_a10_non_auto_resolvable_entity_and_tag_limit_validation(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     client = RecordedFutureClient()
     comp_list = client.create_list("Company Tag Bounds", "company")

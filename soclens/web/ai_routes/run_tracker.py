@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.copilot import needs_thinking_step_separator
+from soclens.copilot_runtime import needs_thinking_step_separator
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     StreamingSecretRedactor,

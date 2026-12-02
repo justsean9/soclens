@@ -11,44 +11,42 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.alert_cache import (
-    CACHE_SOURCE_ES,
-    CACHE_SOURCE_RF,
-    CACHE_SOURCE_RF_PLAYBOOK,
-    CACHE_SOURCE_S1,
-    MAX_ALERT_CACHE_DAYS,
-    build_cached_item_current_state,
-    entry_covered_timeframe,
-    entry_covers_timeframe,
-    is_uncacheable_beyond_30d,
-)
-from soclens.client import RecordedFutureError
-from soclens.event_tracker import (
-    EventSourceKind,
-    UniqueEvent,
-    infer_s1_source_kind,
-    normalize_unique_event,
-)
-from soclens.filters import (
-    timestamp_matches_timeframe,
-)
-from soclens.identity import analyst_ids_match
-from soclens.llm import infer_ai_verdict, normalize_concise_ticket_note
-from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
-from soclens.perf import fast_json_dumps
-from soclens.rf_formatters import (
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.connectors.recorded_future.formatters import (
     is_alert_v3_detail_stale,
     is_playbook_detail_stale,
     normalize_alert_v3,
     normalize_playbook_alert,
 )
-from soclens.s1_site_mapper import extract_s1_record_identifiers
-from soclens.settings import is_settings_locked
-from soclens.splunk_es import (
+from soclens.connectors.sentinelone.site_mapper import extract_s1_record_identifiers
+from soclens.connectors.splunk_es import (
     compute_es_earliest_for_items,
     extract_es_finding_rows,
     extract_finding_tenant,
 )
+from soclens.core_config.settings import is_settings_locked
+from soclens.events import (
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+    MAX_ALERT_CACHE_DAYS,
+    EventSourceKind,
+    UniqueEvent,
+    build_cached_item_current_state,
+    entry_covered_timeframe,
+    entry_covers_timeframe,
+    infer_s1_source_kind,
+    is_uncacheable_beyond_30d,
+    normalize_unique_event,
+)
+from soclens.events.filters import (
+    timestamp_matches_timeframe,
+)
+from soclens.events.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
+from soclens.llm_runtime import infer_ai_verdict, normalize_concise_ticket_note
+from soclens.platform.identity import analyst_ids_match
+from soclens.platform.perf import fast_json_dumps
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     get_request_user_context,

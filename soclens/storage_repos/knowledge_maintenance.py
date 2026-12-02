@@ -26,7 +26,7 @@ from sqlalchemy.engine import CursorResult, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from soclens.agent_audit import AuditEntry, redact_sensitive_data
+from soclens.agent.audit import AuditEntry, redact_sensitive_data
 from soclens.storage_repos.engine_base import (
     _escape_like_pattern,
     _json_dumps_safe,
@@ -49,7 +49,7 @@ from soclens.storage_repos.tables import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
     # ------------------------------------------------------------------
@@ -970,7 +970,7 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
                 logger.debug("Skipping corrupt legacy ai_policy.json %s: %s", policy_path, exc)
                 parsed_policy = None
             if isinstance(parsed_policy, Mapping) and self.load_ai_policy() is None:
-                from soclens.agent_policy import AIPolicyConfig
+                from soclens.agent.policy import AIPolicyConfig
 
                 normalized_pol = AIPolicyConfig.from_dict(parsed_policy)
                 self.save_ai_policy(normalized_pol.to_dict())
@@ -1160,7 +1160,7 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
 
             snap_items_pruned = 0
             if alert_max_days is not None and int(alert_max_days) > 0:
-                from soclens.alert_cache import (
+                from soclens.events import (
                     canonical_timeframe_for_seconds,
                     filter_items_within_max_age,
                     normalize_covered_ranges,

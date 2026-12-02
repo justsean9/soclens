@@ -11,12 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import soclens.cli as cli
-from soclens.secret_stores.base import (
-    SecretCatalogEntry,
-    SecretStoreAuthError,
-    SecretStoreError,
-)
-from soclens.settings import (
+from soclens.connectors.splunk_es import SplunkESClient, SplunkESError
+from soclens.core_config.settings import (
     get_effective_setting,
     get_settings_path,
     load_settings_store,
@@ -24,7 +20,11 @@ from soclens.settings import (
     save_profile_settings,
     serialize_vault_secret_map,
 )
-from soclens.splunk_es import SplunkESClient, SplunkESError
+from soclens.secret_stores.base import (
+    SecretCatalogEntry,
+    SecretStoreAuthError,
+    SecretStoreError,
+)
 
 
 def _run_cli(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> int:

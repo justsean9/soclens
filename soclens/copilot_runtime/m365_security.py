@@ -11,12 +11,12 @@ from typing import Any
 
 import requests
 
-from soclens.config import (
+from soclens.core_config.config import (
     DEFAULT_M365_COPILOT_GRAPH_URL,
     LocalLLMConfig,
     iter_cancellable_lines,
 )
-from soclens.timezone import get_active_timezone
+from soclens.platform.timezone import get_active_timezone
 
 from .activity_parser import (
     _extract_activity_stream_meta,

@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfoNotFoundError
 import pytest
 
 from soclens.cli import build_parser, main
-from soclens.config import ConfigurationError
-from soclens.rf_formatters import format_date_or_ts, format_timestamp
-from soclens.timezone import (
+from soclens.connectors.recorded_future.formatters import format_date_or_ts, format_timestamp
+from soclens.core_config.config import ConfigurationError
+from soclens.platform.timezone import (
     format_datetime_in_tz,
     format_iso_date_or_timestamp,
     format_iso_timestamp,
@@ -64,7 +64,7 @@ def test_timezone_resolution_offsets_env_and_fallback(
     monkeypatch.setenv("SOCLENS_TIMEZONE", "Asia/Tokyo")
     assert get_active_timezone() == "Asia/Tokyo"
 
-    with patch("soclens.timezone.ZoneInfo", side_effect=ZoneInfoNotFoundError("no tzdata")):
+    with patch("soclens.platform.timezone.ZoneInfo", side_effect=ZoneInfoNotFoundError("no tzdata")):
         fb_name, _ = resolve_timezone("America/New_York")
         assert fb_name == "America/New_York"
         assert format_iso_timestamp("2026-11-24T15:30:00Z", tz_name=fb_name) == "2026-11-24 10:30 EST"

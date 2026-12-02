@@ -7,8 +7,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from soclens.agent_tools import ReadOnlyToolSpec
-from soclens.settings import SettingSpec
+from soclens.agent.tools import ReadOnlyToolSpec
+from soclens.core_config.settings import SettingSpec
 
 ConnectorCategory = Literal["siem", "edr", "threat_intel", "soar", "ticketing", "custom"]
 
@@ -149,7 +149,7 @@ class BaseSecurityConnector(ABC):
     description: str = ""
 
     def setting_specs(self) -> Sequence[SettingSpec]:
-        """Return ``SettingSpec`` entries to register into ``soclens.settings``."""
+        """Return ``SettingSpec`` entries to register into ``soclens.core_config.settings``."""
         return ()
 
     def closeout_schema(self) -> ConnectorCloseoutSchema:

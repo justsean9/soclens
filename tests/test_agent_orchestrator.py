@@ -14,23 +14,23 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_orchestrator import (
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.orchestrator import (
     ChatTurnResult,
     InvestigationResult,
     SocAgentOrchestrator,
     _TagStripStreamFilter,
 )
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     SOURCE_CATEGORY_RF,
     SOURCE_CATEGORY_S1,
     SOURCE_CATEGORY_SPLUNK,
     AIPolicyStore,
 )
-from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
-from soclens.config import SUPPORTED_LLM_PROVIDERS, LocalLLMConfig, get_local_llm_config
-from soclens.llm import LocalLLMClient
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+from soclens.core_config.config import SUPPORTED_LLM_PROVIDERS, LocalLLMConfig, get_local_llm_config
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.llm_runtime import LocalLLMClient
 from tests.e2e.agentic_mocks import MockAgenticLLMAndCopilotServer
 
 
@@ -2508,10 +2508,10 @@ def test_orchestrator_local_db_precheck_injects_context_redacts_and_respects_tog
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.event_tracker import EventAIStore, UniqueEvent
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.events import EventAIStore, UniqueEvent
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = tmp_path / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -2626,10 +2626,10 @@ def test_orchestrator_injects_frozen_snapshot_across_all_7_providers_and_runs_pa
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     kdir = tmp_path / ".soclens_cache" / "knowledge"
     kdir.mkdir(parents=True, exist_ok=True)
@@ -2794,7 +2794,7 @@ def test_chat_and_triage_learn_zero_tool_tenant_facts_with_parity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
+    from soclens.agent.learning import SOCLearningManager
 
     _setup_workspace(tmp_path, monkeypatch)
     reg = _build_test_registry()
@@ -3234,7 +3234,7 @@ def test_openai_ollama_thinking_steps_pretool_prose_and_auto_continuation(
 
 
 def test_copilot_context_compaction_and_resumed_system_prompt_dedup() -> None:
-    from soclens.llm import LocalLLMClient, compact_copilot_context_text
+    from soclens.llm_runtime import LocalLLMClient, compact_copilot_context_text
 
     huge_event = {
         "rule_name": "Suspicious PowerShell EncodedCommand",
@@ -3297,7 +3297,7 @@ def test_copilot_context_compaction_and_resumed_system_prompt_dedup() -> None:
 
 
 def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) -> None:
-    from soclens.agent_policy import AIPolicyConfig
+    from soclens.agent.policy import AIPolicyConfig
 
     policy_store = AIPolicyStore(path=tmp_path / "ai_policy.json")
     policy_store.save(

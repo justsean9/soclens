@@ -404,7 +404,7 @@ def test_t2_f01_05_gitignore_covers_sqlite_wal_shm_and_local_knowledge_via_check
 
 @pytest.mark.feature("F2")
 def test_t2_f02_01_registry_rejects_token_minting_remediation_and_invalid_specs() -> None:
-    from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+    from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
 
     registry = ReadOnlyToolRegistry()
     forbidden_samples = (
@@ -492,7 +492,7 @@ def test_t2_f02_01_registry_rejects_token_minting_remediation_and_invalid_specs(
 
 @pytest.mark.feature("F2")
 def test_t2_f02_02_spl_validator_blocks_evasion_macros_semicolons_nulls_and_subsearches() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     bad_queries = (
         "",
@@ -514,7 +514,7 @@ def test_t2_f02_02_spl_validator_blocks_evasion_macros_semicolons_nulls_and_subs
 
 @pytest.mark.feature("F2")
 def test_t2_f02_03_evaluate_tool_permission_fail_closed_precedence_and_negative_inputs() -> None:
-    from soclens.agent_policy import (
+    from soclens.agent.policy import (
         SOURCE_CATEGORY_OSINT,
         SOURCE_CATEGORY_RF,
         SOURCE_CATEGORY_S1,
@@ -628,8 +628,8 @@ def test_t2_f02_05_learning_lifecycle_never_issues_external_soc_http_requests(
     mock_s1_server: Any,
     mock_splunk_es_server: Any,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -777,7 +777,7 @@ def test_t2_f03_03_verify_wheelhouse_fails_on_missing_manifest_or_corrupt_wheel(
 def test_t2_f03_04_bundler_rejects_missing_workspace_and_strips_secrets_and_caches(
     tmp_path: Path,
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     with pytest.raises(FileNotFoundError):
         create_bundle(tmp_path / "missing_workspace")
@@ -823,7 +823,7 @@ def test_t2_f03_04_bundler_rejects_missing_workspace_and_strips_secrets_and_cach
 def test_t2_f03_05_release_bundle_verifier_negative_checks_and_real_static_package_data(
     tmp_path: Path,
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     build_release = _load_script_module("build_release_bundles.py", "soclens_t2_build_release")
 
@@ -871,7 +871,7 @@ def test_t2_f03_05_release_bundle_verifier_negative_checks_and_real_static_packa
 
 @pytest.mark.feature("F4")
 def test_t2_f04_01_redact_sensitive_data_preserves_metadata_and_iocs_while_scrubbing_urls_and_params() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     payload = {
         "max_tokens": 4096,
@@ -912,7 +912,7 @@ def test_t2_f04_01_redact_sensitive_data_preserves_metadata_and_iocs_while_scrub
 
 @pytest.mark.feature("F4")
 def test_t2_f04_02_redact_sensitive_data_nested_containers_and_depth_64_boundary() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     nested: Any = {"inner": "deep-value"}
     for idx in range(67):
@@ -939,7 +939,7 @@ def test_t2_f04_02_redact_sensitive_data_nested_containers_and_depth_64_boundary
 
 @pytest.mark.feature("F4")
 def test_t2_f04_03_redact_sensitive_data_empty_none_bool_and_pem_private_key_edge_cases() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     edge_dict = {"api_key": "", "token": None, "secret": False, "password": True}
     assert redact_sensitive_data(edge_dict) == edge_dict
@@ -959,14 +959,13 @@ def test_t2_f04_03_redact_sensitive_data_empty_none_bool_and_pem_private_key_edg
 def test_t2_f04_04_settings_json_vault_refs_and_db_creds_never_persist_in_sqlite_tables(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.alert_cache import AlertCacheStore
-    from soclens.event_tracker import EventAIStore, UniqueEvent
-    from soclens.settings import invalidate_settings_cache
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.core_config.settings import invalidate_settings_cache
+    from soclens.events import AlertCacheStore, EventAIStore, UniqueEvent
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     vault_ref = "vault://secret/data/soclens/tier2#db_password"
     vault_tok = "hvs.tier2-vault-secret-999"
@@ -1072,7 +1071,7 @@ def test_t2_f05_01_sqlite_wal_busy_timeout_and_concurrent_thread_contention(
 ) -> None:
     from sqlalchemy import text
 
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -1141,7 +1140,7 @@ def test_t2_f05_02_test_connection_handles_invalid_unreachable_and_auth_error_ds
     pillar_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     drivers = install_mock_db_drivers(monkeypatch)
     secret_pw = "SuperSecretPostgresPw99"
@@ -1193,7 +1192,7 @@ def test_t2_f05_02_test_connection_handles_invalid_unreachable_and_auth_error_ds
 
 @pytest.mark.feature("F5")
 def test_t2_f05_03_custom_dsn_validation_rejects_empty_or_unsupported_backends() -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     secret_pw = "OracleSecretPw777"
     try:
@@ -1222,8 +1221,8 @@ def test_t2_f05_03_custom_dsn_validation_rejects_empty_or_unsupported_backends()
 def test_t2_f05_04_sqlite_fts_handles_empty_whitespace_and_special_char_injection_queries(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1266,7 +1265,7 @@ def test_t2_f05_04_sqlite_fts_handles_empty_whitespace_and_special_char_injectio
 def test_t2_f05_05_postgres_and_mysql_search_escape_wildcards_and_surface_driver_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     drivers = install_mock_db_drivers(monkeypatch)
     nasty_query = "100%_test'quote"
@@ -1322,8 +1321,8 @@ def test_t2_f05_05_postgres_and_mysql_search_escape_wildcards_and_surface_driver
 def test_t2_f06_01_migration_survives_corrupt_json_empty_files_and_malformed_jsonl_lines(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     cache_dir = pillar_workspace / ".soclens_cache"
     alerts_dir = cache_dir / "alerts"
@@ -1380,7 +1379,7 @@ def test_t2_f06_01_migration_survives_corrupt_json_empty_files_and_malformed_jso
 def test_t2_f06_02_migration_idempotent_on_empty_cache_and_repeated_reboots(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     cache_dir = pillar_workspace / ".soclens_cache"
     db_path = cache_dir / "soclens.db"
@@ -1422,7 +1421,7 @@ def test_t2_f06_02_migration_idempotent_on_empty_cache_and_repeated_reboots(
 def test_t2_f06_03_rolling_retention_boundaries_89_90_91_and_zero_days(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1475,9 +1474,9 @@ def test_t2_f06_03_rolling_retention_boundaries_89_90_91_and_zero_days(
 def test_t2_f06_04_workstation_and_profile_scoping_isolates_policy_and_layouts_globally_shares_intel(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     stor_ws1_p1 = StorageManager(
@@ -1537,10 +1536,10 @@ def test_t2_f06_04_workstation_and_profile_scoping_isolates_policy_and_layouts_g
 def test_t2_f06_05_ioc_sightings_case_normalization_and_store_adapter_negative_boundaries(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
-    from soclens.event_tracker import EventAIStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import AIPolicyConfig, AIPolicyStore
+    from soclens.events import EventAIStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1595,9 +1594,9 @@ def test_t2_f06_05_ioc_sightings_case_normalization_and_store_adapter_negative_b
 def test_t2_f07_01_local_tools_on_empty_db_return_ok_empty_results(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1632,9 +1631,9 @@ def test_t2_f07_01_local_tools_on_empty_db_return_ok_empty_results(
 def test_t2_f07_02_local_tools_handle_empty_queries_negative_and_oversized_limits(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1663,10 +1662,10 @@ def test_t2_f07_02_local_tools_handle_empty_queries_negative_and_oversized_limit
 def test_t2_f07_03_local_tools_handle_case_insensitive_partial_and_special_char_iocs(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1735,9 +1734,9 @@ def test_t2_f07_03_local_tools_handle_case_insensitive_partial_and_special_char_
 def test_t2_f07_04_local_tools_blocked_in_ask_only_kill_switch_and_disabled_tools(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1791,8 +1790,8 @@ def test_t2_f07_04_local_tools_blocked_in_ask_only_kill_switch_and_disabled_tool
 def test_t2_f08_01_missing_or_empty_knowledge_dir_and_utf8_bom_dedup_on_reload(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1826,8 +1825,8 @@ def test_t2_f08_01_missing_or_empty_knowledge_dir_and_utf8_bom_dedup_on_reload(
 def test_t2_f08_02_adversarial_base_markdown_quarantined_by_guard(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(
         pillar_workspace,
@@ -1862,8 +1861,8 @@ def test_t2_f08_02_adversarial_base_markdown_quarantined_by_guard(
 def test_t2_f08_03_frozen_snapshot_and_matched_entries_enforce_token_budget_overflow(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     huge_base = "# Base Environment\n" + ("- Critical subnet 10.20.0.0/16 prod zone.\n" * 400)
     playbooks = {
@@ -1894,8 +1893,8 @@ def test_t2_f08_03_frozen_snapshot_and_matched_entries_enforce_token_budget_over
 def test_t2_f08_04_frozen_snapshot_prefix_immutable_after_mid_session_writes(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace)
     storage = StorageManager(
@@ -1937,8 +1936,8 @@ def test_t2_f08_04_frozen_snapshot_prefix_immutable_after_mid_session_writes(
 def test_t2_f09_01_guard_blocks_zero_width_bidi_tag_smuggling_and_nfkc_homoglyphs(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1977,8 +1976,8 @@ def test_t2_f09_01_guard_blocks_zero_width_bidi_tag_smuggling_and_nfkc_homoglyph
 def test_t2_f09_02_guard_allows_negated_defensive_prose_but_blocks_real_injection(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -2007,8 +2006,8 @@ def test_t2_f09_02_guard_allows_negated_defensive_prose_but_blocks_real_injectio
 def test_t2_f09_03_guard_exempts_env_var_reference_names_while_scrubbing_real_secrets(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -2051,8 +2050,8 @@ def test_t2_f09_03_guard_exempts_env_var_reference_names_while_scrubbing_real_se
 def test_t2_f09_04_passive_discovery_ignores_empty_error_and_unstructured_tool_outputs(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -2083,8 +2082,8 @@ def test_t2_f09_04_passive_discovery_ignores_empty_error_and_unstructured_tool_o
 def test_t2_f09_05_passive_discovery_blocks_and_audits_poisoned_alert_tool_payload(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -2137,8 +2136,8 @@ def test_t2_f09_05_passive_discovery_blocks_and_audits_poisoned_alert_tool_paylo
 def test_t2_f10_01_auto_promotion_exact_confidence_boundary_0_79_vs_0_80(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -2178,8 +2177,8 @@ def test_t2_f10_01_auto_promotion_exact_confidence_boundary_0_79_vs_0_80(
 def test_t2_f10_02_auto_promotion_exact_seen_count_boundary_1_vs_2(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -2221,8 +2220,8 @@ def test_t2_f10_02_auto_promotion_exact_seen_count_boundary_1_vs_2(
 def test_t2_f10_03_base_seed_and_pinned_entries_protected_from_auto_mutation_and_prune(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace)
     storage = StorageManager(
@@ -2268,8 +2267,8 @@ def test_t2_f10_03_base_seed_and_pinned_entries_protected_from_auto_mutation_and
 def test_t2_f10_05_rollback_restores_prior_state_audits_lifecycle_and_rejects_missing_id(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")

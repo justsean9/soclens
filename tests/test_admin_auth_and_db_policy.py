@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from soclens.cli import main as cli_main
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 

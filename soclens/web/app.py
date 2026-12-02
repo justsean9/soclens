@@ -21,10 +21,14 @@ from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import Route
 
 from soclens import __version__
-from soclens.agent_audit import UI_AUDIT_EVENT_TYPES
-from soclens.logging_bridge import LOG_LEVEL_OPTIONS, LOG_SOURCE_OPTIONS, source_matches_filter
-from soclens.ocsf import api_error_to_ocsf, http_wire_to_ocsf, runtime_log_to_ocsf
-from soclens.perf import compile_fast_regex, fast_json_loads
+from soclens.agent.audit import UI_AUDIT_EVENT_TYPES
+from soclens.events.ocsf import api_error_to_ocsf, http_wire_to_ocsf, runtime_log_to_ocsf
+from soclens.platform.logging_bridge import (
+    LOG_LEVEL_OPTIONS,
+    LOG_SOURCE_OPTIONS,
+    source_matches_filter,
+)
+from soclens.platform.perf import compile_fast_regex, fast_json_loads
 from soclens.web.api_admin import ADMIN_ROUTES
 from soclens.web.api_ai import AI_ROUTES
 from soclens.web.api_mock import MOCK_ROUTES
@@ -100,7 +104,7 @@ async def healthz_endpoint(request: Request) -> JSONResponse:
     shutting_down = runtime.shutdown_event.is_set()
     storage_ok = runtime.storage_error is None
     ready = (not shutting_down) and storage_ok
-    from soclens.storage_migrations import SCHEMA_VERSION
+    from soclens.storage_repos.migrations import SCHEMA_VERSION
 
     payload: dict[str, Any] = {
         "ok": ready,
@@ -123,7 +127,7 @@ async def healthz_endpoint(request: Request) -> JSONResponse:
 async def doctor_endpoint(request: Request) -> JSONResponse:
     """Return structured diagnostic report (DB, encryption, providers, cache, runtime)."""
     runtime: WebRuntimeState = request.app.state.runtime
-    from soclens.doctor import run_doctor_checks
+    from soclens.ops.doctor import run_doctor_checks
 
     report = await anyio.to_thread.run_sync(
         lambda: run_doctor_checks(
@@ -390,7 +394,7 @@ async def branding_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
 
     def _run() -> dict[str, Any]:
-        from soclens.storage import normalize_ui_branding
+        from soclens.storage_repos import normalize_ui_branding
 
         if runtime.storage_error is not None:
             branding = normalize_ui_branding(None)

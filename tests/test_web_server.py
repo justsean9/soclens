@@ -16,10 +16,10 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_tools import READONLY_TOOL_NAMES
-from soclens.client import RecordedFutureClient
-from soclens.logging_bridge import AppLogHandler
-from soclens.storage import StorageManager
+from soclens.agent.tools import READONLY_TOOL_NAMES
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.platform.logging_bridge import AppLogHandler
+from soclens.storage_repos import StorageManager
 from soclens.web import create_app, run_web_server
 
 
@@ -427,7 +427,7 @@ def test_create_app_and_unlock_survive_unreachable_external_db(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    from soclens.settings import (
+    from soclens.core_config.settings import (
         encrypt_settings_store,
         invalidate_settings_cache,
         lock_settings,
@@ -790,6 +790,7 @@ def test_create_app_without_lifespan_captures_logs_and_sse_then_detaches_on_dele
     assert any("live-log-probe-xyz" in str(e.get("message", "")) for e in logs_res.json()["entries"])
 
     del app
+    gc.collect()
     gc.collect()
     assert rt_ref() is None
     assert sum(isinstance(h, AppLogHandler) for h in pkg_logger.handlers) == before
@@ -1357,8 +1358,7 @@ def test_relaunch_preserves_instance_id_ui_prefs_and_rehydrates_local_settings(
     # to verify local-disk settings rehydration on startup.
     import os
 
-    from soclens import settings as settings_mod
-
+    from soclens.core_config import settings as settings_mod
     missing_user_settings = tmp_path / "missing_user_cfg" / "settings.json"
     monkeypatch.delenv("SOCLENS_SETTINGS_FILE", raising=False)
     monkeypatch.setattr(settings_mod, "_DEFAULT_SETTINGS_PATH_OVERRIDE", None)
@@ -1453,7 +1453,7 @@ def test_relaunch_preserves_instance_id_ui_prefs_and_rehydrates_local_settings(
 
 
 def test_ai_first_knowledge_endpoints_dual_chat_learn_and_env_map(tmp_path: Path) -> None:
-    from soclens.splunk import SplunkClient
+    from soclens.connectors.splunk import SplunkClient
 
     class _MockWebSplunk(SplunkClient):
         def __init__(self) -> None:
@@ -1710,11 +1710,14 @@ def test_independent_splunk_s1_learning_toggles_and_tenant_fields_policy(tmp_pat
         assert pj["policy"]["env_tenant_fields"] == ["ACME_FI", "custom_fi"]
         assert pj["env_scan_started"] is True
 
-        # Wait briefly for background S1 scan thread to complete before explicit assertions
+        # Wait briefly for background S1 scan thread to start & complete before explicit assertions
         import time as _time
 
-        deadline = _time.monotonic() + 3.0
-        while rt._env_scan_inflight and _time.monotonic() < deadline:
+        deadline = _time.monotonic() + 5.0
+        while _time.monotonic() < deadline:
+            rep = rt.learning_manager.get_environment_scan_report()
+            if rep.get("last_scan_at") and not rt._env_scan_inflight:
+                break
             _time.sleep(0.02)
 
         # Status reflects independent toggles and tenant fields
@@ -1797,7 +1800,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
     import base64
     from unittest.mock import MagicMock, patch
 
-    from soclens.copilot import clear_microsoft_auth_cache
+    from soclens.copilot_runtime import clear_microsoft_auth_cache
 
     clear_microsoft_auth_cache()
     monkeypatch.setenv("SOCLENS_HOME", str(tmp_path / "ws_ms_auth_web"))
@@ -1939,7 +1942,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
             cm.__exit__.return_value = False
             return cm
 
-        with patch("soclens.copilot.ConfiguredSession", side_effect=_msal_sess_factory):
+        with patch("soclens.copilot_runtime.auth.ConfiguredSession", side_effect=_msal_sess_factory):
             start_res = asyncio.run(
                 _call_asgi(
                     app,
@@ -1993,7 +1996,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
 def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
     tmp_path: Path,
 ) -> None:
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     seen_chat_calls: list[dict[str, Any]] = []
     seen_inv_calls: list[dict[str, Any]] = []
@@ -2120,7 +2123,7 @@ def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
 
 def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) -> None:
     """Issue #35: detached/persisted AI runs, private run ACL, per-run stop, and partial progress save."""
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     stop_signals: dict[str, threading.Event] = {}
     chat_entered = threading.Event()
@@ -2193,7 +2196,7 @@ def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) ->
                 status="cancelled" if stopped else "completed",
             )
 
-    from soclens.storage import DatabaseConfig
+    from soclens.storage_repos import DatabaseConfig
 
     shared_db = tmp_path / "ai_runs_shared.db"
     st_a = StorageManager(DatabaseConfig(sqlite_path=shared_db, analyst_id="alice", workstation_id="ws-alice"))
@@ -2360,8 +2363,8 @@ def test_dual_chat_copilot_thinking_newlines_and_stream_reset(
     """Both Free-Form Chat and Queue Triage reset intermediate Copilot narration and separate thinking steps with newlines."""
     import re
 
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
-    from soclens.storage import DatabaseConfig
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage_repos import DatabaseConfig
 
     storage = StorageManager(DatabaseConfig(sqlite_path=tmp_path / "dual_parity.db", analyst_id="alice"))
     storage.ensure_schema()
@@ -2495,7 +2498,7 @@ def test_multiprofile_web_ai_isolation_session_identity_and_queue_detail_full_pa
     tmp_path: Path,
 ) -> None:
     """Verify web APIs isolate Settings Profiles & User Profiles across Free-Form and Queue Triage, and /api/queue/detail returns full panel+chat metadata."""
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     class _ProfileAwareStubOrchestrator:
         _llm_client_factory = None
@@ -2742,9 +2745,9 @@ def test_sse_nonblocking_poll_sync_throttle_batch_runs_and_copilot_stop(
     """Verify SSE status offload, watermark diff throttling, batch /api/ai/runs, and instant Copilot D2E stop."""
     import http.server
 
-    from soclens.config import get_local_llm_config
-    from soclens.llm import LocalLLMClient
-    from soclens.storage import DatabaseConfig
+    from soclens.core_config.config import get_local_llm_config
+    from soclens.llm_runtime import LocalLLMClient
+    from soclens.storage_repos import DatabaseConfig
     from soclens.web.state import _poll_live_sync_step
 
     d2e_stream_entered = threading.Event()
@@ -2955,8 +2958,8 @@ def test_dual_chat_openai_ollama_thinking_turn2_phase_reset_and_queue_reload_per
     """OpenAI and Ollama update Turn 2+ reasoning phases, reset pre-tool stream text, and persist Queue thinking_steps across reloads."""
     import re
 
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
-    from soclens.storage import DatabaseConfig
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage_repos import DatabaseConfig
 
     db_path = tmp_path / "dual_noncopilot.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))

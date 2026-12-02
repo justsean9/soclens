@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from soclens.config import DEFAULT_COPILOT_DIRECTLINE_URL, LocalLLMConfig
+from soclens.core_config.config import DEFAULT_COPILOT_DIRECTLINE_URL, LocalLLMConfig
 
 from .activity_parser import (
     _extract_activity_stream_meta,

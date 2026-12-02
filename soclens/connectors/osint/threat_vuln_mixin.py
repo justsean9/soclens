@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from soclens.config import get_workspace_dir
 from soclens.connectors.osint.catalog_helpers import (
     _CVE_RE,
     _HEX_HASH_RE,
@@ -22,6 +21,7 @@ from soclens.connectors.osint.catalog_helpers import (
     _resolve_is_public_ip,
 )
 from soclens.connectors.osint.transport_base import OSINTTransportBase
+from soclens.core_config.config import get_workspace_dir
 
 
 class OSINTThreatVulnMixin(OSINTTransportBase):

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from soclens.cli import _preprocess_negative_args, build_parser, main
-from soclens.research import ResearchDossier, ResearchSectionResult, ResolvedTarget
+from soclens.intel_engines.research import ResearchDossier, ResearchSectionResult, ResolvedTarget
 
 
 def test_preprocess_negative_args_supports_research_relative_dates() -> None:

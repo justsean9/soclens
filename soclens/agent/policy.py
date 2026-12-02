@@ -13,10 +13,10 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from soclens.config import get_workspace_dir
+from soclens.core_config.config import get_workspace_dir
 
 if TYPE_CHECKING:
-    from soclens.storage import StorageManager
+    from soclens.storage_repos import StorageManager
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ def get_registered_readonly_tool_names() -> frozenset[str]:
         if _REGISTERED_READONLY_TOOLS:
             return frozenset(_REGISTERED_READONLY_TOOLS)
     try:
-        from soclens.agent_tools import READONLY_TOOL_NAMES
+        from soclens.agent.tools import READONLY_TOOL_NAMES
 
         register_readonly_tool_names(READONLY_TOOL_NAMES)
         with _REGISTRY_LOCK:
@@ -617,7 +617,7 @@ def evaluate_tool_permission(
     # 6. Defense-in-depth SPL validation if SPL query arguments were supplied.
     if clean_tool == "splunk_search" and isinstance(arguments, Mapping) and "spl" in arguments:
         try:
-            from soclens.agent_tools import validate_readonly_spl
+            from soclens.agent.tools import validate_readonly_spl
         except Exception as exc:
             return PermissionDecision(
                 allowed=False,

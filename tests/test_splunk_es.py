@@ -10,8 +10,8 @@ import pytest
 import requests
 
 import soclens.cli as cli_mod
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
     NOTABLE_STATUS_LABELS,
     NOTABLE_STATUS_MAP,
     NOTABLE_URGENCIES,
@@ -529,7 +529,7 @@ class TestSplunkESMissionControlAndTenant:
     def test_tenant_extraction_case_insensitive_and_aliases(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from soclens.splunk_es import extract_custom_fields, extract_finding_tenant
+        from soclens.connectors.splunk_es import extract_custom_fields, extract_finding_tenant
 
         monkeypatch.delenv("SPLUNK_ES_TENANT_FIELD", raising=False)
         monkeypatch.delenv("SPLUNK_ES_TENANT_ALIASES", raising=False)
@@ -802,7 +802,7 @@ class TestSplunkESMissionControlAndTenant:
     ) -> None:
         from pathlib import Path
 
-        from soclens.splunk_es import (
+        from soclens.connectors.splunk_es import (
             delete_splunk_es_saved_view,
             load_splunk_es_saved_views,
             save_splunk_es_saved_view,
@@ -880,7 +880,7 @@ class TestSplunkESMissionControlAndTenant:
     def test_case_insensitive_pinned_fields_dedup_and_notable_normalize(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from soclens.splunk_es import _normalize_notable_row, extract_custom_fields
+        from soclens.connectors.splunk_es import _normalize_notable_row, extract_custom_fields
 
         monkeypatch.setenv("SPLUNK_ES_CUSTOM_FIELDS", "snow_ticket")
         row = {"event_id": "e-1", "rule_name": "R1", "Snow_Ticket": "INC777", "raw": {"snow_ticket": "INC777"}}
@@ -1115,7 +1115,10 @@ class TestSplunkESMissionControlAndTenant:
 
 class TestSplunkESBulkNotesAndHelpers:
     def test_extract_es_finding_rows_and_compute_es_earliest_for_items(self) -> None:
-        from soclens.splunk_es import compute_es_earliest_for_items, extract_es_finding_rows
+        from soclens.connectors.splunk_es import (
+            compute_es_earliest_for_items,
+            extract_es_finding_rows,
+        )
 
         assert extract_es_finding_rows({"items": [{"event_id": "f1"}, "bad"]}) == [{"event_id": "f1"}]
         assert extract_es_finding_rows([{"event_id": "f2"}]) == [{"event_id": "f2"}]

@@ -6,7 +6,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from soclens.knowledge_ai import (
+from soclens.knowledge import (
     extract_tenant_info,
     resolve_tenant_binding,
     strip_speculative_recommendations,

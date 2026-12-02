@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from soclens.agent.policy import (
+    SOURCE_CATEGORY_OSINT,
+    SOURCE_CATEGORY_RF,
+)
 from soclens.agent.tools.registry import (
     ReadOnlyToolRegistry,
     ReadOnlyToolSpec,
@@ -17,14 +21,10 @@ from soclens.agent.tools.registry import (
     _require_str_arg,
     _to_json_safe,
 )
-from soclens.agent_policy import (
-    SOURCE_CATEGORY_OSINT,
-    SOURCE_CATEGORY_RF,
-)
-from soclens.client import RecordedFutureClient
-from soclens.osint import OSINTClient
-from soclens.research import classify_research_target
-from soclens.watchlist import filter_watchlist_entities
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.recorded_future.watchlist import filter_watchlist_entities
+from soclens.intel_engines.research import classify_research_target
 
 type ClientOrFactory[TClient] = TClient | Callable[[], TClient | None] | None
 

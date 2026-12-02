@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_guards import PromptAndSecretGuard
+from soclens.agent.guards import PromptAndSecretGuard
 from soclens.knowledge.synthesis import _call_llm_json, _classify_asset_role, _normalize_category
 from soclens.knowledge.tenant_hygiene import (
     _HOST_RE,
@@ -20,7 +20,7 @@ from soclens.knowledge.tenant_hygiene import (
 )
 
 if TYPE_CHECKING:
-    from soclens.agent_learning import SOCLearningManager
+    from soclens.agent.learning import SOCLearningManager
 
 
 class _S1TicketsScannerMixin:

@@ -23,7 +23,7 @@ from soclens.connectors.sentinelone.errors_guards import (
     sort_s1_records_newest_first,
 )
 from soclens.connectors.sentinelone.sites_agents_mixin import SentinelOneSitesAgentsMixin
-from soclens.note_utils import merge_normalized_notes, summarize_notes
+from soclens.events.note_utils import merge_normalized_notes, summarize_notes
 
 
 class SentinelOneThreatsAlertsMixin(SentinelOneSitesAgentsMixin):
@@ -749,7 +749,7 @@ class SentinelOneThreatsAlertsMixin(SentinelOneSitesAgentsMixin):
             )
 
         if unified:
-            from soclens.s1_site_mapper import (
+            from soclens.connectors.sentinelone.site_mapper import (
                 _is_real_site_name,
                 build_s1_self_index,
                 extract_s1_record_identifiers,

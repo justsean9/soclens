@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from soclens.bundler import create_bundle
     from soclens.cli_commands.common import (
         clear_screen,
         execute_delta_sync,
@@ -37,13 +36,14 @@ if TYPE_CHECKING:
     from soclens.cli_commands.settings_secrets_db import (
         _build_secret_store_config_from_args,
     )
-    from soclens.client import RecordedFutureClient
-    from soclens.llm import LocalLLMClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.research import probe_api_capabilities, research_target
+    from soclens.llm_runtime import LocalLLMClient
     from soclens.logos.brand_sync import execute_domain_brand_sync
-    from soclens.research import probe_api_capabilities, research_target
+    from soclens.ops.bundler import create_bundle
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
-    "create_bundle": ("soclens.bundler", "create_bundle"),
+    "create_bundle": ("soclens.ops.bundler", "create_bundle"),
     "_build_rf_client": ("soclens.cli_commands.common", "_build_rf_client"),
     "_emit_cli_error": ("soclens.cli_commands.common", "_emit_cli_error"),
     "_emit_json": ("soclens.cli_commands.common", "_emit_json"),
@@ -76,30 +76,30 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "_handle_secrets": ("soclens.cli_commands.settings_secrets_db", "_handle_secrets"),
     "_handle_settings": ("soclens.cli_commands.settings_secrets_db", "_handle_settings"),
     "_maybe_hydrate_startup_secrets": ("soclens.cli_commands.settings_secrets_db", "_maybe_hydrate_startup_secrets"),
-    "RecordedFutureClient": ("soclens.client", "RecordedFutureClient"),
-    "RecordedFutureError": ("soclens.client", "RecordedFutureError"),
-    "ConfigurationError": ("soclens.config", "ConfigurationError"),
-    "configure_logging": ("soclens.config", "configure_logging"),
-    "ensure_utf8_console": ("soclens.config", "ensure_utf8_console"),
-    "get_splunk_config": ("soclens.config", "get_splunk_config"),
-    "suppress_insecure_ssl_warnings": ("soclens.config", "suppress_insecure_ssl_warnings"),
-    "LocalLLMClient": ("soclens.llm", "LocalLLMClient"),
-    "LocalLLMError": ("soclens.llm", "LocalLLMError"),
-    "hydrate_secrets_from_store": ("soclens.config", "hydrate_secrets_from_store"),
+    "RecordedFutureClient": ("soclens.connectors.recorded_future", "RecordedFutureClient"),
+    "RecordedFutureError": ("soclens.connectors.recorded_future", "RecordedFutureError"),
+    "ConfigurationError": ("soclens.core_config.config", "ConfigurationError"),
+    "configure_logging": ("soclens.core_config.config", "configure_logging"),
+    "ensure_utf8_console": ("soclens.core_config.config", "ensure_utf8_console"),
+    "get_splunk_config": ("soclens.core_config.config", "get_splunk_config"),
+    "suppress_insecure_ssl_warnings": ("soclens.core_config.config", "suppress_insecure_ssl_warnings"),
+    "LocalLLMClient": ("soclens.llm_runtime", "LocalLLMClient"),
+    "LocalLLMError": ("soclens.llm_runtime", "LocalLLMError"),
+    "hydrate_secrets_from_store": ("soclens.core_config.config", "hydrate_secrets_from_store"),
     "build_secret_store_provider": ("soclens.secret_stores", "build_secret_store_provider"),
     "SyncLockError": ("soclens.logos.brand_sync", "SyncLockError"),
     "execute_domain_brand_sync": ("soclens.logos.brand_sync", "execute_domain_brand_sync"),
-    "probe_api_capabilities": ("soclens.research", "probe_api_capabilities"),
-    "research_target": ("soclens.research", "research_target"),
+    "probe_api_capabilities": ("soclens.intel_engines.research", "probe_api_capabilities"),
+    "research_target": ("soclens.intel_engines.research", "research_target"),
     "SecretStoreError": ("soclens.secret_stores", "SecretStoreError"),
-    "SentinelOneError": ("soclens.sentinelone", "SentinelOneError"),
-    "SigmaConfigurationError": ("soclens.sigma", "SigmaConfigurationError"),
-    "load_rules": ("soclens.sigma", "load_rules"),
-    "SplunkClient": ("soclens.splunk", "SplunkClient"),
-    "SplunkValidator": ("soclens.splunk", "SplunkValidator"),
-    "parse_savedsearches_files": ("soclens.splunk", "parse_savedsearches_files"),
-    "SplunkESError": ("soclens.splunk_es", "SplunkESError"),
-    "SplunkRFEnricher": ("soclens.splunk_rf_enrichment", "SplunkRFEnricher"),
+    "SentinelOneError": ("soclens.connectors.sentinelone", "SentinelOneError"),
+    "SigmaConfigurationError": ("soclens.intel_engines.sigma", "SigmaConfigurationError"),
+    "load_rules": ("soclens.intel_engines.sigma", "load_rules"),
+    "SplunkClient": ("soclens.connectors.splunk", "SplunkClient"),
+    "SplunkValidator": ("soclens.connectors.splunk", "SplunkValidator"),
+    "parse_savedsearches_files": ("soclens.connectors.splunk", "parse_savedsearches_files"),
+    "SplunkESError": ("soclens.connectors.splunk_es", "SplunkESError"),
+    "SplunkRFEnricher": ("soclens.connectors.splunk.rf_enrichment", "SplunkRFEnricher"),
 }
 
 
@@ -439,7 +439,7 @@ def main() -> None:
 
     tz_arg = getattr(args, "timezone", None)
     if tz_arg:
-        from soclens.timezone import set_active_timezone
+        from soclens.platform.timezone import set_active_timezone
 
         try:
             set_active_timezone(tz_arg)
@@ -488,7 +488,7 @@ def main() -> None:
             _lazy("_maybe_hydrate_startup_secrets")(args)
 
         if args.command == "web":
-            from soclens.config import get_database_config, get_workspace_dir
+            from soclens.core_config.config import get_database_config, get_workspace_dir
             from soclens.web import run_web_server
 
             explicit_admin = getattr(args, "admin", None)
@@ -552,7 +552,7 @@ def main() -> None:
         elif args.command == "mock-api":
             rc = _lazy("_handle_mock_api")(args, use_json=use_json)
         elif args.command == "doctor":
-            from soclens.doctor import format_doctor_report, run_doctor_checks
+            from soclens.ops.doctor import format_doctor_report, run_doctor_checks
 
             report = run_doctor_checks(workspace_dir=getattr(args, "workspace", None))
             if use_json:

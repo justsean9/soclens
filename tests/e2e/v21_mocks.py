@@ -20,7 +20,7 @@ from typing import Any, Self
 
 import pytest
 
-from soclens.settings import (
+from soclens.core_config.settings import (
     SECRET_MANAGED_SETTING_KEYS,
     clear_session_overrides,
     invalidate_settings_cache,
@@ -2868,7 +2868,7 @@ class MockSentinelOneServer(_BaseV21MockServer):
                     return sub.get(sort_by)
             return None
 
-        from soclens.timezone import parse_iso_datetime
+        from soclens.platform.timezone import parse_iso_datetime
 
         ts_fields = {
             "createdAt",

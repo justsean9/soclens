@@ -17,7 +17,7 @@ from typing import Any
 import requests
 from requests.adapters import HTTPAdapter
 
-from soclens.config import (
+from soclens.core_config.config import (
     ConfiguredSession,
     suppress_insecure_ssl_warnings,
 )

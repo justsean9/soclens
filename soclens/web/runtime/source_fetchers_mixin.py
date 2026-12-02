@@ -8,7 +8,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -17,13 +18,12 @@ from soclens.alert_cache import (
     entry_covered_timeframe,
     timeframe_window_seconds,
 )
-from soclens.client import RecordedFutureError
-from soclens.filters import (
+from soclens.events.filters import (
     build_alerts_v3_triggered_param,
     build_playbook_date_range,
     compute_timeframe_bounds,
 )
-from soclens.note_utils import merge_normalized_notes, summarize_notes
+from soclens.events.note_utils import merge_normalized_notes, summarize_notes
 from soclens.web.runtime.helpers import (
     _accepts_kwarg,
     _es_earliest_latest,
@@ -83,7 +83,10 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
             if denial is not None and denial.get("status_code") == 401:
                 logger.info("Re-probing %s live after prior 401 denial (fp=%s).", source, core_fp)
             _log_source_fetch_start(source, query_tf, len(rf_clients), is_fast_poll=is_fast_poll)
-            from soclens.rf_formatters import extract_alerts_v3, normalize_alert_v3
+            from soclens.connectors.recorded_future.formatters import (
+                extract_alerts_v3,
+                normalize_alert_v3,
+            )
 
             page_limit = (
                 min(1000, max(int(limit or 100), 500))
@@ -173,7 +176,7 @@ class SourceFetchersMixin(SnapshotPersistenceMixin):
             if not any(callable(getattr(cli, "search_playbook_alerts", None)) for _, _, cli in rf_clients):
                 return "unavailable", [], {}, False, None
             _log_source_fetch_start(source, query_tf, len(rf_clients), is_fast_poll=is_fast_poll)
-            from soclens.rf_formatters import (
+            from soclens.connectors.recorded_future.formatters import (
                 extract_playbook_alerts,
                 normalize_playbook_alert,
             )

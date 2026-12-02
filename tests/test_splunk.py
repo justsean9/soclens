@@ -5,9 +5,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-import soclens.splunk as splunk_mod
-from soclens.config import ConfigurationError
-from soclens.splunk import SplunkValidator, parse_savedsearches_files
+import soclens.connectors.splunk.models as splunk_models_mod
+import soclens.connectors.splunk.search_jobs_mixin as splunk_jobs_mod
+import soclens.connectors.splunk.transport_mixin as splunk_transport_mod
+from soclens.connectors.splunk import SplunkValidator, parse_savedsearches_files
+from soclens.core_config.config import ConfigurationError
 
 
 def _make_response(status_code: int, payload: object = None, headers: dict | None = None) -> MagicMock:
@@ -73,8 +75,8 @@ class TestSplunkValidator:
 
     def test_ssl_warning_suppression_conditional(self) -> None:
         session = MagicMock(spec=requests.Session)
-        with patch.object(splunk_mod, "_SSL_WARNINGS_SUPPRESSED", False):
-            with patch("soclens.splunk.urllib3.disable_warnings") as mock_disable:
+        with patch.object(splunk_models_mod, "_SSL_WARNINGS_SUPPRESSED", False):
+            with patch("soclens.connectors.splunk.models.urllib3.disable_warnings") as mock_disable:
                 SplunkValidator(
                     host="localhost:8089",
                     token="tok",
@@ -210,8 +212,8 @@ class TestSplunkValidator:
         ]
 
         ticks = iter([0.0, 0.1, 0.2, 5.0])
-        monkeypatch.setattr("soclens.splunk.time.monotonic", lambda: next(ticks))
-        monkeypatch.setattr("soclens.splunk.time.sleep", lambda _: None)
+        monkeypatch.setattr(splunk_jobs_mod.time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(splunk_jobs_mod.time, "sleep", lambda _: None)
 
         v = SplunkValidator(
             host="https://splunk.local:8089",
@@ -239,7 +241,8 @@ class TestSplunkValidator:
     def test_run_single_search_transient_retries_and_cancelled_state(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("soclens.splunk.time.sleep", lambda _: None)
+        monkeypatch.setattr(splunk_jobs_mod.time, "sleep", lambda _: None)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", lambda _: None)
         session = MagicMock(spec=requests.Session)
         session.request.side_effect = [
             requests.exceptions.ConnectionError("blip"),
@@ -456,7 +459,7 @@ class TestSplunkValidator:
         assert c_zero._compute_backoff(0, None, status_code=429) == 0.0
 
     def test_splunk_client_public_v2_sliding_window_pacing(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        splunk_mod._SPLUNK_RATE_BUCKETS.clear()
+        splunk_models_mod._SPLUNK_RATE_BUCKETS.clear()
         fake_now = {"t": 1000.0}
         sleeps: list[float] = []
 
@@ -467,8 +470,8 @@ class TestSplunkValidator:
             sleeps.append(secs)
             fake_now["t"] += secs
 
-        monkeypatch.setattr(splunk_mod.time, "monotonic", fake_monotonic)
-        monkeypatch.setattr(splunk_mod.time, "sleep", fake_sleep)
+        monkeypatch.setattr(splunk_transport_mod.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", fake_sleep)
 
         session = MagicMock(spec=requests.Session)
         session.request.return_value = _make_response(200, {"items": []})
@@ -487,7 +490,7 @@ class TestSplunkValidator:
         assert sum(sleeps) >= 10.0
 
     def test_splunk_client_shared_429_cooldown_across_instances(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        splunk_mod._SPLUNK_RATE_BUCKETS.clear()
+        splunk_models_mod._SPLUNK_RATE_BUCKETS.clear()
         fake_now = {"t": 2000.0}
         sleeps: list[float] = []
 
@@ -498,8 +501,8 @@ class TestSplunkValidator:
             sleeps.append(secs)
             fake_now["t"] += secs
 
-        monkeypatch.setattr(splunk_mod.time, "monotonic", fake_monotonic)
-        monkeypatch.setattr(splunk_mod.time, "sleep", fake_sleep)
+        monkeypatch.setattr(splunk_transport_mod.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", fake_sleep)
 
         session1 = MagicMock(spec=requests.Session)
         session1.request.return_value = _make_response(429, {"messages": [{"text": "MC_0017"}]})

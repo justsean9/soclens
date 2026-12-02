@@ -11,14 +11,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from soclens.alert_cache import CACHE_SOURCE_S1
-from soclens.client import RecordedFutureClient
-from soclens.config import SentinelOneConfig
-from soclens.rf_user_mapping import auto_map_rf_users, match_analyst_to_rf_user
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient, SplunkESError
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.recorded_future.user_mapping import (
+    auto_map_rf_users,
+    match_analyst_to_rf_user,
+)
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient, SplunkESError
+from soclens.core_config.config import SentinelOneConfig
+from soclens.events import CACHE_SOURCE_S1
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 
@@ -699,7 +702,7 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
     runtime = app.state.runtime
 
     # Configure global settings on runtime as fallback sources
-    from soclens.settings import save_profile_settings
+    from soclens.core_config.settings import save_profile_settings
 
     save_profile_settings(
         {

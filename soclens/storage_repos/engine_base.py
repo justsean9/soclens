@@ -33,10 +33,10 @@ from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.config import get_workspace_dir
-from soclens.identity import resolve_analyst_identity
-from soclens.storage_migrations import (
+from soclens.agent.audit import redact_sensitive_data
+from soclens.core_config.config import get_workspace_dir
+from soclens.platform.identity import resolve_analyst_identity
+from soclens.storage_repos.migrations import (
     PostgresSyncListener,
     emit_postgres_sync_notify,
     ensure_composite_pks_and_indexes,
@@ -58,7 +58,7 @@ from soclens.storage_repos.tables import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 def _safe_getuser() -> str:
     try:
@@ -79,7 +79,7 @@ def _resolve_default_profile() -> str:
     if env_prof:
         return env_prof
     try:
-        from soclens.settings import get_active_profile_name
+        from soclens.core_config.settings import get_active_profile_name
 
         return get_active_profile_name() or "default"
     except Exception:

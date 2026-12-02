@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_policy import InvestigationMode
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.policy import InvestigationMode
 
 
 @dataclass
@@ -149,7 +149,7 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
         return []
 
     try:
-        from soclens.event_tracker import make_event_key
+        from soclens.events import make_event_key
     except Exception:
         def make_event_key(source_kind: str, native_id: str, scope: str = "default") -> str:  # type: ignore[misc]
             return f"{source_kind}::{scope}::{native_id}"
@@ -252,7 +252,7 @@ def _extract_matched_findings(tool_name: str, result: Any) -> list[dict[str, Any
             status = _first_non_empty(row.get("status_label"), row.get("status"))
             configured_tenant: str | None = None
             try:
-                from soclens.splunk_es import extract_finding_tenant
+                from soclens.connectors.splunk_es import extract_finding_tenant
 
                 configured_tenant = extract_finding_tenant(row)
             except Exception:

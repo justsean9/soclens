@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from soclens.identity import normalize_analyst_id
+from soclens.platform.identity import normalize_analyst_id
 from soclens.storage_repos.engine_base import (
     StorageEngineBase,
     _dialect_insert,
@@ -38,7 +38,7 @@ from soclens.storage_repos.tables import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 class UsersAuthMixin(StorageEngineBase):
     # ------------------------------------------------------------------

@@ -240,7 +240,7 @@ def test_run_web_server_empty_db_logs_startup_and_prints_url_without_token_in_de
     import threading
     import time
 
-    from soclens.settings import clear_session_overrides, invalidate_settings_cache
+    from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
 
     monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(tmp_path / "settings.json"))
     for key in (

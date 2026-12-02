@@ -13,7 +13,7 @@ import pytest
 import requests
 
 from soclens import cli
-from soclens.config import (
+from soclens.core_config.config import (
     DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OPENAI_BASE_URL,
     ConfigurationError,
@@ -23,7 +23,13 @@ from soclens.config import (
     get_local_llm_config,
     hydrate_secrets_from_store,
 )
-from soclens.llm import (
+from soclens.core_config.settings import (
+    clear_session_overrides,
+    invalidate_settings_cache,
+    save_profile_settings,
+    set_session_overrides,
+)
+from soclens.llm_runtime import (
     SOC_PROMPT_TEMPLATES,
     LocalLLMClient,
     LocalLLMConfigError,
@@ -31,12 +37,6 @@ from soclens.llm import (
     LocalLLMError,
     build_copilot_prompt,
     format_llm_copilot_context,
-)
-from soclens.settings import (
-    clear_session_overrides,
-    invalidate_settings_cache,
-    save_profile_settings,
-    set_session_overrides,
 )
 
 
@@ -710,7 +710,7 @@ def test_format_llm_copilot_context_renders_spl_query() -> None:
 
 
 def test_gemini_config_defaults_aliases_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    from soclens.config import DEFAULT_GEMINI_BASE_URL
+    from soclens.core_config.config import DEFAULT_GEMINI_BASE_URL
 
     for var in (
         "RF_LLM_PROVIDER",
@@ -994,7 +994,7 @@ def test_gemini_native_tool_calling_schema_sanitization_and_roundtrip() -> None:
 
 
 def test_gemini_prompt_blocked_and_audit_redaction() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     session = MagicMock(spec=requests.Session)
     session.request.return_value = _mock_response(
@@ -1109,7 +1109,7 @@ def test_cli_llm_chat_with_tools_flag_json(
             content="CLI tools summary: 7 events on cli-host-01.",
         )
 
-        with patch("soclens.splunk.SplunkClient", return_value=fake_splunk):
+        with patch("soclens.connectors.splunk.SplunkClient", return_value=fake_splunk):
             monkeypatch.setattr(
                 sys,
                 "argv",
@@ -1264,7 +1264,7 @@ def test_saved_llm_provider_model_base_url_and_gemini_default_model(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL
+    from soclens.core_config.config import DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL
 
     for var in (
         "RF_LLM_PROVIDER",
@@ -1336,7 +1336,7 @@ def test_discover_available_ai_models_queries_multiple_providers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.llm import discover_available_ai_models
+    from soclens.llm_runtime import discover_available_ai_models
     from tests.e2e.agentic_mocks import MockAgenticLLMAndCopilotServer
 
     for var in (
@@ -1398,7 +1398,7 @@ def test_discover_available_ai_models_queries_multiple_providers(
 
 
 def test_think_tags_and_splitter_support_thinking_thought_and_attributes() -> None:
-    from soclens.llm import _extract_think_tags, _ThinkTagStreamSplitter
+    from soclens.llm_runtime import _extract_think_tags, _ThinkTagStreamSplitter
 
     vis, thk = _extract_think_tags(
         '<thinking type="cot">Step 1 analysis.</thinking>\n'

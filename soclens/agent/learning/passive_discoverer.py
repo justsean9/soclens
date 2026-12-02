@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     _normalize_env_tenant_fields,
 )
-from soclens.knowledge_ai import (
+from soclens.knowledge import (
     detect_unmapped_fields,
     extract_tenant_info,
     infer_concrete_index_from_spl,

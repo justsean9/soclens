@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from soclens.config import normalize_llm_model_name
+from soclens.core_config.config import normalize_llm_model_name
 
 
 class LLMGeminiCodecMixin:

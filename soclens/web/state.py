@@ -11,42 +11,39 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_learning import SOCLearningManager
-from soclens.agent_orchestrator import SocAgentOrchestrator
-from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
-from soclens.agent_tools import ReadOnlyToolRegistry, build_default_readonly_registry
-from soclens.alert_cache import (
-    MAX_ALERT_CACHE_DAYS,
-    AlertCacheStore,
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.learning import SOCLearningManager
+from soclens.agent.orchestrator import InvestigationResult, SocAgentOrchestrator
+from soclens.agent.policy import AIPolicyConfig, AIPolicyStore
+from soclens.agent.tools import ReadOnlyToolRegistry, build_default_readonly_registry
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.sentinelone.site_mapper import S1SiteResolver
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
+    SPLUNK_ES_APP,
+    SplunkESClient,
 )
-from soclens.api_access import (
-    ApiAccessRegistry,
-)
-from soclens.client import RecordedFutureClient
-from soclens.config import (
+from soclens.core_config.config import (
     get_database_config,
     get_local_llm_config,
     get_splunk_config,
 )
-from soclens.event_tracker import (
+from soclens.events import (
+    MAX_ALERT_CACHE_DAYS,
+    AlertCacheStore,
     BackgroundTriageQueue,
     EventAIStore,
-    InvestigationResult,
     UniqueEvent,
 )
-from soclens.llm import LocalLLMClient
-from soclens.logging_bridge import AppLogHandler, AppLogStore, LogEntry
-from soclens.mock_api import MockAPIManager
-from soclens.osint import OSINTClient
-from soclens.s1_site_mapper import S1SiteResolver
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
-    SPLUNK_ES_APP,
-    SplunkESClient,
+from soclens.llm_runtime import LocalLLMClient
+from soclens.mock_lab import MockAPIManager
+from soclens.platform.api_access import (
+    ApiAccessRegistry,
 )
-from soclens.storage import DatabaseConfig, StorageManager, _sanitize_db_error
+from soclens.platform.logging_bridge import AppLogHandler, AppLogStore, LogEntry
+from soclens.storage_repos import DatabaseConfig, StorageManager, _sanitize_db_error
 from soclens.web.runtime.helpers import (
     _bounded_wire_preview,
     _describe_db_target,

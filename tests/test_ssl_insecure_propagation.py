@@ -13,9 +13,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from soclens import cli
-from soclens.agent_orchestrator import SocAgentOrchestrator
-from soclens.client import RecordedFutureClient
-from soclens.config import (
+from soclens.agent.orchestrator import SocAgentOrchestrator
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.core_config.config import (
     get_local_llm_config,
     get_osint_config,
     get_secret_store_config,
@@ -24,14 +28,10 @@ from soclens.config import (
     get_splunk_config,
     get_splunk_instances,
 )
-from soclens.llm import LocalLLMClient, discover_available_ai_models
+from soclens.core_config.settings import clear_profile_settings, save_profile_settings
+from soclens.llm_runtime import LocalLLMClient, discover_available_ai_models
 from soclens.logos.brand_sync import _resolve_extractor_config
 from soclens.logos.extractor import ExtractorConfig
-from soclens.osint import OSINTClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import clear_profile_settings, save_profile_settings
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
 from soclens.web import create_app
 
 

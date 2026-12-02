@@ -328,4 +328,4 @@ from soclens.core_config.config.service_resolvers import (
 from soclens.core_config.config.service_resolvers import (
     get_workspace_dir as get_workspace_dir,
 )
-from soclens.settings import get_effective_setting as get_effective_setting
+from soclens.core_config.settings import get_effective_setting as get_effective_setting

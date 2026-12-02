@@ -15,14 +15,14 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from soclens.agent_guards import frame_untrusted_tool_output
-from soclens.alert_cache import AlertCacheEntry
+from soclens.agent.guards import frame_untrusted_tool_output
 from soclens.cli import build_parser
-from soclens.doctor import format_doctor_report, run_doctor_checks
-from soclens.http_async import AsyncHTTPPool
-from soclens.logging_bridge import AppLogStore, LogEntry
-from soclens.storage import DatabaseConfig, StorageManager, user_profiles_table
-from soclens.storage_migrations import (
+from soclens.events import AlertCacheEntry
+from soclens.ops.doctor import format_doctor_report, run_doctor_checks
+from soclens.platform.http_async import AsyncHTTPPool
+from soclens.platform.logging_bridge import AppLogStore, LogEntry
+from soclens.storage_repos import DatabaseConfig, StorageManager, user_profiles_table
+from soclens.storage_repos.migrations import (
     POSTGRES_GIN_INDEX_STATEMENTS,
     SCHEMA_VERSION,
     PostgresSyncListener,
@@ -86,7 +86,7 @@ def test_postgres_dialect_pk_upgrade_and_gin_indexes(monkeypatch: pytest.MonkeyP
         def execute(self, stmt: Any, params: Any = None) -> None:
             executed_sql.append(str(stmt))
 
-    monkeypatch.setattr("soclens.storage_migrations.inspect", lambda _c: _FakeInspector())
+    monkeypatch.setattr("soclens.storage_repos.migrations.inspect", lambda _c: _FakeInspector())
     ensure_composite_pks_and_indexes(_FakeConn(), "postgres")
 
     joined = "\n".join(executed_sql)

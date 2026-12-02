@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
-from soclens.config import get_splunk_es_tenant_settings
+from soclens.connectors.splunk import _safe_bool
 from soclens.connectors.splunk_es.models_normalizers import (
     MC_RISK_ENTITY_TYPES,
     SPLUNK_TI_APP,
@@ -22,7 +22,7 @@ from soclens.connectors.splunk_es.models_normalizers import (
 from soclens.connectors.splunk_es.notables_detections_mixin import (
     SplunkESNotablesDetectionsMixin,
 )
-from soclens.splunk import _safe_bool
+from soclens.core_config.config import get_splunk_es_tenant_settings
 
 
 class SplunkESAssetsTIARMixin(SplunkESNotablesDetectionsMixin):

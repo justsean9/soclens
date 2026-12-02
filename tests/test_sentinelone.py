@@ -12,13 +12,13 @@ import pytest
 import requests
 
 from soclens import cli
-from soclens.config import ConfigurationError, SentinelOneConfig, get_sentinelone_config
-from soclens.sentinelone import (
+from soclens.connectors.sentinelone import (
     SentinelOneAuthError,
     SentinelOneClient,
     SentinelOneError,
     SentinelOneRateLimitError,
 )
+from soclens.core_config.config import ConfigurationError, SentinelOneConfig, get_sentinelone_config
 
 
 def _mock_response(
@@ -553,7 +553,7 @@ def test_mutation_guardrail_forbids_empty_or_unscoped_filter_before_network() ->
 
 
 def test_rate_pacer_clamps_and_paces_exclusion_cloning(monkeypatch: pytest.MonkeyPatch) -> None:
-    import soclens.sentinelone as s1_mod
+    import soclens.connectors.sentinelone.errors_guards as s1_guards_mod
 
     clock = {"now": 100.0}
     wait_calls: list[float] = []
@@ -565,7 +565,7 @@ def test_rate_pacer_clamps_and_paces_exclusion_cloning(monkeypatch: pytest.Monke
                 clock["now"] += timeout
             return self.is_set()
 
-    monkeypatch.setattr(s1_mod.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(s1_guards_mod.time, "monotonic", lambda: clock["now"])
     stop = _SpyEvent()
     sess = MagicMock(spec=requests.Session)
     sess.headers = {}
@@ -610,7 +610,7 @@ def test_rate_pacer_clamps_and_paces_exclusion_cloning(monkeypatch: pytest.Monke
 
 
 def test_tier_classification_site_enrichment_and_alert_grouping() -> None:
-    from soclens.config import S1TierConfig, get_s1_tier_config
+    from soclens.core_config.config import S1TierConfig, get_s1_tier_config
 
     tier_cfg = get_s1_tier_config(
         site_tenant_map={"Default site": "9999", "MDR-1234": "T-1234"},
@@ -1089,7 +1089,7 @@ def test_mutation_guardrail_rejects_blank_items_trailing_slashes_and_none_body()
 
 
 def test_rate_pacer_and_clone_reject_non_finite_rps() -> None:
-    import soclens.sentinelone as s1_mod
+    import soclens.connectors.sentinelone as s1_mod
 
     stop = threading.Event()
     for bad_rps in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0):
@@ -1230,7 +1230,7 @@ def test_mutation_guardrail_requires_filter_on_filter_scoped_paths_and_strips_qu
 
 
 def test_normalize_id_list_skips_none_and_rejects_bytes() -> None:
-    import soclens.sentinelone as s1_mod
+    import soclens.connectors.sentinelone as s1_mod
 
     assert s1_mod._normalize_id_list([None, "  ", " th-1 ", "th-1", "th-2"]) == ["th-1", "th-2"]  # type: ignore[list-item]
     with pytest.raises(ValueError, match="At least one non-empty ID"):
@@ -1468,7 +1468,7 @@ def test_all_list_methods_default_to_newest_first_sort_params() -> None:
 
 
 def test_sort_s1_records_newest_first_handles_mixed_formats_nested_and_missing() -> None:
-    from soclens.sentinelone import sort_s1_records_newest_first
+    from soclens.connectors.sentinelone import sort_s1_records_newest_first
 
     records = [
         {"id": "no-ts-1", "name": "alpha"},

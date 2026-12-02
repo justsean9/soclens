@@ -9,7 +9,7 @@ import threading
 from typing import TypeVar
 
 from soclens.ai_providers.base import BaseAIProvider
-from soclens.settings import register_setting_specs
+from soclens.core_config.settings import register_setting_specs
 
 logger = logging.getLogger("soclens.ai_providers")
 

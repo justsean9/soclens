@@ -13,9 +13,9 @@ from typing import Any
 import yaml
 from sigma.backends.splunk import SplunkBackend
 
-from soclens.config import ConfigurationError, get_rf_token, get_sigma_setting
+from soclens.core_config.config import ConfigurationError, get_rf_token, get_sigma_setting
 
-logger = logging.getLogger("soclens.sigma")
+logger = logging.getLogger("soclens.intel_engines.sigma")
 
 CACHE_FILE_NAME = "sigma_rules_cache.json"
 SIGMA_PIPELINES: tuple[str, ...] = (

@@ -91,7 +91,7 @@ sequenceDiagram
     B->>DB: Review & approve takeaway -> active for all workstations
 ```
 
-Key peer-coordination primitives in `soclens/storage.py`:
+Key peer-coordination primitives in `soclens/storage_repos/`:
 - **Distributed Polling Leases (`sync_leases`):** Peer-elected 15-minute fast poll (`scope="alert_15m_poll"`) with dynamic gap-recovery lookback, zero-change no-op skips, and adaptive backoff so 20 analysts don't hammer Splunk or SentinelOne with 20× identical polling requests.
 - **Cross-Instance Live Presence & Streaming (`chat_live_states`):** Live typing indicators, active tool-execution traces, and token-by-token AI response streaming synchronized across workstations over SSE (`/api/chat/presence`, `chat_live_state`).
 - **Shared Triage & Shareable Hunts:** Queue Triage Chats (`queue_item_chats`, `event_ai_panels`) are automatically shared per security event; Free-Form Threat Hunts (`freeform_threads`, `freeform_messages`) are private by default and shareable with the team in one click.
@@ -124,7 +124,7 @@ SOCLens is built to run cleanly on Windows, Linux, and macOS with a minimal depe
 
 ---
 
-## 5. Unified Storage Architecture (`soclens/storage.py`)
+## 5. Unified Storage Architecture (`soclens/storage_repos/`)
 
 SOCLens uses **SQLAlchemy 2.x** with multi-dialect support (`sqlite` WAL + FTS5 default, `postgres` via pure-Python `pg8000`, `mysql` via pure-Python `PyMySQL`, or custom DSNs) and 90-day configurable retention across **23 normalized tables**:
 
@@ -142,56 +142,45 @@ SOCLens uses **SQLAlchemy 2.x** with multi-dialect support (`sqlite` WAL + FTS5 
 
 ## 6. Codebase Module Map
 
-SOCLens uses focused domain subpackages paired with thin, backwards-compatible root facades:
+SOCLens uses a **strict 4-entrypoint package root** with focused domain subpackages and zero flat root-level shims:
 
 ```text
 soclens/
-├── cli.py                     # Facade → cli_commands/ (14-subcommand CLI entrypoint)
-├── config.py                  # Facade → core_config/config/ (models, HTTP transport, resolvers, DB/logging)
-├── settings.py                # Facade → core_config/settings/ (SETTING_SPECS, profiles, validators, resolution)
-├── settings_crypto.py         # Facade → core_config/crypto/ (OS keystores + AES-256-GCM envelope)
-├── storage.py                 # Facade → storage_repos/ (SQLAlchemy 2.x multi-dialect StorageManager, 23 tables)
-├── storage_migrations.py      # Facade → storage_repos/migrations.py (schema migrations & Postgres LISTEN/NOTIFY)
-├── alert_cache.py             # Facade → events/ (cache timeframes, item state reconciliation, AlertCacheStore)
-├── event_tracker.py           # Facade → events/ (normalizers, EventAIStore, BackgroundTriageQueue)
-├── knowledge_ai.py            # Facade → knowledge/ (tenant hygiene, synthesis, Splunk/S1/ticket scanners)
-├── research.py                # Facade → intel_engines/research/ (target resolution, pivots, orchestrator, renderers)
-├── sigma.py                   # Facade → intel_engines/sigma/ (config, field mappings, pySigma pipeline, export, REPL)
+├── __init__.py                # Package metadata & version
+├── __main__.py                # `python -m soclens` entrypoint
+├── cli.py                     # 14-subcommand CLI entrypoint → cli_commands/
+├── app_entry.py               # Runtime bootstrap & app wiring entrypoint
 │
 ├── core_config/               # Modular configuration, settings catalog, and AES-256-GCM crypto
 │   ├── config/                # models, http_transport, service_resolvers, ai_resolvers, secrets_db_logging
 │   ├── settings/              # specs_catalog, store_profiles, validators_parsers, resolution
 │   └── crypto/                # os_keystores (DPAPI/Keychain/SecretService/keyfile), envelope
-├── storage_repos/             # Modular SQLAlchemy repositories, tables, and versioned migrations
-├── events/                    # Unified event normalizers, AI panel store, triage queue, and alert cache
+├── platform/                  # Cross-cutting runtime primitives (api_access, http_async, identity, logging_bridge, perf, timezone, utils)
+├── ops/                       # Operational tooling (bundler, doctor)
+├── storage_repos/             # Modular SQLAlchemy 2.x StorageManager (manager.py), tables, migrations, domain repos
+├── events/                    # Unified event normalizers, AI panel store, triage queue, alert cache, filters, ocsf
 ├── knowledge/                 # Tenant hygiene, AI lesson synthesis, and parallel Splunk/S1/ticket scanners
 ├── intel_engines/             # Threat-intel engines: research/ (RF + OSINT) and sigma/ (pySigma → Splunk)
-├── connectors/                # BaseSecurityConnector registry & Splunk/Splunk ES/S1/RF connector packages
+├── connectors/                # BaseSecurityConnector registry & Splunk/Splunk ES/S1/RF/OSINT connector packages
 ├── ai_providers/              # BaseAIProvider registry (Ollama, OpenAI-compatible, Anthropic, Gemini, Copilot)
+├── copilot_runtime/           # Microsoft Enterprise Copilot auth & transports (M365, DirectLine, D2E, Security)
+├── llm_runtime/               # Local/Cloud LLM client & streaming runtime
 ├── agent/                     # Autonomous read-only ReAct orchestrator, 32-tool registry, audit, learning
 ├── cli_commands/              # Decomposed CLI parser & subcommand handlers
 ├── mock_lab/                  # DB-derived pseudonymized mock HTTP API servers & scenario lab
 ├── logos/                     # Brand logo extractor, pure-Python image validator, hash delta sync
 ├── secret_stores/             # 5 pluggable PAM providers (Vault, 1Password, Bitwarden, Delinea, Akeyless)
 │
-├── api_access.py              # SHA-256 credential-keyed 401/403 entitlement denial cache
-├── ocsf.py                    # OCSF alert & forensic audit normalization
-├── identity.py                # Cross-workstation analyst identity normalization
-├── timezone.py                # Consistent display timezone engine (default America/New_York)
-├── osint.py                   # 16 built-in passive OSINT modules (18 live feeds, zero extra deps)
-├── watchlist.py               # Recorded Future 21 ListType watchlist manager
-├── bundler.py                 # Air-gapped ZIP deployment packager
-│
 └── web/                       # Standalone Starlette/Uvicorn Web UI
     ├── app.py                 # ASGI app factory, static serving, 256-bit token auth middleware
     ├── launcher.py            # Frameless Edge/Chrome --app launcher
     ├── security.py            # Session cookies, CSRF, admin gate, loopback enforcement
-    ├── runtime/               # Facade: state.py (WebRuntimeState, background preloaders, 15m lease poller)
+    ├── runtime/               # state.py (WebRuntimeState, background preloaders, 15m lease poller)
     ├── sse.py                 # Server-Sent Events hub for live AI streaming & queue updates
-    ├── ai_routes/             # Facade: api_ai.py (Dual-Chat streaming, Queue Triage, Free-Form Hunt, Knowledge)
-    ├── workbenches/           # Facade: api_workbenches.py (Unified Queue, Closeout, Research, Splunk, S1, RF)
-    ├── admin_routes/          # Facade: api_admin.py (Admin Workbench, AI Policy, Watchlists, Brand Sync, Branding)
-    ├── settings_routes/       # Facade: api_settings.py (Settings, Encryption, PAM hydration, Profiles, DB test)
+    ├── ai_routes/             # api_ai.py (Dual-Chat streaming, Queue Triage, Free-Form Hunt, Knowledge)
+    ├── workbenches/           # api_workbenches.py (Unified Queue, Closeout, Research, Splunk, S1, RF)
+    ├── admin_routes/          # api_admin.py (Admin Workbench, AI Policy, Watchlists, Brand Sync, Branding)
+    ├── settings_routes/       # api_settings.py (Settings, Encryption, PAM hydration, Profiles, DB test)
     ├── api_mock.py            # Admin Mock RF & S1 Lab control endpoints
     └── static/                # Zero-CDN offline HTML/CSS/JS (6 views + 32 WCAG AA themes)
 ```

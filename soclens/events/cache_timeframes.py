@@ -10,10 +10,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from soclens.perf import fast_json_dumps, fast_json_loads
-from soclens.settings import get_setting_with_source
+from soclens.core_config.settings import get_setting_with_source
+from soclens.platform.perf import fast_json_dumps, fast_json_loads
 
-logger = logging.getLogger("soclens.alert_cache")
+logger = logging.getLogger("soclens.events")
 
 CACHE_SOURCE_RF = "rf_alerts_24h"
 CACHE_SOURCE_RF_PLAYBOOK = "rf_playbook_24h"
@@ -563,7 +563,7 @@ def is_uncacheable_beyond_30d(
     if key in ("any", "all", "all_time", "0") or key.startswith("older_"):
         return True
     if key == "custom":
-        from soclens.filters import compute_timeframe_bounds
+        from soclens.events.filters import compute_timeframe_bounds
 
         ref_now = time.time() if now is None else float(now)
         start_dt, _end_dt = compute_timeframe_bounds(
@@ -610,7 +610,7 @@ def entry_covers_timeframe(
             cov_since = None
 
     if key == "custom":
-        from soclens.filters import compute_timeframe_bounds
+        from soclens.events.filters import compute_timeframe_bounds
 
         start_dt, end_dt = compute_timeframe_bounds(
             "custom",

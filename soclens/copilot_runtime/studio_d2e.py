@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
-from soclens.config import (
+from soclens.core_config.config import (
     LocalLLMConfig,
     build_copilot_d2e_url,
     cancellable_http_call,

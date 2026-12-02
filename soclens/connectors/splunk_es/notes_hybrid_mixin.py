@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
-from soclens.config import get_splunk_es_tenant_settings
 from soclens.connectors.splunk_es.assets_ti_ar_mixin import SplunkESAssetsTIARMixin
 from soclens.connectors.splunk_es.models_normalizers import (
     _DISPOSITION_LABELS,
@@ -24,6 +23,7 @@ from soclens.connectors.splunk_es.models_normalizers import (
     normalize_mc_disposition,
     normalize_notable_status,
 )
+from soclens.core_config.config import get_splunk_es_tenant_settings
 
 
 class SplunkESNotesHybridMixin(SplunkESAssetsTIARMixin):

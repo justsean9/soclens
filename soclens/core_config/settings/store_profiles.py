@@ -46,11 +46,11 @@ from soclens.core_config.settings.specs_catalog import (
     validate_profile_name,
 )
 
-logger = logging.getLogger("soclens.settings")
+logger = logging.getLogger("soclens.core_config.settings")
 
 
 def _facade_attr(name: str, default: Any) -> Any:
-    facade = sys.modules.get("soclens.settings")
+    facade = sys.modules.get("soclens.core_config.settings")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default

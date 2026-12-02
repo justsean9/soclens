@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from soclens.client import RecordedFutureClient
-from soclens.config import ConfigurationError
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.core_config.config import ConfigurationError
 
 
 def _resp(

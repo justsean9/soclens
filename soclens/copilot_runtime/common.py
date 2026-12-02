@@ -12,13 +12,13 @@ from urllib.parse import urlparse
 import jwt
 import requests
 
-from soclens.config import (
+from soclens.core_config.config import (
     DEFAULT_M365_COPILOT_GRAPH_URL,
     LocalLLMConfig,
     build_copilot_d2e_url,
 )
 
-logger = logging.getLogger("soclens.copilot")
+logger = logging.getLogger("soclens.copilot_runtime")
 
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 _USER_AGENT = "SOCLens/3.0"
@@ -226,8 +226,8 @@ def _short_graph_scopes(scopes: list[str], resource: str) -> list[str]:
 
 
 def _resolve_copilot_attr(name: str, default: Any) -> Any:
-    """Resolve monkeypatchable attributes from ``soclens.copilot`` when loaded."""
-    facade = sys.modules.get("soclens.copilot")
+    """Resolve monkeypatchable attributes from ``soclens.copilot_runtime`` when loaded."""
+    facade = sys.modules.get("soclens.copilot_runtime")
     if facade is not None and hasattr(facade, name):
         return getattr(facade, name)
     return default

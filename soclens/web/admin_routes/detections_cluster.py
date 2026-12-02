@@ -12,7 +12,17 @@ from urllib.parse import quote
 import anyio
 from starlette.requests import Request
 
-from soclens.alert_cache import (
+from soclens.connectors.splunk import (
+    SplunkValidator,
+    parse_savedsearches_files,
+)
+from soclens.connectors.splunk_es import (
+    SPLUNK_ES_APP,
+    SplunkESClient,
+    validate_backfill_window,
+)
+from soclens.core_config.config import get_splunk_config
+from soclens.events import (
     ALL_CACHE_SOURCES,
     FAST_POLL_WINDOW_SECONDS,
     MAX_ALERT_CACHE_DAYS,
@@ -22,24 +32,14 @@ from soclens.alert_cache import (
     get_source_fast_poll_seconds,
     get_source_refresh_seconds,
 )
-from soclens.bundler import create_bundle
-from soclens.config import get_splunk_config
-from soclens.sigma import (
+from soclens.intel_engines.sigma import (
     SIGMA_PIPELINES,
     convert_sigma_rule,
     export_rules_to_splunk,
     load_rules,
     search_rules,
 )
-from soclens.splunk import (
-    SplunkValidator,
-    parse_savedsearches_files,
-)
-from soclens.splunk_es import (
-    SPLUNK_ES_APP,
-    SplunkESClient,
-    validate_backfill_window,
-)
+from soclens.ops.bundler import create_bundle
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,
@@ -833,7 +833,7 @@ async def admin_cluster_status_endpoint(request: Request) -> JSONResponse:
 
 async def admin_branding_endpoint(request: Request) -> JSONResponse:
     """Read, update, or reset DB-backed interface branding settings (--admin)."""
-    from soclens.storage import DEFAULT_UI_BRANDING, validate_ui_branding_input
+    from soclens.storage_repos import DEFAULT_UI_BRANDING, validate_ui_branding_input
 
     runtime: WebRuntimeState = request.app.state.runtime
     denied = _require_admin(request)

@@ -1,14 +1,14 @@
-"""Unit tests for package-backed performance primitives (`soclens.perf`) and system integrations."""
+"""Unit tests for package-backed performance primitives (`soclens.platform.perf`) and system integrations."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from soclens.config import ConfiguredSession
-from soclens.doctor import run_doctor_checks
-from soclens.osint import OSINTClient
-from soclens.perf import (
+from soclens.connectors.osint import OSINTClient
+from soclens.core_config.config import ConfiguredSession
+from soclens.ops.doctor import run_doctor_checks
+from soclens.platform.perf import (
     HAS_DATEUTIL,
     HAS_DISKCACHE,
     HAS_JQ,
@@ -25,7 +25,7 @@ from soclens.perf import (
     parse_flexible_datetime,
     parse_http_retry_after,
 )
-from soclens.timezone import parse_iso_datetime
+from soclens.platform.timezone import parse_iso_datetime
 
 
 def test_fast_json_compact_roundtrip_and_types(tmp_path: Path) -> None:

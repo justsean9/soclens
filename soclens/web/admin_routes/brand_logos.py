@@ -24,8 +24,7 @@ from starlette.responses import (
     Response,
 )
 
-from soclens.api_access import credential_fingerprint
-from soclens.config import (
+from soclens.core_config.config import (
     ConfiguredSession,
     suppress_insecure_ssl_warnings,
 )
@@ -54,6 +53,7 @@ from soclens.logos.hashing import (
     compute_image_hashes,
     load_ignored_hashes,
 )
+from soclens.platform.api_access import credential_fingerprint
 from soclens.web.security import (
     parse_strict_bool,
     redact_web_payload,

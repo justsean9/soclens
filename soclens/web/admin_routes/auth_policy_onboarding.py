@@ -8,8 +8,8 @@ from typing import Any
 import anyio
 from starlette.requests import Request
 
-from soclens.agent_tools import READONLY_TOOL_NAMES
-from soclens.settings import (
+from soclens.agent.tools import READONLY_TOOL_NAMES
+from soclens.core_config.settings import (
     SETTING_SPECS,
     SETTING_SPECS_BY_KEY,
     get_profile_settings,
@@ -400,7 +400,7 @@ async def admin_ai_policy_endpoint(request: Request) -> JSONResponse:
         )
 
     def _post() -> tuple[dict[str, Any], int]:
-        from soclens.agent_policy import AIPolicyConfig, _normalize_env_tenant_fields
+        from soclens.agent.policy import AIPolicyConfig, _normalize_env_tenant_fields
 
         updates = {k: v for k, v in body.items() if k in _AI_POLICY_ALLOWED_FIELDS}
         action = str(body.get("action") or "save").strip().lower()
@@ -690,7 +690,7 @@ async def onboarding_status_endpoint(request: Request) -> JSONResponse:
 
 async def onboarding_configure_db_endpoint(request: Request) -> JSONResponse:
     """Configure Local vs Hosted DB during onboarding, initialize schema, and report Admin password state."""
-    from soclens.settings import save_profile_settings
+    from soclens.core_config.settings import save_profile_settings
 
     runtime: WebRuntimeState = request.app.state.runtime
     try:
@@ -892,7 +892,11 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "User password is required."}, status_code=400)
 
     def _run() -> tuple[dict[str, Any], int]:
-        from soclens.settings import list_profiles, save_profile_settings, set_active_profile
+        from soclens.core_config.settings import (
+            list_profiles,
+            save_profile_settings,
+            set_active_profile,
+        )
 
         if active_profile:
             known_profs = set(list_profiles()) | set(runtime.storage.list_controlled_profiles()) | {"default"}
@@ -961,7 +965,7 @@ async def onboarding_setup_user_endpoint(request: Request) -> JSONResponse:
         if tz_val:
             local_updates["soclens_timezone"] = tz_val
             try:
-                from soclens.timezone import set_active_timezone
+                from soclens.platform.timezone import set_active_timezone
 
                 set_active_timezone(tz_val)
             except Exception:

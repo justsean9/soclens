@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from soclens.settings import save_profile_settings
+from soclens.core_config.settings import save_profile_settings
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import exchange_web_auth
 

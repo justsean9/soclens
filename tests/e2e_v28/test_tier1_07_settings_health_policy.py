@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from soclens.api_access import credential_fingerprint
+from soclens.platform.api_access import credential_fingerprint
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import READONLY_32_TOOLS
 

@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from soclens.config import SplunkESTenantConfig
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
     SplunkESClient,
     SplunkESError,
     extract_custom_fields,
     extract_finding_tenant,
 )
+from soclens.core_config.config import SplunkESTenantConfig
 from tests.e2e import conftest as _e2e_conftest
 from tests.e2e import v21_mocks as _v21_mocks
 

@@ -19,8 +19,8 @@ from sqlalchemy import (
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.identity import analyst_ids_match, normalize_analyst_id
+from soclens.agent.audit import redact_sensitive_data
+from soclens.platform.identity import analyst_ids_match, normalize_analyst_id
 from soclens.storage_repos.engine_base import (
     _json_dumps_safe,
     _now_iso,
@@ -34,7 +34,7 @@ from soclens.storage_repos.tables import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 
 class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):

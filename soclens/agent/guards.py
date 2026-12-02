@@ -1,7 +1,7 @@
 """Prompt-injection, invisible-Unicode, and credential-hygiene guards for SOC learning & tool outputs.
 
 Adapted from Hermes agent ``threat_patterns.py`` / ``skills_guard.py`` patterns and
-combined with ``soclens.agent_audit.redact_sensitive_data`` so untrusted alert
+combined with ``soclens.agent.audit.redact_sensitive_data`` so untrusted alert
 payloads or malicious markdown files cannot poison SOC agent memory or leak secrets.
 """
 
@@ -12,8 +12,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
-from soclens.agent_audit import redact_sensitive_data
-from soclens.perf import compile_fast_regex
+from soclens.agent.audit import redact_sensitive_data
+from soclens.platform.perf import compile_fast_regex
 
 MAX_SCAN_CHARS: int = 65_536
 _CHUNK_OVERLAP: int = 4096

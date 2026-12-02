@@ -25,7 +25,7 @@ from sqlalchemy import (
 
 _PyList = list
 _T = TypeVar("_T")
-logger = logging.getLogger("soclens.storage")
+logger = logging.getLogger("soclens.storage_repos")
 
 SUPPORTED_DB_BACKENDS: tuple[str, ...] = ("sqlite", "postgres", "mysql", "custom")
 DEFAULT_RETENTION_DAYS: int = 90

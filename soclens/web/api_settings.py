@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from soclens.config import get_secret_store_config, hydrate_secrets_from_store
-from soclens.llm import LocalLLMClient
-from soclens.settings import is_settings_locked
-from soclens.splunk import SplunkValidator
-from soclens.storage import test_db_connection
+from soclens.connectors.splunk import SplunkValidator
+from soclens.core_config.config import get_secret_store_config, hydrate_secrets_from_store
+from soclens.core_config.settings import is_settings_locked
+from soclens.llm_runtime import LocalLLMClient
+from soclens.storage_repos import test_db_connection
 
 from .settings_routes import (
     _AI_CACHE_INVALIDATION_KEYS,

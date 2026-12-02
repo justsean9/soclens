@@ -9,23 +9,23 @@ from urllib.parse import quote
 import anyio
 from starlette.requests import Request
 
-from soclens.agent_tools import validate_readonly_spl
-from soclens.alert_cache import (
+from soclens.agent.tools import validate_readonly_spl
+from soclens.connectors.osint import OSINT_SOURCE_CATALOG
+from soclens.connectors.splunk.rf_enrichment import SplunkRFEnricher
+from soclens.connectors.splunk_es import (
+    NOTABLE_STATUS_LABELS,
+    SplunkESError,
+)
+from soclens.events import (
     CACHE_SOURCE_ES,
     entry_covered_seconds,
 )
-from soclens.filters import (
+from soclens.events.filters import (
     SPLUNK_ES_PRESETS,
     SPLUNK_TIME_PRESETS,
     timestamp_matches_timeframe,
 )
-from soclens.osint import OSINT_SOURCE_CATALOG
-from soclens.research import OSINT_MODULES, RESEARCH_MODULES, research_target
-from soclens.splunk_es import (
-    NOTABLE_STATUS_LABELS,
-    SplunkESError,
-)
-from soclens.splunk_rf_enrichment import SplunkRFEnricher
+from soclens.intel_engines.research import OSINT_MODULES, RESEARCH_MODULES, research_target
 from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,

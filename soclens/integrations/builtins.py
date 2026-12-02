@@ -5,21 +5,22 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     SOURCE_CATEGORY_RF,
     SOURCE_CATEGORY_S1,
     SOURCE_CATEGORY_SPLUNK_ES,
 )
-from soclens.alert_cache import (
+from soclens.core_config.config import (
+    get_rf_token,
+    get_sentinelone_instances,
+    get_splunk_instances,
+)
+from soclens.core_config.settings import SETTING_SPECS
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
     CACHE_SOURCE_S1,
-)
-from soclens.config import (
-    get_rf_token,
-    get_sentinelone_instances,
-    get_splunk_instances,
 )
 from soclens.integrations.base import (
     BaseSecurityConnector,
@@ -28,7 +29,6 @@ from soclens.integrations.base import (
     ConnectorCloseoutSchema,
 )
 from soclens.integrations.registry import register_connector
-from soclens.settings import SETTING_SPECS
 
 
 @register_connector

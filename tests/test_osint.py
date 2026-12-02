@@ -1,4 +1,4 @@
-"""Offline unit & local mock HTTP server tests for soclens.osint, unified research & CLI."""
+"""Offline unit & local mock HTTP server tests for soclens.connectors.osint, unified research & CLI."""
 
 from __future__ import annotations
 
@@ -15,10 +15,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-import soclens.settings as settings_mod
+import soclens.core_config.settings as settings_mod
 from soclens.cli import main as cli_main
-from soclens.config import OSINTConfig, get_osint_config
-from soclens.osint import (
+from soclens.connectors.osint import (
     OSINT_MODULES,
     OSINT_SOURCE_CATALOG,
     OSINTClient,
@@ -26,7 +25,8 @@ from soclens.osint import (
     is_public_ip,
     resolve_osint_source_key,
 )
-from soclens.research import (
+from soclens.core_config.config import OSINTConfig, get_osint_config
+from soclens.intel_engines.research import (
     compute_unified_verdict,
     export_dossier_json,
     export_dossier_markdown,
@@ -653,7 +653,7 @@ def test_osint_domain_full_chain_against_local_mock_http_server(
 ) -> None:
     # 198.51.100.42 is RFC 5737 TEST-NET-2 (is_global=False in Python 3.12);
     # allow RFC 5737 test IP through is_public_ip for offline mock server testing
-    monkeypatch.setattr("soclens.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
+    monkeypatch.setattr("soclens.connectors.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
 
     cfg = OSINTConfig(
         enabled=True,
@@ -724,7 +724,7 @@ def test_osint_ip_hash_cve_asn_private_ip_fallback_and_rate_limit(
     assert priv["osint_rdap"].status == "skipped"
 
     # Missing free keys report not_configured cleanly with signup hints
-    monkeypatch.setattr("soclens.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
+    monkeypatch.setattr("soclens.connectors.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
     ip_res = osint_nokey.enrich_target("198.51.100.42", "ip")
     assert ip_res["osint_dns"].status == "ok"
     assert "c2-host.badsite.example" in ip_res["osint_dns"].data["ptr"]
@@ -780,7 +780,7 @@ def test_unified_rf_plus_osint_dossier_verdict_pivots_and_exports(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("soclens.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
+    monkeypatch.setattr("soclens.connectors.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
     rf = MagicMock()
     rf.asi_api_key = None
     rf.riskrecon_token = None
@@ -858,7 +858,7 @@ def test_cli_research_osint_and_unified_flags(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("soclens.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
+    monkeypatch.setattr("soclens.connectors.osint.is_public_ip", lambda ip: ip == "198.51.100.42" or is_public_ip(ip))
 
     # 1. List all free OSINT sources without any RF API token
     with patch.dict(os.environ, {}, clear=False):
@@ -875,7 +875,7 @@ def test_cli_research_osint_and_unified_flags(
         endpoints=mock_osint_server,
         workspace_dir=tmp_path,
     )
-    with patch("soclens.research.OSINTClient", return_value=fake_client):
+    with patch("soclens.intel_engines.research.OSINTClient", return_value=fake_client):
         with patch.object(
             sys,
             "argv",

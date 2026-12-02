@@ -8,15 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from soclens.config import classify_site_tier
-from soclens.sentinelone import (
+from soclens.connectors.sentinelone import (
     MAX_EXCLUSION_CLONE_RPS,
     SentinelOneAuthError,
     SentinelOneClient,
     SentinelOneRateLimitError,
     _format_cloned_description,
 )
-from soclens.settings import validate_settings_values
+from soclens.core_config.config import classify_site_tier
+from soclens.core_config.settings import validate_settings_values
 from tests.e2e import conftest as _e2e_conftest
 from tests.e2e import v21_mocks as _v21_mocks
 

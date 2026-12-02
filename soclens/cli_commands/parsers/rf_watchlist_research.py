@@ -5,20 +5,20 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from soclens.client import (
+from soclens.connectors.osint import OSINT_MODULES
+from soclens.connectors.recorded_future import (
     LIST_TYPES,
     MALWARE_INTEL_FIELDS,
     PFI_PIPELINES,
     PLAYBOOK_CATEGORY_PATH_MAP,
 )
+from soclens.intel_engines.research import (
+    ALL_RESEARCH_MODULES,
+)
 from soclens.logos.brand_sync import (
     BRAND_ROW_SORT_FIELDS,
     BRAND_SYNC_ISSUE_CATEGORIES,
     DEFAULT_STATE_FILENAME,
-)
-from soclens.osint import OSINT_MODULES
-from soclens.research import (
-    ALL_RESEARCH_MODULES,
 )
 
 

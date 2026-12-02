@@ -9,8 +9,8 @@ from typing import Any
 import requests
 import urllib3
 
-from soclens.config import LocalLLMConfig, cancellable_http_call
-from soclens.perf import compute_retry_delay
+from soclens.core_config.config import LocalLLMConfig, cancellable_http_call
+from soclens.platform.perf import compute_retry_delay
 
 from .activity_parser import _StreamThinkSplitter
 from .auth import CopilotTokenResolver

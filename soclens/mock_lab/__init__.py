@@ -1,4 +1,4 @@
-"""Modular subpackage backing `soclens.mock_api`."""
+"""Modular subpackage backing `soclens.mock_lab`."""
 
 from __future__ import annotations
 

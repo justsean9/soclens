@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_tools import FORBIDDEN_MUTATING_METHOD_NAMES
-from soclens.alert_cache import CACHE_SOURCE_S1
-from soclens.client import RecordedFutureClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
+from soclens.agent.tools import FORBIDDEN_MUTATING_METHOD_NAMES
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.events import CACHE_SOURCE_S1
 from soclens.web.security import StreamingSecretRedactor, redact_web_payload
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import (
@@ -1130,7 +1130,7 @@ def test_settings_session_overrides_rejects_unknown_and_invalid_values(
     authed_v28_client: V28ClientBundle,
 ) -> None:
     """POST /api/settings session_overrides & target='session' reject unknown keys and invalid values with 400 without mutating runtime settings."""
-    from soclens.settings import get_effective_setting
+    from soclens.core_config.settings import get_effective_setting
 
     client = authed_v28_client.client
     headers = authed_v28_client.headers

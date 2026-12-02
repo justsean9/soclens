@@ -20,21 +20,26 @@ from typing import Any
 import pytest
 
 import soclens.web.api_ai as api_ai_mod
-from soclens.agent_audit import redact_sensitive_data
-from soclens.agent_guards import PromptAndSecretGuard
-from soclens.alert_cache import CACHE_SOURCE_ES, CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK
-from soclens.api_access import ApiAccessRegistry, credential_fingerprint
-from soclens.client import RecordedFutureClient, RecordedFutureError
-from soclens.config import (
+from soclens.agent.audit import redact_sensitive_data
+from soclens.agent.guards import PromptAndSecretGuard
+from soclens.connectors.recorded_future import RecordedFutureClient, RecordedFutureError
+from soclens.core_config.config import (
     DEFAULT_GEMINI_MODEL,
     LLM_MODEL_SENTINELS,
     get_local_llm_config,
     normalize_llm_model_name,
 )
-from soclens.filters import build_alerts_v3_triggered_param, build_playbook_date_range
-from soclens.llm import LocalLLMClient, LocalLLMConfigError, LocalLLMError, ProviderModelsResult
-from soclens.logging_bridge import LOG_SOURCE_OPTIONS, classify_log_source
-from soclens.settings import save_profile_settings
+from soclens.core_config.settings import save_profile_settings
+from soclens.events import CACHE_SOURCE_ES, CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK
+from soclens.events.filters import build_alerts_v3_triggered_param, build_playbook_date_range
+from soclens.llm_runtime import (
+    LocalLLMClient,
+    LocalLLMConfigError,
+    LocalLLMError,
+    ProviderModelsResult,
+)
+from soclens.platform.api_access import ApiAccessRegistry, credential_fingerprint
+from soclens.platform.logging_bridge import LOG_SOURCE_OPTIONS, classify_log_source
 from soclens.web import create_app
 from soclens.web.api_workbenches import _extract_rf_org_name
 from soclens.web.security import redact_web_payload
@@ -896,7 +901,7 @@ def test_web_runtime_file_sink_debug_capture_and_classification(tmp_path: Path) 
             assert getattr(runtime.log_store, "_file_sink_path", None) == debug_log_path
 
             logging.getLogger("soclens.web").debug("web-debug-sink-marker-111")
-            logging.getLogger("soclens.llm").debug("llm-debug-sink-marker-222")
+            logging.getLogger("soclens.llm_runtime").debug("llm-debug-sink-marker-222")
 
             assert debug_log_path.is_file()
             sink_text = debug_log_path.read_text(encoding="utf-8")
@@ -1711,8 +1716,8 @@ def test_ai_note_prompts_forbid_unverified_actions_and_support_analyst_context(
     tmp_path: Path,
 ) -> None:
     """AI note templates & orchestrator must never invent actions; analyst context flows through."""
-    from soclens.agent_orchestrator import InvestigationResult, SocAgentOrchestrator
-    from soclens.llm import SOC_PROMPT_TEMPLATES
+    from soclens.agent.orchestrator import InvestigationResult, SocAgentOrchestrator
+    from soclens.llm_runtime import SOC_PROMPT_TEMPLATES
 
     for key in ("draft_closing_note", "concise_ticket_note", "triage_alert", "detailed_incident_report"):
         sys_p = SOC_PROMPT_TEMPLATES[key]["system_prompt"].lower()
@@ -1830,9 +1835,9 @@ def test_closing_note_grounding_and_detailed_report_full_investigation(
     tmp_path: Path,
 ) -> None:
     """Option A note prompts forbid inventing logs while detailed_incident_report runs full tools."""
-    from soclens.agent_orchestrator import SocAgentOrchestrator
-    from soclens.config import LocalLLMConfig
-    from soclens.llm import SOC_PROMPT_TEMPLATES
+    from soclens.agent.orchestrator import SocAgentOrchestrator
+    from soclens.core_config.config import LocalLLMConfig
+    from soclens.llm_runtime import SOC_PROMPT_TEMPLATES
 
     for key in ("draft_closing_note", "concise_ticket_note"):
         sys_p = SOC_PROMPT_TEMPLATES[key]["system_prompt"].lower()
@@ -2029,7 +2034,7 @@ def test_queue_detail_endpoint_returns_structured_sections_and_fetches_rf_detail
     tmp_path: Path,
 ) -> None:
     """Queue never fabricates close notes for untouched items and /api/queue/detail loads structured fields."""
-    from soclens.alert_cache import (
+    from soclens.events import (
         CACHE_SOURCE_ES,
         CACHE_SOURCE_RF,
         CACHE_SOURCE_RF_PLAYBOOK,
@@ -2556,8 +2561,8 @@ def test_web_timezone_default_eastern_api_persistence_and_clock_contracts(
     tmp_path: Path,
 ) -> None:
     """Verify default America/New_York timezone, /api/timezone, settings persistence, and clock UI."""
-    from soclens.settings import get_profile_settings
-    from soclens.timezone import get_active_timezone, reset_active_timezone
+    from soclens.core_config.settings import get_profile_settings
+    from soclens.platform.timezone import get_active_timezone, reset_active_timezone
 
     reset_active_timezone()
     app = create_app(workspace_dir=tmp_path, bootstrap_token="tz-web-tok")

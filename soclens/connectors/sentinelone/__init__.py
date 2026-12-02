@@ -1,6 +1,5 @@
 """SentinelOne connector subpackage."""
 
-from soclens.config import SentinelOneConfig
 from soclens.connectors.sentinelone.client import SentinelOneClient
 from soclens.connectors.sentinelone.errors_guards import (
     _FILTER_SCOPED_MUTATION_PATHS as _FILTER_SCOPED_MUTATION_PATHS,
@@ -95,6 +94,7 @@ from soclens.connectors.sentinelone.errors_guards import (
 from soclens.connectors.sentinelone.errors_guards import (
     _strip_readonly_policy_keys as _strip_readonly_policy_keys,
 )
+from soclens.core_config.config import SentinelOneConfig
 
 __all__ = [
     "ALERT_GROUPING_MODES",

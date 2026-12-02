@@ -305,7 +305,7 @@ def validate_settings_values(values: Mapping[str, str | None]) -> list[tuple[str
                 errors.append((canon, f"{label}: {exc}"))
         elif canon == "soclens_timezone":
             try:
-                from soclens.timezone import resolve_timezone
+                from soclens.platform.timezone import resolve_timezone
 
                 resolve_timezone(cleaned)
             except Exception as exc:

@@ -30,7 +30,7 @@ from soclens.core_config.config.models import (
     _eff_setting,
 )
 from soclens.core_config.config.service_resolvers import get_workspace_dir
-from soclens.settings import (
+from soclens.core_config.settings import (
     AKEYLESS_AUTH_MODES,
     COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
@@ -49,7 +49,7 @@ from soclens.settings import (
 )
 
 if TYPE_CHECKING:
-    from soclens.storage import DatabaseConfig
+    from soclens.storage_repos import DatabaseConfig
 
 def _normalize_optional_url(value: str | None, *, default: str = "") -> str:
     cleaned = _clean_optional_str(value)
@@ -597,7 +597,7 @@ def get_database_config(
     analyst_id: str | None = None,
 ) -> DatabaseConfig:
     """Resolve unified SQLAlchemy database settings from args, session, env, or settings."""
-    from soclens.storage import DatabaseConfig
+    from soclens.storage_repos import DatabaseConfig
 
     def _opt_str(explicit: str | None, key: str, *, include_default: bool = False) -> str | None:
         if explicit is not None:

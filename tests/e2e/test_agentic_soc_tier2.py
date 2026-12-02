@@ -37,8 +37,8 @@ def _find_tool(registry: Any, category: str, *keywords: str) -> Any:
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_registry_rejects_non_readonly_and_forbidden_names() -> None:
-    from soclens.agent_policy import SOURCE_CATEGORY_S1
-    from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+    from soclens.agent.policy import SOURCE_CATEGORY_S1
+    from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
 
     registry = ReadOnlyToolRegistry()
     with pytest.raises((ValueError, TypeError)):
@@ -68,7 +68,7 @@ def test_tier2_f2_registry_rejects_non_readonly_and_forbidden_names() -> None:
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_validate_readonly_spl_blocks_all_mutating_commands() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     dangerous = [
         "index=main | outputlookup evil.csv",
@@ -91,7 +91,7 @@ def test_tier2_f2_validate_readonly_spl_blocks_all_mutating_commands() -> None:
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_validate_readonly_spl_blocks_subsearch_bypass() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     ok, reason = validate_readonly_spl(
         "index=main [search index=notable | outputlookup sub_exfil.csv | return src]"
@@ -101,7 +101,7 @@ def test_tier2_f2_validate_readonly_spl_blocks_subsearch_bypass() -> None:
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_validate_readonly_spl_blocks_case_whitespace_multiline_tricks() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     tricks = [
         "index=main |   OuTpUtLoOkUp   evil.csv",
@@ -115,7 +115,7 @@ def test_tier2_f2_validate_readonly_spl_blocks_case_whitespace_multiline_tricks(
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_validate_readonly_spl_handles_empty_or_whitespace() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     for empty_val in ("", "   ", "\n\t  "):
         ok, reason = validate_readonly_spl(empty_val)
@@ -124,9 +124,9 @@ def test_tier2_f2_validate_readonly_spl_handles_empty_or_whitespace() -> None:
 
 @pytest.mark.feature("F2")
 def test_tier2_f2_unknown_tool_execution_fails_closed_and_audits(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     audit = AuditLogStore()
@@ -149,9 +149,9 @@ def test_tier2_f2_blocked_spl_executes_zero_splunk_http_requests(
     agentic_workspace: Path,
     mock_splunk_es_server: Any,
 ) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import SOURCE_CATEGORY_SPLUNK, AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import SOURCE_CATEGORY_SPLUNK, AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
 
     registry = build_default_readonly_registry()
     spl_tool = _find_tool(registry, SOURCE_CATEGORY_SPLUNK, "search", "spl")
@@ -178,7 +178,7 @@ def test_tier2_f2_blocked_spl_executes_zero_splunk_http_requests(
 
 @pytest.mark.feature("F3")
 def test_tier2_f3_evaluate_permission_denies_ask_only_even_when_all_toggles_on() -> None:
-    from soclens.agent_policy import SOURCE_CATEGORY_RF, AIPolicyConfig, evaluate_tool_permission
+    from soclens.agent.policy import SOURCE_CATEGORY_RF, AIPolicyConfig, evaluate_tool_permission
 
     dec = evaluate_tool_permission(
         "rf_lookup_ioc_or_cve",
@@ -192,7 +192,7 @@ def test_tier2_f3_evaluate_permission_denies_ask_only_even_when_all_toggles_on()
 
 @pytest.mark.feature("F3")
 def test_tier2_f3_evaluate_permission_denies_when_cross_search_disabled() -> None:
-    from soclens.agent_policy import SOURCE_CATEGORY_RF, AIPolicyConfig, evaluate_tool_permission
+    from soclens.agent.policy import SOURCE_CATEGORY_RF, AIPolicyConfig, evaluate_tool_permission
 
     dec = evaluate_tool_permission(
         "rf_lookup_ioc_or_cve",
@@ -220,7 +220,7 @@ def test_tier2_f3_evaluate_permission_denies_each_disabled_source(
     category: str,
     tool_name: str,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig, evaluate_tool_permission
+    from soclens.agent.policy import AIPolicyConfig, evaluate_tool_permission
 
     policy = AIPolicyConfig(**{field_name: False})
     dec = evaluate_tool_permission(tool_name, category, True, "full_investigation", policy)
@@ -229,7 +229,7 @@ def test_tier2_f3_evaluate_permission_denies_each_disabled_source(
 
 @pytest.mark.feature("F3")
 def test_tier2_f3_evaluate_permission_denies_tool_in_disabled_tools() -> None:
-    from soclens.agent_policy import SOURCE_CATEGORY_S1, AIPolicyConfig, evaluate_tool_permission
+    from soclens.agent.policy import SOURCE_CATEGORY_S1, AIPolicyConfig, evaluate_tool_permission
 
     dec = evaluate_tool_permission(
         "s1_list_threats",
@@ -243,7 +243,7 @@ def test_tier2_f3_evaluate_permission_denies_tool_in_disabled_tools() -> None:
 
 @pytest.mark.feature("F3")
 def test_tier2_f3_evaluate_permission_denies_non_readonly_even_when_all_toggles_on() -> None:
-    from soclens.agent_policy import SOURCE_CATEGORY_S1, AIPolicyConfig, evaluate_tool_permission
+    from soclens.agent.policy import SOURCE_CATEGORY_S1, AIPolicyConfig, evaluate_tool_permission
 
     dec = evaluate_tool_permission(
         "s1_list_threats",
@@ -259,7 +259,7 @@ def test_tier2_f3_evaluate_permission_denies_non_readonly_even_when_all_toggles_
 def test_tier2_f3_policy_store_recovers_safely_from_missing_and_corrupt_json(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyStore
+    from soclens.agent.policy import AIPolicyStore
 
     store = AIPolicyStore()
     missing_loaded = store.load()
@@ -280,7 +280,7 @@ def test_tier2_f3_policy_store_recovers_safely_from_missing_and_corrupt_json(
 
 @pytest.mark.feature("F4")
 def test_tier2_f4_redact_sensitive_data_nested_secret_formats() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     secrets = [
         "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sigval123",
@@ -308,7 +308,7 @@ def test_tier2_f4_redact_sensitive_data_nested_secret_formats() -> None:
 def test_tier2_f4_audit_store_tolerates_missing_empty_and_corrupt_lines(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store = AuditLogStore()
     assert store.query() == []
@@ -333,7 +333,7 @@ def test_tier2_f4_audit_store_tolerates_missing_empty_and_corrupt_lines(
 
 @pytest.mark.feature("F4")
 def test_tier2_f4_audit_store_compound_filters_and_limit(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store = AuditLogStore()
     for idx in range(6):
@@ -358,7 +358,7 @@ def test_tier2_f4_audit_store_compound_filters_and_limit(agentic_workspace: Path
 def test_tier2_f4_audit_store_persists_policy_change_and_error_entries(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
+    from soclens.agent.audit import AuditEntry, AuditLogStore
 
     store1 = AuditLogStore()
     store1.append(
@@ -400,10 +400,10 @@ def test_tier2_f4_audit_store_persists_policy_change_and_error_entries(
 
 @pytest.mark.feature("F6")
 def test_tier2_f6_osint_disabled_fails_gracefully(agentic_workspace: Path) -> None:
-    from soclens.agent_audit import AuditLogStore
-    from soclens.agent_policy import SOURCE_CATEGORY_OSINT, AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.config import get_osint_config
+    from soclens.agent.audit import AuditLogStore
+    from soclens.agent.policy import SOURCE_CATEGORY_OSINT, AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.core_config.config import get_osint_config
     from tests.e2e.agentic_mocks import MockOSINTServer
 
     # 1. agentic_workspace preserves tests/conftest.py offline default
@@ -468,7 +468,7 @@ def test_tier2_f6_osint_disabled_fails_gracefully(agentic_workspace: Path) -> No
 
 @pytest.mark.feature("F7")
 def test_tier2_f7_mark_seen_batch_never_reemits_seen_events(agentic_workspace: Path) -> None:
-    from soclens.event_tracker import EventAIStore, normalize_unique_event
+    from soclens.events import EventAIStore, normalize_unique_event
 
     store = EventAIStore()
     batch = [
@@ -482,7 +482,7 @@ def test_tier2_f7_mark_seen_batch_never_reemits_seen_events(agentic_workspace: P
 
 @pytest.mark.feature("F7")
 def test_tier2_f7_identical_native_ids_across_streams_and_tenants_never_collide() -> None:
-    from soclens.event_tracker import make_event_key
+    from soclens.events import make_event_key
 
     keys = {
         make_event_key("rf_alert", "same-100"),
@@ -498,7 +498,7 @@ def test_tier2_f7_identical_native_ids_across_streams_and_tenants_never_collide(
 def test_tier2_f7_event_ai_store_handles_missing_empty_and_corrupt_json(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.event_tracker import EventAIStore
+    from soclens.events import EventAIStore
 
     store = EventAIStore()
     assert store.get_panels("rf_alert::nonexistent") == []
@@ -515,7 +515,7 @@ def test_tier2_f7_event_ai_store_handles_missing_empty_and_corrupt_json(
 def test_tier2_f7_has_investigation_false_for_tracked_uninvestigated_event(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.event_tracker import EventAIStore, normalize_unique_event
+    from soclens.events import EventAIStore, normalize_unique_event
 
     store = EventAIStore()
     ev = normalize_unique_event("s1_cloud_alert", {"id": "cld-only-seen", "title": "Cloud Alert"})
@@ -526,8 +526,8 @@ def test_tier2_f7_has_investigation_false_for_tracked_uninvestigated_event(
 def test_tier2_f7_multiple_investigations_preserve_ordered_history(
     agentic_workspace: Path,
 ) -> None:
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.event_tracker import EventAIStore, normalize_unique_event
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.events import EventAIStore, normalize_unique_event
 
     ev = normalize_unique_event("rf_alert", {"id": "multi-1", "title": "Multi"})
     store = EventAIStore()

@@ -20,11 +20,11 @@ from datetime import (
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from soclens.config import get_workspace_dir
-from soclens.perf import fast_json_dumps, fast_json_loads
+from soclens.core_config.config import get_workspace_dir
+from soclens.platform.perf import fast_json_dumps, fast_json_loads
 
 if TYPE_CHECKING:
-    from soclens.storage import StorageManager
+    from soclens.storage_repos import StorageManager
 from .redaction import redact_sensitive_data
 from .types import (
     VALID_AUDIT_EVENT_TYPES,
@@ -53,7 +53,7 @@ class AuditEntry:
 
     def to_ocsf(self, *, version: str | None = None) -> dict[str, Any]:
         """Convert this audit entry into an OCSF v1.3.0 compliant event dictionary."""
-        from soclens.ocsf import audit_entry_to_ocsf
+        from soclens.events.ocsf import audit_entry_to_ocsf
 
         return audit_entry_to_ocsf(self, version=version)
 

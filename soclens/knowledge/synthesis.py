@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from soclens.agent_guards import PromptAndSecretGuard
+from soclens.agent.guards import PromptAndSecretGuard
 from soclens.knowledge.tenant_hygiene import (
     _ADMIN_HINTS,
     _BACKUP_TOOL_HINTS,
@@ -40,7 +40,7 @@ from soclens.knowledge.tenant_hygiene import (
     strip_speculative_recommendations,
 )
 
-logger = logging.getLogger("soclens.knowledge_ai")
+logger = logging.getLogger("soclens.knowledge")
 
 def _normalize_category(category: str | None, default: str = "environment_fact") -> str:
     clean = str(category or "").strip().lower()

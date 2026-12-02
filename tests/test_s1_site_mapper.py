@@ -10,24 +10,23 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_orchestrator import _extract_matched_findings
-from soclens.agent_tools import build_default_readonly_registry
-from soclens.alert_cache import CACHE_SOURCE_ES, CACHE_SOURCE_S1, AlertCacheStore
-from soclens.config import SentinelOneConfig
-from soclens.event_tracker import normalize_unique_event
-from soclens.s1_site_mapper import (
+from soclens.agent.orchestrator import _extract_matched_findings
+from soclens.agent.tools import build_default_readonly_registry
+from soclens.connectors.sentinelone import SentinelOneClient, SentinelOneError
+from soclens.connectors.sentinelone.site_mapper import (
     S1SiteResolver,
     build_es_correlation_index,
     build_s1_self_index,
     extract_s1_record_identifiers,
 )
-from soclens.sentinelone import SentinelOneClient, SentinelOneError
-from soclens.settings import (
+from soclens.core_config.config import SentinelOneConfig
+from soclens.core_config.settings import (
     clear_session_overrides,
     invalidate_settings_cache,
     set_session_overrides,
 )
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.events import CACHE_SOURCE_ES, CACHE_SOURCE_S1, AlertCacheStore, normalize_unique_event
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 
 

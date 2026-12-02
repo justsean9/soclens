@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-logger = logging.getLogger("soclens.knowledge_ai")
+logger = logging.getLogger("soclens.knowledge")
 
 _VALID_CATEGORIES: tuple[str, ...] = (
     "environment_fact",

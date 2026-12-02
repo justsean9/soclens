@@ -7,11 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from soclens.agent_audit import AuditEntry, AuditLogStore, redact_sensitive_data
-from soclens.agent_guards import (
+from soclens.agent.audit import AuditEntry, AuditLogStore, redact_sensitive_data
+from soclens.agent.guards import (
     LearningGuardResult,
 )
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     AIPolicyStore,
     LearningMode,
     _normalize_learning_mode,
@@ -73,7 +73,7 @@ class LearningRetrievalBaseMixin:
             else:
                 return raw
         if self._fallback_storage is None:
-            from soclens.storage import DatabaseConfig, StorageManager
+            from soclens.storage_repos import DatabaseConfig, StorageManager
 
             db_path = self._workspace_dir / ".soclens_cache" / "soclens.db"
             stor = StorageManager(DatabaseConfig(sqlite_path=db_path))

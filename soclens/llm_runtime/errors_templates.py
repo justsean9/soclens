@@ -7,9 +7,9 @@ import re
 
 import requests
 
-from soclens.config import ConfigurationError
+from soclens.core_config.config import ConfigurationError
 
-logger = logging.getLogger("soclens.llm")
+logger = logging.getLogger("soclens.llm_runtime")
 
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({500, 502, 503, 504})
 

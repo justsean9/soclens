@@ -21,7 +21,7 @@ from soclens.core_config.config.models import (
     _clean_optional_str,
     _eff_setting,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     get_saved_setting,
     get_session_override,
 )

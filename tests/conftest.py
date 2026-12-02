@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import soclens.settings as _settings
-import soclens.settings_crypto as _settings_crypto
+import soclens.core_config.crypto as _settings_crypto
+import soclens.core_config.settings as _settings
 
 
 @pytest.fixture(autouse=True)

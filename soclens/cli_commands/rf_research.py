@@ -21,12 +21,35 @@ from soclens.cli_commands.common import (
     execute_delta_sync,
     format_context,
 )
-from soclens.client import (
+from soclens.connectors.osint import OSINTClient
+from soclens.connectors.recorded_future import (
     ANALYST_NOTE_TOPICS,
     V2_EXTENSION_CATALOG,
 )
-from soclens.config import (
+from soclens.connectors.recorded_future.watchlist import (
+    export_watchlist,
+    filter_watchlist_entities,
+    sort_watchlist_entities,
+    validate_domains_live_status,
+)
+from soclens.core_config.config import (
     get_workspace_dir,
+)
+from soclens.intel_engines.research import (
+    export_dossier_json,
+    export_dossier_markdown,
+    render_dossier_markdown,
+)
+from soclens.intel_engines.sigma import (
+    SigmaConversionConfig,
+    convert_sigma_rule,
+    export_rules_to_splunk,
+    interactive_loop,
+    load_sigma_config,
+    parse_field_list,
+    parse_key_value_mapping,
+    print_rule,
+    search_rules,
 )
 from soclens.logos.brand_sync import (
     BRAND_SYNC_ISSUE_LABELS,
@@ -40,29 +63,6 @@ from soclens.logos.brand_sync import (
     validate_domain_brand_sync,
 )
 from soclens.logos.extractor import load_domains_file
-from soclens.osint import OSINTClient
-from soclens.research import (
-    export_dossier_json,
-    export_dossier_markdown,
-    render_dossier_markdown,
-)
-from soclens.sigma import (
-    SigmaConversionConfig,
-    convert_sigma_rule,
-    export_rules_to_splunk,
-    interactive_loop,
-    load_sigma_config,
-    parse_field_list,
-    parse_key_value_mapping,
-    print_rule,
-    search_rules,
-)
-from soclens.watchlist import (
-    export_watchlist,
-    filter_watchlist_entities,
-    sort_watchlist_entities,
-    validate_domains_live_status,
-)
 
 logger = logging.getLogger("soclens.cli")
 

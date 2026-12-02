@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from soclens.event_tracker import UniqueEvent
+    from soclens.events import UniqueEvent
 
-from soclens.alert_cache import (
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -29,21 +29,19 @@ from soclens.alert_cache import (
     entry_covered_seconds,
     entry_covered_timeframe,
     filter_items_within_max_age,
+    infer_s1_source_kind,
     is_uncacheable_beyond_30d,
     item_state_key,
     merge_covered_range,
     merge_delta_items,
+    normalize_unique_event,
     reconcile_details_with_items,
     timeframe_window_seconds,
 )
-from soclens.event_tracker import (
-    infer_s1_source_kind,
-    normalize_unique_event,
-)
-from soclens.filters import (
+from soclens.events.filters import (
     compute_timeframe_bounds,
 )
-from soclens.note_utils import merge_normalized_notes, summarize_notes
+from soclens.events.note_utils import merge_normalized_notes, summarize_notes
 from soclens.web.runtime.notes_identity_mixin import RuntimeNotesIdentityMixin
 from soclens.web.security import (
     redact_web_payload,

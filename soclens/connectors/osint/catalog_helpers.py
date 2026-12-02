@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-logger = logging.getLogger("soclens.osint")
+logger = logging.getLogger("soclens.connectors.osint")
 
 _USER_AGENT = "SOCLens-OSINT/2.1 (+https://github.com/justsean9/soclens)"
 
@@ -543,7 +543,7 @@ class OSINTSectionOutcome:
 
 
 def _resolve_is_public_ip(value: str) -> bool:
-    """Resolve ``is_public_ip`` dynamically via ``soclens.osint`` for test monkeypatching."""
-    mod = sys.modules.get("soclens.osint")
+    """Resolve ``is_public_ip`` dynamically via ``soclens.connectors.osint`` for test monkeypatching."""
+    mod = sys.modules.get("soclens.connectors.osint")
     fn = getattr(mod, "is_public_ip", None) if mod is not None else None
     return (fn or is_public_ip)(value)

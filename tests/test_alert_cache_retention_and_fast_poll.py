@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureError
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -20,8 +21,7 @@ from soclens.alert_cache import (
     entry_covered_timeframe,
     entry_covers_timeframe,
 )
-from soclens.client import RecordedFutureError
-from soclens.storage import DatabaseConfig, StorageManager, alerts_history_table
+from soclens.storage_repos import DatabaseConfig, StorageManager, alerts_history_table
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 

@@ -8,8 +8,8 @@ from typing import Any
 
 from soclens.ai_providers.base import AIProviderCapabilities, BaseAIProvider
 from soclens.ai_providers.registry import register_ai_provider
-from soclens.config import DEFAULT_GEMINI_MODEL, get_effective_setting
-from soclens.settings import SettingSpec
+from soclens.core_config.config import DEFAULT_GEMINI_MODEL, get_effective_setting
+from soclens.core_config.settings import SettingSpec
 
 
 class _BuiltinTransportDescriptor(BaseAIProvider):
@@ -226,7 +226,7 @@ class AnthropicClaudeAIProvider(BaseAIProvider):
         status_callback: Callable[[str], None] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        from soclens.llm import LocalLLMConfigError, LocalLLMError
+        from soclens.llm_runtime import LocalLLMConfigError, LocalLLMError
 
         api_key = self.resolve_api_key(client.config.api_key)
         if not api_key:

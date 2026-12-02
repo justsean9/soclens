@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from soclens.connectors.osint import (
+    OSINT_MODULES as OSINT_MODULES,
+)
+from soclens.connectors.osint import (
+    OSINTClient as OSINTClient,
+)
 from soclens.intel_engines.research.models_constants import (
     _ASN_RE as _ASN_RE,
 )
@@ -124,10 +130,4 @@ from soclens.intel_engines.research.target_resolution import (
 )
 from soclens.intel_engines.research.target_resolution import (
     resolve_research_target as resolve_research_target,
-)
-from soclens.osint import (
-    OSINT_MODULES as OSINT_MODULES,
-)
-from soclens.osint import (
-    OSINTClient as OSINTClient,
 )
