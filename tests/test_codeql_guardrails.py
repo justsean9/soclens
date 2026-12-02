@@ -106,7 +106,7 @@ def test_codeql_workflow_enforces_zero_alert_gate_and_pre_push_hook() -> None:
     assert "tests/test_codeql_guardrails.py" in pre_push_text
 
 
-def test_cred_digest_uses_keyed_hmac_instead_of_unkeyed_hashlib() -> None:
+def test_cred_digest_uses_pbkdf2_kdf_instead_of_fast_unkeyed_hash() -> None:
     from soclens.web.runtime.clients_mixin import RuntimeClientsMixin
 
     d1 = RuntimeClientsMixin._cred_digest("tok-a", "user-1", "pass-1")
@@ -118,14 +118,15 @@ def test_cred_digest_uses_keyed_hmac_instead_of_unkeyed_hashlib() -> None:
 
     src = (REPO_ROOT / "soclens" / "web" / "runtime" / "clients_mixin.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    cred_fn = next(
+    kdf_fn = next(
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_cred_digest"
+        if isinstance(node, ast.FunctionDef) and node.name == "_derive_pool_cred_digest"
     )
-    fn_src = ast.get_source_segment(src, cred_fn) or ""
-    assert "hmac.digest(" in fn_src
-    assert "hashlib." not in fn_src
+    fn_src = ast.get_source_segment(src, kdf_fn) or ""
+    assert "hashlib.pbkdf2_hmac(" in fn_src
+    assert "hashlib.sha256(" not in fn_src
+    assert "hmac.digest(" not in fn_src
 
 
 def test_cli_and_settings_helpers_avoid_codeql_cleartext_logging_regressions() -> None:

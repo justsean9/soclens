@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
-import hmac
+import hashlib
 import logging
 import os
 import re
@@ -81,7 +81,14 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger("soclens.web")
-_CLIENT_POOL_HMAC_KEY: bytes = os.urandom(32)
+_CLIENT_POOL_KDF_SALT: bytes = os.urandom(16)
+
+
+@functools.lru_cache(maxsize=256)
+def _derive_pool_cred_digest(normalized_parts: tuple[str, ...]) -> str:
+    """Derive a non-reversible PBKDF2-HMAC-SHA256 fingerprint for in-memory client pooling."""
+    material = "\x00".join(normalized_parts).encode("utf-8", errors="replace")
+    return hashlib.pbkdf2_hmac("sha256", material, _CLIENT_POOL_KDF_SALT, 200_000).hex()[:16]
 
 def _state_mod() -> Any:
     import soclens.web.state as _st
@@ -747,8 +754,7 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
 
     @staticmethod
     def _cred_digest(*parts: Any) -> str:
-        payload = b"\x00".join(str(part or "").encode("utf-8", errors="replace") for part in parts)
-        return hmac.digest(_CLIENT_POOL_HMAC_KEY, payload, "sha256").hex()[:16]
+        return _derive_pool_cred_digest(tuple(str(part or "") for part in parts))
 
     @staticmethod
     def _close_client_quietly(client: Any) -> None:
@@ -802,6 +808,7 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
         with pool_lock:
             stale = list(pool.values())
             pool.clear()
+        _derive_pool_cred_digest.cache_clear()
         for cli in stale:
             self._close_client_quietly(cli)
 
