@@ -801,6 +801,8 @@ class StorageEngineBase:
         self._schema_initialized: bool = False
         self._last_live_state_purge_at: float = 0.0
         self._sync_listener: PostgresSyncListener | None = None
+        self._write_seq: int = 0
+        self._watermark_cache: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
 
     @property
     def config(self) -> DatabaseConfig:
@@ -931,6 +933,29 @@ class StorageEngineBase:
             if committed and is_sqlite and immediate:
                 self.checkpoint_wal(force=False)
 
+    def _get_sqlite_change_token(self) -> tuple[Any, ...] | None:
+        """Return ``(in_proc_write_seq, db_stat, wal_stat)`` for zero-idle SQLite polling."""
+        if self._dialect != "sqlite":
+            return None
+        sqlite_p = getattr(self._config, "sqlite_path", None)
+        dsn = str(getattr(self._config, "dsn", "") or "")
+        if not sqlite_p and not dsn or ":memory:" in dsn:
+            return (self._write_seq, 0, 0, 0, 0)
+        try:
+            if sqlite_p is not None:
+                db_path = Path(sqlite_p)
+            else:
+                raw = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
+                db_path = Path(raw)
+            st_db = db_path.stat()
+            wal_path = Path(f"{db_path}-wal")
+            if wal_path.exists():
+                st_wal = wal_path.stat()
+                return (self._write_seq, st_db.st_mtime_ns, st_db.st_size, st_wal.st_mtime_ns, st_wal.st_size)
+            return (self._write_seq, st_db.st_mtime_ns, st_db.st_size, 0, 0)
+        except OSError:
+            return None
+
     def _run_read_op(self, fn: Callable[[Session], _T]) -> _T:
         """Execute a read-only session with short SQLite busy retry resilience."""
         self.get_engine()
@@ -979,6 +1004,7 @@ class StorageEngineBase:
                     try:
                         with self.session(immediate=True) as sess:
                             result = fn(sess)
+                        self._write_seq += 1
                         if notify_topic and self._sync_listener is not None:
                             self._sync_listener.notify_local()
                         return result

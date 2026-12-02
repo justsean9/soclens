@@ -15,6 +15,7 @@ from .agent.learning import (
     _compute_fingerprint,
     _flatten_strings,
     _normalize_category,
+    scan_candidate,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     '_flatten_strings',
     'PassiveEnvironmentDiscoverer',
     'SOCLearningManager',
+    'scan_candidate',
 ]

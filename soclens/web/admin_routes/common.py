@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.client import (
     MAX_ENTITY_TAGS,
     RF_AVAILABLE_ENTITY_TAGS,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
     is_request_tier2,

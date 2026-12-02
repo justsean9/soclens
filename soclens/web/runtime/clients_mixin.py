@@ -5,12 +5,15 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import hashlib
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -724,6 +727,86 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             return self._attach_wire_hook(injected_client, service=service)
         return clients[0][2] if clients else None
 
+    def _ensure_client_pool(self) -> tuple[threading.RLock, OrderedDict[tuple[Any, ...], Any]]:
+        pool_lock = getattr(self, "_client_pool_lock", None)
+        pool_cache = getattr(self, "_client_pool_cache", None)
+        if pool_lock is not None and pool_cache is not None:
+            return pool_lock, pool_cache
+        guard = getattr(self, "_lock", None)
+        if guard is not None:
+            with guard:
+                if getattr(self, "_client_pool_lock", None) is None:
+                    self._client_pool_lock = threading.RLock()
+                if getattr(self, "_client_pool_cache", None) is None:
+                    self._client_pool_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+                return self._client_pool_lock, self._client_pool_cache
+        self._client_pool_lock = threading.RLock()
+        self._client_pool_cache = OrderedDict()
+        return self._client_pool_lock, self._client_pool_cache
+
+    @staticmethod
+    def _cred_digest(*parts: Any) -> str:
+        h = hashlib.sha256()
+        for part in parts:
+            h.update(str(part or "").encode("utf-8", errors="replace"))
+            h.update(b"\x00")
+        return h.hexdigest()[:16]
+
+    @staticmethod
+    def _close_client_quietly(client: Any) -> None:
+        if client is None:
+            return
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            with contextlib.suppress(Exception):
+                close_fn()
+            return
+        sess = getattr(client, "session", None)
+        if sess is not None:
+            sess_close = getattr(sess, "close", None)
+            if callable(sess_close):
+                with contextlib.suppress(Exception):
+                    sess_close()
+
+    def _get_or_create_pooled_client(
+        self,
+        cache_key: tuple[Any, ...],
+        factory: Callable[[], Any],
+        *,
+        max_entries: int = 48,
+    ) -> Any:
+        pool_lock, pool = self._ensure_client_pool()
+        with pool_lock:
+            cached = pool.get(cache_key)
+            if cached is not None:
+                pool.move_to_end(cache_key)
+                return cached
+        created = factory()
+        evicted_list: list[Any] = []
+        with pool_lock:
+            existing = pool.get(cache_key)
+            if existing is not None:
+                pool.move_to_end(cache_key)
+                evicted_list.append(created)
+                created = existing
+            else:
+                pool[cache_key] = created
+                while len(pool) > max_entries:
+                    _, old_cli = pool.popitem(last=False)
+                    evicted_list.append(old_cli)
+        for old in evicted_list:
+            self._close_client_quietly(old)
+        return created
+
+    def invalidate_cached_clients(self) -> None:
+        """Close and evict all pooled connector/LLM HTTP clients (called on settings/auth change or shutdown)."""
+        pool_lock, pool = self._ensure_client_pool()
+        with pool_lock:
+            stale = list(pool.values())
+            pool.clear()
+        for cli in stale:
+            self._close_client_quietly(cli)
+
     def get_rf_clients(
         self, *, scope: Literal["global", "personal"] = "global"
     ) -> list[tuple[str, str, RecordedFutureClient]]:
@@ -757,18 +840,35 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
                 )
             if primary_tok and (not mock_isolated or primary_is_mock or self._is_loopback_url(primary_url)):
                 try:
-                    cli = _state_mod().RecordedFutureClient(
-                        api_token=primary_tok,
-                        sandbox_token=(primary_sbx or "") if eff_scope == "personal" else primary_sbx,
-                        asi_api_key="" if eff_scope == "personal" else None,
-                        pfi_token="" if eff_scope == "personal" else None,
-                        riskrecon_token="" if eff_scope == "personal" else None,
-                        error_log_dir=self.workspace_dir / "logs",
-                        verify_ssl=verify_ssl,
-                        stop_event=self.shutdown_event,
+                    rf_cls = _state_mod().RecordedFutureClient
+                    pool_key = (
+                        "rf",
+                        id(rf_cls),
+                        eff_scope,
+                        "primary",
+                        primary_url,
+                        self._cred_digest(primary_tok, primary_sbx),
+                        str(verify_ssl),
+                        bool(mock_isolated),
+                        str(self.workspace_dir),
                     )
-                    if primary_is_mock or self._is_loopback_url(primary_url):
-                        cli.session.trust_env = False
+
+                    def _make_primary_rf() -> RecordedFutureClient:
+                        c = rf_cls(
+                            api_token=primary_tok,
+                            sandbox_token=(primary_sbx or "") if eff_scope == "personal" else primary_sbx,
+                            asi_api_key="" if eff_scope == "personal" else None,
+                            pfi_token="" if eff_scope == "personal" else None,
+                            riskrecon_token="" if eff_scope == "personal" else None,
+                            error_log_dir=self.workspace_dir / "logs",
+                            verify_ssl=verify_ssl,
+                            stop_event=self.shutdown_event,
+                        )
+                        if primary_is_mock or self._is_loopback_url(primary_url):
+                            c.session.trust_env = False
+                        return c
+
+                    cli = self._get_or_create_pooled_client(pool_key, _make_primary_rf)
                     clients.append(
                         ("primary", "Primary RF Token", self._attach_wire_hook(cli, service="recorded_future"))
                     )
@@ -795,19 +895,36 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             if not eff_inst_tok:
                 continue
             try:
-                client = _state_mod().RecordedFutureClient(
-                    api_token=eff_inst_tok,
-                    sandbox_token=(eff_inst_sbx or "") if eff_scope == "personal" else eff_inst_sbx,
-                    asi_api_key="" if eff_scope == "personal" else None,
-                    pfi_token="" if eff_scope == "personal" else None,
-                    riskrecon_token="" if eff_scope == "personal" else None,
-                    base_url=inst.base_url,
-                    error_log_dir=self.workspace_dir / "logs",
-                    verify_ssl=verify_ssl,
-                    stop_event=self.shutdown_event,
+                rf_cls = _state_mod().RecordedFutureClient
+                inst_pool_key = (
+                    "rf",
+                    id(rf_cls),
+                    eff_scope,
+                    inst.instance_id,
+                    inst.base_url,
+                    self._cred_digest(eff_inst_tok, eff_inst_sbx),
+                    str(verify_ssl),
+                    bool(mock_isolated),
+                    str(self.workspace_dir),
                 )
-                if inst_is_mock or self._is_loopback_url(inst.base_url):
-                    client.session.trust_env = False
+
+                def _make_inst_rf() -> RecordedFutureClient:
+                    c = rf_cls(
+                        api_token=eff_inst_tok,
+                        sandbox_token=(eff_inst_sbx or "") if eff_scope == "personal" else eff_inst_sbx,
+                        asi_api_key="" if eff_scope == "personal" else None,
+                        pfi_token="" if eff_scope == "personal" else None,
+                        riskrecon_token="" if eff_scope == "personal" else None,
+                        base_url=inst.base_url,
+                        error_log_dir=self.workspace_dir / "logs",
+                        verify_ssl=verify_ssl,
+                        stop_event=self.shutdown_event,
+                    )
+                    if inst_is_mock or self._is_loopback_url(inst.base_url):
+                        c.session.trust_env = False
+                    return c
+
+                client = self._get_or_create_pooled_client(inst_pool_key, _make_inst_rf)
                 clients.append(
                     (inst.instance_id, inst.label, self._attach_wire_hook(client, service="recorded_future"))
                 )
@@ -1022,9 +1139,25 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
                 timeout=inst.config.timeout,
             )
             try:
-                client = _state_mod().SentinelOneClient(config=eff_cfg, stop_event=self.shutdown_event)
-                if inst_is_mock or self._is_loopback_url(inst.config.console_url):
-                    client.session.trust_env = False
+                s1_cls = _state_mod().SentinelOneClient
+                s1_key = (
+                    "s1",
+                    id(s1_cls),
+                    eff_scope,
+                    inst.instance_id,
+                    inst.config.console_url,
+                    self._cred_digest(eff_tok, inst.config.account_id, inst.config.site_id),
+                    str(inst.config.verify_ssl),
+                    bool(mock_isolated),
+                )
+
+                def _make_s1() -> SentinelOneClient:
+                    c = s1_cls(config=eff_cfg, stop_event=self.shutdown_event)
+                    if inst_is_mock or self._is_loopback_url(inst.config.console_url):
+                        c.session.trust_env = False
+                    return c
+
+                client = self._get_or_create_pooled_client(s1_key, _make_s1)
                 clients.append(
                     (inst.instance_id, inst.label, self._attach_wire_hook(client, service="sentinelone"))
                 )
@@ -1087,15 +1220,30 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             if not inst.config.host or (not eff_tok and not (eff_user and eff_pwd)):
                 continue
             try:
-                client = client_cls(
-                    host=inst.config.host,
-                    token=(eff_tok or "") if eff_scope == "personal" else eff_tok,
-                    username=(eff_user or "") if eff_scope == "personal" else eff_user,
-                    password=(eff_pwd or "") if eff_scope == "personal" else eff_pwd,
-                    app=(inst.config.app or app_override) if app_override else inst.config.app,
-                    verify_ssl=inst.config.verify_ssl,
-                    stop_event=self.shutdown_event,
+                eff_app = (inst.config.app or app_override) if app_override else inst.config.app
+                spl_key = (
+                    service_name,
+                    id(client_cls),
+                    eff_scope,
+                    inst.instance_id,
+                    inst.config.host,
+                    eff_app,
+                    self._cred_digest(eff_tok, eff_user, eff_pwd),
+                    str(inst.config.verify_ssl),
                 )
+
+                def _make_splunk() -> Any:
+                    return client_cls(
+                        host=inst.config.host,
+                        token=(eff_tok or "") if eff_scope == "personal" else eff_tok,
+                        username=(eff_user or "") if eff_scope == "personal" else eff_user,
+                        password=(eff_pwd or "") if eff_scope == "personal" else eff_pwd,
+                        app=eff_app,
+                        verify_ssl=inst.config.verify_ssl,
+                        stop_event=self.shutdown_event,
+                    )
+
+                client = self._get_or_create_pooled_client(spl_key, _make_splunk)
                 clients.append(
                     (inst.instance_id, inst.label, self._attach_wire_hook(client, service=service_name))
                 )
@@ -1111,7 +1259,7 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             app_override=None,
             service_name="splunk",
             injected_client=self.splunk_client,
-            client_cls=SplunkClient,
+            client_cls=_state_mod().SplunkClient,
             default_label="Primary Splunk",
             scope=scope,
         )
@@ -1145,7 +1293,7 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
             app_override=SPLUNK_ES_APP,
             service_name="splunk_es",
             injected_client=self.splunk_es_client,
-            client_cls=SplunkESClient,
+            client_cls=_state_mod().SplunkESClient,
             default_label="Primary Splunk ES",
             scope=scope,
         )
@@ -1175,16 +1323,44 @@ class RuntimeClientsMixin(WebRuntimeAttrs):
         if self.osint_client is not None:
             return self.osint_client
         runtime_verify = self._resolve_runtime_verify_ssl_override()
-        if runtime_verify is not None:
-            return OSINTClient(config=get_osint_config(verify_ssl=runtime_verify))
-        return OSINTClient()
+        cfg = get_osint_config(verify_ssl=runtime_verify) if runtime_verify is not None else get_osint_config()
+        osint_key = (
+            "osint",
+            id(OSINTClient),
+            self._cred_digest(
+                getattr(cfg, "vt_api_key", ""),
+                getattr(cfg, "abuseipdb_api_key", ""),
+                getattr(cfg, "otx_api_key", ""),
+                getattr(cfg, "urlscan_api_key", ""),
+                getattr(cfg, "greynoise_api_key", ""),
+                getattr(cfg, "nvd_api_key", ""),
+                getattr(cfg, "verify_ssl", True),
+                getattr(cfg, "cache_dir", ""),
+            ),
+        )
+        return self._get_or_create_pooled_client(osint_key, lambda: OSINTClient(config=cfg))
 
     def get_llm_client(self) -> LocalLLMClient:
         if self.llm_client is not None:
             return self._attach_wire_hook(self.llm_client, service="ai")
         runtime_verify = self._resolve_runtime_verify_ssl_override()
         cfg = get_local_llm_config(verify_ssl=runtime_verify)
-        return self._attach_wire_hook(LocalLLMClient(cfg), service="ai")
+        llm_key = (
+            "llm",
+            id(LocalLLMClient),
+            cfg.provider,
+            cfg.base_url,
+            cfg.model,
+            self._cred_digest(
+                getattr(cfg, "api_key", ""),
+                getattr(cfg, "ms_tenant_id", ""),
+                getattr(cfg, "ms_client_id", ""),
+                getattr(cfg, "ms_client_secret", ""),
+                getattr(cfg, "verify_ssl", True),
+            ),
+        )
+        cli = self._get_or_create_pooled_client(llm_key, lambda: LocalLLMClient(cfg))
+        return self._attach_wire_hook(cli, service="ai")
 
     def _seed_api_access_from_error_log(self) -> int:
         logs_dir = self.workspace_dir / "logs"

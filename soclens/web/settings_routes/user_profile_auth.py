@@ -11,7 +11,6 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens import settings as _settings_mod
 from soclens.config import (
@@ -37,6 +36,7 @@ from soclens.settings import (
     serialize_vault_secret_map,
     validate_settings_values,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     get_request_user_context,
     is_request_admin,

@@ -10,8 +10,8 @@ from typing import Any
 
 from soclens import __version__
 from soclens.agent_audit import redact_sensitive_data
-from soclens.perf import describe_perf_backends
 from soclens.config import get_database_config, get_rf_verify_ssl, get_workspace_dir
+from soclens.perf import describe_perf_backends
 from soclens.settings import (
     describe_all_settings,
     get_settings_path,

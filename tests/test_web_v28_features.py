@@ -2246,6 +2246,7 @@ def test_settings_health_probe_refresh_denial_and_settings_metadata(tmp_path: Pa
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="health-tok",
+        admin_enabled=True,
         session_state={"rf_client": _HealthyRF(), "s1_client": _HealthyS1()},
     )
     try:
@@ -2776,6 +2777,7 @@ def test_forensic_logs_four_streams_and_weakref_cleanup_without_gc(tmp_path: Pat
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="forensic-tok",
+        admin_enabled=True,
         session_state={"rf_client": wire_rf},
     )
     try:

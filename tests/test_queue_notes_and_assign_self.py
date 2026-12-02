@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -378,6 +379,18 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
     calls_es: list[tuple[str, str, dict[str, Any]]] = []
     calls_s1: list[tuple[str, str, dict[str, Any]]] = []
     calls_rf: list[tuple[str, str, dict[str, Any]]] = []
+    pb_server_state: dict[str, Any] = {
+        "status": "New",
+        "assignee": "",
+        "logs": [
+            {
+                "id": "pb-log-1",
+                "author_name": "RF Analyst",
+                "created": (datetime.now(UTC) - timedelta(minutes=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "log_entry": "Playbook domain verified malicious",
+            }
+        ],
+    }
 
     class _SyncES:
         def __init__(self, tok: str = "global-es-tok", user: str = "svc_es") -> None:
@@ -406,7 +419,7 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
                         ],
                         "notes_count": 1,
                         "latest_note": "siem_bot: Initial ES notable comment",
-                        "_time": "2026-11-28T09:00:00Z",
+                        "_time": (datetime.now(UTC) - timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "source_backend": "mc_v2",
                     }
                 ],
@@ -483,7 +496,7 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
                     "analystVerdict": "undefined",
                     "computerName": "WIN-WS01",
                     "noteExists": True,
-                    "createdAt": "2026-11-28T09:10:00Z",
+                    "createdAt": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "threatInfo": {
                         "threatName": "Credential Dump Tool",
                         "incidentStatus": "unresolved",
@@ -554,7 +567,10 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
                         "title": "Leaked Creds Classic Alert",
                         "type": "TYPOSQUATTING",
                         "review": {"status_in_portal": "New", "priority": "High", "note": "RF classic triage note"},
-                        "log": {"triggered": "2026-11-28T09:20:00Z", "status_date": "2026-11-28T09:21:00Z"},
+                        "log": {
+                            "triggered": (datetime.now(UTC) - timedelta(minutes=18)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "status_date": (datetime.now(UTC) - timedelta(minutes=17)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
                     }
                 ],
                 "counts": {"returned": 1, "total": 1},
@@ -579,8 +595,8 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
                         "status": "New",
                         "priority": "High",
                         "title": "Lookalike domain",
-                        "created": "2026-11-28T09:30:00Z",
-                        "updated": "2026-11-28T09:31:00Z",
+                        "created": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "updated": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "counts": {"returned": 1, "total": 1},
@@ -588,19 +604,19 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
 
         def get_playbook_alert(self, category: str, alert_id: str) -> dict[str, Any]:
             calls_rf.append(("get_playbook_alert", self.api_token, {"category": category, "id": alert_id}))
+            pstat: dict[str, Any] = {
+                "status": pb_server_state["status"],
+                "priority": "High",
+                "entity_name": "evil-login.com",
+            }
+            if pb_server_state["assignee"]:
+                pstat["assignee_name"] = pb_server_state["assignee"]
             return {
                 "data": {
                     "playbook_alert_id": alert_id,
                     "category": category,
-                    "panel_status": {"status": "New", "priority": "High", "entity_name": "evil-login.com"},
-                    "panel_log_v2": [
-                        {
-                            "id": "pb-log-1",
-                            "author_name": "RF Analyst",
-                            "created": "2026-11-28T09:32:00Z",
-                            "log_entry": "Playbook domain verified malicious",
-                        }
-                    ],
+                    "panel_status": pstat,
+                    "panel_log_v2": list(pb_server_state["logs"]),
                 }
             }
 
@@ -645,6 +661,19 @@ def test_queue_includes_notes_direct_notes_and_assign_self_strict_token_policy(
                     },
                 )
             )
+            if status:
+                pb_server_state["status"] = status
+            if assignee:
+                pb_server_state["assignee"] = assignee
+            if log_entry:
+                pb_server_state["logs"].append(
+                    {
+                        "id": f"pb-log-{len(pb_server_state['logs']) + 1}",
+                        "author_name": "Alice Tester",
+                        "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "log_entry": log_entry,
+                    }
+                )
             return {"status": {"status_code": "Ok"}, "data": {"id": alert_id}}
 
     # Do NOT inject session_state clients so personal vs global credential isolation runs for real!

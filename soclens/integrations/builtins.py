@@ -82,7 +82,7 @@ class SplunkESConnector(BaseSecurityConnector):
             return False
 
     def build_client(self, *, instance_id: str = "primary", **kwargs: Any) -> Any:
-        from soclens.splunk_es import SplunkESClient
+        from soclens.connectors.splunk_es import SplunkESClient
 
         return SplunkESClient(**kwargs)
 
@@ -130,7 +130,7 @@ class SentinelOneConnector(BaseSecurityConnector):
             return False
 
     def build_client(self, *, instance_id: str = "primary", **kwargs: Any) -> Any:
-        from soclens.sentinelone import SentinelOneClient
+        from soclens.connectors.sentinelone import SentinelOneClient
 
         return SentinelOneClient(**kwargs)
 
@@ -171,6 +171,6 @@ class RecordedFutureConnector(BaseSecurityConnector):
             return False
 
     def build_client(self, *, instance_id: str = "primary", **kwargs: Any) -> Any:
-        from soclens.client import RecordedFutureClient
+        from soclens.connectors.recorded_future import RecordedFutureClient
 
         return RecordedFutureClient(**kwargs)

@@ -22,6 +22,7 @@ from soclens.settings import get_effective_setting
 from .client import LocalLLMClient
 from .errors_templates import logger
 
+
 @dataclass(frozen=True)
 class ProviderModelsResult:
     """Result of querying available models/agents from a single AI provider."""

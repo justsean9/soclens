@@ -68,12 +68,46 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
         "soclens/web/api_ai.py": 200,
         "soclens/web/api_settings.py": 250,
         "soclens/web/api_admin.py": 200,
+        "soclens/splunk_es.py": 200,
+        "soclens/client.py": 200,
+        "soclens/sentinelone.py": 200,
+        "soclens/osint.py": 200,
+        "soclens/config.py": 200,
+        "soclens/settings.py": 200,
+        "soclens/settings_crypto.py": 200,
+        "soclens/knowledge_ai.py": 200,
+        "soclens/event_tracker.py": 200,
+        "soclens/research.py": 200,
+        "soclens/sigma.py": 200,
+        "soclens/alert_cache.py": 200,
+        "soclens/storage_migrations.py": 200,
+        "soclens/cli_commands/parser.py": 200,
+        "soclens/logos/extractor.py": 200,
+        "soclens/web/runtime/preloader_mixin.py": 200,
+        "soclens/storage_repos/chats_runs_sync.py": 200,
     }
     for rel, max_lines in size_caps.items():
         line_count = len((repo / rel).read_text(encoding="utf-8").splitlines())
         assert line_count <= max_lines, f"{rel} has {line_count} lines (expected <= {max_lines})"
 
+    strict_subpackages = (
+        repo / "soclens" / "connectors" / "splunk_es",
+        repo / "soclens" / "connectors" / "recorded_future",
+        repo / "soclens" / "connectors" / "sentinelone",
+        repo / "soclens" / "connectors" / "osint",
+        repo / "soclens" / "core_config" / "config",
+        repo / "soclens" / "core_config" / "settings",
+        repo / "soclens" / "core_config" / "crypto",
+        repo / "soclens" / "knowledge",
+        repo / "soclens" / "events",
+        repo / "soclens" / "intel_engines" / "research",
+        repo / "soclens" / "intel_engines" / "sigma",
+        repo / "soclens" / "agent" / "learning",
+        repo / "soclens" / "agent" / "tools",
+        repo / "soclens" / "cli_commands" / "parsers",
+    )
     for sub_dir in (
+        *strict_subpackages,
         repo / "soclens" / "cli_commands",
         repo / "soclens" / "storage_repos",
         repo / "soclens" / "copilot_runtime",
@@ -89,18 +123,55 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
         repo / "soclens" / "web" / "admin_routes",
         repo / "soclens" / "integrations",
         repo / "soclens" / "ai_providers",
+        repo / "soclens" / "logos",
     ):
         py_files = list(sub_dir.glob("*.py"))
         assert len(py_files) >= 3, f"Expected modular files in {sub_dir}"
+        if sub_dir in strict_subpackages:
+            for pf in py_files:
+                loc = len(pf.read_text(encoding="utf-8").splitlines())
+                assert loc <= 1100, f"{pf} has {loc} lines (expected <= 1100)"
+
+    for split_mod in (
+        "soclens/web/runtime/snapshot_persistence_mixin.py",
+        "soclens/web/runtime/source_fetchers_mixin.py",
+        "soclens/web/runtime/lease_scheduler_mixin.py",
+        "soclens/web/runtime/progressive_refresh_mixin.py",
+        "soclens/storage_repos/freeform_chats_repo.py",
+        "soclens/storage_repos/ai_runs_repo.py",
+        "soclens/storage_repos/cluster_sync_leases_repo.py",
+    ):
+        loc = len((repo / split_mod).read_text(encoding="utf-8").splitlines())
+        assert loc <= 1100, f"{split_mod} has {loc} lines (expected <= 1100)"
 
     assert (repo / "scripts" / "launch_postgres_mock_lab.sh").is_file()
     assert not (repo / "launch_postgres_mock_lab.sh").exists()
     for js_mod in (
+        repo / "soclens/web/static/shell/view_loader.js",
+        repo / "soclens/web/static/shell/toast_tray.js",
+        repo / "soclens/web/static/shell/a11y_focus_trap.js",
+        repo / "soclens/web/static/shell/virtual_table.js",
+        repo / "soclens/web/static/shell/onboarding_wizard.js",
+        repo / "soclens/web/static/views/chat/stream_renderer.js",
+        repo / "soclens/web/static/views/chat/tools_trace_card.js",
+        repo / "soclens/web/static/views/chat/scroll_controller.js",
         repo / "soclens/web/static/views/queue/models_and_normalizers.js",
+        repo / "soclens/web/static/views/queue/inspector_pane.js",
+        repo / "soclens/web/static/views/queue/triage_chat_dock.js",
+        repo / "soclens/web/static/views/queue/bulk_actions.js",
+        repo / "soclens/web/static/views/queue/closeout_modal.js",
         repo / "soclens/web/static/views/settings/schemas_and_helpers.js",
+        repo / "soclens/web/static/views/settings/user_profile_panel.js",
+        repo / "soclens/web/static/views/settings/appearance_panel.js",
+        repo / "soclens/web/static/views/settings/mappings_multi_panel.js",
+        repo / "soclens/web/static/views/settings/dirty_state_guard.js",
+        repo / "soclens/web/static/views/settings/field_validators.js",
         repo / "soclens/web/static/views/admin/helpers.js",
+        repo / "soclens/web/static/views/knowledge/knowledge_table_drawer.js",
+        repo / "soclens/web/static/styles/tokens_base.css",
+        repo / "soclens/web/static/styles/a11y_skeletons.css",
     ):
-        assert js_mod.is_file(), f"Missing modular JS asset {js_mod}"
+        assert js_mod.is_file(), f"Missing modular frontend asset {js_mod}"
 
 
 def test_pluggable_edr_connector_end_to_end_queue_tools_and_actions(

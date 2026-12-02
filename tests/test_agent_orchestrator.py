@@ -3297,12 +3297,12 @@ def test_copilot_context_compaction_and_resumed_system_prompt_dedup() -> None:
 
 
 def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) -> None:
+    from soclens.agent_policy import AIPolicyConfig
+
     policy_store = AIPolicyStore(path=tmp_path / "ai_policy.json")
     policy_store.save(
         AIPolicyConfig(
-            enabled=True,
-            default_mode="full_investigation",
-            allow_splunk_es=True,
+            splunk_es_enabled=True,
         )
     )
     audit_store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl")
@@ -3320,12 +3320,12 @@ def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) ->
     orch = SocAgentOrchestrator(
         policy_store=policy_store,
         audit_store=audit_store,
-        tool_registry=ReadOnlyToolRegistry(),
+        registry=ReadOnlyToolRegistry(),
         llm_client_factory=lambda **_kw: fake_client,
     )
     res_ask = orch.investigate(
         event_key="notable-think-1",
-        event_context={"rule_name": "Test Alert"},
+        event_context='{"rule_name": "Test Alert"}',
         mode="ask_only",
         provider="copilot_directline",
     )
@@ -3334,7 +3334,7 @@ def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) ->
 
     res_full = orch.investigate(
         event_key="notable-think-2",
-        event_context={"rule_name": "Test Alert"},
+        event_context='{"rule_name": "Test Alert"}',
         mode="full_investigation",
         provider="copilot_directline",
     )

@@ -9,6 +9,8 @@ import msal as msal  # type: ignore[import-untyped]
 
 from soclens.config import (
     ConfiguredSession as ConfiguredSession,
+)
+from soclens.config import (
     build_copilot_d2e_url,
     is_copilot_d2e_url,
 )

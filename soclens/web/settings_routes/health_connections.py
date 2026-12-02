@@ -8,7 +8,6 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.config import (
     COPILOT_LLM_PROVIDERS,
@@ -35,6 +34,7 @@ from soclens.settings import (
 from soclens.splunk import SplunkValidator
 from soclens.splunk_es import SPLUNK_ES_APP
 from soclens.storage import test_db_connection
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     is_request_admin,
     parse_strict_bool,

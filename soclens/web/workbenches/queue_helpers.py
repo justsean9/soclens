@@ -191,6 +191,7 @@ def _build_queue_summary_fields(
     ev_meta: Mapping[str, Any],
     *,
     author_resolver: Any = None,
+    precomputed_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     if source_kind == "rf_alert":
@@ -270,10 +271,14 @@ def _build_queue_summary_fields(
             "rule_description": _plain_detail_str(raw_item.get("rule_description") or raw_inner.get("rule_description"), max_len=240),
             "detail_loaded": True,
         }
-    extracted_notes = extract_item_notes(
-        raw_item,
-        source_kind=source_kind,
-        author_resolver=author_resolver,
+    extracted_notes = (
+        precomputed_notes
+        if precomputed_notes is not None
+        else extract_item_notes(
+            raw_item,
+            source_kind=source_kind,
+            author_resolver=author_resolver,
+        )
     )
     notes_cnt, latest_note = summarize_notes(extracted_notes, max_len=200)
     if notes_cnt > 0:

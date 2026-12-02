@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import json
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.alert_cache import (
     CACHE_SOURCE_ES,
@@ -37,6 +35,7 @@ from soclens.filters import (
 from soclens.identity import analyst_ids_match
 from soclens.llm import infer_ai_verdict, normalize_concise_ticket_note
 from soclens.note_utils import extract_item_notes, merge_normalized_notes, summarize_notes
+from soclens.perf import fast_json_dumps
 from soclens.rf_formatters import (
     is_alert_v3_detail_stale,
     is_playbook_detail_stale,
@@ -50,6 +49,7 @@ from soclens.splunk_es import (
     extract_es_finding_rows,
     extract_finding_tenant,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     get_request_user_context,
     parse_strict_bool,
@@ -196,14 +196,31 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 )
             )
 
+        def _hydrate_rows_with_panels(rows: list[dict[str, Any]]) -> None:
+            if not rows:
+                return
+            row_keys = [str(r.get("event_key") or "") for r in rows if r.get("event_key")]
+            if not row_keys:
+                return
+            if callable(getattr(runtime.event_ai_store, "get_panels_map", None)):
+                panels_by_key = runtime.event_ai_store.get_panels_map(row_keys)
+            else:
+                panels_by_key = {k: runtime.event_ai_store.get_panels(k) for k in set(row_keys)}
+            for r in rows:
+                panels = panels_by_key.get(str(r.get("event_key") or "")) or []
+                r["panel_count"] = len(panels)
+                if panels:
+                    latest_panel = panels[-1]
+                    if latest_panel.answer_markdown:
+                        r["short_note"] = normalize_concise_ticket_note(latest_panel.answer_markdown)
+                        inferred = _infer_ai_verdict(latest_panel.answer_markdown)
+                        if inferred != "untriaged":
+                            r["ai_verdict"] = inferred
+                            r["verdict"] = inferred
+
         def _finalize_normalized_rows() -> None:
             if not pending_norm:
                 return
-            ev_keys = [item[0].event_key for item in pending_norm]
-            if callable(getattr(runtime.event_ai_store, "get_panels_map", None)):
-                panels_by_key = runtime.event_ai_store.get_panels_map(ev_keys)
-            else:
-                panels_by_key = {k: runtime.event_ai_store.get_panels(k) for k in set(ev_keys)}
             for (
                 ev,
                 raw_item,
@@ -225,16 +242,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     or ev.scope
                     or "default"
                 )
-                panels = panels_by_key.get(ev.event_key) or []
                 short_note = ""
                 ai_verdict = str(raw_item.get("ai_verdict") or "").strip().lower() or "untriaged"
-                if panels:
-                    latest_panel = panels[-1]
-                    if latest_panel.answer_markdown:
-                        short_note = normalize_concise_ticket_note(latest_panel.answer_markdown)
-                        inferred = _infer_ai_verdict(latest_panel.answer_markdown)
-                        if inferred != "untriaged":
-                            ai_verdict = inferred
 
                 entities: list[str] = []
                 seen_ents: set[str] = set()
@@ -344,6 +353,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                     raw_item,
                     meta,
                     author_resolver=_q_author_resolver,
+                    precomputed_notes=platform_notes,
                 )
                 if notes_count > 0:
                     summary_fields["notes_count"] = notes_count
@@ -402,7 +412,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                         "notes": platform_notes,
                         "notes_count": notes_count,
                         "latest_note": latest_note,
-                        "panel_count": len(panels),
+                        "panel_count": 0,
                         "image_keys": list(image_keys or raw_item.get("image_keys") or []),
                         "summary_fields": summary_fields,
                         "detail_loaded": bool(raw_item.get("_detail_loaded")),
@@ -423,7 +433,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         if not refresh and target_cache_keys:
             runtime._sync_hydrate_from_storage(target_cache_keys, emit_sse=False)
-            if (not cached_only) and any(runtime.alert_cache.get(k) is None for k in target_cache_keys):
+            if (not cached_only) and any(runtime.alert_cache.peek(k) is None for k in target_cache_keys):
                 runtime.wait_for_alert_preload(target_cache_keys, timeout=2.0)
 
         pre_errors = runtime.get_source_errors()
@@ -436,7 +446,7 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             if refresh or hydrate_notes:
                 return True
             for ck in keys:
-                cur_ent = runtime.alert_cache.get(ck)
+                cur_ent = runtime.alert_cache.peek(ck)
                 if cur_ent is None:
                     return True
                 if not cached_only and (
@@ -769,7 +779,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
             pass
 
         _finalize_normalized_rows()
-        filtered: list[dict[str, Any]] = []
+        need_verdict_filter = bool(verdict_filter and verdict_filter != "all")
+        pre_filtered: list[dict[str, Any]] = []
         for row in unified_rows:
             if tenant_filter and tenant_filter != "all" and tenant_filter not in str(row["tenant"]).lower():
                 continue
@@ -777,17 +788,29 @@ async def queue_endpoint(request: Request) -> JSONResponse:
                 continue
             if status_filter and status_filter != "all" and status_filter not in str(row["status"]).lower():
                 continue
-            if verdict_filter and verdict_filter != "all" and verdict_filter != str(row["ai_verdict"]).lower():
-                continue
             if q_filter:
-                blob = json.dumps(row, default=str).lower()
+                blob = fast_json_dumps(row).lower()
                 if q_filter not in blob:
                     continue
-            counts_by_source[row["source_group"]] = counts_by_source.get(row["source_group"], 0) + 1
-            filtered.append(row)
+            pre_filtered.append(row)
 
-        filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
-        sliced = filtered[:limit]
+        if need_verdict_filter:
+            _hydrate_rows_with_panels(pre_filtered)
+            filtered: list[dict[str, Any]] = []
+            for row in pre_filtered:
+                if verdict_filter != str(row["ai_verdict"]).lower():
+                    continue
+                counts_by_source[row["source_group"]] = counts_by_source.get(row["source_group"], 0) + 1
+                filtered.append(row)
+            filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
+            sliced = filtered[:limit]
+        else:
+            for row in pre_filtered:
+                counts_by_source[row["source_group"]] = counts_by_source.get(row["source_group"], 0) + 1
+            filtered = pre_filtered
+            filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
+            sliced = filtered[:limit]
+            _hydrate_rows_with_panels(sliced)
 
         all_errors = runtime.get_source_errors()
         source_errors: dict[str, dict[str, Any]] = {}
@@ -837,8 +860,8 @@ async def queue_endpoint(request: Request) -> JSONResponse:
 
         cache_coverage = {
             k: (
-                entry_covered_timeframe(runtime.alert_cache.get(k))
-                if runtime.alert_cache.get(k) is not None
+                entry_covered_timeframe(ent)
+                if (ent := runtime.alert_cache.peek(k)) is not None
                 else ""
             )
             for k in target_cache_keys
@@ -1423,9 +1446,14 @@ async def queue_detail_endpoint(request: Request) -> JSONResponse:
                         try:
                             res_notes = list_es_notes(eff_native_id)
                             raw_notes = res_notes.get("items") if isinstance(res_notes, Mapping) else []
+                            prior_es_notes = (
+                                cached_det.get("notes")
+                                if isinstance(cached_det, Mapping) and isinstance(cached_det.get("notes"), list)
+                                else matched_item.get("notes")
+                            )
                             merged_notes = merge_normalized_notes(
                                 raw_notes or [],
-                                [],
+                                prior_es_notes if isinstance(prior_es_notes, list) else [],
                                 default_source="splunk_es",
                                 author_resolver=det_author_resolver,
                             )

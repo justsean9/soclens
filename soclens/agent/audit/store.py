@@ -352,6 +352,10 @@ class AuditLogStore:
         )
         self._storage: StorageManager | None = storage
         self._lock = threading.RLock()
+        self._async_cond = threading.Condition()
+        self._async_queue: list[AuditEntry] = []
+        self._async_thread: threading.Thread | None = None
+        self._async_closed = False
 
     @staticmethod
     def _derive_full_llm_path(audit_path: Path) -> Path:
@@ -381,16 +385,77 @@ class AuditLogStore:
 
     def rebind_storage(self, storage: StorageManager | None) -> None:
         """Thread-safely rebind the backing ``StorageManager``."""
+        self.flush()
         with self._lock:
             self._storage = storage
 
     def rebind_path(self, path: Path | str) -> None:
         """Thread-safely rebind this audit store to a new JSONL file path."""
+        self.flush()
         new_path = Path(path).expanduser()
         with self._lock:
             self._path = new_path
             self._full_llm_path = self._derive_full_llm_path(new_path)
             self._has_explicit_path = True
+
+    def _ensure_async_worker_locked(self) -> None:
+        if self._async_closed:
+            return
+        if self._async_thread is None or not self._async_thread.is_alive():
+            self._async_thread = threading.Thread(
+                target=self._async_flush_loop,
+                name="soclens-audit-batcher",
+                daemon=True,
+            )
+            self._async_thread.start()
+
+    def _async_flush_loop(self) -> None:
+        while True:
+            with self._async_cond:
+                if not self._async_queue and not self._async_closed:
+                    self._async_cond.wait(timeout=0.20)
+                elif len(self._async_queue) < 32 and not self._async_closed:
+                    self._async_cond.wait(timeout=0.20)
+                batch = list(self._async_queue)
+                self._async_queue.clear()
+                closed = self._async_closed
+            if batch:
+                with contextlib.suppress(Exception):
+                    self.append_many(batch)
+            if closed:
+                with self._async_cond:
+                    if not self._async_queue:
+                        return
+
+    def enqueue_async(self, entry: AuditEntry) -> None:
+        """Queue an ``AuditEntry`` for batched background persistence (non-blocking)."""
+        with self._async_cond:
+            if self._async_closed:
+                return
+            self._async_queue.append(entry)
+            self._ensure_async_worker_locked()
+            if len(self._async_queue) >= 32:
+                self._async_cond.notify_all()
+
+    def flush(self) -> int:
+        """Synchronously flush any queued async audit entries."""
+        with self._async_cond:
+            batch = list(self._async_queue)
+            self._async_queue.clear()
+        if not batch:
+            return 0
+        self.append_many(batch)
+        return len(batch)
+
+    def close(self) -> None:
+        """Flush pending async audit entries and stop the background batcher."""
+        with self._async_cond:
+            self._async_closed = True
+            self._async_cond.notify_all()
+            t = self._async_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        self.flush()
 
     def _sanitize_entry(self, entry: AuditEntry) -> AuditEntry:
         entry_id = entry.entry_id.strip() if isinstance(entry.entry_id, str) else ""
@@ -471,6 +536,7 @@ class AuditLogStore:
         """Return bounded count of stored audit entries."""
         if limit <= 0:
             return 0
+        self.flush()
         stor = self._storage
         if stor is not None:
             cnt_fn = getattr(stor, "count_audit_entries", None)
@@ -571,6 +637,7 @@ class AuditLogStore:
         """Query persisted audit log entries with optional filters."""
         if limit <= 0:
             return []
+        self.flush()
         stor = self._storage
         if stor is not None:
             return stor.query_audit_entries(

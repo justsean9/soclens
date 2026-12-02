@@ -36,10 +36,9 @@ from .parsing import (
     _now_utc_iso,
     _str_or_none,
 )
-from .prompts_precheck import OrchestratorPromptsMixin
 
 
-class SocAgentOrchestrator(OrchestratorPromptsMixin, OrchestratorLoopMixin):
+class SocAgentOrchestrator(OrchestratorLoopMixin):
     """Bounded, read-only LLM-controlled agentic SOC investigator across all providers."""
 
     def __init__(

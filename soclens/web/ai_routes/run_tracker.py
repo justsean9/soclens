@@ -14,9 +14,9 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.copilot import needs_thinking_step_separator
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     StreamingSecretRedactor,
     redact_web_payload,
@@ -87,6 +87,7 @@ class _LiveAIRunTracker:
         self.started_at = time.time()
         self.last_activity_mono = time.monotonic()
         self.last_live_flush_mono = 0.0
+        self.last_live_db_flush_mono = 0.0
         self.last_run_flush_mono = 0.0
         self.base_phase = initial_phase
         self.phase = initial_phase
@@ -176,14 +177,19 @@ class _LiveAIRunTracker:
     ) -> None:
         now_mono = time.monotonic()
         with self.lock:
-            do_live = bool(self.live_scope_id) and (
+            do_live_broadcast = bool(self.live_scope_id) and (
                 force_live or (now_mono - self.last_live_flush_mono) >= 0.25
             )
+            do_live_db = bool(self.live_scope_id) and (
+                force_live or (now_mono - self.last_live_db_flush_mono) >= 1.0
+            )
             do_run = force_run or (now_mono - self.last_run_flush_mono) >= 2.0
-            if not do_live and not do_run:
+            if not do_live_broadcast and not do_live_db and not do_run:
                 return
-            if do_live:
+            if do_live_broadcast:
                 self.last_live_flush_mono = now_mono
+            if do_live_db:
+                self.last_live_db_flush_mono = now_mono
             if do_run:
                 self.last_run_flush_mono = now_mono
             snap_content = "".join(self.content_parts)
@@ -227,48 +233,76 @@ class _LiveAIRunTracker:
                         self._latest_snapshot = row
             except Exception:
                 pass
-        if do_live and storage_ok:
-            try:
-                upsert_live = getattr(self.runtime.storage, "upsert_live_chat_state", None)
-                if callable(upsert_live):
-                    sub_arg = self.sub_id if self.scope_type == "queue" else ""
-                    live_kw = _filter_supported_kwargs(upsert_live, profile_name=self.profile_name)
-                    upsert_live(
-                        scope_type=self.scope_type,
-                        scope_id=self.live_scope_id,
-                        sub_id=sub_arg,
-                        actor_id=self.actor_id,
-                        client_id=self.client_id,
-                        kind="stream",
-                        payload={
-                            "run_id": self.run_id,
+        if do_live_db or do_live_broadcast:
+            sub_arg = self.sub_id if self.scope_type == "queue" else ""
+            live_payload = {
+                "run_id": self.run_id,
+                "profile_name": self.profile_name,
+                "question": self.question,
+                "mode": self.mode,
+                "phase": snap_phase,
+                "active_tool": snap_tool,
+                "step_count": len(snap_thinking) + len(snap_tools),
+                "started_at": self.started_at,
+                "content": snap_content,
+                "thinking": snap_thinking,
+                "tools": snap_tools,
+                "tool_calls": snap_tools,
+                "provider": snap_prov,
+                "model": snap_mod,
+                "status": status,
+            }
+            if do_live_db and storage_ok:
+                try:
+                    upsert_live = getattr(self.runtime.storage, "upsert_live_chat_state", None)
+                    if callable(upsert_live):
+                        live_kw = _filter_supported_kwargs(upsert_live, profile_name=self.profile_name)
+                        upsert_live(
+                            scope_type=self.scope_type,
+                            scope_id=self.live_scope_id,
+                            sub_id=sub_arg,
+                            actor_id=self.actor_id,
+                            client_id=self.client_id,
+                            kind="stream",
+                            payload=live_payload,
+                            ttl_seconds=180.0,
+                            **live_kw,
+                        )
+                        _publish_live_states(
+                            self.runtime,
+                            scope_type=self.scope_type,
+                            scope_id=self.live_scope_id,
+                            sub_id=sub_arg,
+                            profile_name=self.profile_name,
+                        )
+                        do_live_broadcast = False
+                except Exception:
+                    pass
+            if do_live_broadcast:
+                try:
+                    self.runtime.sse_bus.publish(
+                        "chat_live_state",
+                        {
                             "profile_name": self.profile_name,
-                            "question": self.question,
-                            "mode": self.mode,
-                            "phase": snap_phase,
-                            "active_tool": snap_tool,
-                            "step_count": len(snap_thinking) + len(snap_tools),
-                            "started_at": self.started_at,
-                            "content": snap_content,
-                            "thinking": snap_thinking,
-                            "tools": snap_tools,
-                            "tool_calls": snap_tools,
-                            "provider": snap_prov,
-                            "model": snap_mod,
-                            "status": status,
+                            "scope_type": self.scope_type,
+                            "scope_id": self.live_scope_id,
+                            "sub_id": sub_arg,
+                            "states": [
+                                {
+                                    "scope_type": self.scope_type,
+                                    "scope_id": self.live_scope_id,
+                                    "sub_id": sub_arg,
+                                    "actor_id": self.actor_id,
+                                    "client_id": self.client_id,
+                                    "kind": "stream",
+                                    "payload": live_payload,
+                                    "updated_at": time.time(),
+                                }
+                            ],
                         },
-                        ttl_seconds=180.0,
-                        **live_kw,
                     )
-                    _publish_live_states(
-                        self.runtime,
-                        scope_type=self.scope_type,
-                        scope_id=self.live_scope_id,
-                        sub_id=sub_arg,
-                        profile_name=self.profile_name,
-                    )
-            except Exception:
-                pass
+                except Exception:
+                    pass
         if publish_run_event:
             self._publish_run_event(status)
 
@@ -509,7 +543,7 @@ class _LiveAIRunTracker:
         with self.lock:
             joined = "".join(self.thinking_parts).strip()
         if joined:
-            return [str(redact_web_payload(joined))]
+            return [joined]
         if fallback_steps:
             return [str(redact_web_payload(str(s))) for s in fallback_steps if str(s or "").strip()]
         return []

@@ -220,7 +220,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
             return 0
 
     def _on_log_entry(self, entry: LogEntry) -> None:
-        if self.shutdown_event.is_set():
+        if self.shutdown_event.is_set() or self.sse_bus.subscriber_count() == 0:
             return
         safe_payload = redact_web_payload(
             {
@@ -461,6 +461,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
         with self._es_closing_schema_lock:
             self._es_closing_schema_cache.clear()
         self.clear_ai_models_cache()
+        self.invalidate_cached_clients()
         self.s1_site_resolver.invalidate_live_caches()
         if not self.shutdown_event.is_set():
             self.sse_bus.publish("status", self.get_status_payload())
@@ -656,13 +657,23 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
                 with contextlib.suppress(Exception):
                     meta_snap = meta_fn(lookup_uid, profile_name=prof_name)
             try:
-                all_k = self.learning_manager.list_entries(limit=1000)
-                pending_knowledge_count = sum(1 for e in all_k if e.status == "pending")
-                active_k = sum(1 for e in all_k if e.status == "active")
-                tm_k = sum(1 for e in all_k if e.tenant_scope == "tenant" and e.tenant_id)
-                gl_k = sum(1 for e in all_k if e.tenant_scope == "global")
-                un_k = max(0, len(all_k) - tm_k - gl_k)
-                tot_k = len(all_k)
+                counts_fn = getattr(self.storage, "get_learnings_counts", None)
+                if callable(counts_fn):
+                    k_counts = counts_fn()
+                    tot_k = int(k_counts.get("total") or 0)
+                    pending_knowledge_count = int(k_counts.get("pending") or 0)
+                    active_k = int(k_counts.get("active") or 0)
+                    tm_k = int(k_counts.get("tenant") or 0)
+                    gl_k = int(k_counts.get("global") or 0)
+                    un_k = int(k_counts.get("unassigned") or 0)
+                else:
+                    all_k = self.learning_manager.list_entries(limit=1000)
+                    pending_knowledge_count = sum(1 for e in all_k if e.status == "pending")
+                    active_k = sum(1 for e in all_k if e.status == "active")
+                    tm_k = sum(1 for e in all_k if e.tenant_scope == "tenant" and e.tenant_id)
+                    gl_k = sum(1 for e in all_k if e.tenant_scope == "global")
+                    un_k = max(0, len(all_k) - tm_k - gl_k)
+                    tot_k = len(all_k)
                 mapped_pct = round(((tm_k + gl_k) / tot_k) * 100.0, 1) if tot_k > 0 else 100.0
                 if meta_snap is not None:
                     tenants_cnt = int(meta_snap.get("discovered_tenants_count") or 0)
@@ -1148,6 +1159,22 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
                     pass
                 self._async_http_pool = None
             try:
+                self.invalidate_cached_clients()
+            except Exception:
+                pass
+            try:
+                audit_store = getattr(self, "ai_audit_store", None)
+                if audit_store is not None and callable(getattr(audit_store, "close", None)):
+                    audit_store.close()
+            except Exception:
+                pass
+            try:
+                log_store = getattr(self, "log_store", None)
+                if log_store is not None and callable(getattr(log_store, "close", None)):
+                    log_store.close()
+            except Exception:
+                pass
+            try:
                 self.mock_api_manager.cleanup()
             except Exception:
                 pass
@@ -1169,6 +1196,7 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
                     clear_file_sink=self._clear_file_sink_on_cleanup,
                     preload_lock=self._preload_lock,
                     preload_threads=self._preload_threads,
+                    audit_store=self.ai_audit_store,
                 )
             try:
                 clear_session_overrides()

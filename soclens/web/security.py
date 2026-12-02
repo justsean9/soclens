@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -251,8 +252,12 @@ class WebAuthManager:
             else _env_bool("SOCLENS_ROTATE_BOOTSTRAP_TOKEN", False)
         )
         self._lock = threading.RLock()
-        self._sessions: dict[str, WebSession] = {}
+        self._sessions: dict[bytes, WebSession] = {}
         self.rate_limiter = AuthRateLimiter()
+
+    @staticmethod
+    def _session_key(session_id: str) -> bytes:
+        return hashlib.sha256(session_id.encode("utf-8")).digest()
 
     @property
     def bootstrap_token(self) -> str:
@@ -311,32 +316,29 @@ class WebAuthManager:
                 last_seen_at=ts,
                 expires_at=(ts + self._session_ttl) if self._session_ttl > 0 else 0.0,
             )
-            self._sessions[session.session_id] = session
+            self._sessions[self._session_key(session.session_id)] = session
             if self._rotate_on_exchange:
                 self._bootstrap_token = secrets.token_urlsafe(32)
                 self._created_at = ts
             return session
 
     def get_session(self, session_id: str | None, *, now: float | None = None) -> WebSession | None:
-        """Look up an active non-expired session by cookie value using constant-time scan."""
+        """Look up an active non-expired session by cookie value in O(1) via SHA-256 index."""
         if not session_id:
             return None
         ts = time.time() if now is None else float(now)
+        key = self._session_key(session_id)
         with self._lock:
-            matched: WebSession | None = None
-            matched_sid: str | None = None
-            for sid, sess in self._sessions.items():
-                if secrets.compare_digest(session_id, sid):
-                    matched = sess
-                    matched_sid = sid
-            if matched is None or matched_sid is None:
+            matched = self._sessions.get(key)
+            if matched is None or not secrets.compare_digest(session_id, matched.session_id):
                 return None
             if self._is_session_expired(matched, ts):
-                evicted = self._sessions.pop(matched_sid, None)
+                evicted = self._sessions.pop(key, None)
                 if evicted is not None:
                     evicted.user_dek = None
                 return None
-            matched.last_seen_at = ts
+            if (self._idle_ttl > 0 and self._idle_ttl < 30.0) or (ts - matched.last_seen_at) >= 5.0:
+                matched.last_seen_at = ts
             return matched
 
     def set_session_admin_unlocked(self, session_id: str | None, unlocked: bool) -> bool:
@@ -378,6 +380,13 @@ class WebAuthManager:
     def get_session_from_cookie_header(self, cookie_header: str | None) -> WebSession | None:
         """Extract and verify ``soclens_session`` from a raw ``Cookie`` header."""
         if not cookie_header:
+            return None
+        if '"' not in cookie_header and "\\" not in cookie_header:
+            prefix = f"{SESSION_COOKIE_NAME}="
+            for part in cookie_header.split(";"):
+                stripped = part.strip()
+                if stripped.startswith(prefix):
+                    return self.get_session(stripped[len(prefix) :])
             return None
         cookie = SimpleCookie()
         try:
@@ -752,59 +761,14 @@ def _mask_vault_ref(text: str) -> str:
     return _mask_cookie_headers_in_text(text)
 
 
-def _redact_cookie_mapping_keys(obj: Any, *, _depth: int = 0) -> Any:
-    if _depth >= 64:
-        return obj
-    if isinstance(obj, dict):
-        changed = False
-        out: dict[str, Any] = {}
-        for k, v in obj.items():
-            key_low = str(k).strip().lower()
-            if key_low in _COOKIE_KEY_EXACT:
-                if isinstance(v, str):
-                    if v and v != "<REDACTED>":
-                        out[k] = "<REDACTED>"
-                        changed = True
-                    else:
-                        out[k] = v
-                elif isinstance(v, (bytes, bytearray)):
-                    out[k] = "<REDACTED>" if v else v
-                    if v:
-                        changed = True
-                elif isinstance(v, list):
-                    out[k] = [
-                        "<REDACTED>"
-                        if (isinstance(item, str) and item and item != "<REDACTED>")
-                        else _redact_cookie_mapping_keys(item, _depth=_depth + 1)
-                        for item in v
-                    ]
-                    changed = True
-                elif isinstance(v, dict):
-                    out[k] = _redact_cookie_mapping_keys(v, _depth=_depth + 1)
-                    changed = True
-                else:
-                    out[k] = v
-            else:
-                nv = _redact_cookie_mapping_keys(v, _depth=_depth + 1)
-                if nv is not v:
-                    changed = True
-                out[k] = nv
-        return out if changed else obj
-    if isinstance(obj, list):
-        new_list = [_redact_cookie_mapping_keys(item, _depth=_depth + 1) for item in obj]
-        return new_list if any(a is not b for a, b in zip(new_list, obj, strict=False)) else obj
-    if isinstance(obj, tuple):
-        new_tuple = tuple(_redact_cookie_mapping_keys(item, _depth=_depth + 1) for item in obj)
-        return new_tuple if any(a is not b for a, b in zip(new_tuple, obj, strict=False)) else obj
-    return obj
-
-
 def redact_web_payload(value: Any) -> Any:
-    """Recursively redact sensitive tokens/credentials/Vault refs/Cookies from JSON payloads."""
-    redacted = _redact_recursive(value, _depth=0, _post_str=_mask_vault_ref)
-    if isinstance(redacted, (dict, list, tuple)):
-        return _redact_cookie_mapping_keys(redacted)
-    return redacted
+    """Recursively redact sensitive tokens/credentials/Vault refs/Cookies in a single CoW pass."""
+    return _redact_recursive(
+        value,
+        _depth=0,
+        _post_str=_mask_vault_ref,
+        _cookie_keys=_COOKIE_KEY_EXACT,
+    )
 
 
 class StreamingSecretRedactor:

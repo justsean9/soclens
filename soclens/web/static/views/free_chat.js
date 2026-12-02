@@ -19,6 +19,9 @@
 
   let shell = null;
   let initialized = false;
+  let firstShowPending = true;
+  let ffScrollCtrl = null;
+  let ffStreamRaf = null;
   let threadsBackendSupported = true;
   let threads = [];
   let threadsLoadPromise = null;
@@ -1884,7 +1887,16 @@
     for (const t of sorted) {
       const item = document.createElement("div");
       item.className = "ff-thread-item" + (t.id === activeThreadId ? " active" : "");
+      item.setAttribute("role", "tab");
+      item.setAttribute("aria-selected", t.id === activeThreadId ? "true" : "false");
+      item.setAttribute("tabindex", "0");
       item.title = "Left-click to open • Right-click for thread actions";
+      item.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectThread(t.id);
+        }
+      });
 
       const titleRow = document.createElement("div");
       titleRow.className = "ff-thread-title";
@@ -2201,7 +2213,55 @@
     const titleEl = document.getElementById("ffActiveTitle");
     const ownBadgeEl = document.getElementById("ffOwnershipBadge");
     const shareBtn = document.getElementById("ffShareToggleBtn");
+    if (typeof window.SOCLensChatStream !== "undefined") {
+      // Tag streaming bubble for in-place 60fps rAF patching
+    }
     const streamEl = document.getElementById("ffStream");
+    const composerEl = document.querySelector("#view-free-chat .ff-composer");
+    if (!ffScrollCtrl && streamEl && window.SOCLensChatScroll) {
+      ffScrollCtrl = window.SOCLensChatScroll.create(streamEl, composerEl);
+    }
+    if (o.streamingPatchOnly && activeStreamEntry && activeStreamEntry.assistantMsg) {
+      const targetMsg = activeStreamEntry.assistantMsg;
+      const existingBubble = streamEl.querySelector('.msg[data-streaming-msg-id="' + String(targetMsg.id || "") + '"]');
+      if (existingBubble && window.SOCLensChatStream) {
+        const showThinkingEl = document.getElementById("chkShowThinking");
+        const showThinking = showThinkingEl ? showThinkingEl.checked : true;
+        const bodyEl = existingBubble.querySelector(".ff-answer-body");
+        if (bodyEl) {
+          bodyEl.innerHTML = renderSafeMarkdown(targetMsg.content || "");
+        }
+        let thinkBox = existingBubble.querySelector(".thinking-box");
+        const thinkArr = Array.isArray(targetMsg.thinking) ? targetMsg.thinking : [];
+        if (showThinking && thinkArr.length) {
+          if (!thinkBox) {
+            thinkBox = document.createElement("details");
+            thinkBox.className = "thinking-box";
+            thinkBox.open = true;
+            const sum = document.createElement("summary");
+            sum.textContent = "Live Reasoning (" + thinkArr.length + ")";
+            const ol = document.createElement("ol");
+            ol.className = "thinking-steps-list";
+            thinkBox.appendChild(sum);
+            thinkBox.appendChild(ol);
+            existingBubble.insertBefore(thinkBox, bodyEl || null);
+          }
+          const sum = thinkBox.querySelector("summary");
+          if (sum) sum.textContent = "Live Reasoning (" + thinkArr.length + ")";
+          const ol = thinkBox.querySelector(".thinking-steps-list");
+          if (ol) {
+            ol.innerHTML = "";
+            thinkArr.forEach(function (step) {
+              const li = document.createElement("li");
+              li.textContent = String(step || "");
+              ol.appendChild(li);
+            });
+          }
+        }
+        if (ffScrollCtrl) ffScrollCtrl.maybeAutoScroll(true);
+        return;
+      }
+    }
     if (!streamEl) return;
 
     if (!thread) {
@@ -2322,6 +2382,9 @@
         m.role === "assistant" &&
         (activeStreamEntry.assistantMsgId ? m.id === activeStreamEntry.assistantMsgId : idx === thread.messages.length - 1)
       );
+      if (isStreamingThis && m.id) {
+        msgDiv.dataset.streamingMsgId = String(m.id);
+      }
       const head = document.createElement("div");
       head.style.display = "flex";
       head.style.justifyContent = "space-between";
@@ -2483,14 +2546,42 @@
           argsLine.className = "tool-args-line";
           argsLine.textContent = t.args || "{}";
 
+          const outDrawer = document.createElement("div");
+          outDrawer.className = "tool-output-drawer";
+          outDrawer.id = "tout-" + domSafeId(t.id);
+          const rawText = t.output || t.summary || "";
+          const rawLines = String(rawText).split("\n");
+          const filterRow = document.createElement("div");
+          filterRow.className = "raw-io-filter-row";
+          const filterInp = document.createElement("input");
+          filterInp.type = "search";
+          filterInp.className = "input raw-io-filter-input";
+          filterInp.placeholder = "Filter raw JSON...";
+          filterInp.setAttribute("aria-label", "Filter raw JSON");
+          const countSpan = document.createElement("span");
+          countSpan.className = "raw-io-match-count";
+          filterRow.appendChild(filterInp);
+          filterRow.appendChild(countSpan);
           const outPre = document.createElement("pre");
-          outPre.className = "tool-output-drawer";
-          outPre.id = "tout-" + domSafeId(t.id);
-          outPre.textContent = t.output || t.summary || "";
+          outPre.style.margin = "0";
+          outPre.textContent = rawText;
+          filterInp.addEventListener("input", function () {
+            const fq = String(filterInp.value || "").trim().toLowerCase();
+            if (!fq) {
+              outPre.textContent = rawText;
+              countSpan.textContent = "";
+              return;
+            }
+            const matched = rawLines.filter(function (ln) { return ln.toLowerCase().includes(fq); });
+            outPre.textContent = matched.length ? matched.join("\n") : "(No matching JSON lines)";
+            countSpan.textContent = matched.length + " / " + rawLines.length;
+          });
+          outDrawer.appendChild(filterRow);
+          outDrawer.appendChild(outPre);
 
           stepDiv.appendChild(row);
           stepDiv.appendChild(argsLine);
-          stepDiv.appendChild(outPre);
+          stepDiv.appendChild(outDrawer);
 
           if (Ctx) {
             Ctx.attachContextTrigger(stepDiv, function () { return buildToolMenu(t); });
@@ -2858,7 +2949,10 @@
     const uiSt = getThreadUiState(thread.id, thread);
     if (o.restoreScroll && !isStreamingActiveThread && uiSt.scrollTop > 0) {
       streamEl.scrollTop = uiSt.scrollTop;
-    } else if (wasNearBottom || isStreamingActiveThread) {
+      if (ffScrollCtrl) ffScrollCtrl.setPillVisible(false);
+    } else if (ffScrollCtrl) {
+      ffScrollCtrl.maybeAutoScroll(isStreamingActiveThread);
+    } else if (wasNearBottom) {
       streamEl.scrollTop = streamEl.scrollHeight;
     }
   }
@@ -3230,7 +3324,15 @@
               assistantMsg.thinking = [trimmed];
             }
           }
-          if (targetThreadId === activeThreadId) renderStream();
+          if (targetThreadId === activeThreadId) {
+            if (!ffStreamRaf && window.SOCLensChatStream) {
+              ffStreamRaf = window.SOCLensChatStream.createRafPatcher(function () {
+                renderStream({ streamingPatchOnly: true });
+              });
+            }
+            if (ffStreamRaf) ffStreamRaf.schedule();
+            else renderStream({ streamingPatchOnly: true });
+          }
         },
         on_tool: function (ev) {
           if (!ev || typeof ev !== "object") return;
@@ -3292,7 +3394,15 @@
           const tok = ev && typeof ev === "object" ? String(ev.token || "") : String(ev || "");
           if (tok) {
             assistantMsg.content += tok;
-            if (targetThreadId === activeThreadId) renderStream();
+            if (targetThreadId === activeThreadId) {
+              if (!ffStreamRaf && window.SOCLensChatStream) {
+                ffStreamRaf = window.SOCLensChatStream.createRafPatcher(function () {
+                  renderStream({ streamingPatchOnly: true });
+                });
+              }
+              if (ffStreamRaf) ffStreamRaf.schedule();
+              else renderStream({ streamingPatchOnly: true });
+            }
           }
         },
         on_learn_preview: function (ev) {
@@ -3492,7 +3602,13 @@
     });
 
     const searchEl = document.getElementById("ffThreadSearch");
-    if (searchEl) searchEl.addEventListener("input", renderSidebar);
+    if (searchEl) {
+      let ffSearchTimer = null;
+      searchEl.addEventListener("input", function () {
+        clearTimeout(ffSearchTimer);
+        ffSearchTimer = setTimeout(renderSidebar, 140);
+      });
+    }
 
     for (const visChkId of ["chkShowThinking", "chkShowTools", "chkShowMatchedFindings"]) {
       const visChk = document.getElementById(visChkId);
@@ -3887,10 +4003,14 @@
       syncVisibilityCheckboxesFromShell();
       const pending = shell ? shell.consumePendingPivot("free-chat") : null;
       const pivot = payload || pending;
-      loadPolicy();
-      loadModels({ probe: false, preserveSelection: true });
-      loadKnowledgeOverview();
-      loadFreeformAiRuns();
+      if (firstShowPending) {
+        firstShowPending = false;
+      } else {
+        loadPolicy();
+        loadModels({ probe: false, preserveSelection: true });
+        loadKnowledgeOverview();
+        loadFreeformAiRuns();
+      }
       if (threadsLoadPromise) {
         try { await threadsLoadPromise; } catch (_err) {}
       }

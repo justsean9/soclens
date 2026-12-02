@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import inspect
 import json
 import logging
@@ -104,15 +105,29 @@ def _build_provider_defaults(cfg: Any) -> dict[str, str]:
     return defaults
 
 
-def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+@functools.lru_cache(maxsize=64)
+def _cached_signature_params(fn: Any) -> tuple[bool, frozenset[str]]:
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
-        return False
-    for param in sig.parameters.values():
-        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
-            return True
-    return False
+        return False, frozenset()
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    return has_var_kw, frozenset(sig.parameters.keys())
+
+
+def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    try:
+        has_var_kw, names = _cached_signature_params(fn)
+    except TypeError:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        return any(
+            p.kind == inspect.Parameter.VAR_KEYWORD or p.name == kwarg_name
+            for p in sig.parameters.values()
+        )
+    return has_var_kw or kwarg_name in names
 
 
 def _filter_supported_kwargs(fn: Any, **kwargs: Any) -> dict[str, Any]:

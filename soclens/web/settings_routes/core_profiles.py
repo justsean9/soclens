@@ -11,7 +11,6 @@ from typing import Any
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.config import (
     ConfigurationError,
@@ -47,6 +46,7 @@ from soclens.storage import (
     _sanitize_db_error,
     test_db_connection,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     get_request_user_context,
     is_request_admin,

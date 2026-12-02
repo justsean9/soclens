@@ -47,14 +47,14 @@ dependencies = [
     "google-re2>=1.1",
     "jq>=1.8.0",
     "python-dateutil>=2.9.0",
+    "orjson>=3.10.0",
+    "h2>=4.1.0",
 ]
 
 [project.optional-dependencies]
 perf = [
-    "orjson>=3.10.0",
     "tenacity>=9.0.0",
     "keyring>=25.0.0",
-    "h2>=4.1.0",
 ]
 dev = [
     "pytest>=8.0.0",

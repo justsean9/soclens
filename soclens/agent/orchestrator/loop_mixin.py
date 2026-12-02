@@ -52,45 +52,93 @@ from .parsing import (
     _truncate_for_llm,
     logger,
 )
+from .prompts_precheck import OrchestratorPromptsMixin
 
 
-class OrchestratorLoopMixin:
+class OrchestratorLoopMixin(OrchestratorPromptsMixin):
     """Mixin implementing ``_execute_agent_loop`` across local, cloud, and Copilot providers."""
 
     if TYPE_CHECKING:
         _registry: ReadOnlyToolRegistry
         _policy_store: AIPolicyStore
+        _audit_store: Any
         _active_clients_lock: threading.Lock
         _active_client_ids: dict[int, int]
         _active_runs_lock: threading.Lock
         _active_run_stops: dict[str, threading.Event]
 
-        def _audit(self, **kwargs: Any) -> Any: ...
-        def _permitted_tools(self, policy: AIPolicyConfig) -> list[ReadOnlyToolSpec]: ...
-        def _resolve_client(
-            self,
-            supplied_client: LocalLLMClient | None,
-            target_provider: str | None,
-            model: str | None,
-        ) -> tuple[LocalLLMClient, bool, str, str]: ...
+        @staticmethod
+        def _unwrap_base_stop_event(ev: Any) -> threading.Event | None: ...
         @staticmethod
         def _combine_stop_events(
             primary: threading.Event | None, secondary: threading.Event | None
         ) -> threading.Event | None: ...
+        def _permitted_tools(self, policy: AIPolicyConfig) -> list[ReadOnlyToolSpec]: ...
+        def _resolve_learning_manager(self) -> Any: ...
+        def _audit(
+            self,
+            *,
+            run_id: str,
+            event_key: str,
+            provider: str,
+            mode: str,
+            event_type: Literal[
+                "prompt",
+                "llm_response",
+                "tool_call",
+                "permission_check",
+                "tool_result",
+                "decision",
+                "blocked_action",
+                "policy_change",
+                "error",
+            ],
+            tool_name: str = ...,
+            allowed: bool | None = ...,
+            reason: str = ...,
+            payload: dict[str, Any] | None = ...,
+            full_payload: dict[str, Any] | None = ...,
+        ) -> None: ...
+        def _resolve_client(
+            self,
+            *,
+            target_provider: str | None,
+            model: str | None,
+            stop_event: threading.Event | None,
+        ) -> tuple[LocalLLMClient, bool, tuple[Any, Any] | None, int | None]: ...
         @staticmethod
         def _is_cancelled(
             stop_event: threading.Event | None,
-            client: LocalLLMClient | None = None,
-            exc: BaseException | None = None,
+            client: Any,
+            exc: Exception | None = ...,
         ) -> bool: ...
-        def _validate_provider(self, **kwargs: Any) -> str | None: ...
-        def _audit_prestart_cancelled(self, **kwargs: Any) -> None: ...
-        def _audit_kill_switch_cancelled(self, **kwargs: Any) -> None: ...
-        def _record_takeaway_safe(self, **kwargs: Any) -> None: ...
-        @staticmethod
-        def _build_halt_fallback_summary(**kwargs: Any) -> str: ...
-        @staticmethod
-        def _format_tool_feedback_message(**kwargs: Any) -> dict[str, str]: ...
+        def _validate_provider(
+            self,
+            *,
+            run_id: str,
+            event_key: str,
+            mode: str,
+            provider: str | None,
+        ) -> tuple[str | None, str | None]: ...
+        def _audit_prestart_cancelled(
+            self,
+            *,
+            run_id: str,
+            event_key: str,
+            mode: str,
+            target_provider: str | None,
+            auto_triggered: bool,
+        ) -> str: ...
+        def _audit_kill_switch_cancelled(
+            self,
+            *,
+            run_id: str,
+            event_key: str,
+            mode: str,
+            target_provider: str | None,
+            auto_triggered: bool,
+            reason: str = ...,
+        ) -> str: ...
 
     def _execute_agent_loop(
         self,

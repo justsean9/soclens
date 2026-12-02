@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+
 def extract_oauth_card(activity: Mapping[str, Any]) -> dict[str, Any] | None:
     """Extract normalized Bot Framework OAuthCard fields from an activity, if present."""
     attachments = activity.get("attachments")

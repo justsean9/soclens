@@ -11,7 +11,6 @@ from urllib.parse import quote
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from soclens.alert_cache import (
     ALL_CACHE_SOURCES,
@@ -41,6 +40,7 @@ from soclens.splunk_es import (
     SplunkESClient,
     validate_backfill_window,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import (
     parse_strict_bool,
     redact_web_payload,

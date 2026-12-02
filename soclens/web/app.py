@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import Route
 
 from soclens import __version__
@@ -30,6 +30,7 @@ from soclens.web.api_ai import AI_ROUTES
 from soclens.web.api_mock import MOCK_ROUTES
 from soclens.web.api_settings import SETTINGS_ROUTES
 from soclens.web.api_workbenches import WORKBENCH_ROUTES
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.schemas import (
     AlertsQueryRequest,
     AuthExchangeRequest,
@@ -64,6 +65,8 @@ def _resolve_static_dir() -> Path:
 
 
 STATIC_DIR = _resolve_static_dir()
+_RESOLVED_STATIC_DIR = STATIC_DIR.resolve()
+_STATIC_ETAG_CACHE: dict[tuple[str, int, int], str] = {}
 _IMAGE_KEY_RE = compile_fast_regex(r"^[A-Za-z0-9.:_-]+$")
 
 
@@ -242,12 +245,30 @@ async def static_file_endpoint(request: Request) -> Response:
     ):
         return JSONResponse({"ok": False, "error": "Invalid static asset path."}, status_code=403)
 
-    static_root = STATIC_DIR.resolve()
+    static_root = _RESOLVED_STATIC_DIR
     candidate = (static_root / decoded).resolve()
     if not candidate.is_relative_to(static_root):
         return JSONResponse({"ok": False, "error": "Path traversal denied."}, status_code=403)
     if not candidate.is_file():
         return JSONResponse({"ok": False, "error": "Static asset not found."}, status_code=404)
+
+    stat = candidate.stat()
+    cache_key = (decoded, stat.st_mtime_ns, stat.st_size)
+    etag = _STATIC_ETAG_CACHE.get(cache_key)
+    if etag is None:
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        if len(_STATIC_ETAG_CACHE) > 512:
+            _STATIC_ETAG_CACHE.clear()
+        _STATIC_ETAG_CACHE[cache_key] = etag
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match:
+        candidates = [tag.strip() for tag in if_none_match.split(",")]
+        if "*" in candidates or etag in candidates or f"W/{etag}" in candidates:
+            return Response(
+                status_code=304,
+                headers={"ETag": etag, "Cache-Control": "no-cache"},
+            )
 
     media_type, _ = mimetypes.guess_type(str(candidate))
     if candidate.suffix.lower() == ".js":
@@ -262,7 +283,7 @@ async def static_file_endpoint(request: Request) -> Response:
     return FileResponse(
         candidate,
         media_type=media_type,
-        headers={"Cache-Control": "no-store"},
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
     )
 
 

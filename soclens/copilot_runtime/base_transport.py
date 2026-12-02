@@ -21,6 +21,7 @@ from .common import (
     _extract_http_error,
 )
 
+
 class _BaseCopilotTransport:
     """Shared HTTP request, retry, and cancellation helpers for Copilot transports."""
 

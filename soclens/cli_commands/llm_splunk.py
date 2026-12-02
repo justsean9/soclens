@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from soclens.cli_commands.common import (
-    _build_rf_client,
     _emit_json,
     _run_quiet_if_json,
     _split_csv_arg,
@@ -46,7 +45,6 @@ from soclens.splunk_es import (
     extract_finding_tenant,
 )
 from soclens.splunk_rf_enrichment import (
-    SplunkRFEnricher,
     load_splunk_rf_field_map,
     write_enrichment_to_notable,
 )
@@ -466,7 +464,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 print(f"- {item['name']} [{item['provider']}]{extra}")
         return 0
 
-    with _build_llm_client(args) as llm:
+    with _cli_mod()._build_llm_client(args) as llm:
         if subcmd == "status":
             status = llm.check_connection()
             if use_json:
@@ -564,7 +562,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
 
                     def _cli_rf() -> Any:
                         try:
-                            return _build_rf_client(args)
+                            return _cli_mod()._build_rf_client(args)
                         except ConfigurationError:
                             return None
 
@@ -744,10 +742,11 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
                 rule_content = file_path.read_text(encoding="utf-8")
             else:
                 workspace = get_workspace_dir(getattr(args, "workspace", None))
-                rf_client = _build_rf_client(args)
+                rf_client = _cli_mod()._build_rf_client(args)
+                _load_rules = getattr(_cli_mod(), "load_rules", load_rules)
                 rules = _run_quiet_if_json(
                     use_json,
-                    load_rules,
+                    _load_rules,
                     rf_client,
                     refresh=False,
                     cache_dir=workspace,
@@ -812,7 +811,7 @@ def _build_splunk_client_from_args(args: argparse.Namespace) -> SplunkClient:
     else:
         splunk_verify = None
 
-    resolved_cfg = get_splunk_config(
+    resolved_cfg = _cli_mod().get_splunk_config(
         host=getattr(args, "host", None),
         token=getattr(args, "token", None),
         username=getattr(args, "username", None),
@@ -821,7 +820,7 @@ def _build_splunk_client_from_args(args: argparse.Namespace) -> SplunkClient:
         verify_ssl=splunk_verify,
         required=True,
     )
-    return SplunkClient(
+    return _cli_mod().SplunkClient(
         host=resolved_cfg.host,
         token=resolved_cfg.token,
         username=resolved_cfg.username,
@@ -1139,7 +1138,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 created_inv = es.create_investigation(
                     args.name,
                     description=args.description,
@@ -1173,7 +1172,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 updated_inv = es.update_investigation(
                     args.investigation_id,
                     finding_time=args.finding_time,
@@ -1205,7 +1204,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 attached = es.add_findings_to_investigation(
                     args.investigation_id,
                     fids,
@@ -1230,7 +1229,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 note_res = es.create_note(
                     args.record_id,
                     args.content,
@@ -1253,7 +1252,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 note_res = es.update_note(
                     args.record_id,
                     args.note_id,
@@ -1277,7 +1276,7 @@ def _handle_splunk_es(
             )
             if not proceed:
                 return rc
-            with _build_splunk_es_client_from_args(args) as es:
+            with _cli_mod()._build_splunk_es_client_from_args(args) as es:
                 del_res = es.delete_note(
                     args.record_id,
                     args.note_id,
@@ -1313,7 +1312,7 @@ def _handle_splunk_es(
         )
         if not proceed:
             return rc
-        with _build_splunk_es_client_from_args(args) as es:
+        with _cli_mod()._build_splunk_es_client_from_args(args) as es:
             disp_res = es.dispatch_adaptive_response(
                 action_name,
                 sid=sid_val,
@@ -1327,7 +1326,7 @@ def _handle_splunk_es(
             print(f"[+] Dispatched Adaptive Response action '{action_name}' (sid={sid_val}, rid={rid_val}).")
         return 0
 
-    with _build_splunk_es_client_from_args(args) as es:
+    with _cli_mod()._build_splunk_es_client_from_args(args) as es:
         if es_sub == "notables":
             use_hybrid = any(
                 [
@@ -1697,8 +1696,8 @@ def _handle_splunk_es(
                     limit=args.limit,
                 )
 
-            rf_client = _build_rf_client(args)
-            enricher = SplunkRFEnricher(
+            rf_client = _cli_mod()._build_rf_client(args)
+            enricher = _cli_mod().SplunkRFEnricher(
                 rf_client,
                 field_map=field_map,
                 include_private_ips=bool(args.include_private_ips),
@@ -1810,7 +1809,7 @@ def _handle_splunk(
     sub = args.subcommand
     if sub == "es":
         return _handle_splunk_es(args, global_dry_run=global_dry_run, use_json=use_json)
-    with _build_splunk_client_from_args(args) as splunk:
+    with _cli_mod()._build_splunk_client_from_args(args) as splunk:
         if sub == "check":
             ok = splunk.check_connection()
             if use_json:

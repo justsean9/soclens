@@ -672,5 +672,17 @@ Index(
     ai_runs_table.c.status,
     ai_runs_table.c.updated_at,
 )
+Index(
+    "ix_event_ai_panels_profile_created",
+    event_ai_panels_table.c.profile_name,
+    event_ai_panels_table.c.created_at,
+)
+Index(
+    "ix_ai_runs_profile_scope_updated",
+    ai_runs_table.c.profile_name,
+    ai_runs_table.c.scope_type,
+    ai_runs_table.c.scope_id,
+    ai_runs_table.c.updated_at,
+)
 
 

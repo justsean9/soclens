@@ -26,6 +26,7 @@ from .auth import CopilotTokenResolver
 from .base_transport import _BaseCopilotTransport
 from .common import _USER_AGENT
 
+
 class CopilotDirectLineTransport(_BaseCopilotTransport):
     """Copilot Studio Direct Line v3 / Token Endpoint transport with optional Microsoft Entra SSO."""
 

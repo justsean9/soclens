@@ -32,7 +32,12 @@ class LLMStreamConsumerMixin:
         _stop_event: threading.Event
 
         @staticmethod
-        def _extract_gemini_parts(data: Any) -> tuple[str, list[dict[str, Any]], str]: ...
+        def _extract_gemini_parts(
+            candidate: Mapping[str, Any],
+            *,
+            start_call_idx: int = 1,
+            thought_chunks_out: list[str] | None = None,
+        ) -> tuple[str, list[dict[str, Any]]]: ...
         @staticmethod
         def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]: ...
 

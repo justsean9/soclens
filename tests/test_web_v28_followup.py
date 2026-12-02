@@ -462,6 +462,7 @@ def test_ai_models_discovery_cache_probe_errors_and_settings_invalidation(
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="models-tok",
+        admin_enabled=True,
         session_state={"preload_alerts": False},
     )
     try:
@@ -707,7 +708,7 @@ def test_rf_cold_cache_refresh_zero_and_error_surfacing(tmp_path: Path) -> None:
                         "title": "Cold Cache RF Alert",
                         "ai_insights": {"text": "summary"},
                         "lifecycle": {"status": "New"},
-                        "log": {"triggered": "2026-11-28T10:00:00Z"},
+                        "log": {"triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")},
                         "rule": {"name": "Leaked Creds", "id": "rule-1"},
                         "owner_organisation_details": {
                             "organisations": [{"organisation_name": "Acme-RF-Org"}]
@@ -729,8 +730,8 @@ def test_rf_cold_cache_refresh_zero_and_error_surfacing(tmp_path: Path) -> None:
                         "category": "domain_abuse",
                         "status": "New",
                         "priority": "High",
-                        "created": "2026-11-28T09:50:00Z",
-                        "updated": "2026-11-28T09:55:00Z",
+                        "created": (datetime.now(UTC) - timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "updated": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "panel_status": {
                             "owner_organisation_details": {
                                 "organisations": [{"organisation_name": "Acme-PB-Org"}]
@@ -947,6 +948,7 @@ def test_ai_http_wire_hook_and_prompt_audit_fallback_reason(
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="ai-wire-tok",
+        admin_enabled=True,
         session_state={"llm_client": stub_llm, "preload_alerts": False},
     )
     try:
@@ -1107,7 +1109,7 @@ def test_queue_refresh_bypasses_and_heals_stale_denial_and_clamps_es_limit(
                         "title": "Healed V3 Alert",
                         "priority": "High",
                         "status": "New",
-                        "triggered": "2026-11-28T10:00:00Z",
+                        "triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "counts": {"total": 1},
@@ -1130,7 +1132,7 @@ def test_queue_refresh_bypasses_and_heals_stale_denial_and_clamps_es_limit(
                         "title": "Healed Playbook Alert",
                         "priority": "High",
                         "status": "New",
-                        "updated": "2026-11-28T11:00:00Z",
+                        "updated": (datetime.now(UTC) - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "counts": {"total": 1},
