@@ -2278,9 +2278,13 @@
       placeholder: "FTS5 search title, body, tags, FI...",
       autocomplete: "off",
     });
+    let knowSearchTimer = null;
     sInp.addEventListener("input", function () {
-      searchQuery = sInp.value;
-      renderTable();
+      clearTimeout(knowSearchTimer);
+      knowSearchTimer = setTimeout(function () {
+        searchQuery = sInp.value;
+        renderTable();
+      }, 140);
     });
 
     const catSel = el("select", { id: "knowCatFilter", className: "select", style: { width: "152px" } });

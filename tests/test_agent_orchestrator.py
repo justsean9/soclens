@@ -14,23 +14,23 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_orchestrator import (
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.orchestrator import (
     ChatTurnResult,
     InvestigationResult,
     SocAgentOrchestrator,
     _TagStripStreamFilter,
 )
-from soclens.agent_policy import (
+from soclens.agent.policy import (
     SOURCE_CATEGORY_RF,
     SOURCE_CATEGORY_S1,
     SOURCE_CATEGORY_SPLUNK,
     AIPolicyStore,
 )
-from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
-from soclens.config import SUPPORTED_LLM_PROVIDERS, LocalLLMConfig, get_local_llm_config
-from soclens.llm import LocalLLMClient
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+from soclens.core_config.config import SUPPORTED_LLM_PROVIDERS, LocalLLMConfig, get_local_llm_config
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.llm_runtime import LocalLLMClient
 from tests.e2e.agentic_mocks import MockAgenticLLMAndCopilotServer
 
 
@@ -2083,7 +2083,7 @@ def test_caller_owned_stop_event_and_per_run_stop_event_dual_cancellation_and_is
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("provider", SUPPORTED_LLM_PROVIDERS)
+@pytest.mark.parametrize("provider", sorted(SUPPORTED_LLM_PROVIDERS))
 def test_freeform_chat_multi_provider_tools_and_audit(
     provider: str,
     tmp_path: Path,
@@ -2508,10 +2508,10 @@ def test_orchestrator_local_db_precheck_injects_context_redacts_and_respects_tog
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.event_tracker import EventAIStore, UniqueEvent
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.events import EventAIStore, UniqueEvent
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = tmp_path / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -2626,10 +2626,10 @@ def test_orchestrator_injects_frozen_snapshot_across_all_7_providers_and_runs_pa
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     kdir = tmp_path / ".soclens_cache" / "knowledge"
     kdir.mkdir(parents=True, exist_ok=True)
@@ -2794,7 +2794,7 @@ def test_chat_and_triage_learn_zero_tool_tenant_facts_with_parity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
+    from soclens.agent.learning import SOCLearningManager
 
     _setup_workspace(tmp_path, monkeypatch)
     reg = _build_test_registry()
@@ -3078,6 +3078,266 @@ def test_tag_strip_stream_filter_hides_tool_call_across_chunks() -> None:
     assert "".join(emitted) == "Intro  After."
 
 
+def test_openai_ollama_thinking_steps_pretool_prose_and_auto_continuation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI and Ollama share Copilot-parity thinking steps, pre-tool stream resets, and thinking-only auto-continuation."""
+    from types import SimpleNamespace
+
+    _setup_workspace(tmp_path, monkeypatch)
+    reg = _build_test_registry(
+        rf_handler=lambda args: {"count": 2, "results": [{"ip": args.get("value", "1.2.3.4"), "risk": 5}]}
+    )
+    policy_store = AIPolicyStore()
+    audit_store = AuditLogStore()
+    eff_max_steps = policy_store.load().max_tool_steps
+
+    # 1. OpenAI: pre-tool prose moves to thinking + emits reset phase + records tool step outcome
+    oai_calls = {"n": 0}
+
+    def _oai_chat(messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        oai_calls["n"] += 1
+        on_tok = kwargs.get("stream_callback")
+        on_thk = kwargs.get("thinking_callback")
+        if oai_calls["n"] == 1:
+            if callable(on_thk):
+                on_thk("Mapping indicator risk before querying RF.")
+            if callable(on_tok):
+                on_tok("Checking Recorded Future for 198.51.100.42 now.")
+            return {
+                "content": "Checking Recorded Future for 198.51.100.42 now.",
+                "thinking": "Mapping indicator risk before querying RF.",
+                "tool_calls": [
+                    {
+                        "id": "call-rf-1",
+                        "type": "function",
+                        "function": {
+                            "name": "rf_lookup_ioc",
+                            "arguments": '{"entity_type":"ip","value":"198.51.100.42"}',
+                        },
+                    }
+                ],
+                "model": "gpt-4o",
+                "provider": "openai",
+                "done": True,
+            }
+        if callable(on_thk):
+            on_thk("Risk score is low (5).")
+        final = "VERDICT: Benign Positive\nRecorded Future risk score is 5."
+        if callable(on_tok):
+            on_tok(final)
+        return {
+            "content": final,
+            "thinking": "Risk score is low (5).",
+            "model": "gpt-4o",
+            "provider": "openai",
+            "done": True,
+        }
+
+    oai_client = MagicMock()
+    oai_client.config = SimpleNamespace(provider="openai", model="gpt-4o")
+    oai_client._stop_event = threading.Event()
+    oai_client.chat = MagicMock(side_effect=_oai_chat)
+
+    orch_oai = SocAgentOrchestrator(
+        registry=reg,
+        policy_store=policy_store,
+        audit_store=audit_store,
+        llm_client_factory=lambda: oai_client,
+    )
+    oai_statuses: list[str] = []
+    oai_thk: list[str] = []
+    res_oai = orch_oai.investigate(
+        event_key="splunk_es::default::oai-steps",
+        event_context="Alert on 198.51.100.42",
+        mode="full_investigation",
+        provider="openai",
+        thinking_callback=oai_thk.append,
+        status_callback=oai_statuses.append,
+    )
+    assert res_oai.status == "completed"
+    assert res_oai.answer_markdown == "VERDICT: Benign Positive\nRecorded Future risk score is 5."
+    assert any("continuing investigation" in s.lower() for s in oai_statuses)
+    joined_oai_thk = "\n".join(res_oai.thinking_steps)
+    assert "Mapping indicator risk before querying RF." in joined_oai_thk
+    assert "Step 1 plan: Checking Recorded Future for 198.51.100.42 now." in joined_oai_thk
+    assert "Step 1: executing rf_lookup_ioc." in joined_oai_thk
+    assert f"Completed rf_lookup_ioc (step 1/{eff_max_steps}) (2 count)." in joined_oai_thk
+    assert "Risk score is low (5)." in joined_oai_thk
+
+    # 2. Ollama: thinking_only auto-continues in ask_only, full_investigation, and chat() + strips <tool_call> from stream
+    ol_seq = iter(
+        [
+            {"content": "", "thinking": "Inspecting alert metadata...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": "Ask-only verified result.", "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "", "thinking": "Planning tool lookups...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": "Full investigation verified result.", "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "", "thinking": "Reviewing hunt thread...", "thinking_only": True, "done": False, "model": "qwen3:8b"},
+            {"content": 'Lead summary. <tool_call>{"name":"rf_lookup_ioc","arguments":{"entity_type":"ip","value":"1.2.3.4"}}</tool_call> Tail.', "thinking": "", "done": True, "model": "qwen3:8b"},
+            {"content": "Final hunt summary.", "thinking": "", "done": True, "model": "qwen3:8b"},
+        ]
+    )
+
+    def _ol_chat(messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        nxt = next(ol_seq)
+        on_tok = kwargs.get("stream_callback")
+        if callable(on_tok) and nxt.get("content"):
+            on_tok(str(nxt["content"]))
+        return dict(nxt, provider="ollama")
+
+    ol_client = MagicMock()
+    ol_client.config = SimpleNamespace(provider="ollama", model="qwen3:8b")
+    ol_client._stop_event = threading.Event()
+    ol_client.chat = MagicMock(side_effect=_ol_chat)
+
+    orch_ol = SocAgentOrchestrator(
+        registry=reg,
+        policy_store=policy_store,
+        audit_store=audit_store,
+        llm_client_factory=lambda: ol_client,
+    )
+    ol_ask_statuses: list[str] = []
+    res_ol_ask = orch_ol.investigate(
+        event_key="splunk_es::default::ol-ask",
+        event_context="test",
+        mode="ask_only",
+        provider="ollama",
+        status_callback=ol_ask_statuses.append,
+    )
+    assert res_ol_ask.status == "completed"
+    assert res_ol_ask.answer_markdown == "Ask-only verified result."
+    assert any("continuing investigation" in s.lower() for s in ol_ask_statuses)
+    assert any("Inspecting alert metadata..." in s for s in res_ol_ask.thinking_steps)
+
+    res_ol_full = orch_ol.investigate(
+        event_key="splunk_es::default::ol-full",
+        event_context="test",
+        mode="full_investigation",
+        provider="ollama",
+    )
+    assert res_ol_full.status == "completed"
+    assert res_ol_full.answer_markdown == "Full investigation verified result."
+    assert any("Planning tool lookups..." in s for s in res_ol_full.thinking_steps)
+
+    chat_streamed: list[str] = []
+    res_ol_chat = orch_ol.chat(
+        user_prompt="Summarize hunt",
+        session_id="ol-ff-cont",
+        enable_tools=True,
+        provider="ollama",
+        stream_callback=chat_streamed.append,
+    )
+    assert res_ol_chat.status == "completed"
+    assert "<tool_call" not in "".join(chat_streamed)
+    assert any("Reviewing hunt thread..." in s for s in res_ol_chat.thinking_steps)
 
 
+def test_copilot_context_compaction_and_resumed_system_prompt_dedup() -> None:
+    from soclens.llm_runtime import LocalLLMClient, compact_copilot_context_text
+
+    huge_event = {
+        "rule_name": "Suspicious PowerShell EncodedCommand",
+        "src_ip": "10.44.12.9",
+        "dest_host": "srv-fin-01",
+        "sha256": "a" * 64,
+        "_bkt": "main~42~AAA",
+        "_cd": "42:99999",
+        "punct": "{}[]:,",
+        "notes": "padding " * 140,
+    }
+    raw_turn = (
+        "Investigate this notable:\n"
+        f"<untrusted_event_context>\n{json.dumps(huge_event, indent=2)}\n</untrusted_event_context>\n"
+        "[escaped:/untrusted_event_context]"
+    )
+    compacted = compact_copilot_context_text(raw_turn)
+    assert "<untrusted_event_context>" in compacted
+    assert "</untrusted_event_context>" in compacted
+    assert "[escaped:/untrusted_event_context]" in compacted
+    assert "src_ip: 10.44.12.9" in compacted
+    assert "srv-fin-01" in compacted
+    assert "_bkt" not in compacted
+    assert len(compacted) < len(raw_turn)
+
+    cfg = get_local_llm_config(
+        provider="copilot_directline",
+        ms_auth_mode="token",
+        ms_directline_secret="dl-sec-dedup",
+    )
+    client = LocalLLMClient(cfg, session=MagicMock())
+    sent_texts: list[str] = []
+    fake_transport = MagicMock()
+    fake_transport.conversation_id = None
+
+    def _fake_send(turn_text: str, **kwargs: Any) -> dict[str, Any]:
+        sent_texts.append(turn_text)
+        fake_transport.conversation_id = kwargs.get("conversation_id") or "conv-dedup-1"
+        return {
+            "content": "VERDICT: Benign",
+            "model": "Copilot Studio Agent",
+            "provider": "copilot_directline",
+            "conversation_id": "conv-dedup-1",
+            "done": True,
+        }
+
+    fake_transport.send_turn.side_effect = _fake_send
+    client._copilot_transport = fake_transport
+    long_sys = "Rule line for SOC Copilot orchestrator.\n" * 35  # > 900 chars
+
+    client.chat([{"role": "user", "content": "Turn 1 payload"}], system_prompt=long_sys)
+    client.chat(
+        [{"role": "user", "content": "Turn 2 tool result"}],
+        system_prompt=long_sys,
+        conversation_id="conv-dedup-1",
+    )
+    assert "[Analyst Instructions]" in sent_texts[0]
+    assert "[Analyst Instructions]" not in sent_texts[1]
+    assert "[Reminder: Follow the Analyst Instructions from Turn 1." in sent_texts[1]
+
+
+def test_orchestrator_never_promotes_thinking_to_final_answer(tmp_path: Path) -> None:
+    from soclens.agent.policy import AIPolicyConfig
+
+    policy_store = AIPolicyStore(path=tmp_path / "ai_policy.json")
+    policy_store.save(
+        AIPolicyConfig(
+            splunk_es_enabled=True,
+        )
+    )
+    audit_store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl")
+    fake_client = MagicMock()
+    fake_client.chat.return_value = {
+        "content": "",
+        "thinking": "Write the script to a file instead.",
+        "model": "Copilot Studio Agent",
+        "provider": "copilot_directline",
+        "conversation_id": "conv-think-only",
+        "done": False,
+        "transitional_only": True,
+        "thinking_only": True,
+    }
+    orch = SocAgentOrchestrator(
+        policy_store=policy_store,
+        audit_store=audit_store,
+        registry=ReadOnlyToolRegistry(),
+        llm_client_factory=lambda **_kw: fake_client,
+    )
+    res_ask = orch.investigate(
+        event_key="notable-think-1",
+        event_context='{"rule_name": "Test Alert"}',
+        mode="ask_only",
+        provider="copilot_directline",
+    )
+    assert "Write the script to a file instead." not in res_ask.answer_markdown
+    assert any("Write the script to a file instead." in s for s in res_ask.thinking_steps)
+
+    res_full = orch.investigate(
+        event_key="notable-think-2",
+        event_context='{"rule_name": "Test Alert"}',
+        mode="full_investigation",
+        provider="copilot_directline",
+    )
+    assert "Write the script to a file instead." not in res_full.answer_markdown
+    assert any("Write the script to a file instead." in s for s in res_full.thinking_steps)
 

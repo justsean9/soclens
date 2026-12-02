@@ -10,16 +10,16 @@ from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
 
-from soclens.agent_audit import UI_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
-from soclens.logging_bridge import LogEntry
-from soclens.ocsf import (
+from soclens.agent.audit import UI_AUDIT_EVENT_TYPES, AuditEntry, AuditLogStore
+from soclens.events.ocsf import (
     OCSF_SCHEMA_VERSION,
     api_error_to_ocsf,
     audit_entry_to_ocsf,
     http_wire_to_ocsf,
     runtime_log_to_ocsf,
 )
-from soclens.storage import DatabaseConfig, StorageManager, audit_logs_table
+from soclens.platform.logging_bridge import LogEntry
+from soclens.storage_repos import DatabaseConfig, StorageManager, audit_logs_table
 from soclens.web.app import create_app
 
 
@@ -305,7 +305,7 @@ def test_storage_migrates_legacy_audit_logs_and_persists_ui_audit_ocsf(tmp_path:
 
 
 def test_web_ui_audit_ingestion_middleware_redaction_and_ocsf_endpoints(tmp_path: Path) -> None:
-    app = create_app(workspace_dir=tmp_path, bootstrap_token="ui-audit-tok")
+    app = create_app(workspace_dir=tmp_path, admin_enabled=True, bootstrap_token="ui-audit-tok")
     try:
         hdrs = _auth_headers(app, "ui-audit-tok")
 
@@ -481,5 +481,85 @@ def test_full_llm_audit_written_uncapped_to_local_disk_while_db_keeps_preview(tm
     assert len(rec["payload"]["content"]) > 2900
     assert "B" * 500 in rec["payload"]["content"]
     _assert_valid_ocsf(rec["ocsf"])
+    mgr.dispose()
+
+
+def test_readable_markdown_ai_response_logs_written_without_db_writes(tmp_path: Path) -> None:
+    from soclens.agent.audit import append_standalone_llm_transcript
+    from soclens.storage_repos import DatabaseConfig, StorageManager
+
+    db_path = tmp_path / "soclens_readable.db"
+    mgr = StorageManager(DatabaseConfig(backend="sqlite", sqlite_path=db_path))
+    mgr.ensure_schema()
+    store = AuditLogStore(path=tmp_path / ".soclens_cache" / "ai_audit.jsonl", storage=mgr)
+
+    store.append_full_llm(
+        AuditEntry(
+            entry_id="",
+            timestamp="2026-12-01T15:00:00Z",
+            run_id="run-md-1",
+            event_key="notable-md-1",
+            provider="copilot_directline",
+            mode="full_investigation",
+            event_type="prompt",
+            allowed=True,
+            reason="Turn 1 prompt",
+            payload={
+                "turn": 1,
+                "model": "Copilot Studio Agent",
+                "system_prompt": "Follow SOC rules.",
+                "messages": [{"role": "user", "content": "Authorization: Bearer secret-md-tok-999\nAnalyze host01"}],
+            },
+        )
+    )
+    store.append_full_llm(
+        AuditEntry(
+            entry_id="",
+            timestamp="2026-12-01T15:00:02Z",
+            run_id="run-md-1",
+            event_key="notable-md-1",
+            provider="copilot_directline",
+            mode="full_investigation",
+            event_type="llm_response",
+            allowed=True,
+            reason="Turn 1 response",
+            payload={
+                "turn": 1,
+                "model": "Copilot Studio Agent",
+                "conversation_id": "conv-md-1",
+                "thinking": "Write the script to a file instead.",
+                "activity_summary": ["typing:informative", "message:final"],
+                "content": "### Verdict\nTrue Positive on `host01`.\nAuthorization: Bearer secret-md-tok-999",
+                "done": True,
+            },
+        )
+    )
+
+    # Zero DB rows written when calling append_full_llm
+    assert store.query(run_id="run-md-1", limit=10) == []
+
+    latest_md = store.latest_response_path
+    daily_md = store.readable_llm_dir / "2026-12-01.md"
+    assert latest_md == tmp_path / "logs" / "ai_responses" / "latest.md"
+    assert latest_md.is_file()
+    assert daily_md.is_file()
+
+    latest_text = latest_md.read_text(encoding="utf-8")
+    assert "# Latest SOCLens AI Response" in latest_text
+    assert "### Thinking / Sandbox Intermediate Steps" in latest_text
+    assert "### Final Response" in latest_text
+    assert "### Verdict\nTrue Positive on `host01`." in latest_text
+    assert "secret-md-tok-999" not in latest_text
+
+    standalone_latest = append_standalone_llm_transcript(
+        provider="copilot_directline",
+        model="Copilot Studio Agent",
+        system_prompt="Be concise.",
+        messages=[{"role": "user", "content": "Ping"}],
+        response={"content": "Pong", "conversation_id": "c-standalone", "done": True},
+        log_dir=tmp_path / "logs" / "ai_responses",
+    )
+    assert standalone_latest == latest_md
+    assert "Pong" in latest_md.read_text(encoding="utf-8")
     mgr.dispose()
 

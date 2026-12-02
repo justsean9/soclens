@@ -1,4 +1,4 @@
-"""Offline mocked unit tests for soclens.client (F3, F4, F5, F6)."""
+"""Offline mocked unit tests for soclens.connectors.recorded_future (F3, F4, F5, F6)."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from unittest.mock import MagicMock, patch
 import requests
 import urllib3
 
-import soclens.config as config_mod
-from soclens.client import (
+import soclens.core_config.config as config_mod
+from soclens.connectors.recorded_future import (
     LIST_TYPES,
     ListType,
     RecordedFutureAPIError,
@@ -31,7 +31,7 @@ from soclens.client import (
     RecordedFutureRateLimitError,
     parse_retry_after,
 )
-from soclens.config import ConfigurationError
+from soclens.core_config.config import ConfigurationError
 
 
 def _make_response(
@@ -117,7 +117,7 @@ class TestRecordedFutureClient(unittest.TestCase):
         self.assertEqual(response.json(), {"status": "ok"})
         self.mock_session.request.assert_called_once()
 
-    @patch("soclens.client.time.sleep")
+    @patch("soclens.connectors.recorded_future.transport_base.time.sleep")
     def test_request_429_retry_after_numeric_and_http_date(self, mock_sleep: MagicMock) -> None:
         resp_429 = _make_response(429, {"message": "Too many"}, headers={"Retry-After": "3"})
         resp_200 = _make_response(200, {"status": "ok"})
@@ -134,8 +134,8 @@ class TestRecordedFutureClient(unittest.TestCase):
         self.assertGreaterEqual(parsed, 9.0)
         self.assertLessEqual(parsed, 13.0)
 
-    @patch("soclens.client.random.uniform", return_value=1.0)
-    @patch("soclens.client.time.sleep")
+    @patch("soclens.connectors.recorded_future.transport_base.random.uniform", return_value=1.0)
+    @patch("soclens.connectors.recorded_future.transport_base.time.sleep")
     def test_request_429_exponential_backoff_and_exhaustion(
         self, mock_sleep: MagicMock, _mock_rand: MagicMock
     ) -> None:
@@ -155,8 +155,8 @@ class TestRecordedFutureClient(unittest.TestCase):
         # 3 attempts -> only 2 sleeps (never sleep after final failed attempt)
         self.assertEqual(mock_sleep.call_count, 2)
 
-    @patch("soclens.client.random.uniform", return_value=1.0)
-    @patch("soclens.client.time.sleep")
+    @patch("soclens.connectors.recorded_future.transport_base.random.uniform", return_value=1.0)
+    @patch("soclens.connectors.recorded_future.transport_base.time.sleep")
     def test_request_5xx_retry_and_exhaustion(
         self, mock_sleep: MagicMock, _mock_rand: MagicMock
     ) -> None:
@@ -177,8 +177,8 @@ class TestRecordedFutureClient(unittest.TestCase):
         self.assertEqual(ctx.exception.trace_id, "trace-502")
         self.assertEqual(mock_sleep.call_count, 1)
 
-    @patch("soclens.client.random.uniform", return_value=1.0)
-    @patch("soclens.client.time.sleep")
+    @patch("soclens.connectors.recorded_future.transport_base.random.uniform", return_value=1.0)
+    @patch("soclens.connectors.recorded_future.transport_base.time.sleep")
     def test_request_network_error_retry_and_exhaustion(
         self, mock_sleep: MagicMock, _mock_rand: MagicMock
     ) -> None:
@@ -329,7 +329,7 @@ class TestRecordedFutureClient(unittest.TestCase):
         self.mock_session.request.return_value = _make_response(
             200, {"size": 950, "status": "ready"}
         )
-        with self.assertLogs("soclens.client", level="WARNING") as cm:
+        with self.assertLogs("soclens.connectors.recorded_future", level="WARNING") as cm:
             status = self.client.get_list_status("report:abc")
         self.assertEqual(status["size"], 950)
         self.assertTrue(any("approaching" in msg for msg in cm.output))
@@ -340,7 +340,7 @@ class TestRecordedFutureClient(unittest.TestCase):
             for i in range(905)
         ]
         self.mock_session.request.return_value = _make_response(200, entities_payload)
-        with self.assertLogs("soclens.client", level="WARNING"):
+        with self.assertLogs("soclens.connectors.recorded_future", level="WARNING"):
             entities = self.client.get_watchlist_entities("list_1")
         self.assertEqual(len(entities), 905)
 
@@ -415,7 +415,7 @@ class TestRecordedFutureClient(unittest.TestCase):
 
     def test_add_entity_limit_warning_without_extra_http_call(self) -> None:
         self.mock_session.request.return_value = _make_response(200, {"result": "added"})
-        with self.assertLogs("soclens.client", level="WARNING"):
+        with self.assertLogs("soclens.connectors.recorded_future", level="WARNING"):
             self.client.add_entity("list_1", "Hash", "b" * 64, current_size=950)
         self.mock_session.request.assert_called_once()
 
@@ -424,7 +424,7 @@ class TestRecordedFutureClient(unittest.TestCase):
             _make_response(200, {"size": 1000, "status": "ready"}),
             _make_response(200, {"result": "added"}),
         ]
-        with self.assertLogs("soclens.client", level="WARNING"):
+        with self.assertLogs("soclens.connectors.recorded_future", level="WARNING"):
             self.client.add_entity("list_1", "Hash", "b" * 64, check_limit=True)
         self.assertEqual(self.mock_session.request.call_count, 2)
 
@@ -522,7 +522,7 @@ class TestRecordedFutureClient(unittest.TestCase):
             500, {"message": "Internal error", "status_code": 500, "trace_id": "t-500"}
         )
         self.mock_session.request.side_effect = [resp_1, resp_err, resp_err, resp_err, resp_err, resp_err]
-        with patch("soclens.client.time.sleep"):
+        with patch("soclens.connectors.recorded_future.transport_base.time.sleep"):
             with self.assertRaises(RecordedFutureError):
                 self.client.search_detection_rules()
 
@@ -930,7 +930,7 @@ class TestRecordedFutureClient(unittest.TestCase):
 
         with patch.dict(os.environ, {"RF_VERIFY_SSL": "false"}, clear=True):
             with patch.object(config_mod, "_SSL_WARNINGS_SUPPRESSED", False):
-                with patch("soclens.config.urllib3.disable_warnings") as mock_disable:
+                with patch("soclens.core_config.config.urllib3.disable_warnings") as mock_disable:
                     sess = MagicMock(spec=requests.Session)
                     env_client = RecordedFutureClient(
                         api_token="tok",
@@ -967,7 +967,7 @@ class TestRecordedFutureClient(unittest.TestCase):
         client._request("GET", "/test-ssl")
         self.assertIs(mock_sess.request.call_args.kwargs["verify"], True)
 
-    @patch("soclens.client.time.sleep")
+    @patch("soclens.connectors.recorded_future.transport_base.time.sleep")
     def test_ssl_error_fails_fast_with_proxy_guidance(self, mock_sleep: MagicMock) -> None:
         self.mock_session.request.side_effect = requests.exceptions.SSLError(
             "CERTIFICATE_VERIFY_FAILED: self signed certificate in certificate chain"

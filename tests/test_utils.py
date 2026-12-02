@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from soclens.utils import (
+from soclens.platform.utils import (
     DEFAULT_BUNDLE_FILENAME,
     create_bundle,
     discover_runtime_dependencies,

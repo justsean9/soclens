@@ -6,40 +6,49 @@
   const Ctx = window.SOCLensCtxMenu;
   if (!Views || !API) return;
 
-  const TOOL_GROUPS = {
-    splunk_search: "splunk_search",
-    splunk_list_indexes: "splunk_search",
-    splunk_list_saved_searches: "splunk_search",
-    splunk_es_list_notables: "splunk_es",
-    splunk_es_get_finding: "splunk_es",
-    splunk_es_list_investigations: "splunk_es",
-    splunk_es_list_risk_events: "splunk_es",
-    splunk_es_lookup_asset: "splunk_es",
-    splunk_es_lookup_identity: "splunk_es",
-    splunk_es_query_threat_intel: "splunk_es",
-    s1_list_threats: "sentinelone",
-    s1_get_threat_timeline: "sentinelone",
-    s1_list_cloud_alerts: "sentinelone",
-    s1_list_agents: "sentinelone",
-    s1_get_agent: "sentinelone",
-    s1_list_activities: "sentinelone",
-    s1_dv_query: "sentinelone",
-    rf_search_alerts: "recorded_future",
-    rf_get_alert: "recorded_future",
-    rf_search_playbook_alerts: "recorded_future",
-    rf_get_playbook_alert: "recorded_future",
-    rf_lookup_ioc_or_cve: "recorded_future",
-    rf_search_analyst_notes: "recorded_future",
-    rf_soar_enrich: "recorded_future",
-    rf_links_search: "recorded_future",
-    rf_get_watchlists: "watchlists_osint",
-    rf_get_watchlist_entities: "watchlists_osint",
-    osint_enrich_target: "watchlists_osint",
-    unified_research_target: "watchlists_osint",
-    local_search_alerts_history: "local_db",
-    local_lookup_ioc_sightings: "local_db",
-    local_search_soc_knowledge: "local_db",
+  const SSchemas = window.SOCLensSettingsSchemas || {
+    TOOL_GROUPS: [],
+    MANUAL_MODEL_VALUE: "__manual__",
+    MODEL_SENTINELS: new Set(["", "default", "models/default", "auto", "none", "null"]),
+    AI_CACHE_KEY_PREFIXES: [],
+    SECRET_PROVIDER_QUICK_SPECS: [],
+    MULTI_INSTANCE_KEYS: new Set(),
+    AI_GENERAL_KEYS: new Set(),
+    AI_PROVIDER_DROPDOWNS: {},
+    normalizeModelName: function (v) { return String(v || "").trim(); },
+    isAiRelatedKey: function () { return false; },
+    el: function (tag, props, text) {
+      const node = document.createElement(tag);
+      if (props) {
+        Object.keys(props).forEach(function (k) {
+          if (k === "style" && typeof props.style === "object") Object.assign(node.style, props.style);
+          else if (k in node) node[k] = props[k];
+          else node.setAttribute(k, String(props[k]));
+        });
+      }
+      if (text !== undefined) node.textContent = String(text);
+      return node;
+    },
+    getOriginMeta: function () { return { label: "DEFAULT", cls: "origin-DEFAULT" }; },
+    canResetSetting: function () { return false; },
+    createMiniResetBtn: function () { return document.createElement("button"); },
+    isTruthyStr: function (v) { return ["1", "true", "yes", "on"].includes(String(v || "").toLowerCase()); },
   };
+  const TOOL_GROUPS = SSchemas.TOOL_GROUPS;
+  const MANUAL_MODEL_VALUE = SSchemas.MANUAL_MODEL_VALUE;
+  const MODEL_SENTINELS = SSchemas.MODEL_SENTINELS;
+  const AI_CACHE_KEY_PREFIXES = SSchemas.AI_CACHE_KEY_PREFIXES;
+  const SECRET_PROVIDER_QUICK_SPECS = SSchemas.SECRET_PROVIDER_QUICK_SPECS;
+  const MULTI_INSTANCE_KEYS = SSchemas.MULTI_INSTANCE_KEYS;
+  const AI_GENERAL_KEYS = SSchemas.AI_GENERAL_KEYS;
+  const AI_PROVIDER_DROPDOWNS = SSchemas.AI_PROVIDER_DROPDOWNS;
+  const normalizeModelName = SSchemas.normalizeModelName;
+  const isAiRelatedKey = SSchemas.isAiRelatedKey;
+  const el = SSchemas.el;
+  const getOriginMeta = SSchemas.getOriginMeta;
+  const canResetSetting = SSchemas.canResetSetting;
+  const createMiniResetBtn = SSchemas.createMiniResetBtn;
+  const isTruthyStr = SSchemas.isTruthyStr;
 
   let shell = null;
   let initialized = false;
@@ -52,7 +61,6 @@
   let policyData = null;
   let policyDraft = null;
   let policyDirty = false;
-  let pendingKnowledge = [];
   let userProfileData = null;
   let esUsersCache = [];
   let rfUsersCache = [];
@@ -62,16 +70,6 @@
   let rfAutoMapResult = null;
   let rfMapEditKey = "";
   let rfMapForm = null;
-
-  const MANUAL_MODEL_VALUE = "__manual__";
-  const MODEL_SENTINELS = new Set(["", "default", "models/default", "auto", "none", "null"]);
-  const AI_CACHE_KEY_PREFIXES = [
-    "rf_llm_",
-    "gemini_api_key",
-    "llm_visible_providers",
-    "ms_copilot_",
-    "ms_security_copilot_",
-  ];
 
   let activeCat = "recorded_future";
   let mountTargetEl = null;
@@ -113,192 +111,11 @@
   let secretsOverwriteEnv = false;
   const secretsInlineCreds = new Map();
 
-  const SECRET_PROVIDER_QUICK_SPECS = {
-    hashicorp_vault: {
-      label: "HashiCorp Vault / OpenBao",
-      urlKey: "vault_addr",
-      urlLabel: "Vault Address URL",
-      urlPlaceholder: "vault.internal:8200",
-      authModeKey: "vault_auth_mode",
-      authModes: ["token", "approle"],
-      authFields: {
-        token: [{ key: "vault_token", label: "Vault Token", type: "password", placeholder: "hvs...." }],
-        approle: [
-          { key: "vault_role_id", label: "AppRole Role ID", type: "text", placeholder: "Role ID" },
-          { key: "vault_secret_id", label: "AppRole Secret ID", type: "password", placeholder: "Secret ID" },
-        ],
-      },
-    },
-    secret_server: {
-      label: "Delinea / Thycotic Secret Server",
-      urlKey: "tss_base_url",
-      urlLabel: "Secret Server Base URL",
-      urlPlaceholder: "tss.internal/SecretServer",
-      authModeKey: "tss_auth_mode",
-      authModes: ["password", "platform", "token"],
-      authFields: {
-        password: [
-          { key: "tss_username", label: "Username", type: "text", placeholder: "DOMAIN\\user" },
-          { key: "tss_password", label: "Password", type: "password", placeholder: "Password" },
-          { key: "tss_domain", label: "Domain (Optional)", type: "text", placeholder: "AD Domain" },
-        ],
-        platform: [
-          { key: "tss_client_id", label: "Platform Client ID", type: "text", placeholder: "Client ID" },
-          { key: "tss_client_secret", label: "Platform Client Secret", type: "password", placeholder: "Client Secret" },
-        ],
-        token: [{ key: "tss_access_token", label: "Access Token", type: "password", placeholder: "Bearer token" }],
-      },
-    },
-    onepassword_connect: {
-      label: "1Password Connect",
-      urlKey: "op_connect_url",
-      urlLabel: "1Password Connect URL",
-      urlPlaceholder: "op-connect.internal:8080",
-      authFields: {
-        default: [{ key: "op_connect_token", label: "Connect API Token", type: "password", placeholder: "Connect token" }],
-      },
-    },
-    bitwarden: {
-      label: "Bitwarden (bw serve)",
-      urlKey: "bw_serve_url",
-      urlLabel: "Bitwarden bw serve URL",
-      urlPlaceholder: "127.0.0.1:8087",
-      authFields: {
-        default: [{ key: "bw_master_password", label: "Bitwarden Master Password", type: "password", placeholder: "Master password" }],
-      },
-    },
-    akeyless: {
-      label: "Akeyless Vault",
-      urlKey: "akeyless_api_url",
-      urlLabel: "Akeyless Gateway URL",
-      urlPlaceholder: "api.akeyless.io",
-      authModeKey: "akeyless_auth_mode",
-      authModes: ["access_key", "token"],
-      authFields: {
-        access_key: [
-          { key: "akeyless_access_id", label: "Access ID", type: "text", placeholder: "p-..." },
-          { key: "akeyless_access_key", label: "Access Key", type: "password", placeholder: "Access key" },
-        ],
-        token: [{ key: "akeyless_token", label: "Akeyless Token", type: "password", placeholder: "Token" }],
-      },
-    },
-  };
   let multiInstancesDraft = {
     rf_additional_tokens: [],
     s1_instances: [],
     splunk_instances: [],
   };
-
-  const MULTI_INSTANCE_KEYS = new Set([
-    "rf_additional_tokens",
-    "s1_instances",
-    "splunk_instances",
-  ]);
-
-  const AI_GENERAL_KEYS = [
-    "rf_llm_provider",
-    "rf_llm_model",
-    "llm_visible_providers",
-    "rf_llm_verify_ssl",
-  ];
-
-  const AI_PROVIDER_DROPDOWNS = [
-    {
-      id: "ollama",
-      label: "Ollama (Local LLM)",
-      desc: "Local Ollama server endpoint and model settings.",
-      keys: ["rf_llm_base_url"],
-    },
-    {
-      id: "openai",
-      label: "OpenAI / OpenAI-Compatible",
-      desc: "OpenAI or compatible local/remote API base URL and key.",
-      keys: ["rf_llm_base_url", "rf_llm_api_key"],
-    },
-    {
-      id: "gemini",
-      label: "Google Gemini",
-      desc: "Google AI Studio / Gemini Developer API key and endpoint.",
-      keys: ["gemini_api_key", "rf_llm_base_url"],
-    },
-    {
-      id: "m365_copilot",
-      label: "Microsoft 365 Copilot (Graph Chat)",
-      desc: "Enterprise M365 Copilot Chat over Microsoft Graph with MSAL Entra ID delegated OAuth 2.0.",
-      keys: [
-        "ms_copilot_auth_mode",
-        "ms_copilot_tenant_id",
-        "ms_copilot_client_id",
-        "ms_copilot_client_secret",
-        "ms_copilot_client_cert_path",
-        "ms_copilot_oauth_scope",
-        "ms_copilot_authority_host",
-        "ms_copilot_account",
-        "ms_copilot_bearer_token",
-        "ms_copilot_graph_base_url",
-        "ms_copilot_web_grounding",
-      ],
-    },
-    {
-      id: "copilot_studio",
-      label: "Copilot Studio Direct (D2E + Microsoft Auth)",
-      desc: "Direct-to-Engine Power Platform SSE API — natively supports 'Authenticate with Microsoft' via MSAL + Entra ID.",
-      keys: [
-        "ms_copilot_auth_mode",
-        "ms_copilot_tenant_id",
-        "ms_copilot_client_id",
-        "ms_copilot_client_secret",
-        "ms_copilot_client_cert_path",
-        "ms_copilot_oauth_scope",
-        "ms_copilot_authority_host",
-        "ms_copilot_account",
-        "ms_copilot_d2e_url",
-        "ms_copilot_environment_id",
-        "ms_copilot_agent_schema",
-        "ms_copilot_bearer_token",
-        "ms_copilot_agents_json",
-      ],
-    },
-    {
-      id: "copilot_directline",
-      label: "Copilot Studio (Direct Line v3 + Microsoft SSO)",
-      desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID v2 OAuthCard SSO via MSAL.",
-      keys: [
-        "ms_copilot_directline_url",
-        "ms_copilot_token_endpoint",
-        "ms_copilot_directline_secret",
-        "ms_copilot_directline_user_id",
-        "ms_copilot_auth_mode",
-        "ms_copilot_tenant_id",
-        "ms_copilot_client_id",
-        "ms_copilot_client_secret",
-        "ms_copilot_client_cert_path",
-        "ms_copilot_oauth_scope",
-        "ms_copilot_authority_host",
-        "ms_copilot_account",
-        "ms_copilot_bearer_token",
-        "ms_copilot_agents_json",
-      ],
-    },
-    {
-      id: "security_copilot",
-      label: "Microsoft Security Copilot",
-      desc: "Security Copilot workspace, polling interval, and MSAL Entra ID auth.",
-      keys: [
-        "ms_copilot_auth_mode",
-        "ms_copilot_tenant_id",
-        "ms_copilot_client_id",
-        "ms_copilot_client_secret",
-        "ms_copilot_client_cert_path",
-        "ms_copilot_oauth_scope",
-        "ms_copilot_authority_host",
-        "ms_copilot_account",
-        "ms_copilot_bearer_token",
-        "ms_security_copilot_workspace",
-        "ms_security_copilot_poll_interval",
-      ],
-    },
-  ];
 
   function syncMultiInstancesDraftFromSnapshot() {
     const mi = (snapshot && snapshot.multi_instances) ? snapshot.multi_instances : {};
@@ -330,18 +147,6 @@
     updateDirtyBadges();
   }
 
-  function normalizeModelName(raw) {
-    if (raw == null) return "";
-    const cleaned = String(raw).trim();
-    if (!cleaned || MODEL_SENTINELS.has(cleaned.toLowerCase())) return "";
-    return cleaned;
-  }
-
-  function isAiRelatedKey(key) {
-    const k = String(key || "");
-    return AI_CACHE_KEY_PREFIXES.some(function (prefix) { return k.startsWith(prefix); });
-  }
-
   function getEffectiveAiProvider() {
     if (dirtyEdits.has("rf_llm_provider")) {
       return String(dirtyEdits.get("rf_llm_provider") || "").trim().toLowerCase();
@@ -359,77 +164,13 @@
     return shell ? shell.escapeHtml(v) : (Ctx ? Ctx.escapeHtml(v) : String(v == null ? "" : v));
   }
 
-  function el(tag, attrs, text) {
-    const node = document.createElement(tag);
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k === "className") node.className = v;
-        else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
-        else if (k === "disabled" || k === "checked" || k === "selected") node[k] = Boolean(v);
-        else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-      }
-    }
-    if (text !== undefined && text !== null) {
-      node.textContent = String(text);
-    }
-    return node;
-  }
-
-  function getOriginMeta(item) {
-    if (item && item.vault_hydrated) {
-      return { label: "HYDRATED", cls: "origin-HYDRATED" };
-    }
-    const raw = String((item && item.source) || "default").trim().toUpperCase();
-    if (raw === "SESSION") return { label: "SESSION", cls: "origin-SESSION" };
-    if (raw === "ENV" || raw.startsWith("ENV:")) return { label: "ENV", cls: "origin-ENV" };
-    if (raw === "PROFILE" || raw === "SETTINGS") return { label: "PROFILE", cls: "origin-PROFILE" };
-    if (raw === "UNSET") return { label: "UNSET", cls: "origin-DEFAULT" };
-    return { label: "DEFAULT", cls: "origin-DEFAULT" };
-  }
-
   function getSettingSpecByKey(key) {
     const list = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
     return list.find(function (s) { return s && s.key === key; }) || null;
   }
 
-  function canResetSetting(item) {
-    if (!item) return false;
-    const src = String(item.source || "").trim().toLowerCase();
-    if (
-      item.has_saved ||
-      item.vault_hydrated ||
-      item.admin_controlled ||
-      src === "session"
-    ) {
-      return true;
-    }
-    if (item.env_override) return false;
-    if (item.secret && item.configured) return true;
-    const curVal = item.value != null ? String(item.value) : "";
-    const defVal = item.default != null ? String(item.default) : "";
-    return Boolean(curVal && curVal !== defVal);
-  }
-
   function canResetKey(key) {
     return canResetSetting(getSettingSpecByKey(key));
-  }
-
-  function createMiniResetBtn(opts) {
-    const o = opts || {};
-    const attrs = {
-      type: "button",
-      className: "btn btn-xs " + (o.variant || "btn-ghost") + " setting-mini-btn",
-      title: o.title || "Reset",
-    };
-    if (o.disabled) attrs.disabled = true;
-    if (o.resetKey) attrs["data-reset-key"] = o.resetKey;
-    if (o.resetField) attrs["data-reset-field"] = o.resetField;
-    const btn = el("button", attrs, o.label || "Reset");
-    btn.addEventListener("click", function (ev) {
-      ev.stopPropagation();
-      if (typeof o.onClick === "function") o.onClick(ev);
-    });
-    return btn;
   }
 
   function getSettingCurrentValue(item) {
@@ -446,11 +187,6 @@
       return String(item.default);
     }
     return "";
-  }
-
-  function isTruthyStr(val) {
-    const s = String(val == null ? "" : val).trim().toLowerCase();
-    return s === "true" || s === "1" || s === "yes" || s === "on";
   }
 
   function clearUnsavedSettings() {
@@ -575,11 +311,10 @@
     const profileParam = "?" + params.join("&");
     const healthPath = cfg.probeHealth ? "/api/settings/health?probe=1&refresh=1" : "/api/settings/health";
     try {
-      const [snapRes, healthRes, polRes, knowRes, modelsRes, userProfRes, secretsStRes] = await Promise.allSettled([
+      const [snapRes, healthRes, polRes, modelsRes, userProfRes, secretsStRes] = await Promise.allSettled([
         API.apiFetch("/api/settings" + profileParam),
         API.apiFetch(healthPath),
         API.apiFetch("/api/ai/policy"),
-        API.apiFetch("/api/knowledge?status=pending&limit=50"),
         API.apiFetch("/api/ai/models"),
         API.apiFetch("/api/user/profile"),
         API.apiFetch("/api/settings/secrets/status"),
@@ -616,9 +351,6 @@
         if (!policyDirty) {
           policyDraft = clonePolicy(policyData.policy);
         }
-      }
-      if (knowRes.status === "fulfilled" && knowRes.value) {
-        pendingKnowledge = Array.isArray(knowRes.value.entries) ? knowRes.value.entries : [];
       }
       if (modelsRes.status === "fulfilled" && modelsRes.value) {
         ingestAiModelsPayload(modelsRes.value);
@@ -2191,92 +1923,6 @@
     }
   }
 
-  async function saveAiPolicy() {
-    if (!policyDraft) return;
-    try {
-      const payload = {
-        background_triage_enabled: Boolean(policyDraft.background_triage_enabled),
-        auto_env_discovery_enabled: Boolean(policyDraft.auto_env_discovery_enabled),
-        auto_splunk_learning_enabled: Boolean(policyDraft.auto_splunk_learning_enabled),
-        auto_s1_learning_enabled: Boolean(policyDraft.auto_s1_learning_enabled),
-        env_tenant_fields: Array.isArray(policyDraft.env_tenant_fields) ? policyDraft.env_tenant_fields : undefined,
-        cross_search_enabled: Boolean(policyDraft.cross_search_enabled),
-        splunk_search_enabled: Boolean(policyDraft.splunk_search_enabled),
-        splunk_es_enabled: Boolean(policyDraft.splunk_es_enabled),
-        sentinelone_enabled: Boolean(policyDraft.sentinelone_enabled),
-        recorded_future_enabled: Boolean(policyDraft.recorded_future_enabled),
-        watchlists_osint_enabled: Boolean(policyDraft.watchlists_osint_enabled),
-        local_db_enabled: Boolean(policyDraft.local_db_enabled),
-        disabled_tools: Array.isArray(policyDraft.disabled_tools) ? policyDraft.disabled_tools : [],
-        max_tool_steps: Math.max(1, Math.min(500, Number(policyDraft.max_tool_steps) || 25)),
-        max_identical_tool_calls: Math.max(1, Math.min(50, Number(policyDraft.max_identical_tool_calls) || 3)),
-        max_same_tool_failures: Math.max(1, Math.min(100, Number(policyDraft.max_same_tool_failures) || 4)),
-        ai_kill_switch_active: Boolean(policyDraft.ai_kill_switch_active),
-        kill_switch_visible: Boolean(policyDraft.kill_switch_visible),
-        kill_switch_confirm_engage: Boolean(policyDraft.kill_switch_confirm_engage),
-        kill_switch_confirm_resume: Boolean(policyDraft.kill_switch_confirm_resume),
-        kill_switch_persist_across_restarts: Boolean(policyDraft.kill_switch_persist_across_restarts),
-        kill_switch_label: String(policyDraft.kill_switch_label || "AI Kill Switch"),
-        kill_switch_hotkey: String(policyDraft.kill_switch_hotkey || "f12"),
-        learning_mode: policyDraft.learning_mode === "auto" ? "auto" : "manual",
-      };
-      const res = await API.apiFetch("/api/ai/policy", { method: "POST", body: payload });
-      policyData = res;
-      policyDraft = clonePolicy(res.policy);
-      policyDirty = false;
-      API.broadcastSync("view_sync", { kind: "ai_policy_updated" });
-      await refreshStatusAndHealth();
-      try {
-        userProfileData = await API.apiFetch("/api/user/profile");
-      } catch (_err) {}
-      render();
-      if (shell) shell.showToast("AI Policy & 32-tool allowlist saved.");
-    } catch (err) {
-      if (shell) shell.showToast("Failed to save AI Policy: " + err.message);
-    }
-  }
-
-  async function approvePendingKnowledge(entryId) {
-    try {
-      await API.apiFetch("/api/knowledge/" + encodeURIComponent(entryId) + "/approve", {
-        method: "POST",
-        body: { actor: "settings-policy-ui" },
-      });
-      const res = await API.apiFetch("/api/knowledge?status=pending&limit=50");
-      pendingKnowledge = Array.isArray(res.entries) ? res.entries : [];
-      API.broadcastSync("view_sync", { kind: "knowledge_updated" });
-      await refreshStatusAndHealth();
-      renderMain();
-      if (shell) shell.showToast("Approved pending knowledge entry.");
-    } catch (err) {
-      if (shell) shell.showToast("Approve failed: " + err.message);
-    }
-  }
-
-  async function deletePendingKnowledge(entry) {
-    if (shell) {
-      const ok = await shell.confirmDouble(
-        "Delete Knowledge Entry (" + entry.id + ")",
-        "Delete pending knowledge item '" + (entry.title || entry.id) + "'?",
-        "Delete Entry"
-      );
-      if (!ok) return;
-    }
-    try {
-      await API.apiFetch("/api/knowledge/" + encodeURIComponent(entry.id), {
-        method: "DELETE",
-      });
-      const res = await API.apiFetch("/api/knowledge?status=pending&limit=50");
-      pendingKnowledge = Array.isArray(res.entries) ? res.entries : [];
-      API.broadcastSync("view_sync", { kind: "knowledge_updated" });
-      await refreshStatusAndHealth();
-      renderMain();
-      if (shell) shell.showToast("Deleted knowledge entry.");
-    } catch (err) {
-      if (shell) shell.showToast("Delete failed: " + err.message);
-    }
-  }
-
   function buildHealthMenu(svc) {
     return {
       title: "Health: " + (svc.label || svc.id),
@@ -3840,6 +3486,16 @@
         applySettingsChanges("PROFILE");
       }
     });
+    const reviewBtn = el("button", { type: "button", className: "btn btn-xs btn-ghost" }, "Review Diff");
+    reviewBtn.addEventListener("click", function () {
+      const entries = Array.from(dirtyEdits.entries()).map(function (kv) {
+        return kv[0] + " = " + (String(kv[0]).toLowerCase().includes("token") || String(kv[0]).toLowerCase().includes("password") ? "********" : String(kv[1]));
+      });
+      if (shell) {
+        shell.showToast(entries.length ? ("Pending edits: " + entries.join(" | ")) : "No pending edits.", { severity: "info" });
+      }
+    });
+    unsavedActions.appendChild(reviewBtn);
     unsavedActions.appendChild(barClearBtn);
     unsavedActions.appendChild(barSaveBtn);
     unsavedBar.appendChild(unsavedActions);
@@ -4005,6 +3661,40 @@
 
     const settingsList = (snapshot && Array.isArray(snapshot.settings)) ? snapshot.settings : [];
     const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const specialEntries = []
+        .concat(window.SOCLensSettingsUserProfile ? window.SOCLensSettingsUserProfile.getSearchEntries() : [])
+        .concat(window.SOCLensSettingsAppearance ? window.SOCLensSettingsAppearance.getSearchEntries() : [])
+        .concat(window.SOCLensSettingsMappings ? window.SOCLensSettingsMappings.getSearchEntries() : []);
+      const matchedSpecial = specialEntries.filter(function (sp) {
+        if (adminMountMode && (sp.catId === "appearance" || sp.catId === "user_credentials")) return false;
+        return (sp.catLabel + " " + sp.title + " " + sp.desc).toLowerCase().includes(q);
+      });
+      if (matchedSpecial.length) {
+        const spHead = el("div", { style: { fontSize: "11px", fontWeight: "700", color: "var(--accent-bright)", marginBottom: "6px" } },
+          "SPECIAL PANELS & TOOLS (" + matchedSpecial.length + ")");
+        container.appendChild(spHead);
+        matchedSpecial.forEach(function (sp) {
+          const card = el("div", { className: "setting-row-card" });
+          const left = el("div", {});
+          left.appendChild(el("div", { style: { fontSize: "10.5px", color: "var(--accent-soft)", fontWeight: "700" } }, sp.catLabel));
+          left.appendChild(el("strong", { style: { fontSize: "12.5px", color: "var(--text-bright)" } }, sp.title));
+          left.appendChild(el("div", { style: { fontSize: "11px", color: "var(--text-muted)" } }, sp.desc));
+          const jumpBtn = el("button", { type: "button", className: "btn btn-xs btn-cyan" }, "Jump to Panel →");
+          jumpBtn.addEventListener("click", function () {
+            searchQuery = "";
+            const sInp = document.getElementById("settingsSearch");
+            if (sInp) sInp.value = "";
+            activeCat = sp.catId;
+            renderSidebar();
+            renderMain();
+          });
+          card.appendChild(left);
+          card.appendChild(jumpBtn);
+          container.appendChild(card);
+        });
+      }
+    }
     const rows = settingsList.filter(function (s) {
       if (!q) return s.category === activeCat;
       const envStr = Array.isArray(s.env_vars) ? s.env_vars.join(" ") : "";
@@ -4013,9 +3703,11 @@
     });
 
     if (!rows.length) {
-      const empty = el("div", { className: "setting-row-card", style: { gridTemplateColumns: "1fr" } });
-      empty.appendChild(el("span", { style: { color: "var(--text-muted)" } }, "No settings match this filter."));
-      container.appendChild(empty);
+      if (!q) {
+        const empty = el("div", { className: "setting-row-card", style: { gridTemplateColumns: "1fr" } });
+        empty.appendChild(el("span", { style: { color: "var(--text-muted)" } }, "No settings match this filter."));
+        container.appendChild(empty);
+      }
       return;
     }
 
@@ -4459,6 +4151,10 @@
         });
         inp.addEventListener("input", function () {
           dirtyEdits.set(s.key, inp.value);
+          if (window.SOCLensSettingsValidators) {
+            const err = window.SOCLensSettingsValidators.validateSettingInput(s, inp.value);
+            window.SOCLensSettingsValidators.applyInlineError(inp, err);
+          }
           updateDirtyBadges();
           row.classList.add("modified");
         });
@@ -5931,10 +5627,14 @@
       value: searchQuery,
       autocomplete: "off",
     });
+    let settingsSearchTimer = null;
     searchInp.addEventListener("input", function () {
-      searchQuery = searchInp.value;
-      renderSidebar();
-      renderMain();
+      clearTimeout(settingsSearchTimer);
+      settingsSearchTimer = setTimeout(function () {
+        searchQuery = searchInp.value;
+        renderSidebar();
+        renderMain();
+      }, 140);
     });
     leftGrp.appendChild(searchInp);
 
@@ -6091,6 +5791,23 @@
           }
         }
       });
+      if (window.SOCLensSettingsDirtyGuard) {
+        window.SOCLensSettingsDirtyGuard.ensureBeforeUnload(function () {
+          return dirtyEdits.size + (policyDirty ? 1 : 0);
+        });
+      }
+      if (shell && typeof shell.setBeforeViewLeave === "function") {
+        shell.setBeforeViewLeave(async function (fromView) {
+          if (fromView !== "settings") return true;
+          const cnt = dirtyEdits.size + (policyDirty ? 1 : 0);
+          if (cnt === 0) return true;
+          return await shell.confirmDouble(
+            "Unsaved Settings Changes (" + cnt + ")",
+            "You have " + cnt + " unsaved setting change(s). Leave Settings and discard them?",
+            "Discard & Leave"
+          );
+        });
+      }
     },
     onShow: function (payload) {
       if (mountTargetEl && mountTargetEl.id !== "view-settings") {
@@ -6153,19 +5870,10 @@
           aiDiscoveredByProvider.clear();
           loadAllData({ probeHealth: false });
         }
-      } else if (eventType === "broadcast" && data && data.kind === "knowledge_updated") {
-        if (isActiveSettingsSurface()) {
-          API.apiFetch("/api/knowledge?status=pending&limit=50").then(function (res) {
-            pendingKnowledge = Array.isArray(res.entries) ? res.entries : [];
-            if (activeCat === "ai_policy") renderMain();
-          }).catch(function () {});
-        }
       }
     },
     onCtrlEnter: function () {
-      if (activeCat === "ai_policy" && policyDirty) {
-        saveAiPolicy();
-      } else if (dirtyEdits.size > 0) {
+      if (dirtyEdits.size > 0) {
         applySettingsChanges("PROFILE");
       }
     },

@@ -64,7 +64,7 @@
     profileName: "default",
     dialect: "sqlite",
     workstationId: "",
-    version: "2.8",
+    version: "3.1.0",
     timezone: "America/New_York",
     timezoneLabel: "EST",
     timezoneIana: "America/New_York",
@@ -139,23 +139,35 @@
     return out;
   }
 
+  const intlFmtCache = new Map();
+
+  function getCachedIntlFormatter(timeZone) {
+    const key = timeZone || "__local__";
+    let fmt = intlFmtCache.get(key);
+    if (!fmt) {
+      const baseOpts = {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+        timeZoneName: "short",
+      };
+      const opts = timeZone ? Object.assign({ timeZone: timeZone }, baseOpts) : baseOpts;
+      fmt = new Intl.DateTimeFormat("en-US", opts);
+      intlFmtCache.set(key, fmt);
+    }
+    return fmt;
+  }
+
   function getTimezoneParts(dateObj) {
     const useLocal = shellState.timezone === "local";
     const iana = !useLocal ? String(shellState.timezoneIana || "") : "";
-    const baseOpts = {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: true,
-      timeZoneName: "short",
-    };
     if (useLocal || iana) {
       try {
-        const opts = useLocal ? baseOpts : Object.assign({ timeZone: iana }, baseOpts);
-        const fmt = new Intl.DateTimeFormat("en-US", opts);
+        const fmt = getCachedIntlFormatter(useLocal ? "" : iana);
         const p = partsMapFromIntl(fmt, dateObj);
         const hrNum = parseInt(p.hour || "12", 10);
         const dayPeriod = String(p.dayPeriod || "").toUpperCase() || "AM";
@@ -176,7 +188,7 @@
 
     const offsetMin = Number.isFinite(shellState.timezoneOffsetMinutes) ? shellState.timezoneOffsetMinutes : -300;
     const shifted = new Date(dateObj.getTime() + offsetMin * 60000);
-    const fmtUtc = new Intl.DateTimeFormat("en-US", Object.assign({ timeZone: "UTC" }, baseOpts));
+    const fmtUtc = getCachedIntlFormatter("UTC");
     const p = partsMapFromIntl(fmtUtc, shifted);
     const hrNum = parseInt(p.hour || "12", 10);
     return {
@@ -366,8 +378,17 @@
 
     renderTopbarClock();
     if (!clockTimerId) {
-      clockTimerId = setInterval(renderTopbarClock, 1000);
+      clockTimerId = setInterval(function () {
+        if (document.hidden) return;
+        renderTopbarClock();
+      }, 1000);
     }
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        renderTopbarClock();
+        if (aiPopoverOpen) renderTopbarActiveAi();
+      }
+    });
   }
 
   function getAnalystIdentity() {
@@ -647,7 +668,11 @@
     return out.join("");
   }
 
-  function showToast(msg) {
+  function showToast(msg, opts) {
+    if (window.SOCLensToastTray && typeof window.SOCLensToastTray.show === "function") {
+      window.SOCLensToastTray.show(msg, opts);
+      return;
+    }
     const el = document.getElementById("toast");
     if (!el) return;
     el.textContent = String(msg || "");
@@ -1006,6 +1031,8 @@
     }
     if (status.branding && typeof status.branding === "object") {
       applyBranding(status.branding);
+    } else if (shellState.version) {
+      document.title = "SOCLens v" + shellState.version + " — SOC Triage, Hunt & Governance Workbench";
     }
     if (!uiPrefsHydrated && status.ui_prefs && typeof status.ui_prefs === "object") {
       uiPrefsHydrated = true;
@@ -1254,13 +1281,63 @@
     persistLocalUiPrefs({ nav_vertical_open: next });
   }
 
-  function switchView(viewId, payload) {
+  const HASH_VIEW_ALIASES = {
+    "free-chat": "free-chat",
+    "chat": "free-chat",
+    "hunt": "free-chat",
+    "queue-chat": "queue-chat",
+    "queue": "queue-chat",
+    "settings": "settings",
+    "admin": "admin",
+    "logs": "logs",
+    "knowledge": "knowledge",
+  };
+
+  function resolveViewFromHash() {
+    const raw = String(window.location.hash || "").replace(/^#+/, "").trim();
+    if (!raw || raw.includes("token=")) return "";
+    if (HASH_VIEW_ALIASES[raw]) return HASH_VIEW_ALIASES[raw];
+    try {
+      const params = new URLSearchParams(raw);
+      const v = String(params.get("view") || "").trim().toLowerCase();
+      if (HASH_VIEW_ALIASES[v]) return HASH_VIEW_ALIASES[v];
+    } catch (_err) {}
+    return "";
+  }
+
+  function syncUrlHashForView(viewId) {
+    try {
+      if (window.history && typeof window.history.replaceState === "function") {
+        const curHash = String(window.location.hash || "");
+        if (curHash.includes("token=")) return;
+        const nextHash = "#view=" + encodeURIComponent(viewId);
+        if (curHash !== nextHash) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search + nextHash);
+        }
+      }
+    } catch (_err) {}
+  }
+
+  let viewLeaveGuardFn = null;
+
+  function setBeforeViewLeave(fn) {
+    viewLeaveGuardFn = typeof fn === "function" ? fn : null;
+  }
+
+  async function switchView(viewId, payload) {
     if (!VIEW_NAV_MAP[viewId]) return;
     if (viewId === "logs" && !shellState.adminEnabled) {
       showToast("Expanded Logs is only available in Admin Mode.");
       return;
     }
+    if (shellState.activeView && shellState.activeView !== viewId && typeof viewLeaveGuardFn === "function") {
+      try {
+        const allow = await viewLeaveGuardFn(shellState.activeView, viewId);
+        if (allow === false) return;
+      } catch (_err) {}
+    }
     shellState.activeView = viewId;
+    syncUrlHashForView(viewId);
     if (window.SOCLensUIAudit && typeof window.SOCLensUIAudit.trackNavigation === "function") {
       window.SOCLensUIAudit.trackNavigation(viewId, payload);
     }
@@ -1281,6 +1358,14 @@
     }
     if (shellState.navLayout === "vertical" && shellState.navVerticalOpen && window.innerWidth <= 960) {
       toggleVerticalNav(false);
+    }
+
+    if (!registry.has(viewId) && window.SOCLensLoader && typeof window.SOCLensLoader.ensureBundle === "function") {
+      try {
+        await window.SOCLensLoader.ensureBundle(viewId);
+      } catch (err) {
+        showToast("Failed to load view '" + viewId + "': " + (err && err.message ? err.message : "Error"), { severity: "error" });
+      }
     }
 
     ensureViewInit(viewId);
@@ -1306,9 +1391,14 @@
     return p;
   }
 
+  let releaseConfirmTrap = null;
   function closeConfirmModal(accepted) {
     const bd = document.getElementById("slConfirmBackdrop");
     if (bd) bd.classList.remove("open");
+    if (typeof releaseConfirmTrap === "function") {
+      releaseConfirmTrap();
+      releaseConfirmTrap = null;
+    }
     const resolve = confirmResolver;
     confirmResolver = null;
     confirmStep = 1;
@@ -1343,6 +1433,9 @@
     actBtn.className = "btn btn-sm btn-warn";
     if (hintEl) hintEl.textContent = "Step 1 of 2: Review action scope before final execution.";
     bd.classList.add("open");
+    if (window.SOCLensA11y && typeof window.SOCLensA11y.trapModalFocus === "function") {
+      releaseConfirmTrap = window.SOCLensA11y.trapModalFocus(bd, function () { closeConfirmModal(false); });
+    }
 
     return new Promise(function (resolve) {
       confirmResolver = resolve;
@@ -1670,10 +1763,221 @@
     }
   }
 
+  let cmdPaletteSelectedIndex = 0;
+  let cmdPaletteCurrentItems = [];
+
+  function isEditableElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return Boolean(el.isContentEditable);
+  }
+
+  function isAnyModalOpen() {
+    for (const id of ["slCommandPaletteBackdrop", "slShortcutsBackdrop", "slConfirmBackdrop", "closeModalBackdrop", "userUnlockBackdrop", "msAuthModalBackdrop"]) {
+      const bd = document.getElementById(id);
+      if (bd && bd.classList.contains("open")) return true;
+    }
+    return false;
+  }
+
+  function buildCommandPaletteEntries() {
+    const entries = [
+      { cat: "View", label: "Go to AI Threat Hunt", shortcut: "Alt+1", action: function () { switchView("free-chat"); } },
+      { cat: "View", label: "Go to Queue & Closeout", shortcut: "Alt+2", action: function () { switchView("queue-chat"); } },
+      { cat: "View", label: "Go to User Settings", shortcut: "Alt+3", action: function () { switchView("settings"); } },
+      { cat: "View", label: "Go to Admin Workbench", shortcut: "Alt+4", action: function () { switchView("admin"); } },
+      { cat: "View", label: "Go to SOC Knowledge", shortcut: "Alt+6", action: function () { switchView("knowledge"); } },
+      { cat: "Action", label: "Force Refresh Active View", shortcut: "F5", action: function () { refreshCurrentView({ force: true }); } },
+      { cat: "Action", label: "Run SOCLens Doctor Self-Diagnostics", shortcut: "Health", action: async function () {
+          try {
+            const rep = await API.apiFetch("/api/doctor");
+            showToast("SOCLens Doctor: " + (rep.ok ? "HEALTHY" : "DEGRADED") + " (schema v" + (rep.schema_version || 2) + ", warnings=" + (rep.warnings || 0) + ")");
+          } catch (err) {
+            showToast("Doctor check failed: " + (err.message || err));
+          }
+        }
+      },
+      { cat: "Action", label: "Keyboard Shortcut Cheat Sheet", shortcut: "?", action: function () { openShortcutsModal(); } },
+      { cat: "Action", label: "Toggle Navigation Orientation (Horizontal / Vertical)", shortcut: "Layout", action: function () { setNavLayout(shellState.navLayout === "vertical" ? "horizontal" : "vertical"); } },
+      { cat: "Action", label: "Toggle AI Kill Switch", shortcut: "Safety", action: function () { toggleKillSwitch(); } },
+    ];
+    if (shellState.adminEnabled) {
+      entries.splice(4, 0, { cat: "View", label: "Go to Expanded Logs", shortcut: "Alt+5", action: function () { switchView("logs"); } });
+    }
+    const themes = window.SOCLensThemes && typeof window.SOCLensThemes.listThemes === "function"
+      ? window.SOCLensThemes.listThemes()
+      : [];
+    for (const th of themes) {
+      entries.push({
+        cat: "Theme",
+        label: "Theme: " + (th.label || th.id),
+        shortcut: th.group || "",
+        action: function () {
+          setAnalystTheme(th.id);
+          showToast("Applied theme: " + (th.label || th.id));
+        },
+      });
+    }
+    return entries;
+  }
+
+  function renderCommandPaletteList(filterText) {
+    const listEl = document.getElementById("slCommandPaletteList");
+    if (!listEl) return;
+    const q = String(filterText || "").trim().toLowerCase();
+    const all = buildCommandPaletteEntries();
+    cmdPaletteCurrentItems = q
+      ? all.filter(function (it) { return (it.label + " " + it.cat + " " + (it.shortcut || "")).toLowerCase().includes(q); })
+      : all;
+    if (cmdPaletteSelectedIndex >= cmdPaletteCurrentItems.length) {
+      cmdPaletteSelectedIndex = 0;
+    }
+    listEl.innerHTML = "";
+    if (!cmdPaletteCurrentItems.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding:12px;font-size:12px;color:var(--text-muted);";
+      empty.textContent = "No matching commands.";
+      listEl.appendChild(empty);
+      return;
+    }
+    cmdPaletteCurrentItems.slice(0, 40).forEach(function (item, idx) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cmd-palette-item" + (idx === cmdPaletteSelectedIndex ? " active" : "");
+      const left = document.createElement("span");
+      const cat = document.createElement("span");
+      cat.className = "cmd-palette-cat";
+      cat.textContent = item.cat;
+      const lbl = document.createElement("span");
+      lbl.textContent = item.label;
+      left.appendChild(cat);
+      left.appendChild(lbl);
+      btn.appendChild(left);
+      if (item.shortcut) {
+        const kbd = document.createElement("span");
+        kbd.className = "kbd";
+        kbd.textContent = item.shortcut;
+        btn.appendChild(kbd);
+      }
+      btn.addEventListener("click", function () {
+        closeCommandPalette();
+        item.action();
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  let releaseCmdPaletteTrap = null;
+  let releaseShortcutsTrap = null;
+
+  function openCommandPalette() {
+    const bd = document.getElementById("slCommandPaletteBackdrop");
+    const inp = document.getElementById("slCommandPaletteInput");
+    if (!bd) return;
+    cmdPaletteSelectedIndex = 0;
+    bd.classList.add("open");
+    if (window.SOCLensA11y && typeof window.SOCLensA11y.trapModalFocus === "function") {
+      releaseCmdPaletteTrap = window.SOCLensA11y.trapModalFocus(bd, closeCommandPalette);
+    }
+    if (inp) {
+      inp.value = "";
+      renderCommandPaletteList("");
+      setTimeout(function () { inp.focus(); }, 10);
+    } else {
+      renderCommandPaletteList("");
+    }
+  }
+
+  function closeCommandPalette() {
+    const bd = document.getElementById("slCommandPaletteBackdrop");
+    if (bd) bd.classList.remove("open");
+    if (typeof releaseCmdPaletteTrap === "function") {
+      releaseCmdPaletteTrap();
+      releaseCmdPaletteTrap = null;
+    }
+  }
+
+  function openShortcutsModal() {
+    const bd = document.getElementById("slShortcutsBackdrop");
+    if (bd) bd.classList.add("open");
+    if (bd && window.SOCLensA11y && typeof window.SOCLensA11y.trapModalFocus === "function") {
+      releaseShortcutsTrap = window.SOCLensA11y.trapModalFocus(bd, closeShortcutsModal);
+    }
+  }
+
+  function closeShortcutsModal() {
+    const bd = document.getElementById("slShortcutsBackdrop");
+    if (bd) bd.classList.remove("open");
+    if (typeof releaseShortcutsTrap === "function") {
+      releaseShortcutsTrap();
+      releaseShortcutsTrap = null;
+    }
+  }
+
+  function setupPaletteAndShortcutModals() {
+    const cpBd = document.getElementById("slCommandPaletteBackdrop");
+    const cpInp = document.getElementById("slCommandPaletteInput");
+    const cpClose = document.getElementById("slCommandPaletteCloseBtn");
+    if (cpBd) {
+      cpBd.addEventListener("click", function (ev) {
+        if (ev.target === cpBd) closeCommandPalette();
+      });
+    }
+    if (cpClose) cpClose.addEventListener("click", closeCommandPalette);
+    if (cpInp) {
+      cpInp.addEventListener("input", function () {
+        cmdPaletteSelectedIndex = 0;
+        renderCommandPaletteList(cpInp.value);
+      });
+      cpInp.addEventListener("keydown", function (ev) {
+        const visibleCount = Math.min(40, cmdPaletteCurrentItems.length);
+        if (ev.key === "ArrowDown" && visibleCount > 0) {
+          ev.preventDefault();
+          cmdPaletteSelectedIndex = (cmdPaletteSelectedIndex + 1) % visibleCount;
+          renderCommandPaletteList(cpInp.value);
+        } else if (ev.key === "ArrowUp" && visibleCount > 0) {
+          ev.preventDefault();
+          cmdPaletteSelectedIndex = (cmdPaletteSelectedIndex - 1 + visibleCount) % visibleCount;
+          renderCommandPaletteList(cpInp.value);
+        } else if (ev.key === "Enter" && visibleCount > 0) {
+          ev.preventDefault();
+          const chosen = cmdPaletteCurrentItems[cmdPaletteSelectedIndex];
+          closeCommandPalette();
+          if (chosen && typeof chosen.action === "function") chosen.action();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeCommandPalette();
+        }
+      });
+    }
+    const scBd = document.getElementById("slShortcutsBackdrop");
+    const scClose = document.getElementById("slShortcutsCloseBtn");
+    if (scBd) {
+      scBd.addEventListener("click", function (ev) {
+        if (ev.target === scBd) closeShortcutsModal();
+      });
+    }
+    if (scClose) scClose.addEventListener("click", closeShortcutsModal);
+
+    const topCpBtn = document.getElementById("topbarCmdPaletteBtn");
+    if (topCpBtn) topCpBtn.addEventListener("click", openCommandPalette);
+    const topScBtn = document.getElementById("topbarShortcutsBtn");
+    if (topScBtn) topScBtn.addEventListener("click", openShortcutsModal);
+  }
+
   function setupKeyboardShortcuts() {
     window.addEventListener("keydown", function (ev) {
       const key = String(ev.key || "");
       const lowKey = key.toLowerCase();
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && lowKey === "k") {
+        ev.preventDefault();
+        const cpBd = document.getElementById("slCommandPaletteBackdrop");
+        if (cpBd && cpBd.classList.contains("open")) closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
 
       if ((key === "F5" || ((ev.ctrlKey || ev.metaKey) && lowKey === "r")) && !ev.altKey) {
         if (ev.shiftKey) {
@@ -1689,15 +1993,7 @@
         if (key === "2") { ev.preventDefault(); switchView("queue-chat"); return; }
         if (key === "3") { ev.preventDefault(); switchView("settings"); return; }
         if (key === "4") { ev.preventDefault(); switchView("admin"); return; }
-        if (key === "5") {
-          ev.preventDefault();
-          if (!shellState.adminEnabled) {
-            showToast("Expanded Logs is only available in Admin Mode.");
-            return;
-          }
-          switchView("logs");
-          return;
-        }
+        if (key === "5") { ev.preventDefault(); if (!shellState.adminEnabled) { showToast("Expanded Logs is only available in Admin Mode."); return; } switchView("logs"); return; }
         if (key === "6") { ev.preventDefault(); switchView("knowledge"); return; }
       }
 
@@ -1727,6 +2023,18 @@
         if (Ctx && typeof Ctx.close === "function") {
           Ctx.close();
         }
+        const cpBd = document.getElementById("slCommandPaletteBackdrop");
+        if (cpBd && cpBd.classList.contains("open")) {
+          ev.preventDefault();
+          closeCommandPalette();
+          return;
+        }
+        const scBd = document.getElementById("slShortcutsBackdrop");
+        if (scBd && scBd.classList.contains("open")) {
+          ev.preventDefault();
+          closeShortcutsModal();
+          return;
+        }
         const confirmBd = document.getElementById("slConfirmBackdrop");
         if (confirmBd && confirmBd.classList.contains("open")) {
           ev.preventDefault();
@@ -1747,6 +2055,23 @@
         const activeHandler = registry.get(shellState.activeView);
         if (activeHandler && typeof activeHandler.onEscape === "function") {
           activeHandler.onEscape(ev);
+        }
+        return;
+      }
+
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isEditableElement(ev.target)) {
+        if (key === "?") {
+          ev.preventDefault();
+          const scBd = document.getElementById("slShortcutsBackdrop");
+          if (scBd && scBd.classList.contains("open")) closeShortcutsModal();
+          else openShortcutsModal();
+          return;
+        }
+        if (!isAnyModalOpen()) {
+          const activeHandler = registry.get(shellState.activeView);
+          if (activeHandler && typeof activeHandler.onKeyDown === "function") {
+            activeHandler.onKeyDown(ev);
+          }
         }
       }
     });
@@ -1786,6 +2111,7 @@
     }
     if (aiRunTickerId === null) {
       aiRunTickerId = setInterval(function () {
+        if (document.hidden) return;
         if (aiPopoverOpen) renderTopbarActiveAi();
       }, 1000);
       if (aiRunTickerId && typeof aiRunTickerId.unref === "function") {
@@ -1901,15 +2227,71 @@
     }
   }
 
+  let aiRunsRefreshInFlight = null;
+  let aiRunsRefreshTimer = null;
+
+  function applyAiRunStreamEvent(ev) {
+    const raw = (ev && ev.run && typeof ev.run === "object") ? ev.run : ev;
+    if (!raw || typeof raw !== "object") {
+      scheduleRefreshActiveAiRuns();
+      return;
+    }
+    const rProf = raw.profile_name ? String(raw.profile_name).trim() : "";
+    if (rProf && shellState.profileName && rProf !== shellState.profileName) return;
+    const rid = String(raw.run_id || "").trim();
+    if (!rid) {
+      scheduleRefreshActiveAiRuns();
+      return;
+    }
+    const isActive = raw.action !== "deleted" && (
+      typeof raw.is_active === "boolean"
+        ? raw.is_active
+        : (raw.status === "running" || raw.status === "queued" || raw.status === "cancelling")
+    );
+    const prevList = Array.isArray(shellState.aiRuns) ? shellState.aiRuns : [];
+    const existing = prevList.find(function (x) { return x && String(x.run_id || "") === rid; }) || null;
+    const nextList = prevList.filter(function (x) { return x && String(x.run_id || "") !== rid; });
+    let needHydrateTitle = false;
+    if (isActive) {
+      const merged = Object.assign({}, existing || {}, raw, { is_active: true });
+      if (!merged.scope_title) needHydrateTitle = true;
+      nextList.unshift(merged);
+    }
+    shellState.aiRuns = nextList;
+    renderTopbarActiveAi();
+    if (needHydrateTitle) {
+      scheduleRefreshActiveAiRuns();
+    }
+  }
+
+  function scheduleRefreshActiveAiRuns() {
+    if (aiRunsRefreshTimer !== null) return;
+    aiRunsRefreshTimer = setTimeout(function () {
+      aiRunsRefreshTimer = null;
+      refreshActiveAiRuns();
+    }, 300);
+    if (aiRunsRefreshTimer && typeof aiRunsRefreshTimer.unref === "function") {
+      aiRunsRefreshTimer.unref();
+    }
+  }
+
   async function refreshActiveAiRuns() {
+    if (aiRunsRefreshInFlight) return aiRunsRefreshInFlight;
+    aiRunsRefreshInFlight = (async function () {
+      try {
+        const res = await API.apiFetch("/api/ai/runs?active_only=1");
+        if (res && res.ok && Array.isArray(res.runs)) {
+          shellState.aiRuns = res.runs;
+          renderTopbarActiveAi();
+        }
+      } catch (_err) {}
+      return shellState.aiRuns;
+    })();
     try {
-      const res = await API.apiFetch("/api/ai/runs?active_only=1");
-      if (res && res.ok && Array.isArray(res.runs)) {
-        shellState.aiRuns = res.runs;
-        renderTopbarActiveAi();
-      }
-    } catch (_err) {}
-    return shellState.aiRuns;
+      return await aiRunsRefreshInFlight;
+    } finally {
+      aiRunsRefreshInFlight = null;
+    }
   }
 
   window.SOCLensViews = {
@@ -1961,6 +2343,12 @@
       return shellState.adminEnabled;
     },
     switchView: switchView,
+    setBeforeViewLeave: setBeforeViewLeave,
+    trapModalFocus: function (modalEl, onClose) {
+      return window.SOCLensA11y && typeof window.SOCLensA11y.trapModalFocus === "function"
+        ? window.SOCLensA11y.trapModalFocus(modalEl, onClose)
+        : function () {};
+    },
     refreshCurrentView: refreshCurrentView,
     pendingPivots: pendingPivots,
     consumePendingPivot: consumePendingPivot,
@@ -1992,6 +2380,10 @@
     getChatVisibilityPrefs: getChatVisibilityPrefs,
     setChatVisibilityPrefs: setChatVisibilityPrefs,
     formatElapsedClock: formatElapsedClock,
+    openCommandPalette: openCommandPalette,
+    closeCommandPalette: closeCommandPalette,
+    openShortcutsModal: openShortcutsModal,
+    closeShortcutsModal: closeShortcutsModal,
     getActiveAiRuns: function () { return (shellState.aiRuns || []).slice(); },
     refreshAiRuns: refreshActiveAiRuns,
     stopAiRun: stopAiRunById,
@@ -2003,9 +2395,17 @@
   };
 
   async function bootstrap() {
+    const initialHashView = resolveViewFromHash();
     setAnalystTheme(getAnalystTheme());
     setupConfirmModalListeners();
+    setupPaletteAndShortcutModals();
     setupKeyboardShortcuts();
+    window.addEventListener("hashchange", function () {
+      const hv = resolveViewFromHash();
+      if (hv && hv !== shellState.activeView) {
+        switchView(hv);
+      }
+    });
     setupTopbarClockControls();
     setupTopbarAnalystControls();
     applyNavLayout();
@@ -2064,7 +2464,12 @@
     }
 
     try {
-      await API.initAuth();
+      const authData = await API.initAuth();
+      if (authData && typeof authData.version === "string" && authData.version) {
+        shellState.version = authData.version;
+        const verEl = document.getElementById("sl-version-badge");
+        if (verEl) verEl.textContent = "v" + authData.version;
+      }
     } catch (err) {
       showAuthError("Session authentication failed: " + err.message);
       return;
@@ -2108,7 +2513,9 @@
         }
       });
     }
-    await checkAndLaunchOnboardingWizard();
+    if (window.SOCLensOnboardingWizard && typeof window.SOCLensOnboardingWizard.checkAndLaunch === "function") {
+      await window.SOCLensOnboardingWizard.checkAndLaunch();
+    }
     try {
       const st = shellState.status || {};
       renderTopbarUserKeyPill(st);
@@ -2134,10 +2541,10 @@
     } catch (_err) {}
     checkExpiringUserTokens();
 
-    for (const viewId of registry.keys()) {
-      ensureViewInit(viewId);
-    }
-    switchView("free-chat");
+    const targetInitialView = (initialHashView && VIEW_NAV_MAP[initialHashView] && (initialHashView !== "logs" || shellState.adminEnabled))
+      ? initialHashView
+      : "free-chat";
+    await switchView(targetInitialView);
 
     API.onStreamEvent("status", function (ev) {
       if (ev && typeof ev === "object" && !ev.cli_admin_flag) {
@@ -2177,7 +2584,7 @@
       notifyViews("chat_live_state", ev);
     });
     API.onStreamEvent("ai_run_updated", function (ev) {
-      refreshActiveAiRuns();
+      applyAiRunStreamEvent(ev);
       notifyViews("ai_run_updated", ev);
     });
     refreshActiveAiRuns();
@@ -2253,743 +2660,19 @@
     } catch (_err) {}
   }
 
+
   async function checkAndLaunchOnboardingWizard() {
-    let obStatus = null;
     try {
-      obStatus = await API.apiFetch("/api/onboarding/status");
-    } catch (_err) {
-      return;
-    }
-    if (!obStatus || !obStatus.needs_onboarding) return;
-
-    await new Promise(function (resolve) {
-      const backdrop = document.createElement("div");
-      backdrop.id = "soclensOnboardingBackdrop";
-      backdrop.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(10,14,22,0.86);display:flex;align-items:center;justify-content:center;padding:16px;";
-
-      const card = document.createElement("div");
-      card.className = "es-context-card";
-      card.style.cssText = "width:100%;max-width:620px;max-height:90vh;overflow:auto;padding:18px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,0.55);";
-      backdrop.appendChild(card);
-      document.body.appendChild(backdrop);
-
-      const state = {
-        step: "choose_mode",
-        mode: "local",
-        backend: "postgresql",
-        host: "",
-        port: "5432",
-        name: "soclens",
-        user: "soclens",
-        password: "",
-        dsn: "",
-        sslMode: "prefer",
-        sqlitePath: "",
-        dbPasswordConfigured: Boolean(obStatus.db_password_configured),
-        isAdmin: false,
-        adminPw: "",
-        adminPwConfirm: "",
-        userAnalystId: "",
-        userDisplayName: "",
-        userSplunkEs: "",
-        userWarnDays: "14",
-        userTimezone: "UTC",
-        userProfile: obStatus.profile_name || "default",
-        availableProfiles: Array.isArray(obStatus.profiles) ? obStatus.profiles : ["default"],
-        userPw: "",
-        userPwConfirm: "",
-        userProfilePayload: null,
-        credDrafts: {},
-        pendingStatusPatch: null,
-        error: "",
-        info: "",
-        busy: false,
-      };
-
-      function closeWizard(statusPatch) {
-        if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
-        if (statusPatch) applyStatusPayload(statusPatch);
-        resolve();
+      const obStatus = await API.get("/api/onboarding/status");
+      if (!obStatus || !obStatus.needs_onboarding) return false;
+      if (window.SOCLensLoader && typeof window.SOCLensLoader.ensureOnboarding === "function") {
+        await window.SOCLensLoader.ensureOnboarding();
       }
-
-      function renderWizard() {
-        card.innerHTML = "";
-        const h = document.createElement("div");
-        h.style.cssText = "display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;";
-        const title = document.createElement("strong");
-        title.style.cssText = "font-size:15px;color:var(--text-bright);";
-        title.textContent = "SOCLens Initial Setup Wizard";
-        const pill = document.createElement("span");
-        pill.className = "sev-pill sev-Medium";
-        pill.textContent = "0 SETTINGS ON DISK";
-        h.appendChild(title);
-        h.appendChild(pill);
-        card.appendChild(h);
-
-        if (state.error) {
-          const errBox = document.createElement("div");
-          errBox.style.cssText = "padding:8px 10px;margin-bottom:10px;border-radius:6px;background:rgba(248,81,73,0.14);border:1px solid rgba(248,81,73,0.5);color:var(--danger-bright);font-size:12px;";
-          errBox.textContent = state.error;
-          card.appendChild(errBox);
-        }
-        if (state.info) {
-          const infoBox = document.createElement("div");
-          infoBox.style.cssText = "padding:8px 10px;margin-bottom:10px;border-radius:6px;background:rgba(46,160,67,0.14);border:1px solid rgba(46,160,67,0.5);color:var(--ok-bright);font-size:12px;";
-          infoBox.textContent = state.info;
-          card.appendChild(infoBox);
-        }
-
-        function mkField(labelTxt, inputEl) {
-          const fg = document.createElement("div");
-          fg.className = "field-group";
-          fg.style.marginBottom = "8px";
-          const lbl = document.createElement("label");
-          lbl.className = "field-label";
-          lbl.textContent = labelTxt;
-          fg.appendChild(lbl);
-          fg.appendChild(inputEl);
-          return fg;
-        }
-
-        if (state.step === "choose_mode") {
-          const desc = document.createElement("div");
-          desc.style.cssText = "color:var(--text-muted);font-size:12px;margin-bottom:12px;";
-          desc.textContent = "No local settings were found on disk. Choose whether to run with a Local embedded database (SQLite — single-user Admin) or connect to a Hosted team database (PostgreSQL / MySQL / Custom DSN).";
-          card.appendChild(desc);
-
-          const btnRow = document.createElement("div");
-          btnRow.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;";
-
-          const localBtn = document.createElement("button");
-          localBtn.type = "button";
-          localBtn.className = "btn btn-primary";
-          localBtn.style.cssText = "padding:12px 14px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:4px;white-space:normal;line-height:1.35;min-width:0;height:auto;";
-          localBtn.innerHTML = "<strong>Local DB (SQLite)</strong><span style='font-size:11px;font-weight:400;opacity:0.9;'>Single-machine embedded DB. Automatically grants Admin Mode.</span>";
-          localBtn.addEventListener("click", async function () {
-            state.busy = true;
-            state.error = "";
-            renderWizard();
-            try {
-              const res = await API.apiFetch("/api/onboarding/configure-db", {
-                method: "POST",
-                body: { mode: "local", db_backend: "sqlite" },
-              });
-              state.busy = false;
-              state.pendingStatusPatch = { admin_enabled: Boolean(res.admin_enabled), dialect: res.storage_dialect };
-              state.step = "user_setup";
-              state.info = "Local SQLite DB initialized. Now create your individual user profile & password.";
-              renderWizard();
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-
-          const hostedBtn = document.createElement("button");
-          hostedBtn.type = "button";
-          hostedBtn.className = "btn btn-cyan";
-          hostedBtn.style.cssText = "padding:12px 14px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:4px;white-space:normal;line-height:1.35;min-width:0;height:auto;";
-          hostedBtn.innerHTML = "<strong>Hosted DB (Team / Enterprise)</strong><span style='font-size:11px;font-weight:400;opacity:0.9;'>PostgreSQL, MySQL, or Custom DSN with Admin Password governance.</span>";
-          hostedBtn.addEventListener("click", function () {
-            state.mode = "hosted";
-            state.step = "hosted_db";
-            state.error = "";
-            renderWizard();
-          });
-
-          btnRow.appendChild(localBtn);
-          btnRow.appendChild(hostedBtn);
-          card.appendChild(btnRow);
-          return;
-        }
-
-        if (state.step === "hosted_db") {
-          const sel = document.createElement("select");
-          sel.className = "select";
-          for (const [val, lbl] of [["postgresql", "PostgreSQL (pg8000)"], ["mysql", "MySQL / MariaDB (PyMySQL)"], ["custom", "Custom SQLAlchemy DSN"]]) {
-            const opt = document.createElement("option");
-            opt.value = val;
-            opt.textContent = lbl;
-            opt.selected = state.backend === val;
-            sel.appendChild(opt);
-          }
-          sel.addEventListener("change", function () {
-            state.backend = sel.value;
-            if (state.backend === "postgresql" && state.port === "3306") state.port = "5432";
-            if (state.backend === "mysql" && state.port === "5432") state.port = "3306";
-            renderWizard();
-          });
-          card.appendChild(mkField("Hosted Database Type", sel));
-
-          if (state.backend === "custom") {
-            const dsnInp = document.createElement("input");
-            dsnInp.type = "text";
-            dsnInp.className = "input";
-            dsnInp.placeholder = "postgresql+pg8000://user:pass@host:5432/soclens";
-            dsnInp.value = state.dsn;
-            dsnInp.addEventListener("input", function () { state.dsn = dsnInp.value; });
-            card.appendChild(mkField("SQLAlchemy DSN", dsnInp));
-          } else {
-            const grid = document.createElement("div");
-            grid.className = "form-2col";
-            function addText(lbl, val, ph, onChg, isPw) {
-              const inp = document.createElement("input");
-              inp.type = isPw ? "password" : "text";
-              inp.className = "input";
-              inp.placeholder = ph;
-              inp.value = val;
-              inp.addEventListener("input", function () { onChg(inp.value); });
-              grid.appendChild(mkField(lbl, inp));
-            }
-            addText("Host", state.host, "db.example.internal", function (v) { state.host = v; }, false);
-            addText("Port", state.port, state.backend === "mysql" ? "3306" : "5432", function (v) { state.port = v; }, false);
-            addText("Database Name", state.name, "soclens", function (v) { state.name = v; }, false);
-            addText("Username", state.user, "soclens", function (v) { state.user = v; }, false);
-            addText("Password", state.password, "Database password", function (v) { state.password = v; }, true);
-
-            const sslSel = document.createElement("select");
-            sslSel.className = "select";
-            for (const m of ["disable", "prefer", "require", "verify-ca", "verify-full"]) {
-              const o = document.createElement("option");
-              o.value = m;
-              o.textContent = m;
-              o.selected = state.sslMode === m;
-              sslSel.appendChild(o);
-            }
-            sslSel.addEventListener("change", function () { state.sslMode = sslSel.value; });
-            grid.appendChild(mkField("SSL / TLS Mode", sslSel));
-            card.appendChild(grid);
-          }
-
-          const acts = document.createElement("div");
-          acts.style.cssText = "display:flex;justify-content:space-between;gap:8px;margin-top:12px;";
-          const backBtn = document.createElement("button");
-          backBtn.type = "button";
-          backBtn.className = "btn btn-ghost";
-          backBtn.textContent = "<- Back";
-          backBtn.addEventListener("click", function () { state.step = "choose_mode"; state.error = ""; renderWizard(); });
-
-          const rightBtns = document.createElement("div");
-          rightBtns.style.cssText = "display:flex;gap:8px;";
-          const testBtn = document.createElement("button");
-          testBtn.type = "button";
-          testBtn.className = "btn btn-cyan";
-          testBtn.textContent = "Test Connection";
-          testBtn.addEventListener("click", async function () {
-            state.error = "";
-            state.info = "";
-            try {
-              const res = await API.apiFetch("/api/settings/test-db", {
-                method: "POST",
-                body: {
-                  db_backend: state.backend,
-                  db_host: state.host,
-                  db_port: state.port,
-                  db_name: state.name,
-                  db_user: state.user,
-                  db_password: state.password,
-                  db_dsn: state.dsn,
-                  db_ssl_mode: state.sslMode,
-                },
-              });
-              state.info = res.ok ? ("Connection succeeded (" + (res.dialect || state.backend) + ").") : (res.error || "Connection failed.");
-              if (!res.ok) state.error = state.info;
-            } catch (err) {
-              state.error = err.message || String(err);
-            }
-            renderWizard();
-          });
-
-          const nextBtn = document.createElement("button");
-          nextBtn.type = "button";
-          nextBtn.className = "btn btn-ok";
-          nextBtn.textContent = state.busy ? "Connecting..." : "Connect & Continue ->";
-          nextBtn.disabled = state.busy;
-          nextBtn.addEventListener("click", async function () {
-            state.busy = true;
-            state.error = "";
-            state.info = "";
-            renderWizard();
-            try {
-              const res = await API.apiFetch("/api/onboarding/configure-db", {
-                method: "POST",
-                body: {
-                  mode: "hosted",
-                  db_backend: state.backend,
-                  db_host: state.host,
-                  db_port: state.port,
-                  db_name: state.name,
-                  db_user: state.user,
-                  db_password: state.password,
-                  db_dsn: state.dsn,
-                  db_ssl_mode: state.sslMode,
-                },
-              });
-              state.busy = false;
-              state.dbPasswordConfigured = Boolean(res.db_password_configured);
-              state.step = state.dbPasswordConfigured ? "existing_db_role" : "admin_setup";
-              renderWizard();
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-          rightBtns.appendChild(testBtn);
-          rightBtns.appendChild(nextBtn);
-          acts.appendChild(backBtn);
-          acts.appendChild(rightBtns);
-          card.appendChild(acts);
-          return;
-        }
-
-        if (state.step === "admin_setup") {
-          const desc = document.createElement("div");
-          desc.style.cssText = "color:var(--text-muted);font-size:12px;margin-bottom:10px;";
-          desc.textContent = "This database is not set up yet. Configure the Admin Password (minimum 20 characters) to initialize Admin Mode.";
-          card.appendChild(desc);
-
-          const p1 = document.createElement("input");
-          p1.type = "password";
-          p1.className = "input";
-          p1.placeholder = "Admin Password (minimum 20 characters)...";
-          p1.value = state.adminPw;
-          p1.addEventListener("input", function () { state.adminPw = p1.value; });
-
-          const p2 = document.createElement("input");
-          p2.type = "password";
-          p2.className = "input";
-          p2.placeholder = "Confirm Admin Password...";
-          p2.value = state.adminPwConfirm;
-          p2.addEventListener("input", function () { state.adminPwConfirm = p2.value; });
-
-          card.appendChild(mkField("Admin Password (min 20 chars)", p1));
-          card.appendChild(mkField("Confirm Admin Password", p2));
-
-          const finishBtn = document.createElement("button");
-          finishBtn.type = "button";
-          finishBtn.className = "btn btn-ok";
-          finishBtn.textContent = state.busy ? "Initializing..." : "Initialize Admin & Complete Setup";
-          finishBtn.disabled = state.busy;
-          finishBtn.addEventListener("click", async function () {
-            if (state.adminPw.trim().length < 20) {
-              state.error = "Admin password must be at least 20 characters.";
-              renderWizard();
-              return;
-            }
-            if (state.adminPw !== state.adminPwConfirm) {
-              state.error = "Passwords do not match.";
-              renderWizard();
-              return;
-            }
-            state.busy = true;
-            state.error = "";
-            renderWizard();
-            try {
-              const res = await API.apiFetch("/api/onboarding/setup-admin", {
-                method: "POST",
-                body: { password: state.adminPw, confirm_password: state.adminPwConfirm },
-              });
-              state.busy = false;
-              state.pendingStatusPatch = { admin_enabled: Boolean(res.admin_enabled) };
-              state.step = "user_setup";
-              state.info = "Database Admin initialized. Now create your individual user profile & password.";
-              renderWizard();
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-          card.appendChild(finishBtn);
-          return;
-        }
-
-        if (state.step === "existing_db_role") {
-          const desc = document.createElement("div");
-          desc.style.cssText = "color:var(--text-muted);font-size:12px;margin-bottom:10px;";
-          desc.textContent = "This database is already configured. Are you an Admin with the Admin Password, or a standard Analyst?";
-          card.appendChild(desc);
-
-          const chkLbl = document.createElement("label");
-          chkLbl.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer;";
-          const chk = document.createElement("input");
-          chk.type = "checkbox";
-          chk.checked = state.isAdmin;
-          chk.addEventListener("change", function () { state.isAdmin = chk.checked; renderWizard(); });
-          chkLbl.appendChild(chk);
-          chkLbl.appendChild(document.createTextNode("I am an Admin and have the Admin Password"));
-          card.appendChild(chkLbl);
-
-          if (state.isAdmin) {
-            const pInp = document.createElement("input");
-            pInp.type = "password";
-            pInp.className = "input";
-            pInp.placeholder = "Enter DB Admin Password...";
-            pInp.value = state.adminPw;
-            pInp.addEventListener("input", function () { state.adminPw = pInp.value; });
-            card.appendChild(mkField("Admin Password", pInp));
-          }
-
-          const goBtn = document.createElement("button");
-          goBtn.type = "button";
-          goBtn.className = "btn btn-primary";
-          goBtn.textContent = state.busy ? "Rehydrating..." : "Rehydrate Settings & Continue";
-          goBtn.disabled = state.busy;
-          goBtn.addEventListener("click", async function () {
-            state.busy = true;
-            state.error = "";
-            renderWizard();
-            try {
-              const res = await API.apiFetch("/api/onboarding/complete", {
-                method: "POST",
-                body: { is_admin: state.isAdmin, password: state.adminPw },
-              });
-              state.busy = false;
-              state.pendingStatusPatch = { admin_enabled: Boolean(res.admin_enabled) };
-              state.step = "user_setup";
-              state.info = "Rehydrated " + (res.rehydrated_count || 0) + " DB setting(s). Now create or unlock your user profile.";
-              renderWizard();
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-          card.appendChild(goBtn);
-          return;
-        }
-
-        if (state.step === "user_setup") {
-          const desc = document.createElement("div");
-          desc.style.cssText = "color:var(--text-muted);font-size:12px;margin-bottom:10px;";
-          desc.textContent = "Configure your individual user profile, preferences, and password (min 12 chars). Your password encrypts and stores your personal S1, Splunk, and RF API keys in the database. Existing users can enter their username & password to rehydrate.";
-          card.appendChild(desc);
-
-          const grid = document.createElement("div");
-          grid.className = "form-2col";
-
-          const uId = document.createElement("input");
-          uId.type = "text";
-          uId.className = "input";
-          uId.placeholder = "Username / Analyst ID (e.g. jdoe)...";
-          uId.value = state.userAnalystId;
-          uId.addEventListener("input", function () { state.userAnalystId = uId.value; });
-
-          const uDisp = document.createElement("input");
-          uDisp.type = "text";
-          uDisp.className = "input";
-          uDisp.placeholder = "Display Name (optional)...";
-          uDisp.value = state.userDisplayName;
-          uDisp.addEventListener("input", function () { state.userDisplayName = uDisp.value; });
-
-          const uEs = document.createElement("input");
-          uEs.type = "text";
-          uEs.className = "input";
-          uEs.placeholder = "Splunk ES Username (for alert ownership)...";
-          uEs.value = state.userSplunkEs;
-          uEs.addEventListener("input", function () { state.userSplunkEs = uEs.value; });
-
-          const uWarn = document.createElement("input");
-          uWarn.type = "number";
-          uWarn.min = "1";
-          uWarn.max = "365";
-          uWarn.className = "input";
-          uWarn.value = state.userWarnDays;
-          uWarn.addEventListener("input", function () { state.userWarnDays = uWarn.value; });
-
-          const tzSel = document.createElement("select");
-          tzSel.className = "select";
-          for (const tz of ["UTC", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Europe/Berlin", "Asia/Tokyo"]) {
-            const o = document.createElement("option");
-            o.value = tz;
-            o.textContent = tz;
-            o.selected = state.userTimezone === tz;
-            tzSel.appendChild(o);
-          }
-          tzSel.addEventListener("change", function () { state.userTimezone = tzSel.value; });
-
-          const profSel = document.createElement("select");
-          profSel.className = "select";
-          for (const p of (state.availableProfiles || ["default"])) {
-            const o = document.createElement("option");
-            o.value = p;
-            o.textContent = p;
-            o.selected = state.userProfile === p;
-            profSel.appendChild(o);
-          }
-          profSel.addEventListener("change", function () { state.userProfile = profSel.value; });
-
-          const uPw1 = document.createElement("input");
-          uPw1.type = "password";
-          uPw1.className = "input";
-          uPw1.placeholder = "User Password (min 12 characters)...";
-          uPw1.value = state.userPw;
-          uPw1.addEventListener("input", function () { state.userPw = uPw1.value; });
-
-          const uPw2 = document.createElement("input");
-          uPw2.type = "password";
-          uPw2.className = "input";
-          uPw2.placeholder = "Confirm User Password (new profiles)...";
-          uPw2.value = state.userPwConfirm;
-          uPw2.addEventListener("input", function () { state.userPwConfirm = uPw2.value; });
-
-          grid.appendChild(mkField("Username / Analyst ID", uId));
-          grid.appendChild(mkField("Display Name", uDisp));
-          grid.appendChild(mkField("Splunk ES User Profile", uEs));
-          grid.appendChild(mkField("Token Expiry Warning (Days)", uWarn));
-          grid.appendChild(mkField("Display Timezone", tzSel));
-          grid.appendChild(mkField("Tenant Profile", profSel));
-          grid.appendChild(mkField("User Password (min 12 chars)", uPw1));
-          grid.appendChild(mkField("Confirm User Password", uPw2));
-          card.appendChild(grid);
-
-          const nextUserBtn = document.createElement("button");
-          nextUserBtn.type = "button";
-          nextUserBtn.className = "btn btn-ok";
-          nextUserBtn.style.marginTop = "10px";
-          nextUserBtn.textContent = state.busy ? "Saving..." : "Save Profile & Configure API Keys ->";
-          nextUserBtn.disabled = state.busy;
-          nextUserBtn.addEventListener("click", async function () {
-            if (!state.userAnalystId.trim()) {
-              state.error = "Username / Analyst ID is required.";
-              renderWizard();
-              return;
-            }
-            if (state.userPw.trim().length < 12) {
-              state.error = "User password must be at least 12 characters.";
-              renderWizard();
-              return;
-            }
-            if (state.userPwConfirm && state.userPw !== state.userPwConfirm) {
-              state.error = "User passwords do not match.";
-              renderWizard();
-              return;
-            }
-            state.busy = true;
-            state.error = "";
-            renderWizard();
-            try {
-              const res = await API.apiFetch("/api/onboarding/setup-user", {
-                method: "POST",
-                body: {
-                  analyst_id: state.userAnalystId.trim(),
-                  display_name: state.userDisplayName.trim(),
-                  splunk_es_user: state.userSplunkEs.trim(),
-                  token_expiry_warn_days: Number(state.userWarnDays || 14),
-                  soclens_timezone: state.userTimezone,
-                  active_profile: state.userProfile,
-                  password: state.userPw,
-                  confirm_password: state.userPwConfirm || state.userPw,
-                },
-              });
-              state.pendingStatusPatch = Object.assign({}, state.pendingStatusPatch || {}, {
-                admin_enabled: Boolean(res.admin_enabled),
-                user_unlocked: Boolean(res.user_unlocked),
-                user_analyst_id: res.analyst_id,
-                runtime_user_unlocked: Boolean(res.user_unlocked),
-                runtime_user_analyst_id: res.analyst_id,
-              });
-              try {
-                state.userProfilePayload = await API.apiFetch("/api/user/profile");
-              } catch (_e) {
-                state.userProfilePayload = null;
-              }
-              state.busy = false;
-              state.info = res.rehydrated_credentials
-                ? ("Rehydrated " + res.rehydrated_credentials + " personal credential(s) for '" + res.analyst_id + "'.")
-                : ("Profile ready for '" + res.analyst_id + "'. Enter your personal API tokens below or skip for now.");
-              state.step = "user_credentials";
-              renderWizard();
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-          card.appendChild(nextUserBtn);
-          return;
-        }
-
-        if (state.step === "user_credentials") {
-          const slots = (state.userProfilePayload && state.userProfilePayload.slots) || {};
-          const ssMeta = (state.userProfilePayload && state.userProfilePayload.secret_store) || {};
-          const allGroups = [
-            ["sentinelone", "SentinelOne Personal API Tokens", slots.sentinelone || []],
-            ["splunk", "Splunk / Splunk ES Personal Credentials", slots.splunk || []],
-            ["recorded_future", "Recorded Future Personal API Keys", slots.recorded_future || []],
-          ];
-          const desc = document.createElement("div");
-          desc.style.cssText = "color:var(--text-muted);font-size:12px;margin-bottom:8px;";
-          desc.textContent = "Enter your personal API credentials for profile '" + state.userProfile + "' (optional — you can also add or update these anytime in User Settings -> 0. User Profile & API Keys).";
-          card.appendChild(desc);
-
-          if (ssMeta.enabled) {
-            const pamGrp = document.createElement("div");
-            pamGrp.style.cssText = "border:1px solid var(--border);border-radius:6px;padding:8px;margin-bottom:8px;";
-            const pamTitle = document.createElement("strong");
-            pamTitle.style.cssText = "font-size:12px;color:var(--warn-bright);display:block;margin-bottom:4px;";
-            pamTitle.textContent = "Secret Management (" + String(ssMeta.provider || "pam").toUpperCase() + " • " + String(ssMeta.auth_mode || "") + ")";
-            pamGrp.appendChild(pamTitle);
-            const pamGrid = document.createElement("div");
-            pamGrid.className = "form-2col";
-            const pamInputs = {};
-            for (const rf of (ssMeta.required_fields || [])) {
-              const pInp = document.createElement("input");
-              pInp.type = rf.type === "password" ? "password" : "text";
-              pInp.className = "input";
-              pInp.placeholder = rf.placeholder || "";
-              pamInputs[rf.key] = pInp;
-              pamGrid.appendChild(mkField(rf.label || rf.key, pInp));
-            }
-            pamGrp.appendChild(pamGrid);
-            const pamHydBtn = document.createElement("button");
-            pamHydBtn.type = "button";
-            pamHydBtn.className = "btn btn-xs btn-purple";
-            pamHydBtn.style.marginTop = "6px";
-            pamHydBtn.textContent = "Authenticate & Hydrate from PAM";
-            pamHydBtn.addEventListener("click", async function () {
-              const pBody = {};
-              for (const k of Object.keys(pamInputs)) {
-                if (pamInputs[k].value.trim()) pBody[k] = pamInputs[k].value.trim();
-              }
-              try {
-                state.userProfilePayload = await API.apiFetch("/api/user/hydrate-secrets", { method: "POST", body: pBody });
-                state.info = state.userProfilePayload.message || "Hydrated personal keys from PAM.";
-                state.error = "";
-                renderWizard();
-              } catch (err) {
-                state.error = err.message || String(err);
-                renderWizard();
-              }
-            });
-            pamGrp.appendChild(pamHydBtn);
-            card.appendChild(pamGrp);
-          }
-
-          for (const [svcKey, svcTitle, svcSlots] of allGroups) {
-            if (!svcSlots.length) continue;
-            const grp = document.createElement("div");
-            grp.style.cssText = "border:1px solid var(--border);border-radius:6px;padding:8px;margin-bottom:8px;";
-            const hLbl = document.createElement("strong");
-            hLbl.style.cssText = "font-size:12px;color:var(--warn-bright);display:block;margin-bottom:4px;";
-            hLbl.textContent = svcTitle;
-            grp.appendChild(hLbl);
-            for (const sl of svcSlots) {
-              const isPam = Boolean(sl.pam_managed || (sl.credential && sl.credential.pam_managed));
-              const draftKey = svcKey + "::" + sl.instance_id;
-              if (!state.credDrafts[draftKey]) state.credDrafts[draftKey] = { service: svcKey, instance_id: sl.instance_id, pam_managed: isPam };
-              const d = state.credDrafts[draftKey];
-              const sub = document.createElement("div");
-              sub.style.cssText = "font-size:11px;color:var(--text-bright);margin-top:4px;";
-              sub.textContent = sl.label + (sl.url ? (" (" + sl.url + ")") : "") + (isPam ? " [MANAGED BY PAM]" : "") + (sl.credential && sl.credential.cred_configured ? " [SET]" : "");
-              grp.appendChild(sub);
-              if (isPam) continue;
-              const row = document.createElement("div");
-              row.className = "form-2col";
-              row.style.marginTop = "4px";
-              if (svcKey === "splunk") {
-                const uI = document.createElement("input");
-                uI.type = "text";
-                uI.className = "input";
-                uI.placeholder = "Username";
-                uI.value = d.username || (sl.credential && sl.credential.username) || "";
-                uI.addEventListener("input", function () { d.username = uI.value; });
-                const tI = document.createElement("input");
-                tI.type = "password";
-                tI.className = "input";
-                tI.placeholder = "Bearer Token (opt.)";
-                tI.value = d.token || "";
-                tI.addEventListener("input", function () { d.token = tI.value; });
-                const pwI = document.createElement("input");
-                pwI.type = "password";
-                pwI.className = "input";
-                pwI.placeholder = "Password (opt. if no token)";
-                pwI.value = d.password || "";
-                pwI.addEventListener("input", function () { d.password = pwI.value; });
-                row.appendChild(uI);
-                row.appendChild(tI);
-                row.appendChild(pwI);
-              } else {
-                const tI = document.createElement("input");
-                tI.type = "password";
-                tI.className = "input";
-                tI.placeholder = "Personal API Token";
-                tI.addEventListener("input", function () { d.api_token = tI.value; });
-                row.appendChild(tI);
-              }
-              const eI = document.createElement("input");
-              eI.type = "date";
-              eI.className = "input";
-              eI.title = "Optional expiration date";
-              eI.addEventListener("input", function () { d.expires_at = eI.value; });
-              row.appendChild(eI);
-              grp.appendChild(row);
-            }
-            card.appendChild(grp);
-          }
-
-          const btnRow = document.createElement("div");
-          btnRow.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-top:10px;";
-          const skipBtn = document.createElement("button");
-          skipBtn.type = "button";
-          skipBtn.className = "btn btn-ghost";
-          skipBtn.textContent = "Skip / Finish";
-          skipBtn.addEventListener("click", function () {
-            showToast("Setup complete for '" + state.userAnalystId.trim() + "'.");
-            closeWizard(state.pendingStatusPatch);
-          });
-          const saveCredsBtn = document.createElement("button");
-          saveCredsBtn.type = "button";
-          saveCredsBtn.className = "btn btn-ok";
-          saveCredsBtn.textContent = state.busy ? "Saving..." : "Save Credentials & Finish";
-          saveCredsBtn.disabled = state.busy;
-          saveCredsBtn.addEventListener("click", async function () {
-            state.busy = true;
-            state.error = "";
-            renderWizard();
-            try {
-              let savedCnt = 0;
-              for (const k of Object.keys(state.credDrafts)) {
-                const d = state.credDrafts[k];
-                const hasAny = Boolean(
-                  (d.api_token && d.api_token.trim())
-                  || (d.token && d.token.trim())
-                  || (d.password && d.password.trim())
-                  || (d.username && d.username.trim())
-                );
-                if (!hasAny) continue;
-                const payload = { service: d.service, instance_id: d.instance_id };
-                if (d.api_token && d.api_token.trim()) payload.api_token = d.api_token.trim();
-                if (d.token && d.token.trim()) payload.token = d.token.trim();
-                if (d.password && d.password.trim()) payload.password = d.password.trim();
-                if (d.username && d.username.trim()) payload.username = d.username.trim();
-                if (d.expires_at) payload.expires_at = d.expires_at;
-                const credRes = await API.apiFetch("/api/user/credentials", { method: "POST", body: payload });
-                if (credRes && credRes.personal_credentials_active) {
-                  state.pendingStatusPatch = Object.assign({}, state.pendingStatusPatch || {}, {
-                    personal_credentials_active: credRes.personal_credentials_active,
-                  });
-                }
-                savedCnt += 1;
-              }
-              showToast("Setup complete! Saved " + savedCnt + " personal credential(s).");
-              closeWizard(state.pendingStatusPatch);
-            } catch (err) {
-              state.busy = false;
-              state.error = err.message || String(err);
-              renderWizard();
-            }
-          });
-          btnRow.appendChild(skipBtn);
-          btnRow.appendChild(saveCredsBtn);
-          card.appendChild(btnRow);
-        }
+      if (window.SOCLensOnboarding && typeof window.SOCLensOnboarding.checkAndLaunch === "function") {
+        return window.SOCLensOnboarding.checkAndLaunch(obStatus);
       }
-
-      renderWizard();
-    });
+    } catch (_err) {}
+    return false;
   }
 
   document.addEventListener("DOMContentLoaded", bootstrap);

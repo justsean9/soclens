@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SOCLens v2.8 — SOC Triage, Hunt &amp; Governance Workbench</title>
+  <title>SOCLens — SOC Triage, Hunt &amp; Governance Workbench</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -19,7 +19,7 @@
         <span id="sl-brand-logo" class="brand-logo">SL</span>
         <img id="sl-brand-logo-img" class="brand-logo-img sl-hidden" alt="Brand Logo" />
         <span id="sl-brand-title" class="brand-title">SOCLens</span>
-        <span id="sl-version-badge" class="proto-pill">v2.8</span>
+        <span id="sl-version-badge" class="proto-pill">v3.0</span>
         <span id="sl-profile-badge" class="status-pill" title="Active Profile and Database Dialect">default • sqlite</span>
         <span id="sl-brand-banner" class="brand-banner-pill sl-hidden" data-tone="info"></span>
         <span id="navActiveViewPill" class="nav-active-view-pill sl-hidden" title="Active View">AI Threat Hunt</span>
@@ -119,6 +119,8 @@
         <button id="killSwitchBtn" class="btn btn-sm btn-danger" type="button">
           AI Kill Switch: OFF
         </button>
+        <button id="topbarCmdPaletteBtn" class="btn btn-xs btn-ghost" type="button" title="Open Command Palette (Ctrl/Cmd+K)" aria-label="Open Command Palette">⌘K</button>
+        <button id="topbarShortcutsBtn" class="btn btn-xs btn-ghost" type="button" title="Keyboard Shortcuts (?)" aria-label="Keyboard Shortcuts">?</button>
         <button id="topbarRefreshBtn" class="topbar-refresh-btn" type="button" title="Force refresh active page data (F5 / Ctrl+R • Shift+Click for full UI reload)" aria-label="Force refresh current page">
           <svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M13.65 6.35A5.8 5.8 0 0 0 2.5 5.6M2.35 9.65A5.8 5.8 0 0 0 13.5 10.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -366,6 +368,8 @@
             </select>
           </div>
 
+          <div id="qSavedPresetsBar" class="q-presets-bar" aria-label="Queue Filter Presets"></div>
+
           <div id="queueStatusBanner" class="queue-status-banner sl-hidden" role="status"></div>
 
           <div class="queue-table-wrap">
@@ -377,6 +381,15 @@
               </thead>
               <tbody id="queueTableBody"></tbody>
             </table>
+          </div>
+          <div id="qBulkActionBar" class="q-bulk-action-bar sl-hidden" role="region" aria-label="Bulk Queue Actions">
+            <span id="qBulkCountLabel" class="q-bulk-count">0 selected</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="qBulkAssignBtn" class="btn btn-xs btn-ok" type="button">Assign to Me</button>
+              <button id="qBulkTriageBtn" class="btn btn-xs btn-accent-outline" type="button">Triage Selected</button>
+              <button id="qBulkCloseBarBtn" class="btn btn-xs btn-cyan" type="button">Close Selected</button>
+              <button id="qBulkClearBtn" class="btn btn-xs btn-ghost" type="button">Clear</button>
+            </div>
           </div>
         </div>
 
@@ -393,6 +406,11 @@
               <button class="btn btn-xs btn-danger qd-close-btn" id="qdCloseBtn" type="button" title="Close Details Panel (Esc)" aria-label="Close Alert Details">Close ×</button>
             </div>
             <div class="qd-header-actions">
+              <div id="qDockModeGroup" class="q-dock-mode-group" role="group" aria-label="AI Chat Dock Mode">
+                <button class="q-dock-mode-btn" type="button" data-dock-mode="tabs" aria-pressed="false">Docked Tabs</button>
+                <button class="q-dock-mode-btn" type="button" data-dock-mode="split" aria-pressed="false">Docked Split</button>
+                <button class="q-dock-mode-btn active" type="button" data-dock-mode="popout" aria-pressed="true">Pop Out</button>
+              </div>
               <button class="btn btn-xs btn-ok" id="qdAssignSelfBtn" type="button" title="Assign to yourself and set In Progress">Assign to Self</button>
               <button class="btn btn-xs btn-accent-outline" id="qdTriageBtn" type="button">Triage with AI</button>
               <button class="btn btn-xs btn-cyan" id="qdPopoutChatBtn" type="button">Pop Out AI Chat</button>
@@ -400,7 +418,12 @@
               <button class="btn btn-xs btn-ghost" id="qdRawToggleBtn" type="button">Raw JSON</button>
             </div>
           </div>
+          <div id="qDockTabsBar" class="q-dock-tabs-bar sl-hidden" role="tablist" aria-label="Details or AI Chat">
+            <button class="q-dock-tab-btn active" type="button" role="tab" aria-selected="true" data-dock-tab="details">Details</button>
+            <button class="q-dock-tab-btn" type="button" role="tab" aria-selected="false" data-dock-tab="chat">AI Chat</button>
+          </div>
           <div class="inspector-scroll queue-detail-body" id="queueInspector"></div>
+          <div id="qDockedChatHost" class="q-docked-chat-host sl-hidden"></div>
         </aside>
       </div>
 
@@ -425,6 +448,10 @@
                 <option value="full_investigation" selected>Full Investigation (Tools On)</option>
                 <option value="ask_only">Ask Only (No Extra Tools)</option>
               </select>
+              <div class="q-model-controls">
+                <select id="qProviderSelect" class="select q-model-select" aria-label="Queue AI Provider"></select>
+                <select id="qModelSelect" class="select q-model-select" aria-label="Queue AI Model"></select>
+              </div>
               <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
               <button class="btn btn-xs btn-warn sl-hidden" id="qMsAuthBtn" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
               <button class="btn btn-xs btn-cyan" id="qOpenFreeChatBtn" type="button">Open AI Threat Hunt →</button>
@@ -501,6 +528,7 @@
               </label>
             </div>
             <textarea id="cmAnalystActionsInput" class="textarea" style="height:52px;font-size:11.8px;line-height:1.4;" placeholder="Describe what you checked or did (e.g., confirmed expected IT activity with user; notified client / no internal endpoint hits observed)..."></textarea>
+            <div id="cmQuickActionChips" class="cm-quick-chips" aria-label="Quick Analyst Action Snippets"></div>
           </div>
 
           <div class="note-snippet-box">
@@ -635,16 +663,65 @@
     </div>
   </div>
 
+  <div id="slCommandPaletteBackdrop" class="modal-backdrop" style="z-index: 1740;" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmd-palette-modal">
+      <div class="cmd-palette-head">
+        <span class="kbd">⌘K</span>
+        <input id="slCommandPaletteInput" class="cmd-palette-input" type="text" placeholder="Jump to view, switch theme, run doctor, or execute action..." autocomplete="off" />
+        <button id="slCommandPaletteCloseBtn" class="btn btn-xs btn-ghost" type="button">Esc</button>
+      </div>
+      <div id="slCommandPaletteList" class="cmd-palette-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <div id="slShortcutsBackdrop" class="modal-backdrop" style="z-index: 1735;" role="dialog" aria-modal="true" aria-labelledby="slShortcutsTitle">
+    <div class="shortcuts-modal">
+      <div class="close-modal-head">
+        <strong id="slShortcutsTitle" style="font-size:13px;color:var(--text-bright);">Keyboard Shortcuts</strong>
+        <button id="slShortcutsCloseBtn" class="btn btn-xs btn-ghost" type="button">Close (Esc)</button>
+      </div>
+      <div class="shortcuts-grid">
+        <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Global Navigation</div>
+          <div class="shortcut-row"><span>Command Palette</span><span class="kbd">Ctrl/Cmd+K</span></div>
+          <div class="shortcut-row"><span>Shortcut Cheat Sheet</span><span class="kbd">?</span></div>
+          <div class="shortcut-row"><span>AI Threat Hunt</span><span class="kbd">Alt+1</span></div>
+          <div class="shortcut-row"><span>Queue &amp; Closeout</span><span class="kbd">Alt+2</span></div>
+          <div class="shortcut-row"><span>User Settings</span><span class="kbd">Alt+3</span></div>
+          <div class="shortcut-row"><span>Admin Workbench</span><span class="kbd">Alt+4</span></div>
+          <div class="shortcut-row"><span>Expanded Logs (Admin)</span><span class="kbd">Alt+5</span></div>
+          <div class="shortcut-row"><span>SOC Knowledge</span><span class="kbd">Alt+6</span></div>
+          <div class="shortcut-row"><span>Force Refresh Active View</span><span class="kbd">F5 / Ctrl+R</span></div>
+        </div>
+        <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Queue Triage (Alt+2)</div>
+          <div class="shortcut-row"><span>Next / Previous Finding</span><span class="kbd">j / k</span></div>
+          <div class="shortcut-row"><span>Toggle Row Selection</span><span class="kbd">x</span></div>
+          <div class="shortcut-row"><span>Assign Focused to Self</span><span class="kbd">a</span></div>
+          <div class="shortcut-row"><span>Start Read-Only AI Triage</span><span class="kbd">t</span></div>
+          <div class="shortcut-row"><span>Open Closeout Modal</span><span class="kbd">c</span></div>
+          <div class="shortcut-row"><span>Focus Queue Filter Box</span><span class="kbd">/</span></div>
+          <div class="shortcut-row"><span>Submit Modal / Send Chat</span><span class="kbd">Ctrl/Cmd+Enter</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/api.js"></script>
+  <script src="/static/integrations_client.js"></script>
   <script src="/static/ui_audit.js"></script>
+  <script src="/static/chat_common.js"></script>
   <script src="/static/context_menu.js"></script>
   <script src="/static/themes.js"></script>
+  <script src="/static/shell/view_loader.js"></script>
+  <script src="/static/shell/toast_tray.js"></script>
+  <script src="/static/shell/a11y_focus_trap.js"></script>
+  <script src="/static/shell/virtual_table.js"></script>
+  <script src="/static/shell/onboarding_wizard.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/views/chat/stream_renderer.js"></script>
+  <script src="/static/views/chat/tools_trace_card.js"></script>
+  <script src="/static/views/chat/scroll_controller.js"></script>
   <script src="/static/views/free_chat.js"></script>
-  <script src="/static/views/queue_closeout.js"></script>
-  <script src="/static/views/settings_policy.js"></script>
-  <script src="/static/views/admin_workbench.js"></script>
-  <script src="/static/views/forensic_logs.js"></script>
-  <script src="/static/views/knowledge_window.js"></script>
 </body>
 </html>

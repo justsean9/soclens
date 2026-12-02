@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 import tests.e2e.v21_mocks as _v21
-from soclens.config import get_splunk_config
-from soclens.splunk_es import (
+from soclens.connectors.splunk_es import (
     SplunkESClient,
     extract_custom_fields,
     extract_finding_tenant,
 )
+from soclens.core_config.config import get_splunk_config
 
 if TYPE_CHECKING:
     from tests.e2e.v21_mocks import MockSplunkESServer
@@ -68,7 +68,7 @@ def test_v21_f6_tenant_extraction_case_insensitive_aliases_and_custom_field_conf
     monkeypatch.setenv("SPLUNK_ES_TENANT_FIELD", "snow_ticket")
     monkeypatch.setenv("SPLUNK_ES_CUSTOM_FIELDS", "snow_ticket,case_id")
 
-    from soclens.config import get_splunk_es_tenant_settings
+    from soclens.core_config.config import get_splunk_es_tenant_settings
 
     tenant_cfg = get_splunk_es_tenant_settings()
     assert extract_finding_tenant(by_id["fnd-1001-a"], tenant_cfg) == "INC0010011"
@@ -239,6 +239,7 @@ def test_v21_f7_mc_v2_404_auto_fallback_to_spl_notable_and_notable_update(
             status="resolved",
             disposition="disposition:1",
             note="7x close",
+            step_through_in_progress=False,
         )
         assert triage_res["backend"] == "notable_update"
         upd_reqs = [

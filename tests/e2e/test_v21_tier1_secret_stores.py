@@ -13,17 +13,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import tests.e2e.v21_mocks as _v21
-from soclens.config import (
+from soclens.core_config.config import (
     SecretStoreConfig,
     get_local_llm_config,
     get_secret_store_config,
     hydrate_secrets_from_store,
 )
-from soclens.secret_stores.bitwarden import BitwardenProvider
-from soclens.secret_stores.hashicorp_vault import HashiCorpVaultProvider
-from soclens.secret_stores.onepassword_connect import OnePasswordConnectProvider
-from soclens.secret_stores.secret_server import SecretServerProvider
-from soclens.settings import (
+from soclens.core_config.settings import (
     SECRET_MANAGED_SETTING_KEYS,
     get_effective_setting,
     get_profile_settings,
@@ -32,6 +28,10 @@ from soclens.settings import (
     serialize_vault_secret_map,
     set_session_overrides,
 )
+from soclens.secret_stores.bitwarden import BitwardenProvider
+from soclens.secret_stores.hashicorp_vault import HashiCorpVaultProvider
+from soclens.secret_stores.onepassword_connect import OnePasswordConnectProvider
+from soclens.secret_stores.secret_server import SecretServerProvider
 
 if TYPE_CHECKING:
     from tests.e2e.v21_mocks import (

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
 import soclens.cli as cli_mod
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
     NOTABLE_STATUS_LABELS,
     NOTABLE_STATUS_MAP,
     NOTABLE_URGENCIES,
@@ -528,7 +529,7 @@ class TestSplunkESMissionControlAndTenant:
     def test_tenant_extraction_case_insensitive_and_aliases(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from soclens.splunk_es import extract_custom_fields, extract_finding_tenant
+        from soclens.connectors.splunk_es import extract_custom_fields, extract_finding_tenant
 
         monkeypatch.delenv("SPLUNK_ES_TENANT_FIELD", raising=False)
         monkeypatch.delenv("SPLUNK_ES_TENANT_ALIASES", raising=False)
@@ -801,7 +802,7 @@ class TestSplunkESMissionControlAndTenant:
     ) -> None:
         from pathlib import Path
 
-        from soclens.splunk_es import (
+        from soclens.connectors.splunk_es import (
             delete_splunk_es_saved_view,
             load_splunk_es_saved_views,
             save_splunk_es_saved_view,
@@ -879,7 +880,7 @@ class TestSplunkESMissionControlAndTenant:
     def test_case_insensitive_pinned_fields_dedup_and_notable_normalize(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from soclens.splunk_es import _normalize_notable_row, extract_custom_fields
+        from soclens.connectors.splunk_es import _normalize_notable_row, extract_custom_fields
 
         monkeypatch.setenv("SPLUNK_ES_CUSTOM_FIELDS", "snow_ticket")
         row = {"event_id": "e-1", "rule_name": "R1", "Snow_Ticket": "INC777", "raw": {"snow_ticket": "INC777"}}
@@ -1110,3 +1111,209 @@ class TestSplunkESMissionControlAndTenant:
         assert "Unassigned" not in disp_ids
         assert schema["require_comment"] is False
         assert schema["comment_minimum_length"] == 20
+
+
+class TestSplunkESBulkNotesAndHelpers:
+    def test_extract_es_finding_rows_and_compute_es_earliest_for_items(self) -> None:
+        from soclens.connectors.splunk_es import (
+            compute_es_earliest_for_items,
+            extract_es_finding_rows,
+        )
+
+        assert extract_es_finding_rows({"items": [{"event_id": "f1"}, "bad"]}) == [{"event_id": "f1"}]
+        assert extract_es_finding_rows([{"event_id": "f2"}]) == [{"event_id": "f2"}]
+        assert extract_es_finding_rows(None) == []
+
+        assert compute_es_earliest_for_items([]) == "-30d"
+        earliest = compute_es_earliest_for_items(
+            [
+                {"event_id": "f1", "_time": "2026-11-29T12:00:00Z"},
+                {"event_id": "f2", "raw": {"_time": 1764300000}},
+            ]
+        )
+        assert earliest != "0"
+        assert earliest.isdigit()
+        assert int(earliest) == 1764300000 - 86400
+
+    def test_list_notes_hybrid_does_not_fallback_on_429_with_404_in_id(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+        rid = "uuid-404-abc@@notable@@deadbeef"
+        mock_splunk._request.side_effect = SplunkESError(
+            f"MC_0017 rate limit exceeded for {rid}",
+            status_code=429,
+        )
+        # Ensure we fail fast with 429 and NEVER fall back to SPL search just because "404" is in record_id!
+        with pytest.raises(SplunkESError) as exc_info:
+            es.list_notes_hybrid(rid)
+        assert exc_info.value.status_code == 429
+        assert mock_splunk._request.call_count == 1
+        mock_splunk.run_search.assert_not_called()
+
+    def test_list_notes_bulk_kvstore_mc_notes_and_incident_review_dedup_and_routing(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+        kv_queries: list[tuple[str, str]] = []
+        hybrid_calls: list[str] = []
+
+        def fake_request(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            params = kwargs.get("params") or {}
+            kv_queries.append((endpoint, str(params.get("query") or "")))
+            if "collections/data/mc_notes" in endpoint:
+                q_obj = json.loads(params["query"])
+                clauses = q_obj.get("$or") or []
+                notable_clause = next((c.get("notable_id") for c in clauses if "notable_id" in c), {})
+                incident_clause = next((c.get("incident_id") for c in clauses if "incident_id" in c), {})
+                ids = set(notable_clause.get("$in") or []) | set(incident_clause.get("$in") or [])
+                rows = []
+                if "f1" in ids:
+                    rows.append(
+                        {
+                            "_key": "mc-k1",
+                            "notable_id": "f1",
+                            "incident_id": "f1",
+                            "title": "Triage",
+                            "content": "Verified MC KV note",
+                            "author": "alice",
+                            "create_time": 1764400000,
+                        }
+                    )
+                if "f2" in ids:
+                    rows.append(
+                        {
+                            "_key": "mc-k2",
+                            "notable_id": "f2",
+                            "incident_id": "f2",
+                            "content": "Legacy comment duplicate",
+                            "author": "bob",
+                            "create_time": 1764400100,
+                        }
+                    )
+                return _make_response(200, rows)
+            if "collections/data/incident_review" in endpoint:
+                return _make_response(
+                    200,
+                    [
+                        {
+                            "_key": "ir-1",
+                            "rule_id": "f1",
+                            "reviewer": "carol",
+                            "comment": "Legacy IR note",
+                            "time": 1764399000,
+                        },
+                        {
+                            "_key": "ir-dup",
+                            "rule_id": "f2",
+                            "reviewer": "bob",
+                            "comment": "Legacy comment duplicate",
+                            "time": 1764400100,
+                        },
+                        {
+                            "_key": "ir-empty",
+                            "rule_id": "f1",
+                            "reviewer": "bob",
+                            "comment": "   ",
+                            "time": 1764400200,
+                        },
+                    ],
+                )
+            if "/public/v2/investigations/inv-9/notes" in endpoint:
+                hybrid_calls.append("inv-9")
+                return _make_response(
+                    200,
+                    {"items": [{"id": "inv-n1", "content": "Investigation note", "author": "dave"}]},
+                )
+            return _make_response(404, {})
+
+        mock_splunk._request.side_effect = fake_request
+        notes_map, diag = es._list_notes_bulk_detailed(
+            [
+                {"event_id": "f1", "finding_id": "f1"},
+                "f2",
+                {"event_id": "f3", "finding_id": "f3"},
+                {"finding_id": "inv-9", "is_investigation": True},
+            ],
+            batch_size=2,
+        )
+
+        assert diag["kv_used"] is True
+        assert diag["rate_limited"] is False
+        assert diag["auth_error"] is False
+        assert hybrid_calls == ["inv-9"]
+        assert diag["fallback_count"] == 1
+
+        # f1 gets both MC note and non-empty incident_review comment
+        assert notes_map["f1"]["total"] == 2
+        assert {n["content"] for n in notes_map["f1"]["items"]} == {
+            "Verified MC KV note",
+            "Legacy IR note",
+        }
+        # f2 keeps MC note + incident_review comment (since mc_notes has no "ir:" dedup key; same-collection deduped)
+        assert notes_map["f2"]["total"] == 2
+        assert notes_map["f2"]["items"][0]["id"] == "mc-k2"
+        # f3 has zero notes, fetched with 0 /public/v2 calls
+        assert notes_map["f3"]["total"] == 0
+        # inv-9 routed cleanly to per-investigation endpoint
+        assert notes_map["inv-9"]["total"] == 1
+        # Two $or/$in batches for mc_notes (size=2 across 3 finding IDs)
+        mc_calls = [ep for ep, _ in kv_queries if "collections/data/mc_notes" in ep]
+        assert len(mc_calls) == 2
+
+    def test_list_notes_bulk_falls_back_when_kvstore_forbidden_and_aborts_on_429(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+
+        def fake_403_then_v2(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            if "collections/data/mc_notes" in endpoint or "collections/data/incident_review" in endpoint:
+                raise SplunkESError("KVStore read forbidden", status_code=403)
+            if "/public/v2/investigations/f1/notes" in endpoint:
+                return _make_response(200, {"items": [{"id": "n1", "content": "v2 fallback note"}]})
+            if "/public/v2/investigations/f2/notes" in endpoint:
+                raise SplunkESError("MC_0017 Too Many Requests", status_code=429)
+            return _make_response(404, {})
+
+        mock_splunk._request.side_effect = fake_403_then_v2
+        notes_map, diag = es._list_notes_bulk_detailed(["f1", "f2", "f3"], fallback_to_per_item=True)
+        assert diag["kv_used"] is False
+        assert diag["fallback_count"] == 2
+        assert diag["rate_limited"] is True
+        assert notes_map["f1"]["items"][0]["content"] == "v2 fallback note"
+        # Aborted immediately on f2 429; never requested f3!
+        assert "f2" not in notes_map
+        assert "f3" not in notes_map
+
+    def test_list_notes_bulk_switches_to_batched_spl_after_first_mc_404(self) -> None:
+        es, mock_splunk = _make_es_client_with_mock_splunk()
+
+        def fake_403_and_404(method: str, endpoint: str, **kwargs: Any) -> MagicMock:
+            if "collections/data/mc_notes" in endpoint or "collections/data/incident_review" in endpoint:
+                raise SplunkESError("KVStore read forbidden", status_code=403)
+            return _make_response(404, {"message": "Not Found"})
+
+        mock_splunk._request.side_effect = fake_403_and_404
+        mock_splunk.run_search.side_effect = [
+            {
+                "status": "success",
+                "results": [{"rule_id": "f1", "comment": "First note", "user": "alice", "_time": "1760000001"}],
+            },
+            {
+                "status": "success",
+                "results": [
+                    {"rule_id": "f2", "comment": "Second note", "user": "bob", "_time": "1760000002"},
+                    {"rule_id": "f3", "comment": "Third note", "user": "carol", "_time": "1760000003"},
+                ],
+            },
+        ]
+
+        notes_map, diag = es._list_notes_bulk_detailed(["f1", "f2", "f3"], fallback_to_per_item=True)
+        assert diag["kv_used"] is False
+        assert diag["fallback_count"] == 3
+        assert notes_map["f1"]["items"][0]["content"] == "First note"
+        assert notes_map["f2"]["items"][0]["content"] == "Second note"
+        assert notes_map["f3"]["items"][0]["content"] == "Third note"
+        # Item 0 probed MC v2 once (404 -> memoized mc_v2_notes=False) and ran 1 SPL search;
+        # remaining items f2 & f3 batched into ONE SPL search instead of 2 separate searches.
+        mc_probes = [
+            call.args[1]
+            for call in mock_splunk._request.call_args_list
+            if "/public/v2/" in str(call.args[1])
+        ]
+        assert len(mc_probes) == 1
+        assert mock_splunk.run_search.call_count == 2

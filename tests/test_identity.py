@@ -15,16 +15,16 @@ import pytest
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
-import soclens.identity as identity_mod
-from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
-from soclens.identity import (
+import soclens.platform.identity as identity_mod
+from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+from soclens.core_config.settings import get_profile_settings, set_session_overrides
+from soclens.platform.identity import (
     analyst_ids_match,
     detect_system_analyst_identity,
     normalize_analyst_id,
     resolve_analyst_identity,
 )
-from soclens.settings import get_profile_settings, set_session_overrides
-from soclens.storage import (
+from soclens.storage_repos import (
     DatabaseConfig,
     StorageManager,
     alert_snapshots_table,
@@ -1410,8 +1410,10 @@ const ctx = {
 ctx.globalThis = ctx;
 
 (async () => {
+  const pathMod = require("path");
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(pathMod.join(pathMod.dirname(process.argv[3]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[3], "utf8"), ctx);
 
   const shell = windowStub.SOCLensShell;
@@ -2330,8 +2332,10 @@ const ctx = {
 ctx.globalThis = ctx;
 
 (async () => {
+  const pathMod = require("path");
   vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(pathMod.join(pathMod.dirname(process.argv[3]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
   vm.runInNewContext(fs.readFileSync(process.argv[3], "utf8"), ctx);
 
   const shell = windowStub.SOCLensShell;
@@ -2726,7 +2730,7 @@ def test_multi_instance_alert_snapshot_hydration_and_distributed_lease(
 
 def test_per_source_refresh_intervals_and_delta_merge(monkeypatch: Any) -> None:
     """Verify per-source default intervals (ES/S1=5m, RF=60m), overrides, and delta merge."""
-    from soclens.alert_cache import (
+    from soclens.events import (
         CACHE_SOURCE_ES,
         CACHE_SOURCE_RF,
         CACHE_SOURCE_RF_PLAYBOOK,
@@ -2812,7 +2816,7 @@ def test_round_robin_peer_election_hard_block_and_delta_refresh(
         assert len(peers) == 2
 
         # 2. Hard block: when A holds active lease, B returns locked_by_peer without calling ES
-        from soclens.alert_cache import CACHE_SOURCE_ES
+        from soclens.events import CACHE_SOURCE_ES
 
         acq_a, _ = st_a.try_acquire_sync_lease(
             f"alert_refresh:{CACHE_SOURCE_ES}",
@@ -3075,6 +3079,7 @@ const sandbox = {
 sandbox.window.window = sandbox.window;
 sandbox.window.document = sandbox.document;
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[1]), "admin", "helpers.js"), "utf8"), sandbox);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), sandbox);
 
 (async () => {
@@ -3347,6 +3352,7 @@ const qRuns = [
   },
 ];
 const stoppedRunIds = [];
+let aiRunsFetchCount = 0;
 const threadsDb = [
   { id: "t-1", title: "Thread One", owner_id: "alice", is_shared: false, messages: [{ id: "m1", role: "user", content: "Investigate host" }] },
   { id: "t-2", title: "Thread Two", owner_id: "alice", is_shared: false, messages: [{ id: "m2", role: "user", content: "Other hunt" }] },
@@ -3375,6 +3381,7 @@ const apiStub = {
       return { ok: true, status: "cancelling", run_id: rid };
     }
     if (path.startsWith("/api/ai/runs")) {
+      aiRunsFetchCount += 1;
       if (path.includes("scope_type=freeform")) return { ok: true, runs: ffRuns };
       if (path.includes("scope_type=queue")) return { ok: true, runs: qRuns };
       return { ok: true, runs: ffRuns.concat(qRuns) };
@@ -3490,6 +3497,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
 let shellQueueItems = [];
@@ -3582,12 +3590,21 @@ const shellApi = {
     throw new Error("Expected Queue Stop button click to stop run-q-reconn, got: " + JSON.stringify(stoppedRunIds));
   }
 
-  // 3. Background completion via SSE ai_run_updated (real flat backend payload) triggers DONE badge when tab isn't focused
+  // 3. Background completion via SSE ai_run_updated updates in-memory without /api/ai/runs fetch storms
   elements.queueChatTabsBar.querySelectorAll(".q-chat-tab")[0].click(); // switch to Main Triage Chat
   await new Promise((r) => setTimeout(r, 20));
+  const fetchesBeforeEvents = aiRunsFetchCount;
+  ff.onStreamEvent("ai_run_updated", Object.assign({}, ffRuns[0], { status: "running", is_active: true, phase: "In-memory phase bump", step_count: 4 }));
+  ff.onStreamEvent("ai_run_updated", Object.assign({}, ffRuns[0], { status: "cancelled", is_active: false, phase: "Stopped by analyst" }));
   qRuns[0] = Object.assign({}, qRuns[0], { is_active: false, status: "completed", phase: "Completed" });
   qc.onStreamEvent("ai_run_updated", qRuns[0]);
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 35));
+  if (aiRunsFetchCount !== fetchesBeforeEvents) {
+    throw new Error("Expected zero /api/ai/runs HTTP refetches on ai_run_updated SSE events, got delta=" + (aiRunsFetchCount - fetchesBeforeEvents));
+  }
+  if (!elements.ffActiveRunBanner.classList.contains("sl-hidden")) {
+    throw new Error("Expected #ffActiveRunBanner hidden after cancelled SSE ai_run_updated");
+  }
   if (!collectText(elements.queueChatTabsBar).includes("DONE")) {
     throw new Error("Expected DONE badge on backgrounded Queue tab after completion, got: " + collectText(elements.queueChatTabsBar));
   }
@@ -3617,7 +3634,7 @@ const shellApi = {
 
 def test_multiprofile_storage_isolation_and_live_watermark(tmp_path: Path) -> None:
     """Verify full profile isolation on shared DB across threads, triage panels/chats, runs, presence, audit logs, and snapshots."""
-    from soclens.agent_audit import AuditEntry
+    from soclens.agent.audit import AuditEntry
 
     db_path = tmp_path / "shared_profiles.db"
     st_def = StorageManager(
@@ -3969,6 +3986,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+vm.runInContext(fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
 let activeView = "queue-chat";

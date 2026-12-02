@@ -11,11 +11,11 @@ Use this skill whenever touching either **Free-Form Chat** or **Queue Triage Cha
 
 | Capability | Free-Form Chat | Queue Triage Chats | Shared Backbone |
 | :--- | :--- | :--- | :--- |
-| Primary AI Endpoint | `/api/ai/chat/stream` (`ai_chat_stream_endpoint` in `soclens/web/api_ai.py`) | `/api/ai/investigate` (`ai_investigate_endpoint` in `soclens/web/api_ai.py`) | `soclens/agent_orchestrator.py`, `soclens/llm.py` |
-| Persistence API | `/api/ai/threads*` (`soclens/storage.py`) | `/api/queue/chats*`, `EventAIStore` (`soclens/event_ai_store.py`) | PostgreSQL / SQLite via `soclens/storage.py` |
-| Frontend View | `soclens/web/static/views/free_chat.js` | `soclens/web/static/views/queue_closeout.js` | `soclens/web/static/app.js`, `soclens/web/static/api.js` |
+| Primary AI Endpoint | `/api/ai/chat/stream` (`soclens/web/ai_routes/chat_investigate.py`, facade `soclens/web/api_ai.py`) | `/api/ai/investigate` (`soclens/web/ai_routes/chat_investigate.py`, facade `soclens/web/api_ai.py`) | `soclens/agent/orchestrator/`, `soclens/llm_runtime/` |
+| Persistence API | `/api/ai/threads*` (`soclens/storage_repos/freeform_chats_repo.py`, `soclens/storage_repos/chats_runs_sync.py`) | `/api/queue/chats*`, `EventAIStore` (`soclens/events/ai_panel_store.py`) | PostgreSQL / SQLite via `soclens/storage_repos/` |
+| Frontend View | `soclens/web/static/views/free_chat.js` | `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`) | `soclens/web/static/app.js`, `soclens/web/static/api.js` |
 | Live Scope Key | `scope_type="freeform"`, `scope_id=thread_id`, `sub_id="default"` | `scope_type="queue"`, `scope_id=event_key`, `sub_id=chat_id` | `chat_live_states` (`upsert_live_chat_state`, `clear_live_chat_state`), `/api/chat/presence` |
-| SSE Refresh Events | `freeform_thread_updated`, `chat_live_state` | `triage_update`, `queue_chat_updated`, `tool_event`, `chat_live_state` | `soclens/web/state.py` cross-instance DB sync |
+| SSE Refresh Events | `freeform_thread_updated`, `chat_live_state` | `triage_update`, `queue_chat_updated`, `tool_event`, `chat_live_state` | `soclens/web/runtime/` (facade `soclens/web/state.py`) cross-instance DB sync |
 
 ## Mandatory Parity Checklist
 
@@ -36,7 +36,7 @@ When adding or modifying a chat feature, verify every item across **both** chat 
 3. **Live Typing & Shared Multi-User Collaboration**
    - Trigger `/api/chat/presence` typing heartbeats on input (when applicable) and explicitly clear `kind="typing"` when sending a message or leaving an empty state.
    - Clear or hide `#ffLivePresenceBar` / Queue presence bar cleanly when switching to a view with no selected thread or item.
-   - Attribute user/assistant turns via server-resolved analyst identity (`soclens/identity.py`) and preserve Free-Form `is_shared` + owner-only unshare semantics vs unified shared Queue chat tabs.
+   - Attribute user/assistant turns via server-resolved analyst identity (`soclens/platform/identity.py`) and preserve Free-Form `is_shared` + owner-only unshare semantics vs unified shared Queue chat tabs.
    - Ensure conversational knowledge extraction (`_record_takeaway_safe` -> `record_chat_turn_learning` / `record_post_investigation_takeaway`) and `policy.env_tenant_fields` prompt guidance apply consistently to **both** Free-Form Chat and Queue Triage Chats (even on zero-tool Q&A turns).
 
 4. **Tests & Verification**

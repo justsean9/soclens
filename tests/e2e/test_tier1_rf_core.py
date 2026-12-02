@@ -113,7 +113,7 @@ def test_f1_review_doc_error_schemas_and_trace_id() -> None:
 
 @pytest.mark.feature("F1")
 def test_f1_review_doc_toolkit_coverage_matrix_parity() -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     content = _read_review_doc()
     sec71_match = re.search(
@@ -148,7 +148,7 @@ def test_f2_workspace_dir_resolution_and_never_site_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import soclens
-    from soclens.config import get_workspace_dir
+    from soclens.core_config.config import get_workspace_dir
 
     pkg_root = Path(soclens.__file__).resolve().parent
 
@@ -171,7 +171,7 @@ def test_f2_rf_token_precedence_and_fallback(
     e2e_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_rf_sandbox_token, get_rf_token
+    from soclens.core_config.config import get_rf_sandbox_token, get_rf_token
 
     assert e2e_workspace.is_dir()
     assert get_rf_token(explicit="explicit-tok") == "explicit-tok"
@@ -193,7 +193,7 @@ def test_f2_splunk_config_defaults_and_env_overrides(
     e2e_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_splunk_config
+    from soclens.core_config.config import get_splunk_config
 
     assert e2e_workspace.is_dir()
     monkeypatch.delenv("SPLUNK_HOST", raising=False)
@@ -223,7 +223,7 @@ def test_f2_splunk_config_defaults_and_env_overrides(
 
 @pytest.mark.feature("F2")
 def test_f2_ensure_utf8_console_and_configure_logging(e2e_workspace: Path) -> None:
-    from soclens.config import configure_logging, ensure_utf8_console
+    from soclens.core_config.config import configure_logging, ensure_utf8_console
 
     ensure_utf8_console()
     rel_log = Path("logs") / "soc_utf8.log"
@@ -242,7 +242,7 @@ def test_f2_record_api_error_persists_trace_id_on_http_error(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -284,7 +284,7 @@ def test_f2_cli_error_logs_trace_id_and_exits_nonzero(
 
 @pytest.mark.feature("F3")
 def test_f3_session_reuse_and_auth_headers(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     session = requests.Session()
     client = RecordedFutureClient(session=session)
@@ -308,7 +308,7 @@ def test_f3_session_reuse_and_auth_headers(mock_rf_server: MockRFServer) -> None
 def test_f3_429_retry_after_recovery_against_mock_rf_server(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     mock_rf_server.queue_fault("/v2/ip/", 429, headers={"Retry-After": "0.01"}, count=2)
     client = RecordedFutureClient()
@@ -322,10 +322,10 @@ def test_f3_5xx_retry_recovery_against_mock_rf_server(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     sleep_calls: list[float] = []
-    monkeypatch.setattr("soclens.client.time.sleep", sleep_calls.append)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", sleep_calls.append)
 
     mock_rf_server.queue_fault("/list/", 503, count=1)
     mock_rf_server.queue_fault("/list/", 502, count=1)
@@ -338,7 +338,7 @@ def test_f3_5xx_retry_recovery_against_mock_rf_server(
 
 @pytest.mark.feature("F3")
 def test_f3_401_and_403_permission_classification(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureAuthError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAuthError, RecordedFutureClient
 
     bad_client = RecordedFutureClient(api_token="wrong-token")
     with pytest.raises(RecordedFutureAuthError) as exc_401:
@@ -380,7 +380,7 @@ def test_f3_v2_and_sandbox_error_logging_with_trace_id(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -412,9 +412,9 @@ def test_f3_client_raises_typed_errors_never_returns_empty_list(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureAPIError, RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureClient
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
     client = RecordedFutureClient()
 
     with pytest.raises(RecordedFutureAPIError) as exc_404:
@@ -432,7 +432,7 @@ def test_f3_client_raises_typed_errors_never_returns_empty_list(
 
 @pytest.mark.feature("F4")
 def test_f4_all_21_list_types_supported_and_searchable(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import LIST_TYPES, ListType, RecordedFutureClient
+    from soclens.connectors.recorded_future import LIST_TYPES, ListType, RecordedFutureClient
     from tests.e2e.conftest import ALL_LIST_TYPES
 
     assert len(LIST_TYPES) == 21
@@ -454,7 +454,7 @@ def test_f4_all_21_list_types_supported_and_searchable(mock_rf_server: MockRFSer
 
 @pytest.mark.feature("F4")
 def test_f4_list_info_status_and_entities_crud(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -487,7 +487,7 @@ def test_f4_list_info_status_and_entities_crud(mock_rf_server: MockRFServer) -> 
 def test_f4_add_entity_context_update_and_unchanged_semantics(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -526,7 +526,7 @@ def test_f4_add_entity_context_update_and_unchanged_semantics(
 def test_f4_text_entries_and_entities_with_tags_and_replace_tags(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     text_list = mock_rf_server.seed_list(
@@ -571,7 +571,7 @@ def test_f4_text_entries_and_entities_with_tags_and_replace_tags(
 def test_f4_entity_id_heuristic_and_resolve_via_entity_match(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     created = client.create_list("Heuristic Test List", "entity")
@@ -607,7 +607,7 @@ def test_f4_cli_watchlist_list_entities_add_remove(
     mock_rf_server: MockRFServer,
     run_cli: Callable[..., Any],
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     seeded = mock_rf_server.seed_list("Acme Watch List", "domain")
     list_id = seeded["id"]
@@ -643,7 +643,7 @@ def test_f4_cli_watchlist_list_entities_add_remove(
 def test_f5_search_detection_rules_uses_result_not_results(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -657,7 +657,7 @@ def test_f5_search_detection_rules_uses_result_not_results(
 def test_f5_search_detection_rules_days_uses_updated_after_iso8601(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     rules = client.search_detection_rules(days=3650)
@@ -673,7 +673,7 @@ def test_f5_search_detection_rules_days_uses_updated_after_iso8601(
 def test_f5_search_detection_rules_multipage_offset_pagination(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
     rules = client.search_detection_rules(limit=1)
@@ -694,7 +694,7 @@ def test_f5_search_detection_rules_multipage_offset_pagination(
 def test_f5_search_detection_rules_filters_types_title_entities_doc_id(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -716,7 +716,7 @@ def test_f5_search_detection_rules_filters_types_title_entities_doc_id(
 def test_f5_detection_rule_relation_entities_and_types(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -733,8 +733,8 @@ def test_f5_sigma_load_rules_with_days_via_mock_rf_server(
     e2e_workspace: Path,
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import load_rules
 
     assert mock_rf_server.port > 0
     repo_cache = REPO_ROOT / "sigma_rules_cache.json"
@@ -757,7 +757,7 @@ def test_f5_sigma_load_rules_with_days_via_mock_rf_server(
 
 @pytest.mark.feature("F6")
 def test_f6_entity_match_and_entity_lookup(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -772,7 +772,7 @@ def test_f6_entity_match_and_entity_lookup(mock_rf_server: MockRFServer) -> None
 
 @pytest.mark.feature("F6")
 def test_f6_soar_enrich_contexts_and_triage(mock_rf_server: MockRFServer) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -797,7 +797,7 @@ def test_f6_soar_enrich_contexts_and_triage(mock_rf_server: MockRFServer) -> Non
 def test_f6_connect_v2_lookups_search_riskrules_risklist(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -829,7 +829,7 @@ def test_f6_connect_v2_lookups_search_riskrules_risklist(
 def test_f6_playbook_alerts_lifecycle_and_png_image_retrieval(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -855,7 +855,7 @@ def test_f6_playbook_alerts_lifecycle_and_png_image_retrieval(
 def test_f6_alerts_v3_and_v2_update_and_cases_crud(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     assert mock_rf_server.port > 0
     client = RecordedFutureClient()
@@ -888,7 +888,7 @@ def test_f6_alerts_v3_and_v2_update_and_cases_crud(
 def test_f6_sandbox_v0_search_sample_and_overview_bearer_auth(
     mock_rf_server: MockRFServer,
 ) -> None:
-    from soclens.client import RecordedFutureClient
+    from soclens.connectors.recorded_future import RecordedFutureClient
 
     client = RecordedFutureClient()
 

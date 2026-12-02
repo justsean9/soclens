@@ -6,9 +6,10 @@ from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
-from soclens.client import RecordedFutureAPIError, RecordedFutureRateLimitError
-from soclens.config import ConfigurationError
-from soclens.sigma import (
+from soclens.connectors.recorded_future import RecordedFutureAPIError, RecordedFutureRateLimitError
+from soclens.connectors.splunk import parse_savedsearches_files
+from soclens.core_config.config import ConfigurationError
+from soclens.intel_engines.sigma import (
     SigmaConfigurationError,
     SigmaConversionConfig,
     convert_sigma_rule,
@@ -30,7 +31,6 @@ from soclens.sigma import (
     parse_key_value_mapping,
     search_rules,
 )
-from soclens.splunk import parse_savedsearches_files
 
 
 class TestSigmaIntegration:
@@ -279,8 +279,8 @@ tags:
         matches_desc = search_rules(rules, "beaconing")
         assert len(matches_desc) == 1
 
-    @patch("soclens.sigma.os.path.exists")
-    @patch("soclens.sigma.open", new_callable=mock_open)
+    @patch("soclens.intel_engines.sigma.os.path.exists")
+    @patch("soclens.intel_engines.sigma.open", new_callable=mock_open)
     def test_load_rules_cached(self, mock_file: MagicMock, mock_exists: MagicMock) -> None:
         mock_exists.return_value = True
         mock_file.return_value.read.return_value = json.dumps(
@@ -301,8 +301,8 @@ tags:
         assert rules[0]["title"] == "Cached Rule"
         client.search_detection_rules.assert_not_called()
 
-    @patch("soclens.sigma.os.path.exists")
-    @patch("soclens.sigma.open", new_callable=mock_open)
+    @patch("soclens.intel_engines.sigma.os.path.exists")
+    @patch("soclens.intel_engines.sigma.open", new_callable=mock_open)
     def test_load_rules_refresh(self, mock_file: MagicMock, mock_exists: MagicMock) -> None:
         mock_exists.return_value = True
         client = MagicMock()
@@ -412,9 +412,9 @@ tags:
         assert len(rules) == 1
         assert rules[0]["title"] == "Workspace Rule"
 
-    @patch("soclens.sigma.open", new_callable=mock_open)
-    @patch("soclens.sigma.SigmaCollection.from_yaml")
-    @patch("soclens.sigma.NoPipelineSplunkBackend")
+    @patch("soclens.intel_engines.sigma.open", new_callable=mock_open)
+    @patch("soclens.intel_engines.sigma.SigmaCollection.from_yaml")
+    @patch("soclens.intel_engines.sigma.NoPipelineSplunkBackend")
     def test_export_rules_to_splunk(
         self,
         mock_backend_class: MagicMock,
@@ -475,7 +475,7 @@ tags:
         inputs = iter(["--refresh", "exit"])
         monkeypatch.setattr("builtins.input", lambda _: next(inputs))
 
-        with patch("soclens.sigma.load_rules") as mock_load:
+        with patch("soclens.intel_engines.sigma.load_rules") as mock_load:
             mock_load.side_effect = RecordedFutureAPIError(503, "Unavailable", trace_id="t-1")
             interactive_loop([], client, cache_dir=tmp_path)
             mock_load.assert_called_once_with(client, refresh=True, cache_dir=tmp_path)
@@ -509,7 +509,7 @@ tags:
         assert meta["index"] == "*sysmon"
         assert meta["mitre_techniques"] == ["T1059.001"]
 
-    @patch("soclens.sigma.os.path.exists")
+    @patch("soclens.intel_engines.sigma.os.path.exists")
     def test_load_rules_raises_on_missing_token_and_no_cache(
         self, mock_exists: MagicMock
     ) -> None:

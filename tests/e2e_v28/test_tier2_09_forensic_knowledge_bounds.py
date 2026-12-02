@@ -36,11 +36,11 @@ def _entry_is_blocked(entry: dict[str, Any]) -> bool:
 
 @pytest.mark.feature("F22")
 def test_forensic_logs_redacts_auth_headers_and_tokens_from_http_wire(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """GET /api/logs/forensic redacts Authorization, X-RFToken, ApiToken, and secret tokens."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     # Trigger real mock HTTP traffic across RF, Splunk ES, and SentinelOne
     rf_res = client.post(
@@ -137,11 +137,11 @@ def test_forensic_logs_redacts_auth_headers_and_tokens_from_http_wire(
 
 @pytest.mark.feature("F22")
 def test_forensic_logs_limit_boundary_and_blocked_only_filtering(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """GET /api/logs/forensic enforces limit bounds (1, 0, 99999) and blocked_only=1 filter."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     # Seed non-blocked and blocked events
     ok_learn = client.post(
@@ -294,11 +294,11 @@ def test_knowledge_learn_rejects_invalid_category(
 
 @pytest.mark.feature("F23")
 def test_knowledge_unknown_entry_id_returns_404_across_mutations(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """approve, pin, rollback, edit, and DELETE on /api/knowledge/missing-id return 404."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     for path in (
         "/api/knowledge/missing-id/approve",
@@ -324,11 +324,11 @@ def test_knowledge_unknown_entry_id_returns_404_across_mutations(
 
 @pytest.mark.feature("F23")
 def test_knowledge_snapshot_preview_strictly_bounded_at_2500_chars(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """GET /api/knowledge/snapshot-preview enforces <= 2500 chars even with > 4000 chars of entries."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     for idx in range(12):
         long_body = (

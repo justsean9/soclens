@@ -799,9 +799,13 @@
       value: searchQuery,
       autocomplete: "off",
     });
+    let logSearchTimer = null;
     searchInp.addEventListener("input", function () {
-      searchQuery = searchInp.value;
-      renderTable();
+      clearTimeout(logSearchTimer);
+      logSearchTimer = setTimeout(function () {
+        searchQuery = searchInp.value;
+        renderTable();
+      }, 140);
     });
     searchInp.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter") loadForensicLogs();

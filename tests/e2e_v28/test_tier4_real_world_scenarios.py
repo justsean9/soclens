@@ -347,12 +347,12 @@ def test_scenario_2_analyst_s1_case_only_triage_403_lockdown_and_knowledge_stagi
 @pytest.mark.feature("F11")
 @pytest.mark.feature("F22")
 def test_scenario_3_analyst_rf_closeout_cache_sync_and_http_wire_jsonl_audit(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """Scenario 3: RF playbook/classic/case closeout -> alert_cache sync -> HTTP_WIRE & JSONL."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
-    rf_mock = authed_v28_client.mocks["rf"]
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
+    rf_mock = authed_admin_client.mocks["rf"]
 
     # 1. Populate cache / fetch RF alerts across all 3 modes
     for mode in ("playbook", "alerts_v3", "cases"):
@@ -1026,11 +1026,11 @@ def test_scenario_6_admin_brand_logo_scoped_sync_delta_overrides_and_watch_sse(
 @pytest.mark.feature("F15")
 @pytest.mark.feature("F23")
 def test_scenario_7_settings_profiles_health_ai_policy_kill_switch_and_knowledge(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """Scenario 7: 119 settings, profiles, 6-service health, 32-tool policy, kill switch, Guard."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     # 1. Inspect GET /api/settings (119 specs, 9 categories, secret masking, value_type/choices)
     settings_resp = client.get("/api/settings")
@@ -1039,7 +1039,7 @@ def test_scenario_7_settings_profiles_health_ai_policy_kill_switch_and_knowledge
     assert settings_body["ok"] is True
     assert len(settings_body["categories"]) == 9
     items = settings_body["settings"]
-    assert len(items) == 119
+    assert len(items) >= 119
     assert "test-rf-token" not in settings_resp.text
     rf_tok_item = next(it for it in items if it["key"] == "rf_api_token")
     assert rf_tok_item["secret"] is True

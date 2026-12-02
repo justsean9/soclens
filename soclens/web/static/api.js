@@ -5,6 +5,9 @@
   let authReady = false;
   let eventSource = null;
   let reconnectTimer = null;
+  let reconnectAttempts = 0;
+  let hasConnectedOnce = false;
+  let lastEventSeq = "";
   const eventListeners = new Map();
   let syncChannel = null;
 
@@ -20,10 +23,13 @@
     const rawHash = String(window.location.hash || "");
     if (!rawHash) return "";
     const cleaned = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+    if (!cleaned.includes("token=")) return "";
     const params = new URLSearchParams(cleaned);
     const token = params.get("token") || "";
     if (token && window.history && typeof window.history.replaceState === "function") {
-      const cleanUrl = window.location.pathname + window.location.search;
+      params.delete("token");
+      const rest = params.toString();
+      const cleanUrl = window.location.pathname + window.location.search + (rest ? ("#" + rest) : "");
       window.history.replaceState(null, "", cleanUrl);
     }
     return token;
@@ -214,6 +220,38 @@
     };
   }
 
+  function computeJitteredBackoffMs(attempt) {
+    const exp = Math.min(30000, 1000 * Math.pow(2, Math.min(5, Math.max(0, attempt))));
+    let jitter = 250;
+    try {
+      if (
+        typeof globalThis !== "undefined" &&
+        globalThis.crypto &&
+        typeof globalThis.crypto.getRandomValues === "function"
+      ) {
+        const arr = new Uint32Array(1);
+        globalThis.crypto.getRandomValues(arr);
+        jitter = Math.floor((arr[0] / 4294967296) * 750);
+      }
+    } catch (_err) {}
+    return exp + jitter;
+  }
+
+  async function resyncAfterReconnect() {
+    try {
+      const st = await apiFetch("/api/status");
+      if (st && typeof st === "object") {
+        emitBusEvent("status", st);
+      }
+    } catch (_err) {}
+    try {
+      const runs = await apiFetch("/api/ai/runs");
+      if (runs && typeof runs === "object") {
+        emitBusEvent("sse_resynced", { runs: runs, last_event_id: lastEventSeq });
+      }
+    } catch (_err) {}
+  }
+
   function connectEventStream() {
     if (!authReady) return;
     if (eventSource) {
@@ -229,6 +267,8 @@
 
     const types = [
       "status",
+      "kill_switch",
+      "settings_updated",
       "log",
       "triage_update",
       "cache_updated",
@@ -244,10 +284,19 @@
       "shutdown",
     ];
     es.onopen = function () {
-      emitBusEvent("sse_state", { state: "connected" });
+      const wasReconnect = hasConnectedOnce;
+      hasConnectedOnce = true;
+      reconnectAttempts = 0;
+      emitBusEvent("sse_state", { state: "connected", reconnected: wasReconnect });
+      if (wasReconnect) {
+        resyncAfterReconnect();
+      }
     };
     for (const t of types) {
       es.addEventListener(t, function (ev) {
+        if (ev && ev.lastEventId) {
+          lastEventSeq = String(ev.lastEventId);
+        }
         let parsed = ev.data;
         try {
           parsed = JSON.parse(ev.data);
@@ -260,9 +309,11 @@
       });
     }
     es.onerror = function () {
-      emitBusEvent("sse_state", { state: "error" });
+      emitBusEvent("sse_state", { state: "error", attempt: reconnectAttempts });
       if (es.readyState === EventSource.CLOSED && !reconnectTimer) {
-        reconnectTimer = setTimeout(connectEventStream, 3000);
+        const delayMs = computeJitteredBackoffMs(reconnectAttempts);
+        reconnectAttempts += 1;
+        reconnectTimer = setTimeout(connectEventStream, delayMs);
       }
     };
   }
@@ -626,7 +677,6 @@
         const waitLbl = _msEl("div", { style: { fontSize: "11px", color: "var(--cyan)" } }, "Waiting for localhost callback completion...");
         flowBox.appendChild(waitLbl);
 
-        // Remote server fallback: manual paste of localhost redirect URL or code
         const det = _msEl("details", { style: { marginTop: "4px" } });
         det.appendChild(_msEl("summary", { style: { cursor: "pointer", fontSize: "11px", color: "var(--text-muted)" } }, "Running SOCLens on a remote host? Paste redirected localhost callback URL or code"));
         const pasteRow = _msEl("div", { style: { display: "flex", gap: "6px", marginTop: "6px" } });
@@ -827,6 +877,7 @@
     apiFetch: apiFetch,
     streamSSEPost: streamSSEPost,
     connectEventStream: connectEventStream,
+    computeJitteredBackoffMs: computeJitteredBackoffMs,
     onStreamEvent: onStreamEvent,
     broadcastSync: broadcastSync,
     onBroadcastSync: onBroadcastSync,

@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from soclens.client import RecordedFutureClient
-from soclens.settings import save_profile_settings
-from soclens.splunk_es import SplunkESClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.core_config.settings import save_profile_settings
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 
@@ -44,7 +44,7 @@ def _mock_response(status_code: int, payload: Any = None, text: str = "") -> Mag
 
 
 def test_splunk_es_hydrates_reviewstatuses_dispositions_and_users(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     mock_splunk = MagicMock()
     mock_splunk.verify_ssl = False
 
@@ -100,7 +100,7 @@ def test_splunk_es_hydrates_reviewstatuses_dispositions_and_users(tmp_path: Path
         assert len(body["users"]) == 2
         assert body["users"][0]["username"] == "jdoe"
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
@@ -216,7 +216,7 @@ def test_rf_personal_over_global_key_precedence() -> None:
 
 
 def test_user_password_multi_instance_credentials_and_expiry(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     # Configure 1 primary + 2 additional S1 instances (3 spots) without global tokens
     save_profile_settings(
         {
@@ -341,7 +341,7 @@ def test_user_password_multi_instance_credentials_and_expiry(tmp_path: Path, mon
         assert rf_cli2 is not None
         assert rf_cli2.api_token == "alice-personal-rf-key"
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
@@ -350,7 +350,7 @@ def test_user_password_multi_instance_credentials_and_expiry(tmp_path: Path, mon
 def test_profile_rbac_per_tenant_credentials_and_global_rf_research_fallback(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     # Global RF key on 'default' profile
     save_profile_settings({"rf_api_token": "global-default-rf-key"}, profile="default")
 
@@ -471,14 +471,14 @@ def test_profile_rbac_per_tenant_credentials_and_global_rf_research_fallback(
         assert sw2.status == 200
         assert len(runtime.get_personal_s1_clients()) == 0
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
 
 
 def test_ai_threat_hunt_user_targeted_sharing(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     app, runtime, auth_headers = _make_app(tmp_path)
     try:
         # Register 3 users in the profile
@@ -536,7 +536,7 @@ def test_ai_threat_hunt_user_targeted_sharing(tmp_path: Path, monkeypatch) -> No
         runtime.set_analyst_identity("charlie", persist=True)
         assert _req(app, auth_headers, "GET", f"/api/ai/threads/{tid}").status == 200
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
@@ -545,7 +545,7 @@ def test_ai_threat_hunt_user_targeted_sharing(tmp_path: Path, monkeypatch) -> No
 def test_user_settings_scope_isolation_headless_tag_and_full_onboarding(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     save_profile_settings(
         {
             "s1_console_url": "https://s1.example.net",
@@ -613,7 +613,7 @@ def test_user_settings_scope_isolation_headless_tag_and_full_onboarding(
         assert prof["splunk_es_user"] == "dana_es"
         assert prof["token_expiry_warn_days"] == 7
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
@@ -622,7 +622,7 @@ def test_user_settings_scope_isolation_headless_tag_and_full_onboarding(
 def test_user_secret_management_pam_auth_hydration_and_manual_lock(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     save_profile_settings(
         {
             "s1_console_url": "https://s1.example.net",
@@ -715,7 +715,7 @@ def test_user_secret_management_pam_auth_hydration_and_manual_lock(
         assert runtime.get_s1_clients() == []
         assert runtime.get_splunk_clients() == []
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()
@@ -726,7 +726,7 @@ def test_cluster_sync_and_queue_refresh_use_global_while_actions_use_personal(
 ) -> None:
     """Verify cluster sync, queue refresh, detail hydration, and ES schema always use global tokens,
     while mutating actions strictly require and send unlocked personal tokens (never falling back to global)."""
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     save_profile_settings(
         {
             "s1_console_url": "https://s1.example.net",
@@ -738,14 +738,14 @@ def test_cluster_sync_and_queue_refresh_use_global_while_actions_use_personal(
         profile="default",
     )
 
-    from soclens.alert_cache import (
+    from soclens.connectors.sentinelone import SentinelOneClient
+    from soclens.connectors.splunk import SplunkClient
+    from soclens.events import (
         CACHE_SOURCE_ES,
         CACHE_SOURCE_RF,
         CACHE_SOURCE_RF_PLAYBOOK,
         CACHE_SOURCE_S1,
     )
-    from soclens.sentinelone import SentinelOneClient
-    from soclens.splunk import SplunkClient
 
     recorded_rf_tokens: list[tuple[str, str, str]] = []
     recorded_s1_tokens: list[tuple[str, str]] = []
@@ -825,7 +825,7 @@ def test_cluster_sync_and_queue_refresh_use_global_while_actions_use_personal(
     def _fake_s1_verdict(self, threat_ids, verdict):
         recorded_s1_tokens.append(("update_threat_verdict", self.config.api_token))
         if self.config.api_token == "s1-denied-personal-tok":
-            from soclens.sentinelone import SentinelOneError
+            from soclens.connectors.sentinelone import SentinelOneError
 
             raise SentinelOneError("HTTP 403 Forbidden for personal S1 token", status_code=403)
         return {"affected": len(threat_ids), "verdict": verdict}
@@ -859,7 +859,7 @@ def test_cluster_sync_and_queue_refresh_use_global_while_actions_use_personal(
     monkeypatch.setattr(SentinelOneClient, "add_threat_note", _fake_s1_note)
     monkeypatch.setattr(SplunkClient, "_request", _fake_splunk_request)
     monkeypatch.setattr(
-        "soclens.splunk_es.SplunkESClient.query_findings_hybrid",
+        "soclens.connectors.splunk_es.SplunkESClient.query_findings_hybrid",
         lambda self, **_kw: (
             recorded_es_tokens.append(("GET", "/notables", self.client.token or ""))
             or {
@@ -1007,7 +1007,7 @@ def test_cluster_sync_and_queue_refresh_use_global_while_actions_use_personal(
         assert runtime._preload_single_source(CACHE_SOURCE_S1, force_refresh=True, limit=10) == "done"
         assert recorded_s1_tokens and all(tok == "global-s1-sync-tok" for _op, tok in recorded_s1_tokens)
     finally:
-        from soclens.timezone import reset_active_timezone
+        from soclens.platform.timezone import reset_active_timezone
 
         reset_active_timezone()
         runtime.cleanup()

@@ -11,15 +11,15 @@ from typing import TYPE_CHECKING
 import pytest
 
 import tests.e2e.v21_mocks as _v21
-from soclens.config import (
+from soclens.core_config.config import (
     LocalLLMConfig,
     SecretStoreConfig,
     SentinelOneConfig,
     SplunkConfig,
     classify_site_tier,
 )
-from soclens.llm import LocalLLMClient
-from soclens.settings import set_session_overrides
+from soclens.core_config.settings import set_session_overrides
+from soclens.llm_runtime import LocalLLMClient
 
 if TYPE_CHECKING:
     from tests.e2e.v21_mocks import (
@@ -133,7 +133,7 @@ def test_v21_f14_openai_compatible_with_rf_llm_api_key_auth(
 def test_v21_f15_settings_profile_0600_permissions_and_secret_repr_safety(
     v21_workspace: Path,
 ) -> None:
-    from soclens.settings import save_profile_settings
+    from soclens.core_config.settings import save_profile_settings
 
     save_profile_settings({"splunk_app": "ES"})
     raw_path = os.environ.get("SOCLENS_SETTINGS_FILE")

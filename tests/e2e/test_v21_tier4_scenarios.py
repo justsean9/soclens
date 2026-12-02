@@ -99,7 +99,7 @@ def test_t4_v21_07_multi_store_failover_and_no_secret_store_emergency_cli(
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.settings import save_profile_settings, serialize_vault_secret_map
+    from soclens.core_config.settings import save_profile_settings, serialize_vault_secret_map
 
     fixtures = _load_fixture_json("v21_secret_stores.json")
     op_map = fixtures["onepassword_connect"]["recommended_map"]

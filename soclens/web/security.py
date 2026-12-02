@@ -1,10 +1,13 @@
-"""Pure-ASGI security middleware, localhost auth handshake, and secret scrubbing."""
+"""Pure-ASGI security middleware, localhost auth handshake, rate-limiting, and secret scrubbing."""
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import contextvars
+import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -16,10 +19,10 @@ from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
 
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from soclens.agent_audit import _redact_recursive
-from soclens.settings import (
+from soclens.agent.audit import _redact_recursive
+from soclens.core_config.settings import (
     COPILOT_SECRET_MANAGED_SETTING_KEYS,
     DB_SECRET_MANAGED_SETTING_KEYS,
     SECRET_MANAGED_SETTING_KEYS,
@@ -30,9 +33,32 @@ from soclens.settings import (
 SESSION_COOKIE_NAME = "soclens_session"
 CSRF_HEADER_NAME = "x-soclens-token"
 AUTH_EXCHANGE_PATH = "/api/auth/exchange"
+HEALTHZ_PATHS: frozenset[str] = frozenset({"/healthz", "/api/healthz"})
 STATE_CHANGING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ALLOWED_SEC_FETCH_SITES: frozenset[str] = frozenset({"same-origin", "none"})
 ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+DEFAULT_SESSION_TTL_SECONDS: float = 43_200.0
+DEFAULT_SESSION_IDLE_TTL_SECONDS: float = 14_400.0
+DEFAULT_MAX_SESSIONS: int = 64
+
+DEFAULT_CSP_HEADER: str = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
+DEFAULT_SECURITY_RESPONSE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"content-security-policy", DEFAULT_CSP_HEADER.encode("ascii")),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+)
 
 _EXPLICIT_WEB_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -79,6 +105,77 @@ def parse_strict_bool(
     raise ValueError(f"{field_name} must be a boolean.")
 
 
+class AuthRateLimiter:
+    """Thread-safe exponential backoff limiter for failed authentication/unlock attempts."""
+
+    def __init__(
+        self,
+        *,
+        max_failures: int = 5,
+        window_seconds: float = 60.0,
+        base_lockout_seconds: float = 2.0,
+        max_lockout_seconds: float = 60.0,
+    ) -> None:
+        self._max_failures = max(1, int(max_failures))
+        self._window_seconds = max(1.0, float(window_seconds))
+        self._base_lockout = max(0.25, float(base_lockout_seconds))
+        self._max_lockout = max(self._base_lockout, float(max_lockout_seconds))
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, str], tuple[list[float], float]] = {}
+
+    def check(self, scope: str, key: str = "local", *, now: float | None = None) -> tuple[bool, float]:
+        """Return ``(allowed, retry_after_seconds)`` without mutating failure counts."""
+        ts = time.monotonic() if now is None else float(now)
+        bucket_key = (str(scope or "auth"), str(key or "local"))
+        with self._lock:
+            entry = self._buckets.get(bucket_key)
+            if entry is None:
+                return True, 0.0
+            _timestamps, locked_until = entry
+            if locked_until > ts:
+                return False, max(0.1, locked_until - ts)
+            return True, 0.0
+
+    def record_failure(
+        self,
+        scope: str,
+        key: str = "local",
+        *,
+        now: float | None = None,
+    ) -> tuple[int, float]:
+        """Record a failed attempt and return ``(recent_failures, lockout_seconds)``."""
+        ts = time.monotonic() if now is None else float(now)
+        bucket_key = (str(scope or "auth"), str(key or "local"))
+        cutoff = ts - self._window_seconds
+        with self._lock:
+            prev_ts, prev_locked_until = self._buckets.get(bucket_key, ([], 0.0))
+            recent = [t for t in prev_ts if t >= cutoff]
+            recent.append(ts)
+            if len(recent) >= self._max_failures:
+                exponent = min(8, len(recent) - self._max_failures)
+                delay = min(self._max_lockout, self._base_lockout * (2**exponent))
+                locked_until = max(prev_locked_until, ts + delay)
+            else:
+                delay = 0.0
+                locked_until = prev_locked_until
+            if len(self._buckets) > 512 and bucket_key not in self._buckets:
+                oldest_key = next(iter(self._buckets))
+                self._buckets.pop(oldest_key, None)
+            self._buckets[bucket_key] = (recent, locked_until)
+            retry_after = max(0.0, locked_until - ts)
+            return len(recent), retry_after
+
+    def record_success(self, scope: str, key: str = "local") -> None:
+        """Clear accumulated failure state after a successful authentication."""
+        bucket_key = (str(scope or "auth"), str(key or "local"))
+        with self._lock:
+            self._buckets.pop(bucket_key, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
 @dataclass(slots=True)
 class WebSession:
     """In-memory authenticated localhost browser session."""
@@ -86,6 +183,8 @@ class WebSession:
     session_id: str
     csrf_token: str
     created_at: float = field(default_factory=time.time)
+    last_seen_at: float = field(default_factory=time.time)
+    expires_at: float = 0.0
     admin_unlocked: bool = False
     tier2_unlocked: bool = False
     user_analyst_id: str = ""
@@ -93,47 +192,153 @@ class WebSession:
     user_dek: bytes | None = None
 
 
-class WebAuthManager:
-    """Manages per-launch bootstrap token exchange and HttpOnly session cookies."""
+def _env_float(name: str, default: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
 
-    def __init__(self, bootstrap_token: str | None = None) -> None:
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+class WebAuthManager:
+    """Manages per-launch bootstrap token exchange, session TTL/LRU bounds, and rate-limiting."""
+
+    def __init__(
+        self,
+        bootstrap_token: str | None = None,
+        *,
+        session_ttl_seconds: float | None = None,
+        idle_ttl_seconds: float | None = None,
+        max_sessions: int = DEFAULT_MAX_SESSIONS,
+        bootstrap_ttl_seconds: float | None = None,
+        rotate_on_exchange: bool | None = None,
+    ) -> None:
         cleaned = (bootstrap_token or "").strip()
         if cleaned:
             self._bootstrap_token = cleaned
         else:
             self._bootstrap_token = secrets.token_urlsafe(32)
+        self._created_at = time.time()
+        self._session_ttl = (
+            float(session_ttl_seconds)
+            if session_ttl_seconds is not None
+            else _env_float("SOCLENS_WEB_SESSION_TTL_SECONDS", DEFAULT_SESSION_TTL_SECONDS)
+        )
+        self._idle_ttl = (
+            float(idle_ttl_seconds)
+            if idle_ttl_seconds is not None
+            else _env_float("SOCLENS_WEB_SESSION_IDLE_SECONDS", DEFAULT_SESSION_IDLE_TTL_SECONDS)
+        )
+        self._max_sessions = max(4, int(max_sessions))
+        env_boot_ttl = _env_float("SOCLENS_BOOTSTRAP_TTL_SECONDS", 0.0)
+        self._bootstrap_ttl: float | None = (
+            float(bootstrap_ttl_seconds)
+            if bootstrap_ttl_seconds is not None
+            else (env_boot_ttl if env_boot_ttl > 0 else None)
+        )
+        self._rotate_on_exchange = (
+            bool(rotate_on_exchange)
+            if rotate_on_exchange is not None
+            else _env_bool("SOCLENS_ROTATE_BOOTSTRAP_TOKEN", False)
+        )
         self._lock = threading.RLock()
-        self._sessions: dict[str, WebSession] = {}
+        self._sessions: dict[bytes, WebSession] = {}
+        self.rate_limiter = AuthRateLimiter()
+
+    @staticmethod
+    def _session_key(session_id: str) -> bytes:
+        return hashlib.sha256(session_id.encode("utf-8")).digest()
 
     @property
     def bootstrap_token(self) -> str:
         """Return the active per-launch bootstrap token."""
         return self._bootstrap_token
 
-    def exchange_token(self, provided_token: str) -> WebSession | None:
+    def rotate_bootstrap_token(self) -> str:
+        """Rotate the active bootstrap token in memory and reset its creation timestamp."""
+        with self._lock:
+            self._bootstrap_token = secrets.token_urlsafe(32)
+            self._created_at = time.time()
+            return self._bootstrap_token
+
+    def _is_session_expired(self, sess: WebSession, now: float) -> bool:
+        if sess.expires_at > 0 and now >= sess.expires_at:
+            return True
+        if self._session_ttl > 0 and (now - sess.created_at) >= self._session_ttl:
+            return True
+        if self._idle_ttl > 0 and (now - sess.last_seen_at) >= self._idle_ttl:
+            return True
+        return False
+
+    def _prune_sessions_locked(self, now: float) -> None:
+        expired_ids = [
+            sid for sid, sess in self._sessions.items() if self._is_session_expired(sess, now)
+        ]
+        for sid in expired_ids:
+            evicted = self._sessions.pop(sid, None)
+            if evicted is not None:
+                evicted.user_dek = None
+        while len(self._sessions) >= self._max_sessions:
+            oldest_sid = min(
+                self._sessions,
+                key=lambda k: self._sessions[k].last_seen_at,
+            )
+            evicted = self._sessions.pop(oldest_sid, None)
+            if evicted is not None:
+                evicted.user_dek = None
+
+    def exchange_token(self, provided_token: str, *, now: float | None = None) -> WebSession | None:
         """Validate ``provided_token`` in constant time and mint a new session."""
         candidate = (provided_token or "").strip()
         if not candidate:
             return None
-        if not secrets.compare_digest(candidate, self._bootstrap_token):
-            return None
-        session = WebSession(
-            session_id=secrets.token_urlsafe(32),
-            csrf_token=secrets.token_urlsafe(32),
-        )
+        ts = time.time() if now is None else float(now)
         with self._lock:
-            self._sessions[session.session_id] = session
-        return session
+            if self._bootstrap_ttl is not None and (ts - self._created_at) >= self._bootstrap_ttl:
+                return None
+            if not secrets.compare_digest(candidate, self._bootstrap_token):
+                return None
+            self._prune_sessions_locked(ts)
+            session = WebSession(
+                session_id=secrets.token_urlsafe(32),
+                csrf_token=secrets.token_urlsafe(32),
+                created_at=ts,
+                last_seen_at=ts,
+                expires_at=(ts + self._session_ttl) if self._session_ttl > 0 else 0.0,
+            )
+            self._sessions[self._session_key(session.session_id)] = session
+            if self._rotate_on_exchange:
+                self._bootstrap_token = secrets.token_urlsafe(32)
+                self._created_at = ts
+            return session
 
-    def get_session(self, session_id: str | None) -> WebSession | None:
-        """Look up an active session by cookie value using constant-time scan."""
+    def get_session(self, session_id: str | None, *, now: float | None = None) -> WebSession | None:
+        """Look up an active non-expired session by cookie value in O(1) via SHA-256 index."""
         if not session_id:
             return None
+        ts = time.time() if now is None else float(now)
+        key = self._session_key(session_id)
         with self._lock:
-            matched: WebSession | None = None
-            for sid, sess in self._sessions.items():
-                if secrets.compare_digest(session_id, sid):
-                    matched = sess
+            matched = self._sessions.get(key)
+            if matched is None or not secrets.compare_digest(session_id, matched.session_id):
+                return None
+            if self._is_session_expired(matched, ts):
+                evicted = self._sessions.pop(key, None)
+                if evicted is not None:
+                    evicted.user_dek = None
+                return None
+            if (self._idle_ttl > 0 and self._idle_ttl < 30.0) or (ts - matched.last_seen_at) >= 5.0:
+                matched.last_seen_at = ts
             return matched
 
     def set_session_admin_unlocked(self, session_id: str | None, unlocked: bool) -> bool:
@@ -176,6 +381,13 @@ class WebAuthManager:
         """Extract and verify ``soclens_session`` from a raw ``Cookie`` header."""
         if not cookie_header:
             return None
+        if '"' not in cookie_header and "\\" not in cookie_header:
+            prefix = f"{SESSION_COOKIE_NAME}="
+            for part in cookie_header.split(";"):
+                stripped = part.strip()
+                if stripped.startswith(prefix):
+                    return self.get_session(stripped[len(prefix) :])
+            return None
         cookie = SimpleCookie()
         try:
             cookie.load(cookie_header)
@@ -187,8 +399,10 @@ class WebAuthManager:
         return self.get_session(morsel.value)
 
     def clear_sessions(self) -> None:
-        """Invalidate all in-memory sessions."""
+        """Invalidate all in-memory sessions and purge per-session DEKs."""
         with self._lock:
+            for sess in self._sessions.values():
+                sess.user_dek = None
             self._sessions.clear()
 
 
@@ -271,9 +485,12 @@ def get_request_user_context(request: Any) -> tuple[str, bool, bytes | None]:
     )
 
 
-def build_session_cookie_header(session_id: str) -> str:
+def build_session_cookie_header(session_id: str, *, max_age: int | None = None) -> str:
     """Format a strict localhost ``Set-Cookie`` header."""
-    return f"{SESSION_COOKIE_NAME}={session_id}; HttpOnly; SameSite=Strict; Path=/"
+    base = f"{SESSION_COOKIE_NAME}={session_id}; HttpOnly; SameSite=Strict; Path=/"
+    if max_age is not None and max_age > 0:
+        return f"{base}; Max-Age={int(max_age)}"
+    return base
 
 
 def parse_validated_local_host(
@@ -474,12 +691,10 @@ def _find_simple_closing_quote(text: str, start: int, quote_char: str, bs_count:
             return None
         if bs_count > 0:
             if idx >= bs_count and text[idx - bs_count : idx] == escaped_prefix:
-                # Ensure not preceded by extra backslash
                 if idx == bs_count or text[idx - bs_count - 1] != "\\":
                     return idx - bs_count
             pos = idx + 1
         else:
-            # Count preceding backslashes
             backslashes = 0
             k = idx - 1
             while k >= start and text[k] == "\\":
@@ -496,7 +711,6 @@ def _mask_cookie_headers_in_text(text: str) -> str:
         return text
 
     out = text
-    # 1. Quoted dict/JSON field: "Cookie": "...", 'Set-Cookie': '...', \"Cookie\": \"...\"
     parts: list[str] = []
     last = 0
     for m in _COOKIE_QUOTED_FIELD_RE.finditer(out):
@@ -517,7 +731,6 @@ def _mask_cookie_headers_in_text(text: str) -> str:
         parts.append(out[last:])
         out = "".join(parts)
 
-    # 2. Quoted assignment: Cookie="...", Set-Cookie='...'
     parts2: list[str] = []
     last2 = 0
     for m in _COOKIE_QUOTED_ASSIGN_RE.finditer(out):
@@ -537,7 +750,6 @@ def _mask_cookie_headers_in_text(text: str) -> str:
         parts2.append(out[last2:])
         out = "".join(parts2)
 
-    # 3. Unquoted HTTP header line: Cookie: ... / Set-Cookie: ...
     if _COOKIE_HEADER_LINE_RE.search(out):
         out = _COOKIE_HEADER_LINE_RE.sub(r"\1<REDACTED>", out)
     return out
@@ -549,63 +761,23 @@ def _mask_vault_ref(text: str) -> str:
     return _mask_cookie_headers_in_text(text)
 
 
-def _redact_cookie_mapping_keys(obj: Any, *, _depth: int = 0) -> Any:
-    if _depth >= 64:
-        return obj
-    if isinstance(obj, dict):
-        changed = False
-        out: dict[str, Any] = {}
-        for k, v in obj.items():
-            key_low = str(k).strip().lower()
-            if key_low in _COOKIE_KEY_EXACT:
-                if isinstance(v, str):
-                    if v and v != "<REDACTED>":
-                        out[k] = "<REDACTED>"
-                        changed = True
-                    else:
-                        out[k] = v
-                elif isinstance(v, (bytes, bytearray)):
-                    out[k] = "<REDACTED>" if v else v
-                    if v:
-                        changed = True
-                elif isinstance(v, list):
-                    out[k] = [
-                        "<REDACTED>"
-                        if (isinstance(item, str) and item and item != "<REDACTED>")
-                        else _redact_cookie_mapping_keys(item, _depth=_depth + 1)
-                        for item in v
-                    ]
-                    changed = True
-                elif isinstance(v, dict):
-                    out[k] = _redact_cookie_mapping_keys(v, _depth=_depth + 1)
-                    changed = True
-                else:
-                    out[k] = v
-            else:
-                nv = _redact_cookie_mapping_keys(v, _depth=_depth + 1)
-                if nv is not v:
-                    changed = True
-                out[k] = nv
-        return out if changed else obj
-    if isinstance(obj, list):
-        new_list = [_redact_cookie_mapping_keys(item, _depth=_depth + 1) for item in obj]
-        return new_list if any(a is not b for a, b in zip(new_list, obj, strict=False)) else obj
-    if isinstance(obj, tuple):
-        new_tuple = tuple(_redact_cookie_mapping_keys(item, _depth=_depth + 1) for item in obj)
-        return new_tuple if any(a is not b for a, b in zip(new_tuple, obj, strict=False)) else obj
-    return obj
-
-
 def redact_web_payload(value: Any) -> Any:
-    """Recursively redact sensitive tokens/credentials/Vault refs/Cookies from JSON payloads."""
-    redacted = _redact_recursive(value, _depth=0, _post_str=_mask_vault_ref)
-    if isinstance(redacted, (dict, list, tuple)):
-        return _redact_cookie_mapping_keys(redacted)
-    return redacted
+    """Recursively redact sensitive tokens/credentials/Vault refs/Cookies in a single CoW pass."""
+    return _redact_recursive(
+        value,
+        _depth=0,
+        _post_str=_mask_vault_ref,
+        _cookie_keys=_COOKIE_KEY_EXACT,
+    )
 
 
 class StreamingSecretRedactor:
-    """Incremental string redactor that catches secrets split across streamed chunks."""
+    """Incremental string redactor that catches secrets split across streamed chunks.
+
+    Maintains an incremental NFKD shadow buffer and offset spans across ``feed()``
+    calls so non-ASCII punctuation (e.g. em-dashes or bullets inside held blocks)
+    never triggers quadratic ``O(N^2)`` full-buffer rescanning.
+    """
 
     _MAX_HOLD_CHARS = 4096
     _MAX_PEM_HOLD_CHARS = 16384
@@ -634,13 +806,26 @@ class StreamingSecretRedactor:
 
     def __init__(self) -> None:
         self._buf = ""
+        self._shadow_buf = ""
+        self._orig_starts: list[int] = []
+        self._orig_ends: list[int] = []
+        self._non_ascii_active = False
 
     @staticmethod
-    def _build_nfkd_shadow(buf: str) -> tuple[str, list[tuple[int, int]]]:
+    def _build_nfkd_shadow(
+        buf: str,
+        *,
+        base_offset: int = 0,
+    ) -> tuple[str, list[tuple[int, int]]]:
         """Build an NFKD (Cf/Mn/TAG-stripped) shadow string and source spans into ``buf``."""
         shadow_chars: list[str] = []
         orig_spans: list[tuple[int, int]] = []
         for idx, ch in enumerate(buf):
+            src_idx = base_offset + idx
+            if ch.isascii():
+                shadow_chars.append(ch)
+                orig_spans.append((src_idx, src_idx + 1))
+                continue
             cp = ord(ch)
             if unicodedata.category(ch) in ("Cf", "Mn") or (0xE0000 <= cp <= 0xE007F):
                 continue
@@ -649,8 +834,49 @@ class StreamingSecretRedactor:
                 if unicodedata.category(sub) in ("Cf", "Mn") or (0xE0000 <= sub_cp <= 0xE007F):
                     continue
                 shadow_chars.append(sub)
-                orig_spans.append((idx, idx + 1))
+                orig_spans.append((src_idx, src_idx + 1))
         return "".join(shadow_chars), orig_spans
+
+    def _append_chunk_to_state(self, chunk: str) -> None:
+        prev_len = len(self._buf)
+        self._buf += chunk
+        if not self._non_ascii_active:
+            if chunk.isascii():
+                return
+            self._non_ascii_active = True
+            if prev_len > 0:
+                self._shadow_buf = self._buf[:prev_len]
+                self._orig_starts = list(range(prev_len))
+                self._orig_ends = list(range(1, prev_len + 1))
+            else:
+                self._shadow_buf = ""
+                self._orig_starts = []
+                self._orig_ends = []
+        if chunk.isascii():
+            self._shadow_buf += chunk
+            self._orig_starts.extend(range(prev_len, prev_len + len(chunk)))
+            self._orig_ends.extend(range(prev_len + 1, prev_len + len(chunk) + 1))
+            return
+        sh_part, spans = self._build_nfkd_shadow(chunk, base_offset=prev_len)
+        if sh_part:
+            self._shadow_buf += sh_part
+            self._orig_starts.extend(s for s, _e in spans)
+            self._orig_ends.extend(e for _s, e in spans)
+
+    def _consume_prefix_state(self, split_idx: int) -> str:
+        ready = self._buf[:split_idx]
+        self._buf = self._buf[split_idx:]
+        if not self._buf or self._buf.isascii():
+            self._non_ascii_active = False
+            self._shadow_buf = ""
+            self._orig_starts = []
+            self._orig_ends = []
+            return ready
+        cut = bisect.bisect_left(self._orig_starts, split_idx)
+        self._shadow_buf = self._shadow_buf[cut:]
+        self._orig_starts = [s - split_idx for s in self._orig_starts[cut:]]
+        self._orig_ends = [e - split_idx for e in self._orig_ends[cut:]]
+        return ready
 
     @staticmethod
     def _has_unclosed_pem(shadow: str) -> int | None:
@@ -683,25 +909,26 @@ class StreamingSecretRedactor:
         opens.sort(key=lambda item: item[0])
         return opens
 
-    def _safe_split_index(self, buf: str) -> int:
-        if buf.isascii():
-            shadow = buf
-            orig_spans: list[tuple[int, int]] | None = None
-        else:
-            shadow, orig_spans = self._build_nfkd_shadow(buf)
-            if not shadow:
-                if len(buf) > self._MAX_HOLD_CHARS:
-                    return len(buf) - 512
-                return 0
+    def _safe_split_index_from_shadow(
+        self,
+        buf: str,
+        shadow: str,
+        orig_starts: list[int] | None,
+        orig_ends: list[int] | None,
+    ) -> int:
+        if orig_starts is not None and not shadow:
+            if len(buf) > self._MAX_HOLD_CHARS:
+                return len(buf) - 512
+            return 0
 
         def _to_buf_idx(shadow_idx: int) -> int:
-            if orig_spans is None:
+            if orig_starts is None or orig_ends is None:
                 return shadow_idx
             if shadow_idx <= 0:
                 return 0
-            if shadow_idx >= len(orig_spans):
-                return orig_spans[-1][1]
-            return orig_spans[shadow_idx][0]
+            if shadow_idx >= len(orig_starts):
+                return orig_ends[-1]
+            return orig_starts[shadow_idx]
 
         pem_shadow_start = self._has_unclosed_pem(shadow)
         if pem_shadow_start is not None:
@@ -724,13 +951,11 @@ class StreamingSecretRedactor:
         line_start = shadow.rfind("\n", 0, safe_shadow_end) + 1
         current_line = shadow[line_start:safe_shadow_end]
 
-        # Hold unclosed auth headers on the current line until newline or cap.
         if self._AUTH_HEADER_LINE_RE.search(current_line):
             line_buf_start = _to_buf_idx(line_start)
             if (len(buf) - line_buf_start) <= self._MAX_HOLD_CHARS:
                 return line_buf_start
 
-        # Hold unclosed quoted assignments or quoted auth schemes on the current line.
         covered_until = 0
         for q_start, q_ch, scan_from in self._iter_quoted_opens(current_line):
             if q_start < covered_until:
@@ -776,17 +1001,31 @@ class StreamingSecretRedactor:
             safe_end = len(buf) - 512
         return safe_end
 
+    def _safe_split_index(self, buf: str) -> int:
+        if buf.isascii():
+            return self._safe_split_index_from_shadow(buf, buf, None, None)
+        shadow, spans = self._build_nfkd_shadow(buf)
+        starts = [s for s, _e in spans]
+        ends = [e for _s, e in spans]
+        return self._safe_split_index_from_shadow(buf, shadow, starts, ends)
+
     def feed(self, chunk: str) -> str:
         """Accept a streamed chunk and return the safely redacted prefix ready to emit."""
         if not chunk:
             return ""
-        buf = self._buf + chunk
-        split_idx = self._safe_split_index(buf)
+        self._append_chunk_to_state(chunk)
+        if not self._non_ascii_active:
+            split_idx = self._safe_split_index_from_shadow(self._buf, self._buf, None, None)
+        else:
+            split_idx = self._safe_split_index_from_shadow(
+                self._buf,
+                self._shadow_buf,
+                self._orig_starts,
+                self._orig_ends,
+            )
         if split_idx <= 0:
-            self._buf = buf
             return ""
-        ready = buf[:split_idx]
-        self._buf = buf[split_idx:]
+        ready = self._consume_prefix_state(split_idx)
         return str(redact_web_payload(ready))
 
     def flush(self) -> str:
@@ -795,20 +1034,36 @@ class StreamingSecretRedactor:
             return ""
         tail = self._buf
         self._buf = ""
+        self._shadow_buf = ""
+        self._orig_starts = []
+        self._orig_ends = []
+        self._non_ascii_active = False
         return str(redact_web_payload(tail))
+
+
+def _inject_hardening_headers(raw_headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    existing = {k.lower() for k, _v in raw_headers}
+    out = list(raw_headers)
+    for hk, hv in DEFAULT_SECURITY_RESPONSE_HEADERS:
+        if hk not in existing:
+            out.append((hk, hv))
+    return out
 
 
 async def _send_json_error(send: Send, status_code: int, message: str) -> None:
     payload = json.dumps({"ok": False, "error": message}).encode("utf-8")
+    headers = _inject_hardening_headers(
+        [
+            (b"content-type", b"application/json; charset=utf-8"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+            (b"cache-control", b"no-store"),
+        ]
+    )
     await send(
         {
             "type": "http.response.start",
             "status": status_code,
-            "headers": [
-                (b"content-type", b"application/json; charset=utf-8"),
-                (b"content-length", str(len(payload)).encode("ascii")),
-                (b"cache-control", b"no-store"),
-            ],
+            "headers": headers,
         }
     )
     await send({"type": "http.response.body", "body": payload, "more_body": False})
@@ -818,7 +1073,9 @@ class SecurityMiddleware:
     """Pure ASGI security middleware blocking DNS rebinding, cross-origin access, and CSRF.
 
     Implemented directly over ASGI rather than Starlette's ``BaseHTTPMiddleware`` so
-    ``StreamingResponse`` SSE frames are never buffered or delayed.
+    ``StreamingResponse`` SSE frames are never buffered or delayed. Injects strict
+    browser hardening headers (CSP, ``nosniff``, ``no-referrer``, ``X-Frame-Options``)
+    on all HTTP responses unless overridden by the endpoint.
     """
 
     def __init__(
@@ -836,6 +1093,12 @@ class SecurityMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        async def _hardened_send(message: Message) -> None:
+            if message.get("type") == "http.response.start":
+                raw_hdrs = list(message.get("headers") or [])
+                message = {**message, "headers": _inject_hardening_headers(raw_hdrs)}
+            await send(message)
 
         headers_raw: list[tuple[bytes, bytes]] = list(scope.get("headers") or [])
         host_values = [v.decode("latin-1") for k, v in headers_raw if k.lower() == b"host"]
@@ -873,9 +1136,13 @@ class SecurityMiddleware:
         path = str(scope.get("path") or "/")
         method = str(scope.get("method") or "GET").upper()
 
+        if path in HEALTHZ_PATHS and method == "GET":
+            await self.app(scope, receive, _hardened_send)
+            return
+
         if path.startswith("/api/"):
             if path == AUTH_EXCHANGE_PATH and method == "POST":
-                await self.app(scope, receive, send)
+                await self.app(scope, receive, _hardened_send)
                 return
 
             session = self.auth_manager.get_session_from_cookie_header(header_map.get(b"cookie"))
@@ -894,9 +1161,9 @@ class SecurityMiddleware:
                 state["web_session"] = session
             scope_tok = set_request_user_session(session)
             try:
-                await self.app(scope, receive, send)
+                await self.app(scope, receive, _hardened_send)
             finally:
                 reset_request_user_scope(scope_tok)
             return
 
-        await self.app(scope, receive, send)
+        await self.app(scope, receive, _hardened_send)

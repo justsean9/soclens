@@ -10,21 +10,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from soclens.config import (
+from soclens.core_config.config import (
     SecretStoreConfig,
     get_local_llm_config,
     get_secret_store_config,
     hydrate_secrets_from_store,
 )
-from soclens.secret_stores import build_secret_store_provider
-from soclens.secret_stores.base import (
-    SecretCatalogEntry,
-    SecretStoreAuthError,
-    SecretStoreError,
-    SecretStoreNotFoundError,
-    parse_secret_ref,
-)
-from soclens.settings import (
+from soclens.core_config.settings import (
     SECRET_MANAGED_SETTING_KEYS,
     SETTING_SPECS_BY_KEY,
     clear_session_overrides,
@@ -34,6 +26,14 @@ from soclens.settings import (
     parse_vault_secret_map,
     save_profile_settings,
     validate_settings_values,
+)
+from soclens.secret_stores import build_secret_store_provider
+from soclens.secret_stores.base import (
+    SecretCatalogEntry,
+    SecretStoreAuthError,
+    SecretStoreError,
+    SecretStoreNotFoundError,
+    parse_secret_ref,
 )
 from tests.e2e import conftest as _e2e_conftest
 from tests.e2e import v21_mocks as _v21_mocks

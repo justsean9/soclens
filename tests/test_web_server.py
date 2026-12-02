@@ -16,10 +16,10 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_tools import READONLY_TOOL_NAMES
-from soclens.client import RecordedFutureClient
-from soclens.logging_bridge import AppLogHandler
-from soclens.storage import StorageManager
+from soclens.agent.tools import READONLY_TOOL_NAMES
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.platform.logging_bridge import AppLogHandler
+from soclens.storage_repos import StorageManager
 from soclens.web import create_app, run_web_server
 
 
@@ -427,7 +427,7 @@ def test_create_app_and_unlock_survive_unreachable_external_db(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    from soclens.settings import (
+    from soclens.core_config.settings import (
         encrypt_settings_store,
         invalidate_settings_cache,
         lock_settings,
@@ -790,6 +790,7 @@ def test_create_app_without_lifespan_captures_logs_and_sse_then_detaches_on_dele
     assert any("live-log-probe-xyz" in str(e.get("message", "")) for e in logs_res.json()["entries"])
 
     del app
+    gc.collect()
     gc.collect()
     assert rt_ref() is None
     assert sum(isinstance(h, AppLogHandler) for h in pkg_logger.handlers) == before
@@ -1357,8 +1358,7 @@ def test_relaunch_preserves_instance_id_ui_prefs_and_rehydrates_local_settings(
     # to verify local-disk settings rehydration on startup.
     import os
 
-    from soclens import settings as settings_mod
-
+    from soclens.core_config import settings as settings_mod
     missing_user_settings = tmp_path / "missing_user_cfg" / "settings.json"
     monkeypatch.delenv("SOCLENS_SETTINGS_FILE", raising=False)
     monkeypatch.setattr(settings_mod, "_DEFAULT_SETTINGS_PATH_OVERRIDE", None)
@@ -1453,7 +1453,7 @@ def test_relaunch_preserves_instance_id_ui_prefs_and_rehydrates_local_settings(
 
 
 def test_ai_first_knowledge_endpoints_dual_chat_learn_and_env_map(tmp_path: Path) -> None:
-    from soclens.splunk import SplunkClient
+    from soclens.connectors.splunk import SplunkClient
 
     class _MockWebSplunk(SplunkClient):
         def __init__(self) -> None:
@@ -1710,11 +1710,14 @@ def test_independent_splunk_s1_learning_toggles_and_tenant_fields_policy(tmp_pat
         assert pj["policy"]["env_tenant_fields"] == ["ACME_FI", "custom_fi"]
         assert pj["env_scan_started"] is True
 
-        # Wait briefly for background S1 scan thread to complete before explicit assertions
+        # Wait briefly for background S1 scan thread to start & complete before explicit assertions
         import time as _time
 
-        deadline = _time.monotonic() + 3.0
-        while rt._env_scan_inflight and _time.monotonic() < deadline:
+        deadline = _time.monotonic() + 5.0
+        while _time.monotonic() < deadline:
+            rep = rt.learning_manager.get_environment_scan_report()
+            if rep.get("last_scan_at") and not rt._env_scan_inflight:
+                break
             _time.sleep(0.02)
 
         # Status reflects independent toggles and tenant fields
@@ -1797,7 +1800,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
     import base64
     from unittest.mock import MagicMock, patch
 
-    from soclens.copilot import clear_microsoft_auth_cache
+    from soclens.copilot_runtime import clear_microsoft_auth_cache
 
     clear_microsoft_auth_cache()
     monkeypatch.setenv("SOCLENS_HOME", str(tmp_path / "ws_ms_auth_web"))
@@ -1939,7 +1942,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
             cm.__exit__.return_value = False
             return cm
 
-        with patch("soclens.copilot.ConfiguredSession", side_effect=_msal_sess_factory):
+        with patch("soclens.copilot_runtime.auth.ConfiguredSession", side_effect=_msal_sess_factory):
             start_res = asyncio.run(
                 _call_asgi(
                     app,
@@ -1993,7 +1996,7 @@ def test_microsoft_auth_endpoints_rbac_and_no_secret_leak(
 def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
     tmp_path: Path,
 ) -> None:
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     seen_chat_calls: list[dict[str, Any]] = []
     seen_inv_calls: list[dict[str, Any]] = []
@@ -2100,7 +2103,13 @@ def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
         free_js = (static_dir / "views" / "free_chat.js").read_text(encoding="utf-8")
         queue_js = (static_dir / "views" / "queue_closeout.js").read_text(encoding="utf-8")
-        settings_js = (static_dir / "views" / "settings_policy.js").read_text(encoding="utf-8")
+        settings_js = (
+            (static_dir / "views" / "settings_policy.js").read_text(encoding="utf-8")
+            + "\n"
+            + (static_dir / "views" / "settings" / "schemas_and_helpers.js").read_text(
+                encoding="utf-8"
+            )
+        )
 
         assert 'id="ffMsAuthBtn"' in index_html
         assert 'id="qMsAuthBtn"' in index_html
@@ -2114,7 +2123,7 @@ def test_copilot_stateful_conversation_parity_and_static_ui_wiring(
 
 def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) -> None:
     """Issue #35: detached/persisted AI runs, private run ACL, per-run stop, and partial progress save."""
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     stop_signals: dict[str, threading.Event] = {}
     chat_entered = threading.Event()
@@ -2187,7 +2196,7 @@ def test_ai_runs_persistence_detach_stop_and_partial_progress(tmp_path: Path) ->
                 status="cancelled" if stopped else "completed",
             )
 
-    from soclens.storage import DatabaseConfig
+    from soclens.storage_repos import DatabaseConfig
 
     shared_db = tmp_path / "ai_runs_shared.db"
     st_a = StorageManager(DatabaseConfig(sqlite_path=shared_db, analyst_id="alice", workstation_id="ws-alice"))
@@ -2354,8 +2363,8 @@ def test_dual_chat_copilot_thinking_newlines_and_stream_reset(
     """Both Free-Form Chat and Queue Triage reset intermediate Copilot narration and separate thinking steps with newlines."""
     import re
 
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
-    from soclens.storage import DatabaseConfig
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage_repos import DatabaseConfig
 
     storage = StorageManager(DatabaseConfig(sqlite_path=tmp_path / "dual_parity.db", analyst_id="alice"))
     storage.ensure_schema()
@@ -2489,7 +2498,7 @@ def test_multiprofile_web_ai_isolation_session_identity_and_queue_detail_full_pa
     tmp_path: Path,
 ) -> None:
     """Verify web APIs isolate Settings Profiles & User Profiles across Free-Form and Queue Triage, and /api/queue/detail returns full panel+chat metadata."""
-    from soclens.agent_orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
 
     class _ProfileAwareStubOrchestrator:
         _llm_client_factory = None
@@ -2727,6 +2736,403 @@ def test_multiprofile_web_ai_isolation_session_identity_and_queue_detail_full_pa
         assert st_bob_after["personal_credentials_active"]["splunk_es"] is True
     finally:
         rt.cleanup()
+
+
+def test_sse_nonblocking_poll_sync_throttle_batch_runs_and_copilot_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify SSE status offload, watermark diff throttling, batch /api/ai/runs, and instant Copilot D2E stop."""
+    import http.server
+
+    from soclens.core_config.config import get_local_llm_config
+    from soclens.llm_runtime import LocalLLMClient
+    from soclens.storage_repos import DatabaseConfig
+    from soclens.web.state import _poll_live_sync_step
+
+    d2e_stream_entered = threading.Event()
+    release_d2e = threading.Event()
+
+    class _SlowD2EServer(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(length)
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/d2e/conversations":
+                body = b'{"conversation":{"id":"d2e-web-1"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("x-ms-conversationid", "d2e-web-1")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+            if path_only == "/d2e/conversations/d2e-web-1":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = (
+                    b'event: activity\n'
+                    b'data: {"type":"message","text":"Querying Defender logs...","entities":[{"type":"streaminfo","streamType":"informative"}]}\n\n'
+                )
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.flush()
+                d2e_stream_entered.set()
+                release_d2e.wait(timeout=15.0)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowD2EServer)
+    d2e_url = f"http://127.0.0.1:{srv.server_address[1]}/d2e/conversations?api-version=2022-03-01-preview"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    ws = tmp_path / "ws_perf_stop"
+    ws.mkdir()
+    st = StorageManager(DatabaseConfig(sqlite_path=ws / "perf.db", analyst_id="alice"))
+    st.ensure_schema()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="perf-tok",
+        session_state={"storage": st, "preload_alerts": False},
+    )
+    rt = app.state.runtime
+    hdrs = _auth_headers(app, token="perf-tok")
+    try:
+        # 1. SSE /api/events/stream must offload get_status_payload() off the asyncio event loop
+        orig_get_status = rt.get_status_payload
+
+        def _slow_status(*a: Any, **kw: Any) -> dict[str, Any]:
+            time.sleep(0.25)
+            return orig_get_status(*a, **kw)
+
+        monkeypatch.setattr(rt, "get_status_payload", _slow_status)
+
+        async def _check_concurrent_session() -> tuple[ASGIResponse, ASGIResponse]:
+            t_sse = asyncio.create_task(_call_asgi(app, "GET", "/api/events/stream", query_string="once=1", headers=hdrs))
+            await asyncio.sleep(0.03)
+            t0 = time.monotonic()
+            sess_res = await _call_asgi(app, "GET", "/api/auth/session", headers=hdrs)
+            sess_elapsed = time.monotonic() - t0
+            assert sess_elapsed < 0.15, f"/api/auth/session blocked on event loop: {sess_elapsed:.3f}s"
+            sse_res = await t_sse
+            return sse_res, sess_res
+
+        sse_res, sess_res = asyncio.run(_check_concurrent_session())
+        assert sse_res.status == 200 and sess_res.status == 200
+        monkeypatch.setattr(rt, "get_status_payload", orig_get_status)
+
+        # 2. _poll_live_sync_step does not spam ai_run_updated when only updated_at bumps
+        async def _check_live_sync() -> list[str]:
+            sub = rt.sse_bus.subscribe()
+            try:
+                watch_state: dict[str, Any] = {}
+                rt.storage.upsert_ai_run(
+                    run_id="run-sync-1",
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    status="running",
+                    phase="Working",
+                )
+                rt.register_active_ai_run(
+                    "run-sync-1",
+                    stop_event=threading.Event(),
+                    done_event=threading.Event(),
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                )
+                _poll_live_sync_step(weakref.ref(rt), watch_state)
+                rt.storage.upsert_ai_run(
+                    run_id="run-sync-1",
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    status="running",
+                    phase="Working",
+                    partial_content="More text",
+                )
+                rt.storage.upsert_live_chat_state(
+                    scope_type="freeform",
+                    scope_id="thread-x",
+                    actor_id="alice",
+                    client_id="c1",
+                    kind="stream",
+                    payload={"run_id": "run-sync-1", "status": "running", "content": "More text"},
+                )
+                _poll_live_sync_step(weakref.ref(rt), watch_state)
+                await asyncio.sleep(0.02)
+                emitted_events: list[str] = []
+                while not sub.queue.empty():
+                    emitted_events.append(sub.queue.get_nowait()[0])
+                return emitted_events
+            finally:
+                rt.unregister_active_ai_run("run-sync-1")
+                rt.sse_bus.unsubscribe(sub)
+
+        emitted_events = asyncio.run(_check_live_sync())
+        assert "ai_run_updated" not in emitted_events
+        assert "chat_live_state" not in emitted_events
+
+        # 3. ai_runs_list_endpoint avoids N+1 get_freeform_thread calls
+        th = asyncio.run(
+            _call_asgi(app, "POST", "/api/ai/threads", headers=hdrs, json_body={"title": "Batch Check"})
+        ).json()["thread"]
+        for idx in range(5):
+            st.upsert_ai_run(run_id=f"run-batch-{idx}", scope_type="freeform", scope_id=th["id"], actor_id="alice", status="completed")
+
+        thread_get_calls = 0
+        orig_get_thread = st.get_freeform_thread
+
+        def _counting_get_thread(*a: Any, **kw: Any) -> Any:
+            nonlocal thread_get_calls
+            thread_get_calls += 1
+            return orig_get_thread(*a, **kw)
+
+        monkeypatch.setattr(st, "get_freeform_thread", _counting_get_thread)
+        listed = asyncio.run(_call_asgi(app, "GET", "/api/ai/runs", query_string="scope_type=freeform", headers=hdrs))
+        assert listed.status == 200
+        assert len(listed.json()["runs"]) >= 5
+        assert thread_get_calls == 0
+        monkeypatch.setattr(st, "get_freeform_thread", orig_get_thread)
+
+        # 4. End-to-end Copilot D2E /api/ai/chat/stream + POST /stop transitions to cancelled immediately
+        cfg = get_local_llm_config(
+            provider="copilot_studio",
+            ms_d2e_url=d2e_url,
+            ms_auth_mode="token",
+            ms_bearer_token="tok-d2e",
+            timeout=15.0,
+        )
+        rt.ai_orchestrator._llm_client_factory = lambda: LocalLLMClient(cfg, max_retries=0)
+        stream_holder: dict[str, Any] = {}
+
+        def _run_chat() -> None:
+            stream_holder["res"] = asyncio.run(
+                _call_asgi(
+                    app,
+                    "POST",
+                    "/api/ai/chat/stream",
+                    headers=hdrs,
+                    json_body={"prompt": "Hunt Defender notables", "thread_id": th["id"], "enable_tools": False},
+                )
+            )
+
+        th_chat = threading.Thread(target=_run_chat, daemon=True)
+        th_chat.start()
+        assert d2e_stream_entered.wait(timeout=3.0)
+
+        active_runs = asyncio.run(
+            _call_asgi(app, "GET", "/api/ai/runs", query_string="active_only=1", headers=hdrs)
+        ).json()["runs"]
+        run_id = next(r["run_id"] for r in active_runs if r["scope_id"] == th["id"])
+
+        t_stop = time.monotonic()
+        stop_res = asyncio.run(_call_asgi(app, "POST", f"/api/ai/runs/{run_id}/stop", headers=hdrs))
+        assert stop_res.status == 200
+        th_chat.join(timeout=2.5)
+        assert not th_chat.is_alive(), "Copilot D2E chat thread hung instead of aborting on stop!"
+        assert (time.monotonic() - t_stop) < 2.0
+
+        detail = asyncio.run(_call_asgi(app, "GET", f"/api/ai/runs/{run_id}", headers=hdrs)).json()["run"]
+        assert detail["is_active"] is False
+        assert detail["status"] == "cancelled"
+    finally:
+        release_d2e.set()
+        rt.cleanup()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_dual_chat_openai_ollama_thinking_turn2_phase_reset_and_queue_reload_persistence(
+    tmp_path: Path,
+) -> None:
+    """OpenAI and Ollama update Turn 2+ reasoning phases, reset pre-tool stream text, and persist Queue thinking_steps across reloads."""
+    import re
+
+    from soclens.agent.orchestrator import ChatTurnResult, InvestigationResult
+    from soclens.storage_repos import DatabaseConfig
+
+    db_path = tmp_path / "dual_noncopilot.db"
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))
+    storage.ensure_schema()
+
+    class NonCopilotStub:
+        _llm_client_factory = None
+
+        def chat(self, **kwargs: Any) -> ChatTurnResult:
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("stream_callback")
+            on_status = kwargs.get("status_callback")
+            on_tool = kwargs.get("tool_event_callback")
+            if callable(on_status):
+                on_status("Waiting on openai (gpt-4o) turn 1…")
+            if callable(on_think):
+                on_think("Initial T1 reasoning.")
+            if callable(on_tok):
+                on_tok("Let me check Splunk notables for this IP.")
+            if callable(on_status):
+                on_status("Executing tools — continuing investigation…")
+            if callable(on_tool):
+                on_tool({"kind": "tool_start", "tool_name": "splunk_search", "step": 1})
+                on_tool({"kind": "tool_result", "tool_name": "splunk_search", "ok": True, "summary": "ok", "step": 1})
+            if callable(on_status):
+                on_status("Waiting on openai (gpt-4o) turn 2…")
+            if callable(on_think):
+                on_think("Turn 2 deep correlation.")
+            final_txt = "Final verified OpenAI verdict."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return ChatTurnResult(
+                run_id=str(kwargs.get("run_id") or "run-oai-ff"),
+                session_id=str(kwargs.get("session_id") or "default"),
+                provider="openai",
+                model="gpt-4o",
+                content=final_txt,
+                tool_calls=[{"tool_name": "splunk_search", "ok": True}],
+                blocked_actions=[],
+                status="completed",
+                thinking_steps=["Initial T1 reasoning.\nTurn 2 deep correlation."],
+            )
+
+        def investigate(self, **kwargs: Any) -> InvestigationResult:
+            on_status = kwargs.get("status_callback")
+            on_think = kwargs.get("thinking_callback")
+            on_tok = kwargs.get("token_callback")
+            if callable(on_status):
+                on_status("Waiting on ollama (qwen3:8b) turn 1…")
+            if callable(on_think):
+                on_think("Ollama step 1 reasoning.")
+            if callable(on_tok):
+                on_tok("Let me run local DB check first.")
+            if callable(on_status):
+                on_status("Executing tools — continuing investigation…")
+            if callable(on_status):
+                on_status("Waiting on ollama (qwen3:8b) turn 2…")
+            if callable(on_think):
+                on_think("Ollama step 2 verified synthesis.")
+            final_txt = "VERDICT: False Positive\nVerified benign scheduled task."
+            if callable(on_tok):
+                on_tok(final_txt)
+            return InvestigationResult(
+                run_id=str(kwargs.get("run_id") or "run-ol-q"),
+                event_key=str(kwargs.get("event_key") or "es::ol-q"),
+                mode=kwargs.get("mode") or "full_investigation",
+                provider="ollama",
+                model="qwen3:8b",
+                question=str(kwargs.get("question") or ""),
+                status="completed",
+                answer_markdown=final_txt,
+                tool_calls=[{"tool_name": "rf_lookup_ioc", "ok": True}],
+                blocked_actions=[],
+                thinking_steps=["Ollama step 1 reasoning.\nOllama step 2 verified synthesis."],
+            )
+
+    ws = tmp_path / "ws_noncopilot"
+    ws.mkdir()
+    app = create_app(
+        workspace_dir=ws,
+        admin_enabled=True,
+        bootstrap_token="noncp-tok",
+        session_state={"storage": storage, "preload_alerts": False},
+    )
+    app.state.runtime.ai_orchestrator = NonCopilotStub()
+    hdrs = _auth_headers(app, token="noncp-tok")
+    try:
+        # 1. Free-Form OpenAI SSE: reset_stream + Turn 2 "Reasoning / analyzing evidence…" phase + persisted thinking_steps
+        th = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/threads",
+                headers=hdrs,
+                json_body={"title": "OpenAI Multi-Turn", "is_shared": True},
+            )
+        )
+        assert th.status in (200, 201)
+        tid = th.json()["thread"]["id"]
+
+        ff_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/chat/stream",
+                headers=hdrs,
+                json_body={"prompt": "Hunt suspicious IP", "thread_id": tid},
+            )
+        )
+        assert ff_res.status == 200
+        assert '"reset_stream": true' in ff_res.text
+        phase_events = [
+            json.loads(m.group(1))
+            for m in re.finditer(r"event: phase\ndata: (\{.*\})", ff_res.text)
+        ]
+        turn2_idx = next(
+            i for i, p in enumerate(phase_events) if "turn 2" in str(p.get("phase") or "").lower()
+        )
+        assert any(
+            "reasoning / analyzing evidence" in str(p.get("phase") or "").lower()
+            for p in phase_events[turn2_idx + 1 :]
+        )
+        done_match = re.search(r"event: done\ndata: (\{.*\})", ff_res.text)
+        assert done_match is not None
+        done_data = json.loads(done_match.group(1))
+        assert done_data["content"] == "Final verified OpenAI verdict."
+        assert done_data["thinking_steps"] == [
+            "Initial T1 reasoning.\nTurn 2 deep correlation."
+        ]
+
+        # 2. Queue Ollama investigate persists thinking_steps into DB across reload (/api/ai/panels)
+        ev_key = "splunk_es::default::ol-persist-1"
+        q_res = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/ai/investigate",
+                headers=hdrs,
+                json_body={
+                    "event_key": ev_key,
+                    "chat_id": "default",
+                    "event_context": "ctx",
+                    "mode": "full_investigation",
+                    "question": "Investigate alert",
+                },
+            )
+        )
+        assert q_res.status == 200
+        q_result = q_res.json()["result"]
+        assert q_result["answer_markdown"] == "VERDICT: False Positive\nVerified benign scheduled task."
+        assert q_result["thinking_steps"] == [
+            "Ollama step 1 reasoning.\nOllama step 2 verified synthesis."
+        ]
+
+        panels_res = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/ai/panels",
+                query_string=f"event_key={ev_key}&chat_id=default",
+                headers=hdrs,
+            )
+        )
+        assert panels_res.status == 200
+        saved_panels = panels_res.json()["panels"]
+        assert len(saved_panels) == 1
+        assert saved_panels[0]["thinking_steps"] == [
+            "Ollama step 1 reasoning.\nOllama step 2 verified synthesis."
+        ]
+    finally:
+        app.state.runtime.cleanup()
+
+
 
 
 

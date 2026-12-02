@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 import tests.e2e.v21_mocks as _v21
-from soclens.config import get_s1_tier_config, get_sentinelone_config
-from soclens.sentinelone import SentinelOneClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.core_config.config import get_s1_tier_config, get_sentinelone_config
 
 if TYPE_CHECKING:
     from tests.e2e.v21_mocks import MockSentinelOneServer

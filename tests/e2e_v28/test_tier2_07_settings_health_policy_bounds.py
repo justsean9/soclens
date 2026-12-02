@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from soclens.settings import encrypt_settings_store
+from soclens.core_config.settings import encrypt_settings_store
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import (
     READONLY_32_TOOLS,
@@ -64,11 +64,11 @@ def _service_is_healthy(entry: dict[str, Any]) -> bool:
 
 @pytest.mark.feature("F13")
 def test_settings_rejects_invalid_values_types_and_wrong_unlock_passphrase(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """POST /api/settings rejects unknown keys, invalid types/choices/URLs, newlines, and bad unlock."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     invalid_settings_cases = [
         {"totally_unknown_setting_xyz": "abc"},
@@ -205,11 +205,11 @@ def test_settings_health_non_blocking_partial_service_failure(
 
 @pytest.mark.feature("F15")
 def test_ai_policy_rejects_unknown_tool_name_and_invalid_learning_mode(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
 ) -> None:
     """POST/PATCH /api/ai/policy never enables unknown tools or persists invalid learning_mode."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     for method in ("POST", "PATCH"):
         bad_tool = client.request(
@@ -282,12 +282,12 @@ def test_ai_policy_rejects_unknown_tool_name_and_invalid_learning_mode(
 
 @pytest.mark.feature("F15")
 def test_ai_chat_stream_rejected_when_kill_switch_engaged(
-    authed_v28_client: V28ClientBundle,
+    authed_admin_client: V28ClientBundle,
     mock_llm_http: MockLLMHTTPServer,
 ) -> None:
     """POST /api/ai/chat/stream halts (403/423 or cancelled SSE, 0 LLM calls) when Kill Switch is active."""
-    client = authed_v28_client.client
-    headers = authed_v28_client.headers
+    client = authed_admin_client.client
+    headers = authed_admin_client.headers
 
     engage = client.post("/api/ai/kill-switch", json={"active": True}, headers=headers)
     assert engage.status_code == 200

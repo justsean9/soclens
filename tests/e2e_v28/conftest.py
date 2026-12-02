@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from soclens.client import RecordedFutureClient
-from soclens.llm import LocalLLMClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.llm_runtime import LocalLLMClient
 from soclens.web import create_app
 from tests.e2e_v28.mocks import (
     ASGIWebTestClient,
@@ -309,12 +309,28 @@ def _build_authed_bundle(
         wire_http_mocks=True,
     )
     headers = exchange_web_auth(client, token)
+    runtime = app.state.runtime
+    auth_mgr = getattr(runtime, "auth_manager", None)
+    sid = client.cookies.get("soclens_session") if hasattr(client, "cookies") else None
+    analyst_id = runtime.get_active_user_analyst_id() or "v28_analyst"
+    personal_creds = {
+        ("recorded_future", "primary"): {"secrets": {"api_token": "test-rf-token"}},
+        ("sentinelone", "primary"): {"secrets": {"api_token": "test-s1-token"}},
+        ("splunk", "primary"): {"secrets": {"token": "test-splunk-token"}},
+        ("splunk_es", "primary"): {"secrets": {"token": "test-splunk-token"}},
+    }
+    if auth_mgr is not None and sid:
+        auth_mgr.set_session_user_unlocked(sid, analyst_id=analyst_id, dek=b"0" * 32, unlocked=True)
+    with runtime._user_cred_lock:
+        runtime._active_user_analyst_id = analyst_id
+        runtime._active_user_creds = {k: dict(v) for k, v in personal_creds.items()}
+        runtime._user_creds_by_analyst[analyst_id.lower()] = {k: dict(v) for k, v in personal_creds.items()}
     return V28ClientBundle(
         client=client,
         app=app,
         headers=headers,
         csrf_headers=dict(headers),
-        runtime=app.state.runtime,
+        runtime=runtime,
         token=token,
         mocks={
             "rf": mock_rf_http,

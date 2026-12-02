@@ -240,7 +240,7 @@ def test_run_web_server_empty_db_logs_startup_and_prints_url_without_token_in_de
     import threading
     import time
 
-    from soclens.settings import clear_session_overrides, invalidate_settings_cache
+    from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
 
     monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(tmp_path / "settings.json"))
     for key in (
@@ -430,3 +430,31 @@ const shell = { escapeHtml: (s) => String(s ?? ""), showToast: () => {}, applySt
 """
     proc = subprocess.run([node_bin, "-e", harness, str(settings_js)], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+def test_static_css_brace_balance_and_core_layout_selectors() -> None:
+    """Verify styles.css and all modular CSS files have balanced braces and core layout selectors."""
+    static_dir = Path(__file__).resolve().parent.parent / "soclens" / "web" / "static"
+    css_files = [static_dir / "styles.css", *sorted((static_dir / "styles").glob("*.css"))]
+    for css_file in css_files:
+        text = css_file.read_text(encoding="utf-8")
+        depth = 0
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for ch in line:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    assert depth >= 0, f"{css_file.name}:{line_no} has unmatched closing brace"
+        assert depth == 0, f"{css_file.name} has unclosed CSS brace(s): depth={depth}"
+
+    main_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    for required_sel in (
+        ".app-shell",
+        ".freeform-layout",
+        ".workspace-split",
+        ".pane-details",
+        ".admin-shell",
+        ".settings-shell",
+    ):
+        assert required_sel in main_css, f"styles.css is missing core layout selector {required_sel}"

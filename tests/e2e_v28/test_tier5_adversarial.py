@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
-from soclens.agent_tools import FORBIDDEN_MUTATING_METHOD_NAMES
-from soclens.alert_cache import CACHE_SOURCE_S1
-from soclens.client import RecordedFutureClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
+from soclens.agent.tools import FORBIDDEN_MUTATING_METHOD_NAMES
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.events import CACHE_SOURCE_S1
 from soclens.web.security import StreamingSecretRedactor, redact_web_payload
 from tests.e2e_v28.conftest import V28ClientBundle
 from tests.e2e_v28.mocks import (
@@ -780,6 +780,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "get_alert_v3",
                 "get_alert_v3_hits",
                 "get_alert_v3_image",
+                "discover_rf_users",
                 "get_analyst_note_attachment",
                 "get_case_eligible_assignees",
                 "get_detection_rule_entities",
@@ -790,6 +791,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "get_malware_categories",
                 "get_malware_threat_map",
                 "get_playbook_alert",
+                "get_playbook_alert_assignees",
                 "get_playbook_alert_image",
                 "get_playbook_alert_metadata",
                 "get_playbook_alert_preview",
@@ -807,6 +809,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "identity_lookup",
                 "identity_password_lookup",
                 "identity_search",
+                "is_rf_closed_status",
                 "links_metadata_entities",
                 "links_metadata_events",
                 "links_metadata_sections",
@@ -822,6 +825,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "pfi_list_tasks",
                 "pfi_pickup_data",
                 "reload_from_config",
+                "rf_in_progress_status",
                 "riskrecon_get_breach_events",
                 "riskrecon_get_findings",
                 "riskrecon_get_hosts",
@@ -891,9 +895,11 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "list_cloud_alerts",
                 "list_exclusions",
                 "list_groups",
+                "list_installed_applications",
                 "list_rbac_roles",
                 "list_service_users",
                 "list_sites",
+                "list_threat_notes",
                 "list_threats",
                 "list_unified_alerts",
                 "list_users",
@@ -906,12 +912,16 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
             {
                 "check_connection",
                 "close",
+                "discover_accessible_indexes",
+                "discover_index_sourcetype_map",
                 "get_current_user",
                 "get_job_results",
+                "list_index_sourcetypes",
                 "list_indexes",
                 "list_saved_searches",
                 "list_users",
                 "run_search",
+                "sample_index_sourcetype_fields",
             }
         ),
         SplunkESClient: frozenset(
@@ -925,6 +935,8 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "get_history",
                 "get_identity",
                 "get_risk_scores",
+                "is_closed_status",
+                "is_in_progress_status",
                 "list_adaptive_response_actions",
                 "list_correlation_searches",
                 "list_es_detections",
@@ -933,6 +945,8 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "list_modaction_invocations",
                 "list_notables",
                 "list_notes",
+                "list_notes_bulk",
+                "list_notes_hybrid",
                 "list_queues",
                 "list_risk_events",
                 "list_threat_collections",
@@ -941,6 +955,7 @@ def test_forbidden_mutating_method_names_covers_all_client_mutations() -> None:
                 "lookup_identity",
                 "query_findings_hybrid",
                 "query_threat_intel",
+                "reset_capability_cache",
             }
         ),
     }
@@ -1130,7 +1145,7 @@ def test_settings_session_overrides_rejects_unknown_and_invalid_values(
     authed_v28_client: V28ClientBundle,
 ) -> None:
     """POST /api/settings session_overrides & target='session' reject unknown keys and invalid values with 400 without mutating runtime settings."""
-    from soclens.settings import get_effective_setting
+    from soclens.core_config.settings import get_effective_setting
 
     client = authed_v28_client.client
     headers = authed_v28_client.headers

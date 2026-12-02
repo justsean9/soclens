@@ -104,10 +104,10 @@ def test_f11_sigma_cache_preserved_on_api_500_and_empty_response(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import load_rules
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
 
     cache_path = e2e_workspace / "sigma_rules_cache.json"
     seeded = [
@@ -144,10 +144,10 @@ def test_f11_sigma_api_failure_with_no_cache_raises_cleanly(
     mock_rf_server: MockRFServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.client import RecordedFutureClient, RecordedFutureError
-    from soclens.sigma import load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient, RecordedFutureError
+    from soclens.intel_engines.sigma import load_rules
 
-    monkeypatch.setattr("soclens.client.time.sleep", lambda _s: None)
+    monkeypatch.setattr("soclens.connectors.recorded_future.transport_base.time.sleep", lambda _s: None)
 
     cache_path = e2e_workspace / "sigma_rules_cache.json"
     assert not cache_path.exists()
@@ -163,8 +163,8 @@ def test_f11_sigma_api_failure_with_no_cache_raises_cleanly(
 def test_f11_sigma_corrupted_and_empty_cache_recovery(
     e2e_workspace: Path, mock_rf_server: MockRFServer
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import load_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import load_rules
 
     cache_path = e2e_workspace / "sigma_rules_cache.json"
     client = RecordedFutureClient()
@@ -178,8 +178,8 @@ def test_f11_sigma_corrupted_and_empty_cache_recovery(
 
 @pytest.mark.feature("F11")
 def test_f11_sigma_ini_unsafe_multiline_desc_brackets_and_percent(e2e_workspace: Path) -> None:
-    from soclens.sigma import export_rules_to_splunk
-    from soclens.splunk import parse_savedsearches_files
+    from soclens.connectors.splunk import parse_savedsearches_files
+    from soclens.intel_engines.sigma import export_rules_to_splunk
 
     out_base = e2e_workspace / "ini_safety" / "savedsearches.conf"
     rules = [
@@ -223,8 +223,8 @@ def test_f11_sigma_ini_unsafe_multiline_desc_brackets_and_percent(e2e_workspace:
 
 @pytest.mark.feature("F11")
 def test_f11_sigma_null_yaml_metadata_and_malformed_rule_isolation(e2e_workspace: Path) -> None:
-    from soclens.sigma import convert_to_savedsearch_stanza, export_rules_to_splunk
-    from soclens.splunk import parse_savedsearches_files
+    from soclens.connectors.splunk import parse_savedsearches_files
+    from soclens.intel_engines.sigma import convert_to_savedsearch_stanza, export_rules_to_splunk
 
     out_base = e2e_workspace / "null_meta" / "savedsearches.conf"
     rules: list[dict[str, Any]] = [
@@ -281,8 +281,8 @@ def test_f11_sigma_null_yaml_metadata_and_malformed_rule_isolation(e2e_workspace
 def test_f11_sigma_search_rules_blank_query_and_missing_token_error(
     e2e_workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from soclens.client import RecordedFutureClient
-    from soclens.sigma import SigmaConfigurationError, load_rules, search_rules
+    from soclens.connectors.recorded_future import RecordedFutureClient
+    from soclens.intel_engines.sigma import SigmaConfigurationError, load_rules, search_rules
 
     sample_rules: list[dict[str, Any]] = [
         {"title": None, "description": None, "content": "powershell -EncodedCommand"},
@@ -305,7 +305,7 @@ def test_f11_sigma_search_rules_blank_query_and_missing_token_error(
 def test_f12_splunk_timeout_cancels_at_exact_control_url(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_job_behavior("stuck_queued")
     with SplunkValidator(poll_interval=0.1) as validator:
@@ -339,7 +339,7 @@ def test_f12_splunk_401_rejected_and_missing_credentials_raises(
     mock_splunk_server: MockSplunkServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     monkeypatch.delenv("SPLUNK_TOKEN", raising=False)
     monkeypatch.delenv("SPLUNK_USERNAME", raising=False)
@@ -363,7 +363,7 @@ def test_f12_splunk_401_rejected_and_missing_credentials_raises(
 def test_f12_splunk_500_job_create_and_dispatch_failed_state(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_fault(
         "/servicesNS/nobody/SplunkEnterpriseSecuritySuite/search/jobs",
@@ -395,7 +395,7 @@ def test_f12_splunk_500_job_create_and_dispatch_failed_state(
 def test_f12_splunk_transient_503_poll_recovery(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_job_behavior("done")
     mock_splunk_server.queue_fault(
@@ -417,7 +417,7 @@ def test_f12_splunk_transient_503_poll_recovery(
 def test_f12_splunk_parse_savedsearches_none_stanza_keys_and_empty_missing(
     e2e_workspace: Path,
 ) -> None:
-    from soclens.splunk import parse_savedsearches_files
+    from soclens.connectors.splunk import parse_savedsearches_files
 
     conf_file = e2e_workspace / "edge_savedsearches.conf"
     conf_file.write_text(
@@ -445,7 +445,7 @@ def test_f12_splunk_parse_savedsearches_none_stanza_keys_and_empty_missing(
 def test_f12_splunk_concurrent_session_and_ssl_warning_thread_safety(
     e2e_workspace: Path, mock_splunk_server: MockSplunkServer
 ) -> None:
-    from soclens.splunk import SplunkValidator
+    from soclens.connectors.splunk import SplunkValidator
 
     mock_splunk_server.set_job_behavior("done")
     with warnings.catch_warnings(record=True) as caught:
@@ -476,7 +476,7 @@ def test_f12_splunk_concurrent_session_and_ssl_warning_thread_safety(
 
 @pytest.mark.feature("F13")
 def test_f13_output_parent_dir_autocreate_and_dir_target(e2e_workspace: Path) -> None:
-    from soclens.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
+    from soclens.ops.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "out_ws")
     nested_zip = e2e_workspace / "a" / "b" / "c" / "custom_bundle.zip"
@@ -492,7 +492,7 @@ def test_f13_output_parent_dir_autocreate_and_dir_target(e2e_workspace: Path) ->
 
 @pytest.mark.feature("F13")
 def test_f13_excludes_secrets_vcs_caches_and_self_zip(e2e_workspace: Path) -> None:
-    from soclens.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
+    from soclens.ops.bundler import DEFAULT_BUNDLE_FILENAME, create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "exclude_ws")
     (ws / "apikey.key").write_text("SECRET-KEY", encoding="utf-8")
@@ -519,7 +519,7 @@ def test_f13_missing_or_file_workspace_raises_and_cli_nonzero(
     e2e_workspace: Path,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     missing_dir = e2e_workspace / "does_not_exist"
     with pytest.raises(FileNotFoundError):
@@ -535,7 +535,7 @@ def test_f13_missing_or_file_workspace_raises_and_cli_nonzero(
 
 @pytest.mark.feature("F13")
 def test_f13_target_platform_cross_os_filters_native_binaries(e2e_workspace: Path) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "cross_ws")
     for label in ("win_amd64", "pure"):
@@ -556,7 +556,7 @@ def test_f13_wheelhouse_offline_failure_and_mocked_success(
     monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "wh_ws")
     empty_links = e2e_workspace / "empty_links"
@@ -603,7 +603,7 @@ def test_f13_wheelhouse_offline_failure_and_mocked_success(
 
 @pytest.mark.feature("F13")
 def test_f13_zip_path_traversal_and_normalization_guard(e2e_workspace: Path) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     ws = _stage_bundle_workspace(e2e_workspace / "traversal_ws")
     bundle_path = create_bundle(ws, output_path=e2e_workspace / "safe_paths.zip")

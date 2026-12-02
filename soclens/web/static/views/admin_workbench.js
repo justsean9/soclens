@@ -6,6 +6,15 @@
   const Ctx = window.SOCLensCtxMenu;
   if (!Views || !API) return;
 
+  const AHelpers = window.SOCLensAdminHelpers;
+  if (!AHelpers) return;
+  const el = AHelpers.el;
+  const guessListTypeForIoc = AHelpers.guessListTypeForIoc;
+  const formatEntityLabel = AHelpers.formatEntityLabel;
+  const formatEntityId = AHelpers.formatEntityId;
+  const formatEntityType = AHelpers.formatEntityType;
+  const clonePolicyObj = AHelpers.clonePolicyObj;
+
   const SUBTABS = [
     { id: "dashboard", label: "1. Diagnostics & DB (/api/admin/dashboard)" },
     { id: "watchlists", label: "2. RF Watchlists (21 ListTypes)" },
@@ -207,51 +216,12 @@
     error: "",
   };
 
-  function el(tag, attrs, text) {
-    const node = document.createElement(tag);
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k === "className") node.className = v;
-        else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
-        else if (k === "disabled" || k === "checked" || k === "selected") node[k] = Boolean(v);
-        else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-      }
-    }
-    if (text !== undefined && text !== null) {
-      node.textContent = String(text);
-    }
-    return node;
-  }
-
   function isDryRun() {
     return shell ? shell.isDryRun() : false;
   }
 
   function isAdminEnabled() {
     return shell ? shell.isAdminEnabled() : false;
-  }
-
-  function guessListTypeForIoc(ioc) {
-    const v = String(ioc || "").trim().toLowerCase();
-    if (/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(v) || v.startsWith("ip:")) return "ip";
-    if (/^[a-f0-9]{32}$|^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(v) || v.startsWith("hash:")) return "hash";
-    if (v.includes(".") && !v.includes(" ")) return "domain";
-    return "entity";
-  }
-
-  function formatEntityLabel(entry) {
-    const ent = (entry && entry.entity) || entry || {};
-    return String(ent.name || ent.id || entry.name || entry.id || "");
-  }
-
-  function formatEntityId(entry) {
-    const ent = (entry && entry.entity) || entry || {};
-    return String(ent.id || ent.name || "");
-  }
-
-  function formatEntityType(entry) {
-    const ent = (entry && entry.entity) || entry || {};
-    return String(ent.type || "");
   }
 
   async function requireConfirmUnlessDryRun(title, desc, btnLabel) {
@@ -554,10 +524,6 @@
       aiPolicyAdminState.t2ErrorMsg = err.message || "Failed to update Tier 2 password.";
       renderBody();
     }
-  }
-
-  function clonePolicyObj(pol) {
-    return pol ? JSON.parse(JSON.stringify(pol)) : null;
   }
 
   async function loadAdminAiPolicy() {
@@ -1681,7 +1647,14 @@
 
     const lFilter = el("div", { style: { display: "flex", gap: "5px", padding: "7px", borderBottom: "1px solid var(--border)" } });
     const lSearch = el("input", { className: "input", type: "search", placeholder: "Filter lists...", value: wlState.listSearch });
-    lSearch.addEventListener("input", function () { wlState.listSearch = lSearch.value; renderWatchlistRows(); });
+    let lSearchTimer = null;
+    lSearch.addEventListener("input", function () {
+      clearTimeout(lSearchTimer);
+      lSearchTimer = setTimeout(function () {
+        wlState.listSearch = lSearch.value;
+        renderWatchlistRows();
+      }, 140);
+    });
     const lTypeSel = el("select", { className: "select", style: { width: "125px" } });
     lTypeSel.appendChild(el("option", { value: "ALL", selected: wlState.listTypeFilter === "ALL" }, "Type: All (21)"));
     for (const lt of wlState.listTypes) {
@@ -1995,7 +1968,14 @@
       // Entity filter + bulk actions
       const fBar = el("div", { style: { padding: "6px 10px", display: "flex", gap: "6px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", borderBottom: "1px solid var(--border)" } });
       const eSearch = el("input", { className: "input", style: { width: "220px" }, type: "search", placeholder: "Filter entities...", value: wlState.entitySearch });
-      eSearch.addEventListener("input", function () { wlState.entitySearch = eSearch.value; renderWatchlistEntitiesTable(); });
+      let eSearchTimer = null;
+      eSearch.addEventListener("input", function () {
+        clearTimeout(eSearchTimer);
+        eSearchTimer = setTimeout(function () {
+          wlState.entitySearch = eSearch.value;
+          renderWatchlistEntitiesTable();
+        }, 140);
+      });
       fBar.appendChild(eSearch);
 
       if (wlState.checkedEntityIds.size > 0) {

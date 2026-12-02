@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-import soclens.settings as settings_mod
-import soclens.settings_crypto as crypto_mod
+import soclens.core_config.crypto as crypto_mod
+import soclens.core_config.settings as settings_mod
 from soclens.cli import main as cli_main
 
 
@@ -326,7 +326,7 @@ def test_platform_keystore_backends_dpapi_macos_keychain_and_linux_secret_servic
     monkeypatch.setenv("SOCLENS_SETTINGS_KEYSTORE", crypto_mod.KEY_PROTECTION_MACOS_KEYCHAIN)
     with (
         patch.object(crypto_mod, "_find_macos_security_bin", return_value="/usr/bin/security"),
-        patch.object(crypto_mod.subprocess, "run", side_effect=_fake_mac_run),
+        patch("soclens.core_config.crypto.os_keystores.subprocess.run", side_effect=_fake_mac_run),
     ):
         settings_mod.save_profile_settings({"rf_api_token": "macos-keychain-tok"}, settings_path=cfg_mac)
         env_mac = json.loads(cfg_mac.read_text(encoding="utf-8"))
@@ -368,7 +368,7 @@ def test_platform_keystore_backends_dpapi_macos_keychain_and_linux_secret_servic
     monkeypatch.setenv("SOCLENS_SETTINGS_KEYSTORE", crypto_mod.KEY_PROTECTION_LINUX_SECRET_SERVICE)
     with (
         patch.object(crypto_mod, "_find_linux_secret_tool", return_value="/usr/bin/secret-tool"),
-        patch.object(crypto_mod.subprocess, "run", side_effect=_fake_linux_run),
+        patch("soclens.core_config.crypto.os_keystores.subprocess.run", side_effect=_fake_linux_run),
     ):
         settings_mod.save_profile_settings({"rf_api_token": "linux-ss-tok"}, settings_path=cfg_linux)
         env_linux = json.loads(cfg_linux.read_text(encoding="utf-8"))

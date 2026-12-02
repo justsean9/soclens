@@ -12,9 +12,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from soclens import splunk_es, splunk_rf_enrichment
-from soclens.agent_audit import AuditEntry, AuditLogStore, redact_sensitive_data
-from soclens.agent_policy import (
+from soclens.agent.audit import AuditEntry, AuditLogStore, redact_sensitive_data
+from soclens.agent.policy import (
     SOURCE_CATEGORY_LOCAL,
     SOURCE_CATEGORY_OSINT,
     SOURCE_CATEGORY_RF,
@@ -25,7 +24,7 @@ from soclens.agent_policy import (
     AIPolicyStore,
     evaluate_tool_permission,
 )
-from soclens.agent_tools import (
+from soclens.agent.tools import (
     FORBIDDEN_MUTATING_METHOD_NAMES,
     READONLY_TOOL_NAMES,
     ReadOnlyToolRegistry,
@@ -35,13 +34,15 @@ from soclens.agent_tools import (
     build_default_readonly_registry,
     validate_readonly_spl,
 )
-from soclens.client import RecordedFutureClient
-from soclens.config import ConfigurationError
-from soclens.osint import OSINTSectionOutcome
-from soclens.sentinelone import SentinelOneClient
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import SplunkESClient
-from soclens.splunk_rf_enrichment import SplunkRFEnricher
+from soclens.connectors import splunk_es
+from soclens.connectors.osint import OSINTSectionOutcome
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk import rf_enrichment as splunk_rf_enrichment
+from soclens.connectors.splunk.rf_enrichment import SplunkRFEnricher
+from soclens.connectors.splunk_es import SplunkESClient
+from soclens.core_config.config import ConfigurationError
 
 
 def _full_enabled_policy(**overrides: Any) -> AIPolicyConfig:
@@ -828,7 +829,7 @@ def test_all_32_readonly_tool_wrappers_with_mocked_clients_and_lazy_factories(
     fake_dossier.to_dict.return_value = {"query": "CVE-2024-1234", "sections": {"rf": {}}}
     mock_research_fn = MagicMock(return_value=fake_dossier)
 
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(DatabaseConfig(sqlite_path=tmp_path / "gov.db"))
     storage.ensure_schema()
@@ -3173,7 +3174,7 @@ def test_policy_high_budget_bounds_kill_switch_fields_and_env_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_policy import format_kill_switch_hotkey_badge
+    from soclens.agent.policy import format_kill_switch_hotkey_badge
 
     monkeypatch.setenv("SOCLENS_HOME", str(tmp_path))
     monkeypatch.delenv("SOCLENS_AI_MAX_TOOL_STEPS", raising=False)
@@ -3260,7 +3261,7 @@ def test_evaluate_tool_permission_ai_kill_switch_fail_closed() -> None:
 
 
 def test_local_db_tools_edge_cases_and_policy_gating(tmp_path: Path) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     # 1. With storage=None, local_* tools fail gracefully with ok=True and empty results
     reg_none = build_default_readonly_registry(storage=None)

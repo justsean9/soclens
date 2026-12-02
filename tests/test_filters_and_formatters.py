@@ -11,8 +11,26 @@ from pathlib import Path
 import pytest
 
 from soclens import cli
-from soclens.config import configure_logging
-from soclens.filters import (
+from soclens.connectors.recorded_future.formatters import (
+    _build_whois_rows,
+    _collect_playbook_dns_rows,
+    _format_playbook_log_entry,
+    extract_alerts_v3,
+    is_alert_v3_detail_stale,
+    is_playbook_detail_stale,
+    normalize_alert_v3,
+    normalize_playbook_alert,
+    normalize_status_key,
+    normalize_v2_record,
+    status_matches_filter,
+)
+from soclens.connectors.sentinelone.formatters import (
+    format_s1_value,
+    pretty_s1_label,
+    summarize_mitigation_status,
+)
+from soclens.core_config.config import configure_logging
+from soclens.events.filters import (
     assignee_matches_filter,
     build_alerts_v3_triggered_param,
     build_case_date_range,
@@ -26,7 +44,7 @@ from soclens.filters import (
     timeframe_label,
     timestamp_matches_timeframe,
 )
-from soclens.logging_bridge import (
+from soclens.platform.logging_bridge import (
     LOG_SOURCE_OPTIONS,
     AppLogHandler,
     AppLogStore,
@@ -34,24 +52,6 @@ from soclens.logging_bridge import (
     classify_log_source,
     infer_print_level,
     source_matches_filter,
-)
-from soclens.rf_formatters import (
-    _build_whois_rows,
-    _collect_playbook_dns_rows,
-    _format_playbook_log_entry,
-    extract_alerts_v3,
-    is_alert_v3_detail_stale,
-    is_playbook_detail_stale,
-    normalize_alert_v3,
-    normalize_playbook_alert,
-    normalize_status_key,
-    normalize_v2_record,
-    status_matches_filter,
-)
-from soclens.s1_formatters import (
-    format_s1_value,
-    pretty_s1_label,
-    summarize_mitigation_status,
 )
 
 
@@ -336,7 +336,7 @@ def test_tui_completely_removed_from_package_and_cli() -> None:
             "-c",
             (
                 "import importlib, sys\n"
-                "import soclens.cli, soclens.config, soclens.web.app, soclens.filters, soclens.logging_bridge\n"
+                "import soclens.cli, soclens.core_config.config, soclens.web.app, soclens.events.filters, soclens.platform.logging_bridge\n"
                 "assert not any(m == 'textual' or m.startswith('textual.') for m in sys.modules)\n"
                 "assert not any(m == 'rich' or m.startswith('rich.') for m in sys.modules)\n"
                 "try:\n"

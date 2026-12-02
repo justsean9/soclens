@@ -7,16 +7,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_learning import SOCLearningManager
-from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
-from soclens.knowledge_ai import (
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.learning import SOCLearningManager
+from soclens.agent.policy import AIPolicyConfig, AIPolicyStore
+from soclens.knowledge import (
     resolve_tenant_binding,
     strip_speculative_recommendations,
     synthesize_chat_turn_lesson,
     synthesize_takeaway_lesson,
 )
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 
 

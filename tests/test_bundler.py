@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from soclens.bundler import (
+from soclens.ops.bundler import (
     DEFAULT_BUNDLE_FILENAME,
     create_bundle,
     discover_runtime_dependencies,
@@ -169,7 +169,7 @@ class TestBundler:
         fake_dist.locate_file.side_effect = lambda p: fake_site / str(p) if p else fake_site
 
         warnings_list: list[str] = []
-        with patch("soclens.bundler.importlib_metadata.distribution") as mock_dist:
+        with patch("soclens.ops.bundler.importlib_metadata.distribution") as mock_dist:
             def _dist_lookup(name: str) -> importlib_metadata.Distribution:
                 if name == "soclens":
                     raise importlib_metadata.PackageNotFoundError(name)
@@ -182,8 +182,8 @@ class TestBundler:
             assert len(dists) == 1
 
         with (
-            patch("soclens.bundler.discover_runtime_dependencies", return_value=[fake_dist]),
-            patch("soclens.bundler.importlib_metadata.version", return_value="1.0.0"),
+            patch("soclens.ops.bundler.discover_runtime_dependencies", return_value=[fake_dist]),
+            patch("soclens.ops.bundler.importlib_metadata.version", return_value="1.0.0"),
         ):
             dest = create_bundle(ws, output_path=tmp_path / "safe.zip")
 
@@ -203,8 +203,8 @@ class TestBundler:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         with (
-            patch("soclens.bundler.importlib.util.find_spec", return_value=object()),
-            patch("soclens.bundler.subprocess.run", side_effect=fake_pip_run),
+            patch("soclens.ops.bundler.importlib.util.find_spec", return_value=object()),
+            patch("soclens.ops.bundler.subprocess.run", side_effect=fake_pip_run),
         ):
             out = create_bundle(ws, output_path=tmp_path / "wh_pip.zip", wheelhouse=True)
             with zipfile.ZipFile(out, "r") as zf:
@@ -220,9 +220,9 @@ class TestBundler:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         with (
-            patch("soclens.bundler.importlib.util.find_spec", return_value=None),
-            patch("soclens.bundler.shutil.which", return_value="/usr/bin/uv"),
-            patch("soclens.bundler.subprocess.run", side_effect=fake_uv_run) as mock_run,
+            patch("soclens.ops.bundler.importlib.util.find_spec", return_value=None),
+            patch("soclens.ops.bundler.shutil.which", return_value="/usr/bin/uv"),
+            patch("soclens.ops.bundler.subprocess.run", side_effect=fake_uv_run) as mock_run,
         ):
             out_uv = create_bundle(
                 ws,
@@ -237,17 +237,17 @@ class TestBundler:
                 assert "requests/__init__.py" in set(zf.namelist())
 
         with (
-            patch("soclens.bundler.importlib.util.find_spec", return_value=None),
-            patch("soclens.bundler.shutil.which", return_value=None),
+            patch("soclens.ops.bundler.importlib.util.find_spec", return_value=None),
+            patch("soclens.ops.bundler.shutil.which", return_value=None),
         ):
             with pytest.raises(RuntimeError, match="requires either 'pip' or 'uv'"):
                 create_bundle(ws, output_path=tmp_path / "wh_fail.zip", wheelhouse=True)
 
         with (
-            patch("soclens.bundler.importlib.util.find_spec", return_value=None),
-            patch("soclens.bundler.shutil.which", return_value="/usr/bin/uv"),
+            patch("soclens.ops.bundler.importlib.util.find_spec", return_value=None),
+            patch("soclens.ops.bundler.shutil.which", return_value="/usr/bin/uv"),
             patch(
-                "soclens.bundler.subprocess.run",
+                "soclens.ops.bundler.subprocess.run",
                 return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="offline error"),
             ),
         ):
@@ -279,8 +279,8 @@ class TestBundler:
         (wh / "WHEELHOUSE_MANIFEST.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
 
         with (
-            patch("soclens.bundler.importlib.util.find_spec", return_value=None),
-            patch("soclens.bundler.shutil.which", return_value=None),
+            patch("soclens.ops.bundler.importlib.util.find_spec", return_value=None),
+            patch("soclens.ops.bundler.shutil.which", return_value=None),
         ):
             for plat, expected_wheels, unexpected_wheels in [
                 (
@@ -520,7 +520,7 @@ class TestReleaseBundlesAndLaunchers:
         )
 
         with patch(
-            "soclens.bundler.importlib_metadata.version",
+            "soclens.ops.bundler.importlib_metadata.version",
             side_effect=importlib_metadata.PackageNotFoundError("soclens"),
         ):
             win_zip = create_bundle(
@@ -559,8 +559,10 @@ class TestReleaseBundlesAndLaunchers:
         (ws / "soclens" / "__main__.py").write_text(
             "from soclens.cli import main\nmain()\n", encoding="utf-8"
         )
-        (ws / "soclens" / "research.py").write_text("RESEARCH = 1\n", encoding="utf-8")
-        (ws / "soclens" / "logging_bridge.py").write_text("LOG = 1\n", encoding="utf-8")
+        (ws / "soclens" / "intel_engines" / "research").mkdir(parents=True, exist_ok=True)
+        (ws / "soclens" / "intel_engines" / "research" / "__init__.py").write_text("RESEARCH = 1\n", encoding="utf-8")
+        (ws / "soclens" / "platform").mkdir(parents=True, exist_ok=True)
+        (ws / "soclens" / "platform" / "logging_bridge.py").write_text("LOG = 1\n", encoding="utf-8")
         (ws / "soclens" / "web" / "static").mkdir(parents=True)
         (ws / "soclens" / "web" / "__init__.py").write_text("WEB = 1\n", encoding="utf-8")
         (ws / "soclens" / "web" / "app.py").write_text("APP = 1\n", encoding="utf-8")

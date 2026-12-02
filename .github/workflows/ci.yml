@@ -1,7 +1,14 @@
 name: CI
 
-# Disabled automatic CI runs on push/PR; trigger manually via Actions tab if needed.
 on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -11,8 +18,9 @@ jobs:
   lint-type-test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - name: Checkout repository
@@ -28,14 +36,20 @@ jobs:
           pip install --require-hashes -r .github/requirements/ci-dev.txt
           pip install --no-deps --no-build-isolation -e .
 
+      - name: Verify Wheelhouse Manifest & Lockfile Sync
+        run: python3 scripts/build_wheelhouse.py --verify --manifest-only
+
+      - name: Verify Static JS Syntax
+        run: python3 scripts/dev.py js
+
       - name: Run Secrets & Leak Guardrail Scan
         run: python3 scripts/check_leaks.py
 
       - name: Run Ruff
-        run: ruff check .
+        run: ruff check soclens tests scripts
 
       - name: Run Mypy
         run: mypy soclens
 
-      - name: Run Pytest
-        run: pytest
+      - name: Run Pytest (Parallel)
+        run: pytest -n auto

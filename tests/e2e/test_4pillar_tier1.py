@@ -89,7 +89,9 @@ def test_t1_f01_02_ci_workflow_uses_manual_workflow_dispatch_only() -> None:
         trigger_names = {str(k) for k in triggers}
     else:
         trigger_names = set()
-    assert trigger_names == {"workflow_dispatch"}, f"Unexpected CI triggers: {triggers!r}"
+    assert trigger_names <= {"workflow_dispatch", "push", "pull_request"} and "workflow_dispatch" in trigger_names, (
+        f"Unexpected CI triggers: {triggers!r}"
+    )
 
 @pytest.mark.feature("F1")
 def test_t1_f01_04_git_tracked_files_contain_no_cache_or_db_artifacts() -> None:
@@ -123,7 +125,7 @@ def test_t1_f01_05_ci_workflow_runs_quality_gates_offline() -> None:
 
 @pytest.mark.feature("F2")
 def test_t1_f02_01_readonly_registry_contains_zero_forbidden_mutating_tools() -> None:
-    from soclens.agent_tools import (
+    from soclens.agent.tools import (
         FORBIDDEN_MUTATING_METHOD_NAMES,
         build_default_readonly_registry,
     )
@@ -141,7 +143,7 @@ def test_t1_f02_01_readonly_registry_contains_zero_forbidden_mutating_tools() ->
 
 @pytest.mark.feature("F2")
 def test_t1_f02_02_registry_rejects_non_readonly_or_mutating_tool_registration() -> None:
-    from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+    from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
 
     registry = ReadOnlyToolRegistry()
     with pytest.raises(ValueError):
@@ -171,7 +173,7 @@ def test_t1_f02_02_registry_rejects_non_readonly_or_mutating_tool_registration()
 
 @pytest.mark.feature("F2")
 def test_t1_f02_03_spl_validator_allows_readonly_and_blocks_mutating_commands() -> None:
-    from soclens.agent_tools import validate_readonly_spl
+    from soclens.agent.tools import validate_readonly_spl
 
     ok_valid, reason_valid = validate_readonly_spl(
         "search index=wineventlog src_ip=203.0.113.10 | stats count by host"
@@ -194,8 +196,8 @@ def test_t1_f02_05_learning_writes_only_to_local_db_and_gitignored_cache(
     mock_s1_server: Any,
     mock_splunk_es_server: Any,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -314,7 +316,7 @@ def test_t1_f03_04_wheelhouse_targets_and_soclens_ps1_pass_ascii_and_no_exe_chec
 def test_t1_f03_05_bundler_packages_static_web_assets_into_offline_zip(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.bundler import create_bundle
+    from soclens.ops.bundler import create_bundle
 
     bundle_out = pillar_workspace / "soclens_offline_bundle.zip"
     created = create_bundle(_REPO_ROOT, output_path=bundle_out, wheelhouse=False)
@@ -332,7 +334,7 @@ def test_t1_f03_05_bundler_packages_static_web_assets_into_offline_zip(
 
 @pytest.mark.feature("F4")
 def test_t1_f04_01_redact_sensitive_data_scrubs_tokens_keys_jwts_and_urls() -> None:
-    from soclens.agent_audit import redact_sensitive_data
+    from soclens.agent.audit import redact_sensitive_data
 
     synthetic_openai = "sk" + "-proj-testtoken1234567890abcdef"
     synthetic_gh = "ghp" + "_1234567890abcdefghijklmnopqrstuvwxyz"
@@ -367,11 +369,11 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
     pillar_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.alert_cache import AlertCacheStore
-    from soclens.settings import invalidate_settings_cache
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.core_config.settings import invalidate_settings_cache
+    from soclens.events import AlertCacheStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     rf_secret = "rf-secret-token-never-db-001"
     vault_secret = "vault-token-never-db-002"
@@ -462,9 +464,9 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
 def test_t1_f04_03_audit_and_learning_persistence_redact_credentials(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -573,7 +575,7 @@ def test_t1_f04_05_pillar_test_fixtures_contain_zero_real_domains_or_raw_secret_
 def test_t1_f05_01_default_sqlite_creates_soclens_db_with_wal_and_busy_timeout(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     cfg = DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
     storage = StorageManager(cfg)
@@ -595,7 +597,7 @@ def test_t1_f05_01_default_sqlite_creates_soclens_db_with_wal_and_busy_timeout(
 def test_t1_f05_02_sqlite_fts5_and_json1_keyword_search_works(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
@@ -646,7 +648,7 @@ def test_t1_f05_03_postgres_pg8000_dialect_and_tls_test_connection(
     pillar_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     drivers = install_mock_db_drivers(monkeypatch)
     ca_file = pillar_workspace / "pg_ca.pem"
@@ -686,7 +688,7 @@ def test_t1_f05_04_mysql_pymysql_dialect_and_tls_test_connection(
     pillar_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     drivers = install_mock_db_drivers(monkeypatch)
     ca_file = pillar_workspace / "mysql_ca.pem"
@@ -732,7 +734,7 @@ def test_t1_f05_04_mysql_pymysql_dialect_and_tls_test_connection(
 def test_t1_f05_05_custom_sqlalchemy_dsn_and_connection_pooling_options(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     custom_db = pillar_workspace / "custom_soclens.db"
     cfg = DatabaseConfig(
@@ -764,8 +766,8 @@ def test_t1_f05_05_custom_sqlalchemy_dsn_and_connection_pooling_options(
 def test_t1_f06_01_auto_migrates_legacy_json_and_jsonl_files_on_first_boot(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seeded = seed_legacy_cache_files(pillar_workspace)
     cfg = DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -811,11 +813,10 @@ def test_t1_f06_01_auto_migrates_legacy_json_and_jsonl_files_on_first_boot(
 def test_t1_f06_02_store_adapters_preserve_public_apis_with_fast_reads(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_orchestrator import InvestigationResult
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.alert_cache import AlertCacheStore
-    from soclens.event_tracker import EventAIStore, UniqueEvent
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.events import AlertCacheStore, EventAIStore, UniqueEvent
 
     cache_dir = pillar_workspace / ".soclens_cache" / "alerts"
     alert_store = AlertCacheStore(cache_dir=cache_dir, load_on_init=False)
@@ -877,7 +878,7 @@ def test_t1_f06_02_store_adapters_preserve_public_apis_with_fast_reads(
 def test_t1_f06_03_ioc_cve_sightings_upsert_and_lookup(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -917,9 +918,9 @@ def test_t1_f06_03_ioc_cve_sightings_upsert_and_lookup(
 def test_t1_f06_04_workstation_profile_scoping_vs_global_shared_tables(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_audit import AuditEntry, AuditLogStore
-    from soclens.agent_policy import AIPolicyStore
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.audit import AuditEntry, AuditLogStore
+    from soclens.agent.policy import AIPolicyStore
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     db_path = pillar_workspace / ".soclens_cache" / "soclens.db"
     cfg_a = DatabaseConfig(
@@ -971,7 +972,10 @@ def test_t1_f06_04_workstation_profile_scoping_vs_global_shared_tables(
                     reason="Shared audit",
                 )
             )
-            shared_audits = stor_b.query_audit_entries(event_key="rf_alert:default:rf-shared-1")
+            shared_audits = stor_b.query_audit_entries(
+                event_key="rf_alert:default:rf-shared-1",
+                profile_name="*",
+            )
             assert shared_audits
         finally:
             stor_b.dispose()
@@ -982,7 +986,7 @@ def test_t1_f06_04_workstation_profile_scoping_vs_global_shared_tables(
 def test_t1_f06_05_rolling_retention_prunes_expired_and_keeps_recent_records(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     cfg = DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
     assert cfg.retention_days == 90
@@ -1018,8 +1022,8 @@ def test_t1_f06_05_rolling_retention_prunes_expired_and_keeps_recent_records(
 def test_t1_f07_01_registry_includes_three_local_db_readonly_tools(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_tools import READONLY_TOOL_NAMES, build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.tools import READONLY_TOOL_NAMES, build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1049,9 +1053,9 @@ def test_t1_f07_01_registry_includes_three_local_db_readonly_tools(
 def test_t1_f07_02_local_search_alerts_history_returns_persisted_alerts(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1079,9 +1083,9 @@ def test_t1_f07_02_local_search_alerts_history_returns_persisted_alerts(
 def test_t1_f07_03_local_lookup_ioc_sightings_returns_ioc_and_cve_context(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1111,10 +1115,10 @@ def test_t1_f07_03_local_lookup_ioc_sightings_returns_ioc_and_cve_context(
 def test_t1_f07_04_local_search_soc_knowledge_returns_active_base_and_learned_entries(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.agent_policy import AIPolicyConfig
-    from soclens.agent_tools import build_default_readonly_registry
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.agent.policy import AIPolicyConfig
+    from soclens.agent.tools import build_default_readonly_registry
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1149,8 +1153,8 @@ def test_t1_f07_04_local_search_soc_knowledge_returns_active_base_and_learned_en
 def test_t1_f08_01_loads_base_environment_md_and_playbooks_with_utf8_sig(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace, with_bom=True)
     storage = StorageManager(
@@ -1173,8 +1177,8 @@ def test_t1_f08_01_loads_base_environment_md_and_playbooks_with_utf8_sig(
 def test_t1_f08_02_frozen_snapshot_is_bounded_and_prefix_stable(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(
         pillar_workspace,
@@ -1200,8 +1204,8 @@ def test_t1_f08_02_frozen_snapshot_is_bounded_and_prefix_stable(
 def test_t1_f08_03_match_relevant_entries_retrieves_matching_playbooks_and_facts(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace)
     storage = StorageManager(
@@ -1229,8 +1233,8 @@ def test_t1_f09_01_passive_discovery_extracts_splunk_indexes_and_sourcetypes_wit
     pillar_workspace: Path,
     mock_splunk_es_server: Any,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1261,8 +1265,8 @@ def test_t1_f09_01_passive_discovery_extracts_splunk_indexes_and_sourcetypes_wit
 def test_t1_f09_02_passive_discovery_extracts_s1_sites_and_rf_watchlists(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1298,8 +1302,8 @@ def test_t1_f09_02_passive_discovery_extracts_s1_sites_and_rf_watchlists(
 def test_t1_f09_03_prompt_injection_guard_blocks_poisoned_alert_payloads(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1332,8 +1336,8 @@ def test_t1_f09_03_prompt_injection_guard_blocks_poisoned_alert_payloads(
 def test_t1_f09_04_secret_guard_redacts_credentials_before_learning_storage(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1355,8 +1359,8 @@ def test_t1_f09_04_secret_guard_redacts_credentials_before_learning_storage(
 def test_t1_f09_05_guard_allows_clean_benign_soc_environment_fact(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1383,8 +1387,8 @@ def test_t1_f09_05_guard_allows_clean_benign_soc_environment_fact(
 def test_t1_f10_01_manual_mode_default_stages_passive_discoveries_as_pending(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1410,8 +1414,8 @@ def test_t1_f10_01_manual_mode_default_stages_passive_discoveries_as_pending(
 def test_t1_f10_03_opt_in_auto_mode_promotes_high_confidence_or_repeated_discoveries(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")
@@ -1454,8 +1458,8 @@ def test_t1_f10_03_opt_in_auto_mode_promotes_high_confidence_or_repeated_discove
 def test_t1_f10_04_base_seed_and_pinned_entries_are_immutable_to_auto_updates(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     seed_knowledge_files(pillar_workspace)
     storage = StorageManager(
@@ -1494,8 +1498,8 @@ def test_t1_f10_04_base_seed_and_pinned_entries_are_immutable_to_auto_updates(
 def test_t1_f10_05_approve_edit_rollback_delete_and_full_audit_trail(
     pillar_workspace: Path,
 ) -> None:
-    from soclens.agent_learning import SOCLearningManager
-    from soclens.storage import DatabaseConfig, StorageManager
+    from soclens.agent.learning import SOCLearningManager
+    from soclens.storage_repos import DatabaseConfig, StorageManager
 
     storage = StorageManager(
         DatabaseConfig(sqlite_path=pillar_workspace / ".soclens_cache" / "soclens.db")

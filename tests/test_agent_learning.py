@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_learning import (
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.learning import (
     PassiveEnvironmentDiscoverer,
     SOCLearningManager,
     scan_candidate,
 )
-from soclens.agent_policy import AIPolicyConfig, AIPolicyStore
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.agent.policy import AIPolicyConfig, AIPolicyStore
+from soclens.storage_repos import DatabaseConfig, StorageManager
 
 
 def _make_manager(tmp_path: Path) -> tuple[StorageManager, SOCLearningManager]:
@@ -607,7 +607,7 @@ def test_passive_discovery_enforces_index_first_and_merges_sourcetypes(tmp_path:
 
 
 def test_splunk_environment_scanner_maps_indexes_and_soc_entities(tmp_path: Path) -> None:
-    from soclens.splunk import SplunkClient
+    from soclens.connectors.splunk import SplunkClient
 
     _storage, manager = _make_manager(tmp_path)
 
@@ -746,9 +746,9 @@ def test_ai_first_draft_lesson_and_cleanup_legacy_stubs(tmp_path: Path) -> None:
 def test_configurable_tenant_fields_unmapped_schedule_rmm_backup_s1_and_ticket_fp(
     tmp_path: Path,
 ) -> None:
-    from soclens.agent_policy import DEFAULT_ENV_TENANT_FIELDS
-    from soclens.knowledge_ai import detect_unmapped_fields
-    from soclens.splunk import SplunkClient
+    from soclens.agent.policy import DEFAULT_ENV_TENANT_FIELDS
+    from soclens.connectors.splunk import SplunkClient
+    from soclens.knowledge import detect_unmapped_fields
 
     # Custom org-specific tenant fields such as ACME_FI must NOT be hardcoded as built-in defaults
     assert "ACME_FI" not in DEFAULT_ENV_TENANT_FIELDS

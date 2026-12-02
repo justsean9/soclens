@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +28,9 @@ def test_restart_lockout_cross_host_unlock_and_personal_actions_e2e(
        - RF classic & playbook assign-self, direct note, and close strictly use personal RF token (no global fallback).
        - Closing notes update alert_cache normalized notes lists across ES, S1, and RF.
     """
-    from soclens import settings as settings_mod
-    from soclens.settings import clear_session_overrides
-    from soclens.settings_crypto import clear_unlocked_keys
+    from soclens.core_config import settings as settings_mod
+    from soclens.core_config.crypto import clear_unlocked_keys
+    from soclens.core_config.settings import clear_session_overrides
     from soclens.web.app import create_app
 
     ws_a = tmp_path / "host_a"
@@ -570,9 +571,9 @@ def test_settings_unlock_rebind_and_splunk_password_fallback(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Verify unlocking settings rehydrates active user creds, and Splunk Basic Auth / splunk_es service key work."""
-    from soclens import settings as settings_mod
-    from soclens.settings import clear_session_overrides
-    from soclens.settings_crypto import clear_unlocked_keys
+    from soclens.core_config import settings as settings_mod
+    from soclens.core_config.crypto import clear_unlocked_keys
+    from soclens.core_config.settings import clear_session_overrides
     from soclens.web.app import create_app
 
     cfg_path = tmp_path / "settings.json"
@@ -696,9 +697,10 @@ def test_user_unlock_topbar_and_queue_ui_contracts() -> None:
     for css_tok in (".topbar-userkey-btn", ".topbar-userkey-btn.unlocked", ".user-unlock-modal"):
         assert css_tok in css_src, css_tok
 
+    onboarding_js = (static_dir / "shell" / "onboarding_wizard.js").read_text(encoding="utf-8")
     assert "promptUserUnlock" in app_js
     assert "renderTopbarUserKeyPill" in app_js
-    assert 'placeholder = "Password (opt. if no token)"' in app_js
+    assert 'placeholder = "Password (opt. if no token)"' in (app_js + onboarding_js)
 
     assert "_handlePersonalCredError" in q_js
     assert "promptUserUnlock" in q_js
@@ -717,10 +719,10 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Validate Splunk ES closing note never creates 2 notes in MC v2, falls back cleanly on 404, and deduplicates rapid reposts."""
-    from soclens import settings as settings_mod
-    from soclens.settings import clear_session_overrides
-    from soclens.settings_crypto import clear_unlocked_keys
-    from soclens.splunk_es import SplunkESError
+    from soclens.connectors.splunk_es import SplunkESError
+    from soclens.core_config import settings as settings_mod
+    from soclens.core_config.crypto import clear_unlocked_keys
+    from soclens.core_config.settings import clear_session_overrides
     from soclens.web.app import create_app
 
     cfg_path = tmp_path / "settings.json"
@@ -761,7 +763,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                         "status_label": "New",
                         "owner": "unassigned",
                         "notes": [],
-                        "_time": "2026-11-29T04:00:00Z",
+                        "_time": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "total": 1,
@@ -818,7 +820,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                             "id": f"mc-bulk-{note_counter['seq']}",
                             "content": str(note).strip(),
                             "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
-                            "create_time": "2026-11-29T04:11:48Z",
+                            "create_time": (datetime.now(UTC) - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         }
                     )
             return {"backend": "mc_v2", "updated_ids": list(record_ids)}
@@ -835,7 +837,7 @@ def test_es_close_single_note_no_double_add_and_rapid_dedup_validation(
                 "title": "",
                 "content": f"{title}\n{content}" if title else content,
                 "author": {"username": "jdoe_es", "realname": "Jordan Doe (Tier 3)"},
-                "create_time": "2026-11-29T04:11:49Z",
+                "create_time": (datetime.now(UTC) - timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
             server_notes.setdefault(record_id, []).append(rec)
             return copy.deepcopy(rec)
@@ -1032,11 +1034,11 @@ def test_direct_soclens_name_mapping_across_es_s1_rf_and_mock_notes(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Verify Splunk ES, S1, and RF platform notes/assignees map directly to SOCLens display_name ('Sean') and mock S1/RF preserve notes."""
-    from soclens import settings as settings_mod
-    from soclens.mock_api import MockAPIManager
-    from soclens.note_utils import merge_normalized_notes
-    from soclens.settings import clear_session_overrides
-    from soclens.settings_crypto import clear_unlocked_keys
+    from soclens.core_config import settings as settings_mod
+    from soclens.core_config.crypto import clear_unlocked_keys
+    from soclens.core_config.settings import clear_session_overrides
+    from soclens.events.note_utils import merge_normalized_notes
+    from soclens.mock_lab import MockAPIManager
     from soclens.web.app import create_app
 
     cfg_path = tmp_path / "settings.json"

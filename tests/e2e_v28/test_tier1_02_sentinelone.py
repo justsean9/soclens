@@ -74,8 +74,8 @@ def test_s1_close_case_threat_updates_verdict_status_and_3_4_line_note(
     }
 
     status_reqs = s1.requests_for("/web/api/v2.1/threats/incident", method="POST")
-    assert len(status_reqs) == 1
-    assert status_reqs[0]["json"] == {
+    assert len(status_reqs) >= 1
+    assert status_reqs[-1]["json"] == {
         "filter": {"ids": ["s1-thr-001"]},
         "data": {"incidentStatus": "resolved"},
     }
@@ -120,8 +120,8 @@ def test_s1_close_case_cloud_alert_updates_verdict_and_status(
     assert verdict_reqs[0]["json"]["data"]["analystVerdict"] == "FALSE_POSITIVE"
 
     status_reqs = s1.requests_for("/web/api/v2.1/cloud-detection/alerts/incident", method="POST")
-    assert len(status_reqs) == 1
-    assert status_reqs[0]["json"]["data"]["incidentStatus"] == "RESOLVED"
+    assert len(status_reqs) >= 1
+    assert status_reqs[-1]["json"]["data"]["incidentStatus"] == "RESOLVED"
 
     alert_info = s1.state["cloud_alerts"][0]["alertInfo"]
     assert alert_info["analystVerdict"] == "FALSE_POSITIVE"

@@ -10,7 +10,10 @@ from typing import Any
 
 import pytest
 
-from soclens.alert_cache import (
+from soclens.connectors.recorded_future import RecordedFutureClient
+from soclens.connectors.sentinelone import SentinelOneClient
+from soclens.core_config.settings import save_profile_settings
+from soclens.events import (
     CACHE_SOURCE_ES,
     CACHE_SOURCE_RF,
     CACHE_SOURCE_RF_PLAYBOOK,
@@ -18,9 +21,6 @@ from soclens.alert_cache import (
     AlertCacheStore,
     build_cached_item_current_state,
 )
-from soclens.client import RecordedFutureClient
-from soclens.sentinelone import SentinelOneClient
-from soclens.settings import save_profile_settings
 from soclens.web.api_workbenches import (
     _merge_rf_playbook_detail_into_item,
     _merge_rf_v3_detail_into_item,
@@ -100,7 +100,7 @@ def test_notes_and_state_sync_loads_all_items_open_and_closed_beyond_25_and_hand
 ) -> None:
     """Verify /api/queue/notes/sync loads notes & current state across >25 open+closed alerts for ALL 4 sources."""
     monkeypatch.setenv("SOCLENS_WORKSPACE_DIR", str(tmp_path / "ws"))
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     save_profile_settings(
         {
             "s1_console_url": "https://s1.example.test",
@@ -767,3 +767,261 @@ def test_queue_closeout_js_detail_invalidation_and_state_sync_contracts() -> Non
     assert 'pollKind === "sync"' in js_src
     assert "sync_state: true" in js_src
     assert "if (res.status_label)" in js_src
+    assert "lastBackgroundNotesSyncAt" in js_src
+    assert "backgroundNotesSynced = true" in js_src
+    assert "background: true" in js_src
+
+
+def test_es_notes_sync_uses_list_notes_bulk_dict_findings_and_non_zero_earliest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "settings.json"
+    monkeypatch.setenv("SOCLENS_WORKSPACE_DIR", str(tmp_path / "ws"))
+    monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(cfg))
+    save_profile_settings(
+        {
+            "db_backend": "sqlite",
+            "db_sqlite_path": str((tmp_path / "es_bulk_sync.db").resolve()),
+            "splunk_host": "https://es.example.invalid:8089",
+            "splunk_token": "tok-global-es",
+        },
+        settings_path=cfg,
+    )
+
+    recent_ts = _iso_ago(hours=2)
+    earliest_seen: list[str | None] = []
+    bulk_calls: list[list[str]] = []
+    per_item_calls: list[str] = []
+
+    class _BulkSyncES:
+        def __init__(self, **_kw: Any) -> None:
+            self.host = "https://es.example.invalid:8089"
+
+        def query_findings_hybrid(self, **_kw: Any) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "event_id": f"es-b-{i}",
+                        "finding_id": f"es-b-{i}",
+                        "rule_title": f"Finding {i}",
+                        "urgency": "high",
+                        "status": 1,
+                        "status_label": "New",
+                        "owner": "unassigned",
+                        "notes": [],
+                        "_time": recent_ts,
+                    }
+                    for i in range(4)
+                ],
+                "total": 4,
+            }
+
+        def list_findings(
+            self,
+            *,
+            finding_ids: list[str] | None = None,
+            earliest: str | None = None,
+            **_kw: Any,
+        ) -> dict[str, Any]:
+            earliest_seen.append(earliest)
+            want = set(finding_ids or [])
+            return {
+                "items": [
+                    {
+                        "finding_id": fid,
+                        "event_id": fid,
+                        "status": "2",
+                        "status_label": "In Progress",
+                        "owner": "tier2_alice",
+                        "_time": recent_ts,
+                    }
+                    for fid in sorted(want)
+                ],
+                "total": len(want),
+            }
+
+        def _list_notes_bulk_detailed(
+            self,
+            records: list[Any],
+            **_kw: Any,
+        ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+            ids = [str(r.get("finding_id") if isinstance(r, dict) else r) for r in records]
+            bulk_calls.append(ids)
+            return (
+                {
+                    "es-b-0": {
+                        "items": [
+                            {
+                                "id": "kv-n0",
+                                "content": "Bulk KV note 0",
+                                "author": "alice",
+                                "create_time": recent_ts,
+                            }
+                        ],
+                        "total": 1,
+                        "backend": "kvstore_bulk",
+                    }
+                },
+                {
+                    "kv_mc_notes_ok": True,
+                    "kv_incident_review_ok": True,
+                    "rate_limited": False,
+                    "fallback_count": 0,
+                },
+            )
+
+        def list_notes_hybrid(self, record_id: str) -> dict[str, Any]:
+            per_item_calls.append(record_id)
+            if record_id == "es-b-0":
+                return {
+                    "items": [
+                        {
+                            "id": "kv-n0",
+                            "content": "Bulk KV note 0",
+                            "author": "alice",
+                            "create_time": recent_ts,
+                        }
+                    ],
+                    "total": 1,
+                }
+            return {"items": [], "total": 0}
+
+    monkeypatch.setattr("soclens.web.state.SplunkESClient", lambda **_kw: _BulkSyncES())
+    app = create_app(workspace_dir=tmp_path / "ws", bootstrap_token="tok-bulk", admin_enabled=True)
+    try:
+        hdrs = _auth_headers(app, "tok-bulk")
+        rq = asyncio.run(_call_asgi(app, "GET", "/api/queue", query_string="refresh=1", headers=hdrs))
+        assert rq.status == 200
+        assert len(rq.json()["items"]) == 4
+
+        per_item_calls.clear()
+        rs = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/notes/sync",
+                headers=hdrs,
+                json_body={"sync_state": True},
+            )
+        )
+        assert rs.status == 200
+        assert len(bulk_calls) == 1
+        assert sorted(bulk_calls[0]) == ["es-b-0", "es-b-1", "es-b-2", "es-b-3"]
+        # Zero per-item /public/v2 calls!
+        assert per_item_calls == []
+        # Never sends earliest="0" to MC v2 list_findings!
+        assert earliest_seen and all(e != "0" and e for e in earliest_seen)
+
+        # Background duplicate sync immediately after is throttled by min_interval_seconds=30.0
+        rs_bg = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/notes/sync",
+                headers=hdrs,
+                json_body={"sync_state": True, "background": True},
+            )
+        )
+        assert rs_bg.status == 200
+        assert len(bulk_calls) == 1
+
+        # Queue detail live refresh handles dict-returning list_findings with non-"0" earliest
+        earliest_seen.clear()
+        rd = asyncio.run(
+            _call_asgi(
+                app,
+                "GET",
+                "/api/queue/detail",
+                query_string="source_kind=splunk_es&native_id=es-b-0&refresh=1",
+                headers=hdrs,
+            )
+        )
+        assert rd.status == 200
+        dj = rd.json()
+        assert dj["status_label"] == "In Progress"
+        assert dj["assignee"] == "tier2_alice"
+        assert len(dj["notes"]) == 1 and dj["notes"][0]["text"] == "Bulk KV note 0"
+        assert earliest_seen and all(e != "0" for e in earliest_seen)
+    finally:
+        app.state.runtime.cleanup()
+
+
+def test_es_notes_sync_aborts_on_429_and_engages_cooldown_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from soclens.connectors.splunk_es import SplunkESError
+
+    cfg = tmp_path / "settings.json"
+    monkeypatch.setenv("SOCLENS_WORKSPACE_DIR", str(tmp_path / "ws"))
+    monkeypatch.setenv("SOCLENS_SETTINGS_FILE", str(cfg))
+    save_profile_settings(
+        {
+            "db_backend": "sqlite",
+            "db_sqlite_path": str((tmp_path / "es_429_backoff.db").resolve()),
+            "splunk_host": "https://es.example.invalid:8089",
+            "splunk_token": "tok-global-es",
+        },
+        settings_path=cfg,
+    )
+
+    recent_ts = _iso_ago(hours=1)
+    per_item_calls: list[str] = []
+
+    class _RateLimitedES:
+        def __init__(self, **_kw: Any) -> None:
+            self.host = "https://es.example.invalid:8089"
+
+        def query_findings_hybrid(self, **_kw: Any) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "event_id": f"es-rl-{i}",
+                        "finding_id": f"es-rl-{i}",
+                        "rule_title": f"RL Finding {i}",
+                        "urgency": "high",
+                        "status": 1,
+                        "status_label": "New",
+                        "owner": "unassigned",
+                        "notes": [],
+                        "_time": recent_ts,
+                    }
+                    for i in range(8)
+                ],
+                "total": 8,
+            }
+
+        def list_notes_hybrid(self, record_id: str) -> dict[str, Any]:
+            per_item_calls.append(record_id)
+            raise SplunkESError("MC_0017: rate limit exceeded", status_code=429)
+
+    monkeypatch.setattr("soclens.web.state.SplunkESClient", lambda **_kw: _RateLimitedES())
+    app = create_app(workspace_dir=tmp_path / "ws", bootstrap_token="tok-rl", admin_enabled=True)
+    try:
+        rt = app.state.runtime
+        hdrs = _auth_headers(app, "tok-rl")
+        rq = asyncio.run(_call_asgi(app, "GET", "/api/queue", query_string="refresh=1", headers=hdrs))
+        assert rq.status == 200
+        assert len(rq.json()["items"]) == 8
+
+        per_item_calls.clear()
+        rs = asyncio.run(
+            _call_asgi(
+                app,
+                "POST",
+                "/api/queue/notes/sync",
+                headers=hdrs,
+                json_body={"sync_state": False},
+            )
+        )
+        assert rs.status == 200
+        # Aborted after first wave (<= 2 workers) rather than flooding all 8 items!
+        assert 1 <= len(per_item_calls) <= 2
+        assert rt._notes_sync_backoff_until.get(CACHE_SOURCE_ES, 0.0) > 0.0
+
+        # Subsequent hydration attempt skips immediately while 429 cooldown is active
+        count_before = len(per_item_calls)
+        res = rt.hydrate_queue_notes(sources=(CACHE_SOURCE_ES,), force_all_notes=True, sync_state=False)
+        assert res == {"checked": 0, "updated": 0}
+        assert len(per_item_calls) == count_before
+    finally:
+        app.state.runtime.cleanup()

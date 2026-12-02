@@ -5,9 +5,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-import soclens.splunk as splunk_mod
-from soclens.config import ConfigurationError
-from soclens.splunk import SplunkValidator, parse_savedsearches_files
+import soclens.connectors.splunk.models as splunk_models_mod
+import soclens.connectors.splunk.search_jobs_mixin as splunk_jobs_mod
+import soclens.connectors.splunk.transport_mixin as splunk_transport_mod
+from soclens.connectors.splunk import SplunkValidator, parse_savedsearches_files
+from soclens.core_config.config import ConfigurationError
 
 
 def _make_response(status_code: int, payload: object = None, headers: dict | None = None) -> MagicMock:
@@ -73,8 +75,8 @@ class TestSplunkValidator:
 
     def test_ssl_warning_suppression_conditional(self) -> None:
         session = MagicMock(spec=requests.Session)
-        with patch.object(splunk_mod, "_SSL_WARNINGS_SUPPRESSED", False):
-            with patch("soclens.splunk.urllib3.disable_warnings") as mock_disable:
+        with patch.object(splunk_models_mod, "_SSL_WARNINGS_SUPPRESSED", False):
+            with patch("soclens.connectors.splunk.models.urllib3.disable_warnings") as mock_disable:
                 SplunkValidator(
                     host="localhost:8089",
                     token="tok",
@@ -210,8 +212,8 @@ class TestSplunkValidator:
         ]
 
         ticks = iter([0.0, 0.1, 0.2, 5.0])
-        monkeypatch.setattr("soclens.splunk.time.monotonic", lambda: next(ticks))
-        monkeypatch.setattr("soclens.splunk.time.sleep", lambda _: None)
+        monkeypatch.setattr(splunk_jobs_mod.time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(splunk_jobs_mod.time, "sleep", lambda _: None)
 
         v = SplunkValidator(
             host="https://splunk.local:8089",
@@ -239,7 +241,8 @@ class TestSplunkValidator:
     def test_run_single_search_transient_retries_and_cancelled_state(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("soclens.splunk.time.sleep", lambda _: None)
+        monkeypatch.setattr(splunk_jobs_mod.time, "sleep", lambda _: None)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", lambda _: None)
         session = MagicMock(spec=requests.Session)
         session.request.side_effect = [
             requests.exceptions.ConnectionError("blip"),
@@ -442,3 +445,106 @@ class TestSplunkValidator:
         with pytest.raises(RuntimeError, match="cancelled"):
             client._request("GET", "/services/server/info")
         session.request.assert_not_called()
+
+    def test_splunk_client_compute_backoff_429_without_retry_after(self) -> None:
+        c = SplunkValidator(host="https://splunk-backoff.local:8089", token="tok", backoff_base=0.5)
+        assert c._compute_backoff(0, None, status_code=429) >= 2.5 * 0.85
+        assert c._compute_backoff(1, None, status_code=429) >= 5.0 * 0.85
+        assert c._compute_backoff(4, None, status_code=429) <= 15.0 * 1.15
+        assert c._compute_backoff(4, None, status_code=429) >= 15.0 * 0.85
+        assert c._compute_backoff(0, 7.0, status_code=429) == 7.0
+        assert c._compute_backoff(0, None, status_code=500) <= 0.5 * 1.25
+
+        c_zero = SplunkValidator(host="https://splunk-backoff.local:8089", token="tok", backoff_base=0.0)
+        assert c_zero._compute_backoff(0, None, status_code=429) == 0.0
+
+    def test_splunk_client_public_v2_sliding_window_pacing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        splunk_models_mod._SPLUNK_RATE_BUCKETS.clear()
+        fake_now = {"t": 1000.0}
+        sleeps: list[float] = []
+
+        def fake_monotonic() -> float:
+            return fake_now["t"]
+
+        def fake_sleep(secs: float) -> None:
+            sleeps.append(secs)
+            fake_now["t"] += secs
+
+        monkeypatch.setattr(splunk_transport_mod.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", fake_sleep)
+
+        session = MagicMock(spec=requests.Session)
+        session.request.return_value = _make_response(200, {"items": []})
+        client = SplunkValidator(
+            host="https://splunk-pacer.local:8089",
+            token="tok-pacer",
+            session=session,
+            max_retries=0,
+            backoff_base=0.0,
+            rate_limit_enabled=True,
+        )
+        for idx in range(41):
+            client._request("GET", f"/servicesNS/nobody/missioncontrol/public/v2/investigations/id-{idx}/notes")
+
+        assert len(sleeps) >= 1
+        assert sum(sleeps) >= 10.0
+
+    def test_splunk_client_shared_429_cooldown_across_instances(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        splunk_models_mod._SPLUNK_RATE_BUCKETS.clear()
+        fake_now = {"t": 2000.0}
+        sleeps: list[float] = []
+
+        def fake_monotonic() -> float:
+            return fake_now["t"]
+
+        def fake_sleep(secs: float) -> None:
+            sleeps.append(secs)
+            fake_now["t"] += secs
+
+        monkeypatch.setattr(splunk_transport_mod.time, "monotonic", fake_monotonic)
+        monkeypatch.setattr(splunk_transport_mod.time, "sleep", fake_sleep)
+
+        session1 = MagicMock(spec=requests.Session)
+        session1.request.return_value = _make_response(429, {"messages": [{"text": "MC_0017"}]})
+        c1 = SplunkValidator(
+            host="https://splunk-shared.local:8089",
+            token="tok-shared",
+            session=session1,
+            max_retries=0,
+            backoff_base=0.5,
+            rate_limit_enabled=True,
+        )
+        r1 = c1._request("GET", "/servicesNS/nobody/missioncontrol/public/v2/investigations/inc-1/notes")
+        assert r1.status_code == 429
+
+        # Fresh client instance for same host/token waits out the shared cooldown before requesting.
+        session2 = MagicMock(spec=requests.Session)
+        session2.request.return_value = _make_response(200, {"items": []})
+        c2 = SplunkValidator(
+            host="https://splunk-shared.local:8089",
+            token="tok-shared",
+            session=session2,
+            max_retries=0,
+            backoff_base=0.5,
+            rate_limit_enabled=True,
+        )
+        r2 = c2._request("GET", "/servicesNS/nobody/missioncontrol/public/v2/investigations/inc-2/notes")
+        assert r2.status_code == 200
+        assert len(sleeps) >= 1
+        assert sum(sleeps) >= 2.0
+
+        # Separate host has no shared cooldown wait.
+        sleeps.clear()
+        session3 = MagicMock(spec=requests.Session)
+        session3.request.return_value = _make_response(200, {"items": []})
+        c3 = SplunkValidator(
+            host="https://splunk-other.local:8089",
+            token="tok-other",
+            session=session3,
+            max_retries=0,
+            backoff_base=0.5,
+            rate_limit_enabled=True,
+        )
+        r3 = c3._request("GET", "/servicesNS/nobody/missioncontrol/public/v2/investigations/inc-3/notes")
+        assert r3.status_code == 200
+        assert sleeps == []

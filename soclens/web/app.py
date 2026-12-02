@@ -15,19 +15,33 @@ from urllib.parse import unquote
 import anyio
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import Route
 
 from soclens import __version__
-from soclens.agent_audit import UI_AUDIT_EVENT_TYPES
-from soclens.logging_bridge import LOG_LEVEL_OPTIONS, LOG_SOURCE_OPTIONS, source_matches_filter
-from soclens.ocsf import api_error_to_ocsf, http_wire_to_ocsf, runtime_log_to_ocsf
+from soclens.agent.audit import UI_AUDIT_EVENT_TYPES
+from soclens.events.ocsf import api_error_to_ocsf, http_wire_to_ocsf, runtime_log_to_ocsf
+from soclens.platform.logging_bridge import (
+    LOG_LEVEL_OPTIONS,
+    LOG_SOURCE_OPTIONS,
+    source_matches_filter,
+)
+from soclens.platform.perf import compile_fast_regex, fast_json_loads
 from soclens.web.api_admin import ADMIN_ROUTES
 from soclens.web.api_ai import AI_ROUTES
 from soclens.web.api_mock import MOCK_ROUTES
 from soclens.web.api_settings import SETTINGS_ROUTES
 from soclens.web.api_workbenches import WORKBENCH_ROUTES
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
+from soclens.web.schemas import (
+    AlertsQueryRequest,
+    AuthExchangeRequest,
+    LogsQueryRequest,
+    SchemaValidationError,
+    WorkspaceLayoutUpdateRequest,
+)
 from soclens.web.security import (
     SecurityMiddleware,
     WebSession,
@@ -55,7 +69,9 @@ def _resolve_static_dir() -> Path:
 
 
 STATIC_DIR = _resolve_static_dir()
-_IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9.:_-]+$")
+_RESOLVED_STATIC_DIR = STATIC_DIR.resolve()
+_STATIC_ETAG_CACHE: dict[tuple[str, int, int], str] = {}
+_IMAGE_KEY_RE = compile_fast_regex(r"^[A-Za-z0-9.:_-]+$")
 
 
 async def _parse_json_body(request: Request) -> dict[str, Any]:
@@ -63,7 +79,7 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
     if not raw or not raw.strip():
         return {}
     try:
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = fast_json_loads(raw)
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"Invalid JSON payload: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -82,6 +98,145 @@ async def index_endpoint(request: Request) -> Response:
     )
 
 
+async def healthz_endpoint(request: Request) -> JSONResponse:
+    """Loopback readiness probe for container orchestrators and local process supervisors."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    shutting_down = runtime.shutdown_event.is_set()
+    storage_ok = runtime.storage_error is None
+    ready = (not shutting_down) and storage_ok
+    from soclens.storage_repos.migrations import SCHEMA_VERSION
+
+    payload: dict[str, Any] = {
+        "ok": ready,
+        "ready": ready,
+        "status": "shutting_down" if shutting_down else ("ready" if storage_ok else "degraded"),
+        "storage_ok": storage_ok,
+        "storage_dialect": runtime.storage.dialect,
+        "schema_version": SCHEMA_VERSION,
+        "version": __version__,
+    }
+    if runtime.storage_error is not None:
+        payload["storage_error"] = str(redact_web_payload(str(runtime.storage_error)))
+    return JSONResponse(
+        payload,
+        status_code=200 if ready else 503,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def doctor_endpoint(request: Request) -> JSONResponse:
+    """Return structured diagnostic report (DB, encryption, providers, cache, runtime)."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    from soclens.ops.doctor import run_doctor_checks
+
+    report = await anyio.to_thread.run_sync(
+        lambda: run_doctor_checks(
+            workspace_dir=runtime.workspace_dir,
+            storage=runtime.storage if runtime.storage_error is None else None,
+            runtime=runtime,
+        )
+    )
+    return JSONResponse(
+        dict(redact_web_payload(report)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def integrations_endpoint(request: Request) -> JSONResponse:
+    """Return registered SIEM/EDR/TI connectors and AI provider plugins."""
+    from soclens.ai_providers import list_ai_providers
+    from soclens.integrations import list_connectors
+
+    def _collect() -> dict[str, Any]:
+        connectors = [c.metadata_dict() for c in list_connectors()]
+        ai_providers = [p.metadata_dict() for p in list_ai_providers()]
+        return {
+            "ok": True,
+            "connectors": connectors,
+            "ai_providers": ai_providers,
+        }
+
+    data = await anyio.to_thread.run_sync(_collect)
+    return JSONResponse(
+        dict(redact_web_payload(data)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def integration_action_endpoint(request: Request) -> JSONResponse:
+    """Unified action dispatcher for pluggable EDR/SIEM/TI connectors."""
+    runtime: WebRuntimeState = request.app.state.runtime
+    connector_id = str(request.path_params.get("connector_id") or "").strip().lower()
+    from soclens.integrations import get_connector
+
+    connector = get_connector(connector_id)
+    if connector is None:
+        return JSONResponse(
+            {"ok": False, "error": f"Unknown connector '{connector_id}'."},
+            status_code=404,
+        )
+    try:
+        body = await _parse_json_body(request)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    action = str(body.get("action") or "").strip().lower()
+    native_id = str(body.get("native_id") or "").strip()
+    instance_id = str(body.get("instance_id") or "primary").strip() or "primary"
+    dry_run = bool(runtime.dry_run or body.get("dry_run", False))
+
+    def _exec() -> tuple[int, dict[str, Any]]:
+        try:
+            if action == "health_check":
+                return 200, {"ok": True, **connector.health_check().to_dict()}
+            if action == "fetch_findings":
+                tf = str(body.get("timeframe") or "last_24h")
+                lim = max(1, min(500, int(body.get("limit") or 100)))
+                rows = [f.to_queue_row() for f in connector.fetch_findings(timeframe=tf, limit=lim, instance_id=instance_id)]
+                return 200, {"ok": True, "connector_id": connector.connector_id, "items": rows, "count": len(rows)}
+            if action == "fetch_detail":
+                if not native_id:
+                    return 400, {"ok": False, "error": "native_id is required."}
+                return 200, {"ok": True, "detail": connector.fetch_finding_detail(native_id, instance_id=instance_id)}
+            if action == "add_note":
+                note = str(body.get("note") or "").strip()
+                if not native_id or not note:
+                    return 400, {"ok": False, "error": "native_id and note are required."}
+                res = connector.add_note(native_id, note, title=str(body.get("title") or ""), instance_id=instance_id, dry_run=dry_run)
+                return 200, {"ok": True, "result": res}
+            if action == "assign":
+                assignee = str(body.get("assignee") or "").strip()
+                if not native_id or not assignee:
+                    return 400, {"ok": False, "error": "native_id and assignee are required."}
+                res = connector.assign_finding(native_id, assignee, instance_id=instance_id, dry_run=dry_run)
+                return 200, {"ok": True, "result": res}
+            if action == "close":
+                status_val = str(body.get("status") or "").strip()
+                if not native_id or not status_val:
+                    return 400, {"ok": False, "error": "native_id and status are required."}
+                extra = body.get("extra") if isinstance(body.get("extra"), dict) else None
+                res = connector.close_finding(
+                    native_id,
+                    status=status_val,
+                    verdict=str(body.get("verdict") or ""),
+                    note=str(body.get("note") or ""),
+                    extra=extra,
+                    instance_id=instance_id,
+                    dry_run=dry_run,
+                )
+                return 200, {"ok": True, "result": res}
+            return 400, {"ok": False, "error": f"Unsupported connector action '{action}'."}
+        except NotImplementedError as exc:
+            return 501, {"ok": False, "error": str(exc)}
+
+    code, resp_obj = await anyio.to_thread.run_sync(_exec)
+    return JSONResponse(
+        dict(redact_web_payload(resp_obj)),
+        status_code=code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def static_file_endpoint(request: Request) -> Response:
     raw_path = str(request.path_params.get("path") or "")
     decoded = unquote(raw_path)
@@ -94,12 +249,30 @@ async def static_file_endpoint(request: Request) -> Response:
     ):
         return JSONResponse({"ok": False, "error": "Invalid static asset path."}, status_code=403)
 
-    static_root = STATIC_DIR.resolve()
+    static_root = _RESOLVED_STATIC_DIR
     candidate = (static_root / decoded).resolve()
     if not candidate.is_relative_to(static_root):
         return JSONResponse({"ok": False, "error": "Path traversal denied."}, status_code=403)
     if not candidate.is_file():
         return JSONResponse({"ok": False, "error": "Static asset not found."}, status_code=404)
+
+    stat = candidate.stat()
+    cache_key = (decoded, stat.st_mtime_ns, stat.st_size)
+    etag = _STATIC_ETAG_CACHE.get(cache_key)
+    if etag is None:
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        if len(_STATIC_ETAG_CACHE) > 512:
+            _STATIC_ETAG_CACHE.clear()
+        _STATIC_ETAG_CACHE[cache_key] = etag
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match:
+        candidates = [tag.strip() for tag in if_none_match.split(",")]
+        if "*" in candidates or etag in candidates or f"W/{etag}" in candidates:
+            return Response(
+                status_code=304,
+                headers={"ETag": etag, "Cache-Control": "no-cache"},
+            )
 
     media_type, _ = mimetypes.guess_type(str(candidate))
     if candidate.suffix.lower() == ".js":
@@ -114,26 +287,53 @@ async def static_file_endpoint(request: Request) -> Response:
     return FileResponse(
         candidate,
         media_type=media_type,
-        headers={"Cache-Control": "no-store"},
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
     )
 
 
 async def auth_exchange_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
+    client_host = str(getattr(request.client, "host", None) or "local")
+    allowed_rl, retry_after = runtime.auth_manager.rate_limiter.check("auth_exchange", client_host)
+    if not allowed_rl:
+        wait_int = max(1, int(retry_after + 0.999))
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": f"Too many failed token exchange attempts. Retry in {wait_int}s.",
+                "retry_after": wait_int,
+            },
+            status_code=429,
+            headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+        )
     try:
         body = await _parse_json_body(request)
-    except ValueError as exc:
+        req_schema = AuthExchangeRequest.from_payload(body)
+    except (ValueError, SchemaValidationError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    token = str(body.get("token") or "").strip()
+    token = req_schema.token
     session = runtime.auth_manager.exchange_token(token)
     if session is None:
+        _fails, lock_s = runtime.auth_manager.rate_limiter.record_failure("auth_exchange", client_host)
+        if lock_s > 0:
+            wait_int = max(1, int(lock_s + 0.999))
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": f"Too many failed token exchange attempts. Retry in {wait_int}s.",
+                    "retry_after": wait_int,
+                },
+                status_code=429,
+                headers={"Cache-Control": "no-store", "Retry-After": str(wait_int)},
+            )
         return JSONResponse(
             {"ok": False, "error": "Invalid or missing bootstrap token."},
             status_code=401,
             headers={"Cache-Control": "no-store"},
         )
 
+    runtime.auth_manager.rate_limiter.record_success("auth_exchange", client_host)
     response = JSONResponse(
         {
             "ok": True,
@@ -194,7 +394,7 @@ async def branding_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
 
     def _run() -> dict[str, Any]:
-        from soclens.storage import normalize_ui_branding
+        from soclens.storage_repos import normalize_ui_branding
 
         if runtime.storage_error is not None:
             branding = normalize_ui_branding(None)
@@ -250,9 +450,12 @@ async def events_stream_endpoint(request: Request) -> Response:
 
 async def alerts_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
-    qp = request.query_params
-    source = str(qp.get("source") or "rf_alerts_24h").strip()
-    q = str(qp.get("q") or "").strip()
+    try:
+        aq = AlertsQueryRequest.from_query(request.query_params)
+    except SchemaValidationError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    source = aq.source
+    q = aq.q
 
     def _run() -> dict[str, Any]:
         entry = runtime.alert_cache.get(source)
@@ -261,17 +464,12 @@ async def alerts_endpoint(request: Request) -> JSONResponse:
         age_label = "not cached"
         meta: dict[str, Any] = {}
         if entry is not None:
-            items = [dict(x) for x in entry.items]
             fetched_at = entry.fetched_at
             age_label = entry.age_label()
             meta = dict(entry.meta)
-        if q:
-            q_low = q.lower()
-            filtered = [it for it in items if q_low in json.dumps(it, default=str).lower()]
-            if not filtered:
-                hist = runtime.storage.search_alerts_history(q, source=source or None, limit=100)
-                filtered = hist
-            items = filtered
+            items = entry.filter_items(q) if q else [dict(x) for x in entry.items]
+        if q and not items:
+            items = runtime.storage.search_alerts_history(q, source=source or None, limit=100)
         return dict(
             redact_web_payload(
                 {
@@ -336,26 +534,32 @@ async def logs_endpoint(request: Request) -> JSONResponse:
             status_code=403,
         )
     runtime: WebRuntimeState = request.app.state.runtime
-    qp = request.query_params
-    source = str(qp.get("source") or "all").strip() or "all"
-    level = str(qp.get("level") or "ALL").strip().upper() or "ALL"
-    q = str(qp.get("q") or "").strip().lower()
-    out_format = str(qp.get("format") or "json").strip().lower()
     try:
-        limit = max(1, min(int(qp.get("limit") or 500), 2000))
-    except ValueError:
-        limit = 500
+        lq = LogsQueryRequest.from_query(request.query_params, default_limit=500)
+    except SchemaValidationError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    source = lq.source
+    level = lq.level
+    q = lq.q
+    out_format = lq.out_format
+    limit = lq.limit
 
     def _run() -> dict[str, Any]:
         entries = runtime.log_store.snapshot()
-        rows: list[dict[str, Any]] = []
+        matched: list[tuple[int, Any]] = []
         for idx, entry in enumerate(entries):
             if source != "all" and not source_matches_filter(entry.source, source):
                 continue
             if level != "ALL" and entry.level != level:
                 continue
-            if q and q not in entry.message.lower() and q not in entry.logger_name.lower():
+            hay = entry.search_blob or f"{entry.logger_name.lower()}\n{entry.message.lower()}"
+            if q and q not in hay:
                 continue
+            matched.append((idx, entry))
+        total, warnings, errors = runtime.log_store.counts()
+        sliced_pairs = matched[-limit:]
+        rows: list[dict[str, Any]] = []
+        for idx, entry in sliced_pairs:
             ocsf_ev = runtime_log_to_ocsf(entry, idx=idx)
             rows.append(
                 {
@@ -368,29 +572,19 @@ async def logs_endpoint(request: Request) -> JSONResponse:
                     "ocsf": ocsf_ev,
                 }
             )
-        total, warnings, errors = runtime.log_store.counts()
-        sliced = rows[-limit:]
         if out_format == "ocsf":
-            return dict(
-                redact_web_payload(
-                    {
-                        "ok": True,
-                        "entries": [r["ocsf"] for r in sliced],
-                        "counts": {"total": total, "warning": warnings, "error": errors},
-                    }
-                )
-            )
-        return dict(
-            redact_web_payload(
-                {
-                    "ok": True,
-                    "entries": sliced,
-                    "counts": {"total": total, "warning": warnings, "error": errors},
-                    "sources": [list(opt) for opt in LOG_SOURCE_OPTIONS],
-                    "levels": [list(opt) for opt in LOG_LEVEL_OPTIONS],
-                }
-            )
-        )
+            return {
+                "ok": True,
+                "entries": [r["ocsf"] for r in rows],
+                "counts": {"total": total, "warning": warnings, "error": errors},
+            }
+        return {
+            "ok": True,
+            "entries": rows,
+            "counts": {"total": total, "warning": warnings, "error": errors},
+            "sources": [list(opt) for opt in LOG_SOURCE_OPTIONS],
+            "levels": [list(opt) for opt in LOG_LEVEL_OPTIONS],
+        }
 
     return JSONResponse(await anyio.to_thread.run_sync(_run))
 
@@ -458,15 +652,16 @@ async def forensic_logs_endpoint(request: Request) -> Response:
     else:
         selected_streams = set(all_streams)
 
-    level_filter = str(qp.get("level") or "ALL").strip().upper() or "ALL"
-    service_filter = str(qp.get("service") or "").strip().lower()
-    q_filter = str(qp.get("q") or "").strip().lower()
-    blocked_only = str(qp.get("blocked_only") or "").strip().lower() in ("1", "true", "yes")
-    out_format = str(qp.get("format") or "json").strip().lower()
     try:
-        limit = max(1, min(int(qp.get("limit") or 300), 2000))
-    except ValueError:
-        limit = 300
+        lq = LogsQueryRequest.from_query(qp, default_limit=300)
+    except SchemaValidationError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    level_filter = lq.level
+    service_filter = str(qp.get("service") or "").strip().lower()
+    q_filter = lq.q
+    blocked_only = lq.blocked_only
+    out_format = lq.out_format
+    limit = lq.limit
 
     def _collect() -> dict[str, Any]:
         records: list[dict[str, Any]] = []
@@ -712,17 +907,31 @@ async def forensic_logs_endpoint(request: Request) -> Response:
                 if not is_blk:
                     continue
             if q_filter:
-                blob = json.dumps(rec, ensure_ascii=False, default=str).lower()
-                if q_filter not in blob:
-                    continue
+                fast_fields = (
+                    str(rec.get("summary") or ""),
+                    str(rec.get("service") or ""),
+                    str(rec.get("module") or ""),
+                    str(rec.get("event_type") or ""),
+                    str(rec.get("run_id") or ""),
+                    str(rec.get("trace_id") or ""),
+                )
+                if not any(q_filter in f.lower() for f in fast_fields):
+                    detail_blob = json.dumps(rec.get("detail"), ensure_ascii=False, default=str).lower()
+                    if q_filter not in detail_blob:
+                        continue
             st = str(rec.get("stream") or "")
             stream_counts[st] = stream_counts.get(st, 0) + 1
             filtered.append(rec)
 
         filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
         sliced = filtered[:limit]
-        safe_rows = redact_web_payload(sliced)
-        rows_out = list(safe_rows) if isinstance(safe_rows, list) else []
+        rows_out: list[dict[str, Any]] = []
+        for rec in sliced:
+            if str(rec.get("stream") or "") == "APP_RUNTIME":
+                rows_out.append(rec)
+            else:
+                red = redact_web_payload(rec)
+                rows_out.append(dict(red) if isinstance(red, dict) else rec)
         return {
             "ok": True,
             "entries": rows_out,
@@ -767,16 +976,14 @@ async def post_workspace_layout_endpoint(request: Request) -> JSONResponse:
     runtime: WebRuntimeState = request.app.state.runtime
     try:
         body = await _parse_json_body(request)
-    except ValueError as exc:
+        wl_req = WorkspaceLayoutUpdateRequest.from_payload(body)
+    except (ValueError, SchemaValidationError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-
-    mode = str(body.get("mode") or "tiling").strip() or "tiling"
-    state = body.get("state") if isinstance(body.get("state"), dict) else {}
 
     def _run() -> dict[str, Any]:
         saved = runtime.storage.save_workspace_layout(
-            mode=mode,
-            state=state,
+            mode=wl_req.mode,
+            state=wl_req.state,
             profile_name=runtime.web_layout_profile,
         )
         return {"ok": True, **saved, "profile_name": runtime.web_layout_profile}
@@ -818,6 +1025,11 @@ def create_app(
 
     routes: list[Route] = [
         Route("/", index_endpoint, methods=["GET"]),
+        Route("/healthz", healthz_endpoint, methods=["GET"]),
+        Route("/api/healthz", healthz_endpoint, methods=["GET"]),
+        Route("/api/doctor", doctor_endpoint, methods=["GET"]),
+        Route("/api/integrations", integrations_endpoint, methods=["GET"]),
+        Route("/api/integrations/{connector_id:str}/action", integration_action_endpoint, methods=["POST"]),
         Route("/static/{path:path}", static_file_endpoint, methods=["GET"]),
         Route("/api/auth/exchange", auth_exchange_endpoint, methods=["POST"]),
         Route("/api/auth/session", auth_session_endpoint, methods=["GET"]),
@@ -853,6 +1065,7 @@ def create_app(
                 bound_port=bound_port,
             ),
             Middleware(UIAuditMiddleware),
+            Middleware(GZipMiddleware, minimum_size=1024, compresslevel=5),
         ],
         lifespan=_lifespan,
     )

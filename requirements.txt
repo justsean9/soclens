@@ -9,11 +9,17 @@ cryptography==50.0.2
 diskcache-community==5.8.5
 google-re2==1.1.20251105
 h11==0.16.0
+h2==4.4.1
+hpack==4.2.0
+httpcore==1.0.9
+httpx==0.29.0
+hyperframe==6.1.0
 idna==3.20
 jinja2==3.1.6
 jq==1.13.0
 markupsafe==3.0.4
 msal==1.39.0
+orjson==3.13.0
 packaging==26.4
 pg8000==1.31.6
 pycparser==3.12

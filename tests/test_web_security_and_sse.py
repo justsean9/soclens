@@ -7,13 +7,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from soclens.agent_audit import AuditLogStore
-from soclens.agent_orchestrator import SocAgentOrchestrator
-from soclens.agent_policy import AIPolicyStore
-from soclens.agent_tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
-from soclens.config import LocalLLMConfig
-from soclens.settings import save_profile_settings
-from soclens.storage import DatabaseConfig, StorageManager
+from soclens.agent.audit import AuditLogStore
+from soclens.agent.orchestrator import SocAgentOrchestrator
+from soclens.agent.policy import AIPolicyStore
+from soclens.agent.tools import ReadOnlyToolRegistry, ReadOnlyToolSpec
+from soclens.core_config.config import LocalLLMConfig
+from soclens.core_config.settings import save_profile_settings
+from soclens.storage_repos import DatabaseConfig, StorageManager
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 

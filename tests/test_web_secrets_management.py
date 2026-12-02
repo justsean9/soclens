@@ -13,8 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from soclens.secret_stores.base import SecretCatalogEntry
-from soclens.settings import (
+from soclens.core_config.settings import (
     clear_session_overrides,
     get_effective_setting,
     get_profile_settings,
@@ -22,6 +21,7 @@ from soclens.settings import (
     parse_vault_secret_map,
     save_profile_settings,
 )
+from soclens.secret_stores.base import SecretCatalogEntry
 from soclens.web import create_app
 
 
@@ -825,8 +825,9 @@ const shell = {
 };
 
 (async () => {
-  vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), sandbox);
-  vm.runInNewContext(fs.readFileSync(process.argv[3], "utf8"), sandbox);
+  for (const fileArg of process.argv.slice(2)) {
+    vm.runInNewContext(fs.readFileSync(fileArg, "utf8"), sandbox);
+  }
   const flush = () => new Promise((r) => setTimeout(r, 25));
 
   // 1. Mount Admin Settings & ensure refreshing admin settings does NOT double-mount (wipe) DOM
@@ -949,7 +950,14 @@ const shell = {
         tf_path = Path(tf.name)
     try:
         proc = subprocess.run(
-            [node_bin, str(tf_path), str(settings_js), str(admin_js)],
+            [
+                node_bin,
+                str(tf_path),
+                str(settings_js.parent / "settings" / "schemas_and_helpers.js"),
+                str(settings_js),
+                str(admin_js.parent / "admin" / "helpers.js"),
+                str(admin_js),
+            ],
             capture_output=True,
             text=True,
             timeout=15,

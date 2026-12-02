@@ -17,7 +17,7 @@
 [![Leak Guard](https://img.shields.io/github/actions/workflow/status/justsean9/soclens/leak-guard.yml?branch=main&label=Leak%20Guard&logo=github)](https://github.com/justsean9/soclens/actions/workflows/leak-guard.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/justsean9/soclens/badge)](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens)
 
-**SOCLens** is a local-first, **decentralized agentic SOC workbench** (standalone 6-view Web UI + full-featured CLI) that puts security analysts and defenders directly in control of enterprise security software — **Splunk & Splunk Enterprise Security**, **SentinelOne**, **Recorded Future**, **16 built-in passive OSINT feeds**, **5 PAM/Secret Managers**, and **7 local or cloud LLM / Microsoft Copilot providers** — without SaaS middlemen, cloud vendor lock-in, or giving external AI inbound access to internal tools.
+**SOCLens** is a local-first, **decentralized agentic SOC workbench** (standalone 6-view Web UI + full-featured CLI) that puts security analysts and defenders directly in control of enterprise security software — **Splunk & Splunk Enterprise Security**, **SentinelOne**, **Recorded Future**, **pluggable custom SIEM/EDR connectors**, **16 built-in passive OSINT feeds**, **5 PAM/Secret Managers**, and **8 local or cloud LLM / Anthropic / Microsoft Copilot providers** — without SaaS middlemen, cloud vendor lock-in, or giving external AI inbound access to internal tools.
 
 Run solo on a single workstation with zero-config SQLite, or connect a team of workstations peer-to-peer over a self-hosted PostgreSQL/MySQL database for live collaborative AI triage, shared institutional SOC memory, and OCSF-mapped forensic audit logs.
 
@@ -104,12 +104,12 @@ flowchart LR
 
 | Area | Highlights | Deep-Dive Guide |
 |---|---|---|
-| **6-View Standalone Web UI** | AI Threat Hunt (`Alt+1`), Unified Queue & Closeout (`Alt+2`), User Settings (`Alt+3`), 7-tab Admin Workbench (`Alt+4`), Expanded OCSF Forensic Logs (`Alt+5`), Knowledge Base (`Alt+6`), plus 32 WCAG AA themes (including 6 retro themes) | [docs/WEB_UI_GUIDE.md](docs/WEB_UI_GUIDE.md) |
-| **Read-Only Agentic AI & Knowledge** | 32 fail-closed read-only tools, deterministic SPL lexer, Dual-Chat feature parity, 7 LLM/Copilot transports, Global AI Kill Switch, AI-distilled takeaways, opt-in Splunk/S1 env discovery, and configurable tenant detection | [docs/AGENTIC_AI_AND_KNOWLEDGE.md](docs/AGENTIC_AI_AND_KNOWLEDGE.md) |
+| **6-View Standalone Web UI** | AI Threat Hunt (`Alt+1`), Unified Queue & Closeout (`Alt+2`), User Settings (`Alt+3`), 7-tab Admin Workbench (`Alt+4`), Expanded OCSF Forensic Logs (`Alt+5`), Knowledge Base (`Alt+6`), Command Palette (`Cmd+K`), Vim triage hotkeys (`?`), plus 32 WCAG AA themes | [docs/WEB_UI_GUIDE.md](docs/WEB_UI_GUIDE.md) |
+| **Read-Only Agentic AI & Knowledge** | 32+ fail-closed read-only tools, deterministic SPL lexer, Dual-Chat feature parity, 8 pluggable LLM/Anthropic/Copilot providers, Global AI Kill Switch, AI-distilled takeaways, and configurable tenant detection | [docs/AGENTIC_AI_AND_KNOWLEDGE.md](docs/AGENTIC_AI_AND_KNOWLEDGE.md) |
+| **Pluggable Connectors & AI SDK** | Drop-in `BaseSecurityConnector` & `BaseAIProvider` plugin registries (`soclens.connectors` / `soclens.ai_providers` entry points) to integrate any SIEM, EDR, SOAR, or LLM | [docs/EXTENDING_CONNECTORS_AND_AI.md](docs/EXTENDING_CONNECTORS_AND_AI.md) |
 | **Unified Threat Research & OSINT** | Single-pane dossiers combining Recorded Future (22+ API families) with **16 built-in passive OSINT modules (18 live feeds — 13 zero-key + 3 optional free-key)** and automatic domain → IP chaining | [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) |
-| **Watchlists, Brand Logos & Automation** | Recorded Future 21 ListType watchlists and unattended brand logo hash delta sync with grace-period protection | [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) |
-| **Security, Encryption & PAM** | AES-256-GCM encrypted profiles (`os_keystore` + Scrypt `passphrase`), 5 zero-dependency PAM/Secret Managers, ProxySG/corporate CA compatibility, dual-scope credentials, and automated anti-leak guardrails | [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md) |
-| **Offline Bundles & Mock Lab** | Pre-built air-gapped ZIP bundles (`wheelhouse/` for Python 3.12–3.14), one-command Linux PostgreSQL + pseudonymized Mock RF/S1 API Lab (`./launch_postgres_mock_lab.sh`) | [docs/DEPLOYMENT_AND_OFFLINE.md](docs/DEPLOYMENT_AND_OFFLINE.md) |
+| **Security, Encryption & PAM** | AES-256-GCM encrypted profiles (`os_keystore` + Scrypt `N=65536` `passphrase`), 5 zero-dependency PAM/Secret Managers, `soclens doctor` health checks, dual-scope credentials, and automated anti-leak guardrails | [docs/CONFIGURATION_AND_SECURITY.md](docs/CONFIGURATION_AND_SECURITY.md) |
+| **Offline Bundles & Mock Lab** | Pre-built air-gapped ZIP bundles (`wheelhouse/` for Python 3.12–3.14), one-command Linux PostgreSQL + pseudonymized Mock RF/S1 API Lab (`./scripts/launch_postgres_mock_lab.sh`) | [docs/DEPLOYMENT_AND_OFFLINE.md](docs/DEPLOYMENT_AND_OFFLINE.md) |
 
 ---
 
@@ -125,7 +125,7 @@ Download the portable app package for your device, extract/install, and launch d
 
 ```powershell
 # Windows x64 (--onedir portable ZIP — extract and launch SOCLens.exe)
-Expand-Archive .\soclens-v3.0.4-app-win_amd64.zip -DestinationPath .\soclens-app
+Expand-Archive .\soclens-v3.1.0-app-win_amd64.zip -DestinationPath .\soclens-app
 .\soclens-app\SOCLens\SOCLens.exe
 .\soclens-app\SOCLens\SOCLens.exe --help
 
@@ -134,13 +134,13 @@ Get-AuthenticodeSignature .\soclens-app\SOCLens\SOCLens.exe
 ```
 ```bash
 # Linux x64: mark executable and launch directly (zero extraction / no _internal folder)
-chmod +x soclens-v3.0.4-app-linux_x86_64
-./soclens-v3.0.4-app-linux_x86_64
-./soclens-v3.0.4-app-linux_x86_64 --help
+chmod +x soclens-v3.1.0-app-linux_x86_64
+./soclens-v3.1.0-app-linux_x86_64
+./soclens-v3.1.0-app-linux_x86_64 --help
 ```
 ```bash
 # macOS Apple Silicon: prebuilt .dmg is temporarily disabled in CI;
-# install from soclens-v3.0.4-offline-macosx_arm64.zip (Option B below) or build locally with:
+# install from soclens-v3.1.0-offline-macosx_arm64.zip (Option B below) or build locally with:
 # python3 scripts/build_device_apps.py
 ```
 ```bash
@@ -148,7 +148,7 @@ chmod +x soclens-v3.0.4-app-linux_x86_64
 docker run -d --name soclens-scanner \
   -e SOCLENS_DB_DSN="postgresql://user:pass@postgres-host:5432/soclens" \
   -v soclens-data:/data \
-  ghcr.io/justsean9/soclens:v3.0.4
+  ghcr.io/justsean9/soclens:v3.1.0
 ```
 
 #### Option B: Air-Gapped Offline Source Bundles (Python 3.12–3.14 Route)
@@ -156,7 +156,7 @@ docker run -d --name soclens-scanner \
 Can also be built locally with `python scripts/build_release_bundles.py`:
 ```powershell
 # Windows PowerShell (5.1, 7+, or pwsh)
-Expand-Archive .\soclens-v3.0.4-offline-win_amd64.zip -DestinationPath .\soclens
+Expand-Archive .\soclens-v3.1.0-offline-win_amd64.zip -DestinationPath .\soclens
 cd .\soclens
 .\install_offline.ps1 -LaunchWeb
 
@@ -166,7 +166,7 @@ cd .\soclens
 
 ```bash
 # Linux / macOS
-unzip soclens-v3.0.4-offline-linux_x86_64.zip -d soclens
+unzip soclens-v3.1.0-offline-linux_x86_64.zip -d soclens
 cd soclens
 ./install_offline.sh --launch-web
 ```
@@ -181,7 +181,8 @@ pip install -e .
 python3 scripts/build_wheelhouse.py
 pip install --no-index --find-links wheelhouse -e .
 
-# Launch the standalone Web UI (read-only simulation with --dry-run, Admin unlocked with --admin):
+# Run pre-flight diagnostics and launch the standalone Web UI:
+soclens doctor
 soclens web --dry-run --admin
 ```
 
@@ -190,7 +191,7 @@ soclens web --dry-run --admin
 Spin up an isolated local PostgreSQL-backed SOCLens instance with DB-derived, strictly pseudonymized Recorded Future and SentinelOne mock HTTP API endpoints in one command:
 
 ```bash
-./launch_postgres_mock_lab.sh
+./scripts/launch_postgres_mock_lab.sh
 ```
 
 ---
@@ -205,6 +206,7 @@ Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 - **[CLI Reference](docs/CLI_REFERENCE.md)** — CLI subcommands, 16 passive OSINT feeds, Splunk/S1/RF operations, Watchlists & Brand Sync
 - **[Configuration, Encryption & Security](docs/CONFIGURATION_AND_SECURITY.md)** — AES-256-GCM encryption, 5 PAM/Secret Managers, corporate SSL proxies, anti-leak guardrails
 - **[Deployment, Air-Gapped & Offline Bundles](docs/DEPLOYMENT_AND_OFFLINE.md)** — Offline installers, reproducible `wheelhouse/`, custom bundles, multi-analyst PostgreSQL
+- **[Extending Connectors & AI Providers](docs/EXTENDING_CONNECTORS_AND_AI.md)** — Step-by-step SDK guide for adding new EDR/SIEM connectors and LLM providers
 - **[Microsoft Copilot Integration Guide](docs/MICROSOFT_COPILOT_GUIDE.md)** — Token-first M365 Copilot, Copilot Studio, and Security Copilot setup (zero Entra ID App Registration)
 - **[Recorded Future API Reference](docs/RF_API_REVIEW.md)** — Full Recorded Future endpoint coverage and ProxySG notes
 - **[PostgreSQL Mock Lab & Dev Splunk ES Guide](docs/POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** — Local lab launcher and Dev Splunk ES setup

@@ -13,16 +13,16 @@ from urllib.parse import parse_qs
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from soclens.agent_audit import (
+from soclens.agent.audit import (
     UI_AUDIT_EVENT_TYPES,
     AuditEntry,
     AuditEventType,
     redact_sensitive_data,
 )
+from soclens.web.fast_json import FastJSONResponse as JSONResponse
 from soclens.web.security import WebSession, redact_web_payload
 
 logger = logging.getLogger("soclens.web.ui_audit")
@@ -182,19 +182,38 @@ class UIAuditMiddleware:
                     "session_id": session_id[:16] if session_id else "",
                 }
                 try:
-                    await anyio.to_thread.run_sync(
-                        lambda: record_ui_audit_entry(
-                            runtime,
-                            event_type=ev_type,
-                            tool_name=f"{method} {path}",
-                            reason=reason,
-                            event_key=event_key,
-                            mode=mode,
-                            allowed=allowed,
-                            payload=payload,
-                            provider="web_api",
+                    audit_store = getattr(runtime, "ai_audit_store", None)
+                    if audit_store is not None and callable(getattr(audit_store, "enqueue_async", None)):
+                        audit_store.enqueue_async(
+                            AuditEntry(
+                                entry_id=f"ui-{uuid.uuid4().hex[:14]}",
+                                timestamp=_utc_now_iso(),
+                                run_id="",
+                                event_key=_safe_str(event_key, 512),
+                                provider="web_api",
+                                mode=_safe_str(mode, 64) or "analyst",
+                                event_type=ev_type,
+                                tool_name=_safe_str(f"{method} {path}", 128),
+                                allowed=allowed,
+                                reason=_safe_str(reason, 1000),
+                                payload=payload,
+                                analyst_id="",
+                            )
                         )
-                    )
+                    else:
+                        await anyio.to_thread.run_sync(
+                            lambda: record_ui_audit_entry(
+                                runtime,
+                                event_type=ev_type,
+                                tool_name=f"{method} {path}",
+                                reason=reason,
+                                event_key=event_key,
+                                mode=mode,
+                                allowed=allowed,
+                                payload=payload,
+                                provider="web_api",
+                            )
+                        )
                 except Exception as exc:
                     logger.debug("UI audit middleware background write skipped: %s", exc)
 

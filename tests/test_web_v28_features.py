@@ -20,40 +20,40 @@ import requests
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
-from soclens.agent_audit import AuditEntry
-from soclens.agent_orchestrator import (
+from soclens.agent.audit import AuditEntry
+from soclens.agent.orchestrator import (
     ChatTurnResult,
     InvestigationResult,
     _extract_matched_findings,
 )
-from soclens.agent_tools import FORBIDDEN_MUTATING_METHOD_NAMES, READONLY_TOOL_NAMES
-from soclens.alert_cache import (
-    CACHE_SOURCE_ES,
-    CACHE_SOURCE_RF,
-    CACHE_SOURCE_RF_PLAYBOOK,
-    CACHE_SOURCE_S1,
-)
-from soclens.client import (
+from soclens.agent.tools import FORBIDDEN_MUTATING_METHOD_NAMES, READONLY_TOOL_NAMES
+from soclens.connectors.recorded_future import (
     LIST_TYPES,
     MAX_ENTITY_TAGS,
     RF_AVAILABLE_ENTITY_TAGS,
     RF_ID_PREFIXES,
     RecordedFutureClient,
 )
-from soclens.config import LocalLLMConfig, SentinelOneConfig
-from soclens.event_tracker import normalize_unique_event
-from soclens.filters import FilterPreset
-from soclens.llm import SOC_PROMPT_TEMPLATES, normalize_concise_ticket_note
-from soclens.sentinelone import SentinelOneAuthError, SentinelOneClient
-from soclens.settings import save_profile_settings
-from soclens.splunk import SplunkClient
-from soclens.splunk_es import (
+from soclens.connectors.sentinelone import SentinelOneAuthError, SentinelOneClient
+from soclens.connectors.splunk import SplunkClient
+from soclens.connectors.splunk_es import (
     SPLUNK_ES_APP,
     SplunkESClient,
     _parse_backfill_time,
     validate_backfill_window,
 )
-from soclens.storage import (
+from soclens.core_config.config import LocalLLMConfig, SentinelOneConfig
+from soclens.core_config.settings import save_profile_settings
+from soclens.events import (
+    CACHE_SOURCE_ES,
+    CACHE_SOURCE_RF,
+    CACHE_SOURCE_RF_PLAYBOOK,
+    CACHE_SOURCE_S1,
+    normalize_unique_event,
+)
+from soclens.events.filters import FilterPreset
+from soclens.llm_runtime import SOC_PROMPT_TEMPLATES, normalize_concise_ticket_note
+from soclens.storage_repos import (
     DatabaseConfig,
     StorageManager,
     freeform_messages_table,
@@ -2246,6 +2246,7 @@ def test_settings_health_probe_refresh_denial_and_settings_metadata(tmp_path: Pa
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="health-tok",
+        admin_enabled=True,
         session_state={"rf_client": _HealthyRF(), "s1_client": _HealthyS1()},
     )
     try:
@@ -2776,6 +2777,7 @@ def test_forensic_logs_four_streams_and_weakref_cleanup_without_gc(tmp_path: Pat
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="forensic-tok",
+        admin_enabled=True,
         session_state={"rf_client": wire_rf},
     )
     try:

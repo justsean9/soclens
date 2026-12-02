@@ -13,16 +13,16 @@ from unittest.mock import patch
 
 import pytest
 
-from soclens.alert_cache import CACHE_SOURCE_S1
-from soclens.config import (
+from soclens.core_config.config import (
     get_rf_token_instances,
     get_sentinelone_instances,
     get_splunk_instances,
 )
-from soclens.settings import (
+from soclens.core_config.settings import (
     set_session_overrides,
     validate_settings_values,
 )
+from soclens.events import CACHE_SOURCE_S1
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 
@@ -31,6 +31,7 @@ def _make_app(tmp_path: Path):
     app = create_app(
         workspace_dir=tmp_path,
         bootstrap_token="test-token",
+        admin_enabled=True,
         session_state={"preload_alerts": False},
     )
     auth_headers = _auth_headers(app, "test-token")
@@ -136,7 +137,7 @@ def test_validate_multi_instance_settings() -> None:
 
 
 def test_settings_api_sanitizes_and_preserves_multi_instance_secrets(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("soclens.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
+    monkeypatch.setattr("soclens.core_config.settings._DEFAULT_SETTINGS_PATH_OVERRIDE", tmp_path / "settings.json")
     app, runtime, auth_headers = _make_app(tmp_path)
     try:
         save_res = _req(
@@ -236,7 +237,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "title": f"RF Alert from {self.inst}",
                         "risk": {"score": 80},
                         "status": "New",
-                        "triggered": "2026-11-28T18:00:00Z",
+                        "triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ],
                 "counts": {"total": 1},
@@ -251,7 +252,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                     "id": alert_id,
                     "title": f"RF Detail from {self.inst}",
                     "status": "New",
-                    "triggered": "2026-11-28T18:00:00Z",
+                    "triggered": (datetime.now(UTC) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
             }
 
@@ -267,7 +268,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "threatName": f"S1 Threat {self.inst}",
                         "severity": "high",
                         "incidentStatus": "unresolved",
-                        "createdAt": "2026-11-28T18:05:00Z",
+                        "createdAt": (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     },
                 }
             ]
@@ -284,7 +285,7 @@ def test_multi_instance_queue_sync_and_detail_routing(tmp_path: Path) -> None:
                         "rule_name": f"ES Notable {self.inst}",
                         "urgency": "high",
                         "status_label": "New",
-                        "_time": "2026-11-28T18:10:00Z",
+                        "_time": (datetime.now(UTC) - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }
                 ]
             }
@@ -1021,6 +1022,7 @@ const ctx = {
 };
 ctx.window.document = ctx.document;
 ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(require("path").join(require("path").dirname(queueJsPath), "queue", "models_and_normalizers.js"), "utf8"), ctx);
 vm.runInNewContext(code, ctx);
 
 (async () => {

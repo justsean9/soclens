@@ -12,13 +12,12 @@ from pathlib import Path
 import pytest
 from sqlalchemy import event, text
 
-from soclens.agent_audit import AuditEntry, AuditLogStore
-from soclens.agent_orchestrator import InvestigationResult
-from soclens.agent_policy import AIPolicyStore
-from soclens.alert_cache import AlertCacheStore
-from soclens.event_tracker import EventAIStore, UniqueEvent
-from soclens.settings import clear_session_overrides, invalidate_settings_cache
-from soclens.storage import (
+from soclens.agent.audit import AuditEntry, AuditLogStore
+from soclens.agent.orchestrator import InvestigationResult
+from soclens.agent.policy import AIPolicyStore
+from soclens.core_config.settings import clear_session_overrides, invalidate_settings_cache
+from soclens.events import AlertCacheStore, EventAIStore, UniqueEvent
+from soclens.storage_repos import (
     DatabaseConfig,
     SOCLearningStore,
     StorageManager,
@@ -761,7 +760,7 @@ def test_database_url_dialect_inference_without_explicit_backend(
     isolated_db_ws: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from soclens.config import get_database_config
+    from soclens.core_config.config import get_database_config
 
     drivers = install_mock_db_drivers(monkeypatch)
 
@@ -1136,7 +1135,7 @@ def test_attach_idle_pre_ping_skips_active_and_recycles_stale(tmp_path: Path) ->
     from sqlalchemy import create_engine
     from sqlalchemy.pool import QueuePool
 
-    from soclens.storage import _attach_idle_pre_ping
+    from soclens.storage_repos import _attach_idle_pre_ping
 
     db_file = tmp_path / "idle_ping.db"
     eng = create_engine(
@@ -1197,3 +1196,192 @@ def test_attach_idle_pre_ping_skips_active_and_recycles_stale(tmp_path: Path) ->
         assert pings[0] is False
     finally:
         eng.dispose()
+
+
+def test_sqlite_wal_checkpoint_throttled_and_reads_skip_checkpoint(isolated_db_ws: Path) -> None:
+    db_path = isolated_db_ws / ".soclens_cache" / "soclens.db"
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path))
+    storage.ensure_schema()
+
+    ckpts: list[str] = []
+    eng = storage.get_engine()
+
+    @event.listens_for(eng, "before_cursor_execute")
+    def _track_ckpt(_conn, _cur, statement, _params, _ctx, _many) -> None:
+        if "wal_checkpoint" in str(statement).lower():
+            ckpts.append(str(statement))
+
+    try:
+        # Read operations must never execute PRAGMA wal_checkpoint
+        ckpts.clear()
+        for _ in range(8):
+            storage.list_ai_runs(include_details=False)
+            storage.get_live_sync_watermark(viewer_id="alice")
+            storage.get_runtime_status_metadata("alice")
+            storage.list_freeform_threads(viewer_id="alice")
+        assert ckpts == []
+
+        # Rapid writes throttle passive WAL checkpoints instead of running one per commit
+        ckpts.clear()
+        storage._last_wal_ckpt_at = 0.0
+        for idx in range(5):
+            storage.upsert_ai_run(
+                run_id=f"run-ckpt-{idx}",
+                scope_type="freeform",
+                scope_id="t-1",
+                status="running",
+            )
+        assert len(ckpts) == 1
+
+        # dispose() runs one final forced WAL checkpoint cleanly
+        ckpts.clear()
+        storage.dispose()
+        assert len(ckpts) == 1
+    finally:
+        storage.dispose()
+
+
+def test_list_ai_runs_lightweight_and_batch_scope_resolution(isolated_db_ws: Path) -> None:
+    db_path = isolated_db_ws / ".soclens_cache" / "soclens.db"
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))
+    storage.ensure_schema()
+    try:
+        t_priv = storage.create_freeform_thread(title="Alice Private", owner_id="alice", is_shared=False)
+        t_pub = storage.create_freeform_thread(title="Shared Hunt", owner_id="alice", is_shared=True)
+        storage.create_queue_item_chat("es::item-1", chat_id="q-2", title="Secondary Triage", created_by="alice")
+
+        long_partial = "A" * 2400 + "::TAIL_PREVIEW"
+        storage.upsert_ai_run(
+            run_id="run-active-big",
+            scope_type="freeform",
+            scope_id=t_pub["id"],
+            actor_id="alice",
+            status="running",
+            phase="Streaming",
+            thinking_steps=["step 1", "step 2"],
+            tool_calls=[{"tool": "rf_lookup_ioc", "status": "ok"}],
+            partial_content=long_partial,
+        )
+        storage.upsert_ai_run(
+            run_id="run-done-big",
+            scope_type="freeform",
+            scope_id=t_priv["id"],
+            actor_id="alice",
+            status="completed",
+            phase="Completed",
+            thinking_steps=["old step"],
+            tool_calls=[{"tool": "splunk_search", "status": "ok"}],
+            partial_content="B" * 2400,
+            completed_at=time.time(),
+        )
+        storage.upsert_ai_run(
+            run_id="run-q-1",
+            scope_type="queue",
+            scope_id="es::item-1",
+            sub_id="q-2",
+            actor_id="alice",
+            status="running",
+        )
+
+        assert storage.get_ai_run_status("run-active-big") == "running"
+        assert storage.get_ai_run_status("run-done-big") == "completed"
+        assert storage.get_ai_run_status("missing-run") == ""
+
+        compact = {r["run_id"]: r for r in storage.list_ai_runs(include_details=False)}
+        assert compact["run-active-big"]["step_count"] == 3
+        assert compact["run-active-big"]["partial_content"].endswith("::TAIL_PREVIEW")
+        assert len(compact["run-active-big"]["partial_content"]) <= 1200
+        assert compact["run-active-big"]["thinking_steps"] == []
+        assert compact["run-done-big"]["partial_content"] == ""
+        assert compact["run-done-big"]["thinking_steps"] == []
+
+        full = {r["run_id"]: r for r in storage.list_ai_runs(include_details=True)}
+        assert len(full["run-done-big"]["partial_content"]) == 2400
+        assert full["run-done-big"]["thinking_steps"] == ["old step"]
+
+        raw_list = [full["run-active-big"], full["run-done-big"], full["run-q-1"]]
+        bob_scopes = storage.resolve_ai_run_scopes(raw_list, viewer_id="bob")
+        assert bob_scopes == [
+            (True, "Shared Hunt"),
+            (False, ""),
+            (True, "Secondary Triage"),
+        ]
+        alice_scopes = storage.resolve_ai_run_scopes(raw_list, viewer_id="alice")
+        assert alice_scopes[1] == (True, "Alice Private")
+    finally:
+        storage.dispose()
+
+
+def test_event_ai_panel_thinking_steps_persistence_and_legacy_migration(
+    tmp_path: Path,
+) -> None:
+    """Verify legacy event_ai_panels tables get thinking_json migrated and EventAIPanelEntry persists thinking_steps safely."""
+    import sqlite3
+
+    from soclens.agent.orchestrator import InvestigationResult
+    from soclens.events import EventAIStore, UniqueEvent
+
+    db_path = tmp_path / "legacy_panels_thinking.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE event_ai_panels (
+            entry_id VARCHAR(128) PRIMARY KEY,
+            event_key VARCHAR(512) NOT NULL,
+            run_id VARCHAR(128) NOT NULL DEFAULT '',
+            panel_timestamp VARCHAR(64) NOT NULL DEFAULT '',
+            created_at FLOAT NOT NULL DEFAULT 0,
+            mode VARCHAR(64) NOT NULL DEFAULT 'ask_only',
+            provider VARCHAR(64) NOT NULL DEFAULT '',
+            model VARCHAR(128) NOT NULL DEFAULT '',
+            question TEXT NOT NULL DEFAULT '',
+            answer_markdown TEXT NOT NULL DEFAULT '',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            blocked_actions_json TEXT NOT NULL DEFAULT '[]',
+            status VARCHAR(64) NOT NULL DEFAULT 'completed',
+            auto_triggered BOOLEAN NOT NULL DEFAULT 0,
+            error TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    storage = StorageManager(DatabaseConfig(sqlite_path=db_path, analyst_id="alice"))
+    storage.ensure_schema()
+    try:
+        store = EventAIStore(storage=storage)
+        ev = UniqueEvent(
+            event_key="splunk_es::default::ev-think-1",
+            source_kind="splunk_es",
+            native_id="ev-think-1",
+            scope="default",
+            title="Test Thinking Persistence",
+        )
+        inv_res = InvestigationResult(
+            run_id="run-oai-think-1",
+            event_key=ev.event_key,
+            mode="full_investigation",
+            provider="openai",
+            model="gpt-4o",
+            question="Investigate alert",
+            answer_markdown="VERDICT: Benign Positive",
+            tool_calls=[{"tool_name": "rf_lookup_ioc", "ok": True}],
+            blocked_actions=[],
+            status="completed",
+            timestamp="2026-11-30T10:00:00Z",
+            thinking_steps=["Checking host Bearer super-secret-tok-123\nCompleted rf_lookup_ioc."],
+        )
+        saved = store.attach_ai_response(ev, inv_res, chat_id="default", analyst_id="alice")
+        assert len(saved.thinking_steps) == 1
+        assert "super-secret-tok-123" not in saved.thinking_steps[0]
+        assert "Completed rf_lookup_ioc." in saved.thinking_steps[0]
+
+        reloaded_store = EventAIStore(storage=storage)
+        reloaded = reloaded_store.get_panels(ev.event_key, chat_id="default")
+        assert len(reloaded) == 1
+        assert reloaded[0].thinking_steps == saved.thinking_steps
+    finally:
+        storage.dispose()
+
+

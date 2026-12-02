@@ -26,7 +26,7 @@ import uvicorn.loops.asyncio as _uvicorn_loops_asyncio  # noqa: F401
 import uvicorn.protocols.http.h11_impl as _uvicorn_h11_impl  # noqa: F401
 
 from soclens import __version__
-from soclens.config import get_clean_subprocess_env
+from soclens.core_config.config import get_clean_subprocess_env
 from soclens.web.app import create_app
 from soclens.web.state import WebRuntimeState
 
@@ -72,10 +72,10 @@ def _find_edge_executable() -> str | None:
         os.environ.get("ProgramFiles"),
         os.environ.get("LocalAppData"),
     )
-    for root in env_roots:
-        if not root:
+    for env_root in env_roots:
+        if not env_root:
             continue
-        candidate = Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+        candidate = Path(env_root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
         if candidate.is_file():
             return str(candidate)
     return None
@@ -104,10 +104,10 @@ def _find_chrome_executable() -> str | None:
         os.environ.get("ProgramFiles(x86)"),
         os.environ.get("LocalAppData"),
     )
-    for root in env_roots:
-        if not root:
+    for env_root in env_roots:
+        if not env_root:
             continue
-        candidate = Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        candidate = Path(env_root) / "Google" / "Chrome" / "Application" / "chrome.exe"
         if candidate.is_file():
             return str(candidate)
     return None

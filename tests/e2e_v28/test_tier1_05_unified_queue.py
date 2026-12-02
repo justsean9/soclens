@@ -6,9 +6,8 @@ import json
 
 import pytest
 
-from soclens.agent_orchestrator import InvestigationResult
-from soclens.alert_cache import CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK
-from soclens.event_tracker import normalize_unique_event
+from soclens.agent.orchestrator import InvestigationResult
+from soclens.events import CACHE_SOURCE_RF, CACHE_SOURCE_RF_PLAYBOOK, normalize_unique_event
 from tests.e2e_v28.conftest import V28ClientBundle
 
 pytestmark = [

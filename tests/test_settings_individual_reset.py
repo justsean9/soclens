@@ -13,9 +13,9 @@ from unittest.mock import patch
 
 import pytest
 
-import soclens.settings as settings_mod
+import soclens.core_config.settings as settings_mod
 from soclens.cli import main as cli_main
-from soclens.settings import (
+from soclens.core_config.settings import (
     clear_session_overrides,
     get_effective_setting,
     get_profile_settings,
@@ -24,7 +24,7 @@ from soclens.settings import (
     save_profile_settings,
     set_session_overrides,
 )
-from soclens.timezone import get_active_timezone, reset_active_timezone
+from soclens.platform.timezone import get_active_timezone, reset_active_timezone
 from soclens.web import create_app
 from tests.test_web_server import _auth_headers, _call_asgi
 
@@ -771,6 +771,7 @@ sandbox.SOCLensAPI = {
   },
 };
 
+vm.runInNewContext(fs.readFileSync(require("path").join(require("path").dirname("__SETTINGS_JS__"), "settings", "schemas_and_helpers.js"), "utf8"), sandbox);
 vm.runInNewContext(fs.readFileSync("__SETTINGS_JS__", "utf8"), sandbox);
 
 const shellStub = {

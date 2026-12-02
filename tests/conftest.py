@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-import soclens.settings as _settings
-import soclens.settings_crypto as _settings_crypto
+import soclens.core_config.crypto as _settings_crypto
+import soclens.core_config.settings as _settings
+from soclens.platform.timezone import reset_active_timezone as _reset_active_timezone
 
 
 @pytest.fixture(autouse=True)
@@ -30,12 +31,14 @@ def _isolate_user_settings(
     # Keep legacy RF-only unit/E2E tests deterministic and offline by default;
     # OSINT tests explicitly enable SOCLENS_OSINT_ENABLED or pass an OSINTClient.
     monkeypatch.setenv("SOCLENS_OSINT_ENABLED", "false")
+    _reset_active_timezone()
     _settings.clear_session_overrides()
     _settings_crypto.clear_unlocked_keys(mark_locked=False)
     _settings.invalidate_settings_cache()
     try:
         yield
     finally:
+        _reset_active_timezone()
         _settings.clear_session_overrides()
         _settings_crypto.clear_unlocked_keys(mark_locked=False)
         _settings.invalidate_settings_cache()

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from soclens.config import (
+from soclens.core_config.config import (
     LocalLLMConfig,
     SecretStoreConfig,
     SentinelOneConfig,
@@ -18,12 +18,12 @@ from soclens.config import (
     classify_site_tier,
     get_s1_tier_config,
 )
-from soclens.llm import (
+from soclens.core_config.settings import save_profile_settings
+from soclens.llm_runtime import (
     LocalLLMClient,
     LocalLLMConfigError,
     LocalLLMError,
 )
-from soclens.settings import save_profile_settings
 from tests.e2e import v21_mocks as _v21_mocks
 
 if TYPE_CHECKING:
