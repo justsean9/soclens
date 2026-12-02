@@ -17,8 +17,12 @@ def _ensure_config_stub() -> None:
     try:
         import soclens.core_config.config  # noqa: F401
     except ModuleNotFoundError:
+        pkg_stub = types.ModuleType("soclens.core_config")
+        pkg_stub.__path__ = []
         stub = types.ModuleType("soclens.core_config.config")
         stub.get_workspace_dir = lambda: Path.cwd()  # type: ignore[attr-defined]
+        pkg_stub.config = stub  # type: ignore[attr-defined]
+        sys.modules.setdefault("soclens.core_config", pkg_stub)
         sys.modules["soclens.core_config.config"] = stub
 
 
