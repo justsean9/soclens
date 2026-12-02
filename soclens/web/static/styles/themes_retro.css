@@ -857,3 +857,7 @@ html[data-analyst-theme="retro-pipboy"] .topbar .kbd {
   background: color-mix(in srgb, var(--danger) 18%, var(--bg-surface));
   border-bottom: 1px solid var(--danger);
   color: var(--danger-bright);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
