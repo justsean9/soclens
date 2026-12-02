@@ -113,6 +113,7 @@ class WebRuntimeState(RuntimeLifecycleMixin):
 
         self.sse_bus = SSEEventBus(on_subscribe=_on_sse_subscribe, on_empty=_on_sse_empty)
         self.shutdown_event = threading.Event()
+        self._resources_released = threading.Event()
         self.server_ref: Any = None
         self._lock = threading.RLock()
         self._verify_ssl_override: bool | str | None = None
@@ -595,6 +596,7 @@ class WebRuntimeState(RuntimeLifecycleMixin):
                 live_sync_stop_event=self._live_sync_stop_event,
                 mock_api_manager=self.mock_api_manager,
                 audit_store=self.ai_audit_store,
+                resources_released_event=self._resources_released,
             )
             logger.info(
                 "SOCLens runtime initialized in %.2fs (storage=%s).",

@@ -379,76 +379,81 @@ def _release_runtime_resources(
     live_sync_stop_event: threading.Event | None = None,
     mock_api_manager: MockAPIManager | None = None,
     audit_store: Any = None,
+    resources_released_event: threading.Event | None = None,
 ) -> None:
     """Idempotently detach logger handlers and dispose runtime resources."""
-    shutdown_event.set()
-    brand_watch_stop_event.set()
-    if live_sync_stop_event is not None:
-        live_sync_stop_event.set()
-    if live_sync_lock is not None and live_sync_threads is not None:
-        try:
-            with live_sync_lock:
-                ls_threads = list(live_sync_threads)
-                live_sync_threads.clear()
-            cur_th = threading.current_thread()
-            for th in ls_threads:
-                if th.is_alive() and th is not cur_th:
-                    th.join(timeout=2.0)
-        except Exception:
-            pass
-    if mock_api_manager is not None:
-        try:
-            mock_api_manager.cleanup()
-        except Exception:
-            pass
-    if preload_lock is not None and (preload_threads is not None or fast_poll_threads is not None):
-        try:
-            threads: list[threading.Thread] = []
-            with preload_lock:
-                if preload_threads is not None:
-                    threads.extend(preload_threads.values())
-                    preload_threads.clear()
-                if fast_poll_threads is not None:
-                    threads.extend(fast_poll_threads.values())
-                    fast_poll_threads.clear()
-            for th in threads:
-                if th.is_alive():
-                    th.join(timeout=2.0)
-        except Exception:
-            pass
     try:
-        sse_bus.close_all()
-    except Exception:
-        pass
-    _detach_runtime_log_handler(
-        log_store,
-        attached_logger,
-        log_handler,
-        saved_logger_level=saved_logger_level,
-        clear_file_sink=clear_file_sink,
-    )
-    try:
-        background_triage_queue.stop(timeout=2.0)
-    except Exception:
-        pass
-    try:
-        auth_manager.clear_sessions()
-    except Exception:
-        pass
-    if audit_store is not None and callable(getattr(audit_store, "close", None)):
+        shutdown_event.set()
+        brand_watch_stop_event.set()
+        if live_sync_stop_event is not None:
+            live_sync_stop_event.set()
+        if live_sync_lock is not None and live_sync_threads is not None:
+            try:
+                with live_sync_lock:
+                    ls_threads = list(live_sync_threads)
+                    live_sync_threads.clear()
+                cur_th = threading.current_thread()
+                for th in ls_threads:
+                    if th.is_alive() and th is not cur_th:
+                        th.join(timeout=2.0)
+            except Exception:
+                pass
+        if mock_api_manager is not None:
+            try:
+                mock_api_manager.cleanup()
+            except Exception:
+                pass
+        if preload_lock is not None and (preload_threads is not None or fast_poll_threads is not None):
+            try:
+                threads: list[threading.Thread] = []
+                with preload_lock:
+                    if preload_threads is not None:
+                        threads.extend(preload_threads.values())
+                        preload_threads.clear()
+                    if fast_poll_threads is not None:
+                        threads.extend(fast_poll_threads.values())
+                        fast_poll_threads.clear()
+                for th in threads:
+                    if th.is_alive():
+                        th.join(timeout=2.0)
+            except Exception:
+                pass
         try:
-            audit_store.close()
+            sse_bus.close_all()
         except Exception:
             pass
-    if callable(getattr(log_store, "close", None)):
+        _detach_runtime_log_handler(
+            log_store,
+            attached_logger,
+            log_handler,
+            saved_logger_level=saved_logger_level,
+            clear_file_sink=clear_file_sink,
+        )
         try:
-            log_store.close()
+            background_triage_queue.stop(timeout=2.0)
         except Exception:
             pass
-    try:
-        storage.dispose()
-    except Exception:
-        pass
+        try:
+            auth_manager.clear_sessions()
+        except Exception:
+            pass
+        if audit_store is not None and callable(getattr(audit_store, "close", None)):
+            try:
+                audit_store.close()
+            except Exception:
+                pass
+        if callable(getattr(log_store, "close", None)):
+            try:
+                log_store.close()
+            except Exception:
+                pass
+        try:
+            storage.dispose()
+        except Exception:
+            pass
+    finally:
+        if resources_released_event is not None:
+            resources_released_event.set()
 
 
 def _sync_watch_iteration_sleep(stop_evt: threading.Event, seconds: float) -> bool:
@@ -874,6 +879,7 @@ class WebRuntimeAttrs:
     _preload_lock: Any
     _preload_status: dict[str, str]
     _preload_threads: dict[str, threading.Thread]
+    _resources_released: threading.Event
     _recent_note_claims: dict[str, float]
     _recent_note_claims_lock: Any
     _refresh_backoff: dict[str, tuple[int, float]]
