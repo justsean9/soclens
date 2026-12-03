@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "label": "CodeQL Alerts",
-  "message": "5 open (5 high)",
-  "color": "red",
+  "message": "0 open",
+  "color": "brightgreen",
   "namedLogo": "github",
   "logoColor": "white",
   "cacheSeconds": 300
