@@ -163,13 +163,13 @@ def default_resource_for_provider(provider: str, cfg: LocalLLMConfig | None = No
     return "https://api.powerplatform.com"
 
 
-def default_oauth_scope_for_resource(
+def default_scope_for_resource(
     resource: str,
     *,
     auth_mode: str = "entra_interactive",
     provider: str | None = None,
 ) -> str:
-    """Return the default Microsoft Entra ID OAuth 2.0 scope string for ``resource``."""
+    """Return the default Microsoft Entra ID scope string for ``resource``."""
     res = (resource or "https://graph.microsoft.com").strip().rstrip("/")
     mode = (auth_mode or "").strip().lower()
     prov = (provider or "").strip().lower()
@@ -194,6 +194,16 @@ def default_oauth_scope_for_resource(
     if res.startswith("api://") and res.count("/") > 2:
         return res
     return f"{res}/.default"
+
+
+def default_oauth_scope_for_resource(
+    resource: str,
+    *,
+    auth_mode: str = "entra_interactive",
+    provider: str | None = None,
+) -> str:
+    """Return the default Microsoft Entra ID OAuth 2.0 scope string for ``resource``."""
+    return default_scope_for_resource(resource, auth_mode=auth_mode, provider=provider)
 
 
 def _normalize_msal_scopes(scope_str: str) -> list[str]:

@@ -51,7 +51,7 @@ Read `.agents/skills/knowledge-integration-parity/SKILL.md` before adding or ext
   2. Refresh `uv.lock` and the local environment (`uv lock` and `uv sync --dev`, or `uv sync --all-extras`).
   3. Refresh hash-pinned CI/packaging requirement files whenever dependencies change:
      - `uv export --frozen --no-emit-project --extra dev --no-annotate -o .github/requirements/ci-dev.txt`
-     - `uv export --frozen --no-emit-project --extra packaging --no-annotate -o .github/requirements/packaging.txt`
+     - `uv export --frozen --no-emit-project --no-dev --extra packaging --no-annotate -o .github/requirements/packaging.txt`
   4. Keep offline bundle metadata in sync (`wheelhouse/*.whl` is gitignored and built dynamically from `uv.lock` in `.github/workflows/release.yml`, while `wheelhouse/WHEELHOUSE_MANIFEST.json`, `wheelhouse/requirements.txt`, `wheelhouse/requirements-hashes.txt`, and root `requirements.txt` are tracked): run `python3 scripts/build_wheelhouse.py && cp wheelhouse/requirements.txt requirements.txt && python3 scripts/build_wheelhouse.py --verify` whenever runtime dependencies change.
 - **Web UI Assets:** `tests/test_web_launcher_and_static.py` forbids external runtime CDN/internet URLs (`http://`, `https://`, `ws://`, `wss://`) in `soclens/web/static/`, so any new frontend JS/CSS libraries should be vendored/bundled locally under `soclens/web/static/`.
 

@@ -192,7 +192,11 @@ def register_admin_settings_db_parsers(subparsers: Any) -> None:
     p_sec_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
     p_sec_fields = secrets_sub.add_parser("fields", help="Inspect available fields for a secret/item ID")
-    p_sec_fields.add_argument("secret_id", help="Secret ID, Vault path, or canonical vault reference")
+    p_sec_fields.add_argument(
+        "item_id",
+        metavar="secret_id",
+        help="Secret ID, Vault path, or canonical vault reference",
+    )
     p_sec_fields.add_argument(
         "--reveal",
         action="store_true",

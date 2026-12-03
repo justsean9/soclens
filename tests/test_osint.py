@@ -729,7 +729,10 @@ def test_osint_ip_hash_cve_asn_private_ip_fallback_and_rate_limit(
     assert ip_res["osint_dns"].status == "ok"
     assert "c2-host.badsite.example" in ip_res["osint_dns"].data["ptr"]
     assert ip_res["osint_virustotal"].status == "not_configured"
-    assert "virustotal.com" in ip_res["osint_virustotal"].message
+    assert (
+        ip_res["osint_virustotal"].message
+        == "Add free VirusTotal API key in Settings (virustotal.com/gui/join-us)."
+    )
     assert ip_res["osint_abuseipdb"].status == "not_configured"
     assert ip_res["osint_abusech"].status == "not_configured"
 

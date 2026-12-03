@@ -401,7 +401,7 @@ def test_exclusion_fixes_widgets_word_boundaries_bypass_third_party_and_domains_
         assert is_excluded_image(safe_url, "mybank.com") == (False, None)
 
     assert is_excluded_image(
-        "https://mybank.com/uploads/11mthBusCD_SliderDesktop_V1.jpg", "mybank.com"
+        "https://mybank.com/uploads/PromoOffer_SliderDesktop_V1.jpg", "mybank.com"
     )[0] is True
 
     # 5. Third-party badge host & B-Corp exclusion
@@ -868,13 +868,13 @@ def test_kw_matches_multi_word_word_boundaries() -> None:
     # Legitimate logos that contain multi-word exclusion substrings across token boundaries
     for legit_url, target_dom, alt in (
         ("https://apexbank.example/assets/apex-logo.png", "apexbank.example", "Apex Bank Logo"),
-        ("https://essex.example/assets/essex-logo.png", "essex.example", "Essex Bank"),
-        ("https://cfb.example/assets/cfb-logo.png", "cfb.example", "CFB Bank"),
+        ("https://vertex.example/assets/vertex-logo.png", "vertex.example", "Vertex Bank"),
+        ("https://abcfb.example/assets/abcfb-logo.png", "abcfb.example", "ABCFB Bank"),
         ("https://webcorp.example/assets/web-corporate-logo.png", "webcorp.example", "Web Corporate"),
         ("https://webcorp.example/assets/web-corporate-logo.png", "example.com", "Web Corporate"),
         ("https://stopceo.example/assets/stop-ceo-logo.png", "stopceo.example", "Stop CEO"),
         ("https://bestbank.example/assets/best-offer-logo.png", "bestbank.example", "Best Offer Logo"),
-        ("https://cfb-logo.example/assets/brand.png", "example.com", "CFB Brand"),
+        ("https://abcfb-logo.example/assets/brand.png", "example.com", "ABCFB Brand"),
     ):
         excl, reason = is_excluded_image(legit_url, target_dom, alt=alt)
         assert excl is False, f"{legit_url} falsely excluded: {reason}"
@@ -1152,11 +1152,11 @@ def test_accuracy_tuning_svg_ratio_jsonld_clients_srcset_and_bot_gate() -> None:
     assert ok_tall is False
     assert err_tall is not None and "aspect-ratio" in err_tall.lower()
 
-    # 2. Client showcase, blog tile prose alt, sidebar, kofe, Tailwind utility, pause SVG, word boundaries
+    # 2. Client showcase, blog tile prose alt, sidebar, partner widget, Tailwind utility, pause SVG, word boundaries
     for bad_kw_url, alt, p_cls in (
-        ("https://bank.example/assets/Asset14.png", "Wildgrain", ["client-logo", "clients-grid"]),
-        ("https://bank.example/files/HuskyHack-FeaturedImg.jpg", "A split background with logos for Husky Hack and Credit Union", ["wp-post-image", "co-post_tile"]),
-        ("https://bank.example/themes/demo-sidebar-eaglenet-logo.png", "Eaglenet", []),
+        ("https://bank.example/assets/PartnerCard1.png", "Partner Brand", ["client-logo", "clients-grid"]),
+        ("https://bank.example/files/CommunityEvent-FeaturedImg.jpg", "A split background with logos for Community Event and Credit Union", ["wp-post-image", "co-post_tile"]),
+        ("https://bank.example/themes/demo-sidebar-portal-logo.png", "Partner Portal", []),
         ("https://bank.example/uploads/kofe-logo-1.png", "KOFE", []),
     ):
         excl, _ = is_excluded_image(
@@ -1171,7 +1171,7 @@ def test_accuracy_tuning_svg_ratio_jsonld_clients_srcset_and_bot_gate() -> None:
     html = (
         "<html><head>"
         '<script type="application/ld+json">'
-        '{"@graph":[{"@id":"https://www.imarc.example/#creator","@type":"Organization","logo":"/imarc.png"},'
+        '{"@graph":[{"@id":"https://www.webagency.example/#creator","@type":"Organization","logo":"/agency-logo.png"},'
         '{"@id":"https://bank.example/#identity","@type":"BankOrCreditUnion","logo":"/bank-schema.png"}]}'
         "</script>"
         "</head><body>"
@@ -1194,7 +1194,7 @@ def test_accuracy_tuning_svg_ratio_jsonld_clients_srcset_and_bot_gate() -> None:
     assert "https://bank.example/bank-schema.png" in included_urls
     assert "https://bank.example/wp/Logo.png" in included_urls
     assert "https://bank.example/favicon.ico" in included_urls
-    assert "https://bank.example/imarc.png" not in included_urls
+    assert "https://bank.example/agency-logo.png" not in included_urls
     assert "https://bank.example/wp/Logo-200x58.png" not in included_urls
     assert "https://bank.example/wp/Logo-400x116.png" not in included_urls
     assert not any(u.startswith("inline-svg://") for u in included_urls)
@@ -1251,9 +1251,9 @@ def test_v3_accuracy_inline_style_savings_ehl_webflow_fallback_and_parking() -> 
     )
     assert (
         is_excluded_image(
-            "https://www.cedarsavingsbank.example/themes/worx/images/csb-horizontal-logo.svg",
-            "cedarsb.example",
-            final_host="www.cedarsavingsbank.example",
+            "https://www.examplesavingsbank.example/themes/default/images/esb-horizontal-logo.svg",
+            "examplesb.example",
+            final_host="www.examplesavingsbank.example",
             source="img tag with 'logo' or 'brand'",
         )[0]
         is False
@@ -1275,19 +1275,19 @@ def test_v3_accuracy_inline_style_savings_ehl_webflow_fallback_and_parking() -> 
     )
     assert (
         is_excluded_image(
-            "https://newport.example/img/logo/logo-w-EHL.png",
-            "newport.example",
+            "https://examplebank.example/img/logo/logo-w-EHL.png",
+            "examplebank.example",
             alt="logo",
             source="img tag with 'logo' or 'brand'",
         )[0]
         is False
     )
-    assert is_excluded_image("https://newport.example/img/ehl-logo.png", "newport.example")[0] is True
-    assert is_excluded_image("https://newport.example/img/equal-housing-lender.png", "newport.example")[0] is True
+    assert is_excluded_image("https://examplebank.example/img/ehl-logo.png", "examplebank.example")[0] is True
+    assert is_excluded_image("https://examplebank.example/img/equal-housing-lender.png", "examplebank.example")[0] is True
     assert (
         is_excluded_image(
-            "https://newport.example/img/logo/logo-w-EHL.png",
-            "newport.example",
+            "https://examplebank.example/img/logo/logo-w-EHL.png",
+            "examplebank.example",
             alt="logo",
             parent_tags=["footer"],
         )[0]

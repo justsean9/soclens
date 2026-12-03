@@ -211,8 +211,8 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
     ca_file = pillar_workspace / "multi_ca.pem"
     ca_file.write_text(make_sample_ca_cert_pem(), encoding="utf-8")
 
-    rf_secret = "rf-secret-t303-never-db"
-    vault_secret = "vault-token-t303-never-db"
+    rf_canary = "rf-secret-t303-never-db"
+    vault_canary = "vault-token-t303-never-db"
     db_pass = "db-pass-t303-never-db"
     vault_ref = "vault://secret/data/soclens/prod#db_password"
     raw_bearer = "sec-t3-45"
@@ -226,9 +226,9 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
     settings_file.write_text(
         json.dumps(
             {
-                "rf_api_token": rf_secret,
+                "rf_api_token": rf_canary,
                 "db_password": db_pass,
-                "vault_token": vault_secret,
+                "vault_token": vault_canary,
                 "vault_secret_ref": vault_ref,
             }
         ),
@@ -299,7 +299,7 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
             for row in conn.execute(f'SELECT * FROM "{tbl}"').fetchall()
         )
     raw_sqlite = db_path.read_bytes().decode("latin-1", errors="ignore")
-    for forbidden in (rf_secret, vault_secret, db_pass, vault_ref, raw_bearer, synthetic_aws):
+    for forbidden in (rf_canary, vault_canary, db_pass, vault_ref, raw_bearer, synthetic_aws):
         assert forbidden not in dumped
         assert forbidden not in raw_sqlite
     assert "<REDACTED>" in raw_sqlite
@@ -307,7 +307,7 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
     # Check recorded PG & MySQL SQL statements/parameters
     for dialect_name in ("postgres", "mysql"):
         exec_blob = json.dumps(drivers[dialect_name].executed_sql, default=str)
-        for forbidden in (rf_secret, vault_secret, db_pass, vault_ref, raw_bearer, synthetic_aws):
+        for forbidden in (rf_canary, vault_canary, db_pass, vault_ref, raw_bearer, synthetic_aws):
             assert forbidden not in exec_blob
         assert "<REDACTED>" in exec_blob
 

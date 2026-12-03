@@ -1021,12 +1021,18 @@ class RuntimeLifecycleMixin(RuntimePreloaderMixin):
                         break
                 rt_done = rt_ref()
                 if rt_done is not None:
+                    cur_th = threading.current_thread()
                     with rt_done._live_sync_lock:
-                        if rt_done._live_sync_thread is threading.current_thread():
+                        if rt_done._live_sync_thread is cur_th:
                             rt_done._live_sync_thread = None
+                        rt_done._live_sync_threads[:] = [
+                            th for th in rt_done._live_sync_threads if th is not cur_th and th.is_alive()
+                        ]
 
             t = threading.Thread(target=_worker, name="soclens-live-sync", daemon=True)
             self._live_sync_thread = t
+            self._live_sync_threads[:] = [th for th in self._live_sync_threads if th.is_alive()]
+            self._live_sync_threads.append(t)
             t.start()
 
     def get_async_http_pool(self) -> Any:

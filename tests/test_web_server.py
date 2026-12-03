@@ -789,9 +789,11 @@ def test_create_app_without_lifespan_captures_logs_and_sse_then_detaches_on_dele
     assert logs_res.status == 200
     assert any("live-log-probe-xyz" in str(e.get("message", "")) for e in logs_res.json()["entries"])
 
+    released_ev = app.state.runtime._resources_released
     del app
     gc.collect()
     gc.collect()
+    assert released_ev.wait(timeout=5.0), "runtime finalizer did not finish releasing resources"
     assert rt_ref() is None
     assert sum(isinstance(h, AppLogHandler) for h in pkg_logger.handlers) == before
     assert storage._engine is None

@@ -101,11 +101,12 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             MICROSOFT_REQUIRED_SCOPES_BY_PROVIDER,
             CopilotTokenResolver,
             clear_microsoft_auth_cache,
-            default_oauth_scope_for_resource,
             default_resource_for_provider,
+            default_scope_for_resource,
             get_microsoft_auth_manager,
         )
         from soclens.core_config.config import get_local_llm_config
+        from soclens.core_config.settings import get_effective_setting
 
         action = getattr(args, "llm_auth_action", None) or "status"
         mgr = get_microsoft_auth_manager()
@@ -138,6 +139,7 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             return 0
 
         target_prov = getattr(args, "provider", "copilot_studio") or "copilot_studio"
+        explicit_scope = (getattr(args, "scope", None) or "").strip()
         cfg = get_local_llm_config(
             provider=target_prov,
             ms_auth_mode=getattr(args, "auth_mode", None),
@@ -145,15 +147,16 @@ def _handle_llm(args: argparse.Namespace, *, use_json: bool) -> int:
             ms_client_id=getattr(args, "client_id", None),
             ms_client_secret=getattr(args, "client_secret", None),
             ms_client_cert_path=getattr(args, "client_cert", None),
-            ms_oauth_scope=getattr(args, "scope", None),
+            ms_oauth_scope=explicit_scope or None,
             ms_authority_host=getattr(args, "authority_host", None),
             ms_account=getattr(args, "account", None),
         )
         resource = default_resource_for_provider(target_prov, cfg)
         eff_mode = cfg.ms_auth_mode or "token"
         eff_scope = (
-            (cfg.ms_oauth_scope or "").strip()
-            or default_oauth_scope_for_resource(resource, auth_mode=eff_mode, provider=target_prov)
+            explicit_scope
+            or (get_effective_setting("ms_copilot_oauth_scope") or "").strip()
+            or default_scope_for_resource(resource, auth_mode=eff_mode, provider=target_prov)
         )
 
         if action == "status":

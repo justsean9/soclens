@@ -2,9 +2,9 @@ name: CodeQL
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "dev"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "dev"]
   schedule:
     - cron: "30 3 * * 0"
   workflow_dispatch:
@@ -73,9 +73,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Enforce zero CodeQL alerts
+        env:
+          CODEQL_LANGUAGE: ${{ matrix.language }}
+        run: |
+          python3 scripts/check_codeql_sarif.py --label "$CODEQL_LANGUAGE" "$RUNNER_TEMP/post-sarif/upload.sarif"
+
   analyze:
     name: Upload CodeQL SARIF
     needs: analyze-language
+    if: ${{ !cancelled() && (needs.analyze-language.result == 'success' || needs.analyze-language.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -97,3 +104,13 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/sarifs
           wait-for-processing: true
+
+      - name: Verify all CodeQL analyses passed with zero alerts
+        env:
+          MATRIX_RESULT: ${{ needs.analyze-language.result }}
+        run: |
+          python3 scripts/check_codeql_sarif.py --label "combined" "$RUNNER_TEMP/sarifs"
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "[-] One or more CodeQL language analysis jobs failed (result=$MATRIX_RESULT)." >&2
+            exit 1
+          fi

@@ -483,18 +483,18 @@ class TestWatchlist(unittest.TestCase):
 
     def test_is_excluded_image_promotional_banners(self):
         res, reason = is_excluded_image(
-            "https://mybank.com/uploads/11mthBusCD_SliderDesktop_V1.jpg",
+            "https://mybank.com/uploads/PromoOffer_SliderDesktop_V1.jpg",
             "mybank.com",
         )
         self.assertTrue(res)
         self.assertIn("slider", reason.lower())
 
         res, reason = is_excluded_image(
-            "https://mybank.com/uploads/free-food-container-set-with-checking.png",
+            "https://mybank.com/uploads/bonus-checking-offer.png",
             "mybank.com",
         )
         self.assertTrue(res)
-        self.assertTrue("checking" in reason.lower() or "food-container" in reason.lower())
+        self.assertIn("checking", reason.lower())
 
         res, reason = is_excluded_image(
             "https://mybank.com/images/Personal-Banking-Checking.svg",
@@ -582,7 +582,7 @@ class TestWatchlist(unittest.TestCase):
 
     def test_is_excluded_image_modal_dialog_and_popup_parents(self):
         res, reason = is_excluded_image(
-            "https://harborbank.example/assets/content/3dAFuV6R/BFTC 300 x 300.png",
+            "https://harborbank.example/assets/content/sample/promo-modal-300x300.png",
             "harborbank.example",
             parent_classes=["modal-body", "alert-body"],
         )
@@ -849,7 +849,7 @@ class TestWatchlist(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(len(hashes), 2)
 
-        ld_entries = [d for d in disc_locs if "schema.org" in d.get("source", "")]
+        ld_entries = [d for d in disc_locs if d.get("source") == "schema.org JSON-LD logo"]
         self.assertTrue(len(ld_entries) > 0)
         self.assertEqual(ld_entries[0]["url"], "https://example.com/assets/canonical-brand-logo.svg")
 
