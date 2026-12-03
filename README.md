@@ -128,9 +128,6 @@ Download the portable app package for your device, extract/install, and launch d
 Expand-Archive .\soclens-v3.1.0-app-win_amd64.zip -DestinationPath .\soclens-app
 .\soclens-app\SOCLens\SOCLens.exe
 .\soclens-app\SOCLens\SOCLens.exe --help
-
-# Verify Authenticode signature on SignPath-signed Windows releases:
-Get-AuthenticodeSignature .\soclens-app\SOCLens\SOCLens.exe
 ```
 ```bash
 # Linux x64: mark executable and launch directly (zero extraction / no _internal folder)

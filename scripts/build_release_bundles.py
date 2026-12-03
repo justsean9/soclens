@@ -380,14 +380,7 @@ def _format_release_readme(
             "",
             "## Cryptographic Signatures & SLSA Provenance Verification",
             "",
-            "All release binaries, offline bundles, `SHA256SUMS.txt`, and the GHCR container image are signed via **Sigstore Cosign** (keyless OIDC + Rekor) and backed by **SLSA Level 3 provenance** (`*.intoto.jsonl` + GitHub Artifact Attestations). When Windows SignPath Foundation signing is enabled, `SOCLens.exe` inside `soclens-"
-            + tag
-            + "-app-win_amd64.zip` is also Authenticode-signed (free code signing provided by SignPath.io, certificate by SignPath Foundation):",
-            "",
-            "```powershell",
-            "# Verify Windows Authenticode signature on signed releases (PowerShell)",
-            "Get-AuthenticodeSignature .\\soclens-app\\SOCLens\\SOCLens.exe",
-            "```",
+            "All release binaries, offline bundles, `SHA256SUMS.txt`, and the GHCR container image are signed via **Sigstore Cosign** (keyless OIDC + Rekor) and backed by **SLSA Level 3 provenance** (`*.intoto.jsonl` + GitHub Artifact Attestations):",
             "",
             "```bash",
             "# Verify Cosign signature bundle for any downloaded artifact (example: Linux app)",

@@ -32,9 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [3.0.4] - 2026-11-30
 
 ### Added
-- **Windows `--onedir` Portable ZIP Packaging & Gated SignPath Foundation Support (`scripts/build_device_apps.py`, `.github/workflows/release.yml`, `SECURITY.md`)**:
+- **Windows `--onedir` Portable ZIP Packaging (`scripts/build_device_apps.py`, `.github/workflows/release.yml`)**:
   - Switched `win_amd64` desktop app packaging to deterministic `--onedir` ZIP archives (`soclens-v3.0.4-app-win_amd64.zip` containing `SOCLens/SOCLens.exe` and `README.txt`) to avoid `%TEMP%` self-extraction SmartScreen/AV false positives.
-  - Added SignPath Foundation Authenticode signing workflow support (gated on `vars.SIGNPATH_ORGANIZATION_ID`), `.github/signpath/artifact-configuration.xml`, and the public Windows Code Signing Policy in `SECURITY.md`.
 - **Microsoft Entra ID Copilot Auth, Live Progress & Persistent AI Run Tracking (`soclens.copilot`, `soclens.web`, #35)**:
   - Added MSAL Entra ID authentication (`entra_interactive`, `entra_device_code`, `entra_client_credentials`, `pac_cli`, `az_cli`, `token`) with encrypted token cache support and enterprise M365 Copilot integration.
   - Persisted active AI run tracking across reconnects/tabs with live Copilot progress, dual-chat running banners, and separated thinking traces from final replies without premature Direct Line completion.
