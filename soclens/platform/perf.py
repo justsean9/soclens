@@ -168,6 +168,7 @@ if _diskcache is not None:
         """Pickle-free diskcache Disk backend using deterministic orjson UTF-8 bytes."""
 
         _JSON_TAG = "__soclens_orjson__:"
+        _TUPLE_TAG = "__soclens_orjson_tuple__:"
 
         def store(self, value: Any, read: bool, key: Any = None) -> tuple[Any, ...]:
             if read:
@@ -176,6 +177,9 @@ if _diskcache is not None:
                 return super().store(bytes(value), False, key=key)
             if value is None or isinstance(value, (bool, int, float, str)):
                 return super().store(value, False, key=key)
+            if isinstance(value, tuple):
+                encoded = self._TUPLE_TAG + fast_json_dumps(list(value))
+                return super().store(encoded, False, key=key)
             encoded = self._JSON_TAG + fast_json_dumps(value)
             return super().store(encoded, False, key=key)
 
@@ -183,8 +187,11 @@ if _diskcache is not None:
             if mode == getattr(_diskcache, "MODE_PICKLE", 4):
                 raise ValueError("Pickle deserialization is disabled in TTLDiskCache")
             raw = super().fetch(mode, filename, value, read)
-            if isinstance(raw, str) and raw.startswith(self._JSON_TAG):
-                return fast_json_loads(raw[len(self._JSON_TAG) :])
+            if isinstance(raw, str):
+                if raw.startswith(self._TUPLE_TAG):
+                    return tuple(fast_json_loads(raw[len(self._TUPLE_TAG) :]))
+                if raw.startswith(self._JSON_TAG):
+                    return fast_json_loads(raw[len(self._JSON_TAG) :])
             return raw
 
 else:

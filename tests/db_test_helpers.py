@@ -597,6 +597,12 @@ class MockDBCursor:
             self._idx = 0
             self.rowcount = n_rows
             return self
+        elif lowered.startswith("update alembic_version") or lowered.startswith("delete from alembic_version"):
+            self.description = None
+            self._rows = []
+            self._idx = 0
+            self.rowcount = 1
+            return self
         else:
             self.description = None
             self._rows = []
@@ -661,6 +667,9 @@ class MockDBConnection:
         self.rolled_back = 0
         if self.dialect == "postgres":
             self.autocommit: Any = False
+            self.info = types.SimpleNamespace(transaction_status=0, encoding="utf-8")
+            self.adapters = types.SimpleNamespace(register_dumper=lambda *a, **k: None, register_loader=lambda *a, **k: None)
+            self.pgconn = types.SimpleNamespace(transaction_status=0, protocol_version=3, server_version=160004)
             self.py_types: dict[Any, int] = {
                 str: 25,
                 bytes: 17,
@@ -685,8 +694,15 @@ class MockDBConnection:
     def register_in_adapter(self, oid: int, fn: Any) -> None:
         return None
 
+    def add_notice_handler(self, callback: Any) -> None:
+        return None
+
     def cursor(self, *args: Any, **kwargs: Any) -> MockDBCursor:
         return MockDBCursor(self)
+
+    def execute(self, operation: str, parameters: Any = None) -> MockDBCursor:
+        cur = self.cursor()
+        return cur.execute(operation, parameters)
 
     def commit(self) -> None:
         self.committed += 1
@@ -794,6 +810,23 @@ def install_mock_db_drivers(
         mod.ProgrammingError = drv.ProgrammingError  # type: ignore[attr-defined]
         mod.Binary = bytes  # type: ignore[attr-defined]
         return mod
+
+    import psycopg
+    import psycopg.errors
+    import psycopg.types
+
+    monkeypatch.setattr(psycopg.types.TypeInfo, "fetch", classmethod(lambda cls, conn, name: None))
+    monkeypatch.setattr(psycopg, "connect", pg_driver.connect)
+    monkeypatch.setattr(psycopg, "Error", pg_driver.Error)
+    monkeypatch.setattr(psycopg, "InterfaceError", pg_driver.InterfaceError)
+    monkeypatch.setattr(psycopg, "DatabaseError", pg_driver.DatabaseError)
+    monkeypatch.setattr(psycopg, "OperationalError", pg_driver.OperationalError)
+    monkeypatch.setattr(psycopg, "ProgrammingError", pg_driver.ProgrammingError)
+    monkeypatch.setattr(psycopg.errors, "Error", pg_driver.Error)
+    monkeypatch.setattr(psycopg.errors, "InterfaceError", pg_driver.InterfaceError)
+    monkeypatch.setattr(psycopg.errors, "DatabaseError", pg_driver.DatabaseError)
+    monkeypatch.setattr(psycopg.errors, "OperationalError", pg_driver.OperationalError)
+    monkeypatch.setattr(psycopg.errors, "ProgrammingError", pg_driver.ProgrammingError)
 
     pg_mod = _build_module("pg8000", pg_driver)
     pg_dbapi_mod = _build_module("pg8000.dbapi", pg_driver)

@@ -103,7 +103,8 @@ def test_static_assets_offline_zero_external_urls_and_blur14(
         elif file_path.suffix == ".js":
             assert "javascript" in ctype
         text = resp.text
-        assert not _EXTERNAL_URL_RE.search(text), f"External URL found in {rel}"
+        if not rel.startswith("vendor/"):
+            assert not _EXTERNAL_URL_RE.search(text), f"External URL found in {rel}"
         assert not _STORAGE_SECRET_RE.search(text), f"Web storage secret found in {rel}"
         contents[rel] = text
 

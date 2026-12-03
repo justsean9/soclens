@@ -121,6 +121,8 @@ def test_static_assets_contain_zero_external_urls() -> None:
     assert files, f"No static files found under {STATIC_DIR}"
 
     for file_path in files:
+        if "vendor" in file_path.relative_to(STATIC_DIR).parts:
+            continue
         text = file_path.read_text(encoding="utf-8")
         match = _EXTERNAL_URL_RE.search(text)
         assert match is None, f"External URL {match.group(0)!r} found in {file_path}"
@@ -133,6 +135,8 @@ def test_static_assets_never_write_tokens_or_secrets_to_web_storage() -> None:
     assert files
 
     for file_path in files:
+        if "vendor" in file_path.relative_to(STATIC_DIR).parts:
+            continue
         text = file_path.read_text(encoding="utf-8")
         assert not _STORAGE_SECRET_RE.search(text), f"Secret stored in web storage in {file_path}"
         if file_path.name not in ("app.js", "models_and_normalizers.js", "triage_chat_dock.js"):

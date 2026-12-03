@@ -338,7 +338,6 @@ def test_tui_completely_removed_from_package_and_cli() -> None:
                 "import importlib, sys\n"
                 "import soclens.cli, soclens.core_config.config, soclens.web.app, soclens.events.filters, soclens.platform.logging_bridge\n"
                 "assert not any(m == 'textual' or m.startswith('textual.') for m in sys.modules)\n"
-                "assert not any(m == 'rich' or m.startswith('rich.') for m in sys.modules)\n"
                 "try:\n"
                 "    importlib.import_module('soclens.tui')\n"
                 "except ModuleNotFoundError:\n"

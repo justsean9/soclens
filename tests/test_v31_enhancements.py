@@ -280,7 +280,7 @@ def test_user_kdf_v2_and_transparent_legacy_v1_upgrade(
             row = sess.execute(
                 user_profiles_table.select().where(user_profiles_table.c.analyst_id == "analyst.one")
             ).mappings().one()
-            assert str(row["password_hash"]).startswith("scrypt_hkdf$16384$")
+            assert str(row["password_hash"]).startswith("argon2id_hkdf$3$65536$4$")
 
         unlocked = stor.verify_and_unlock_user("analyst.one", "CorrectHorseBatteryStaple123!")
         assert unlocked is not None
@@ -321,7 +321,7 @@ def test_user_kdf_v2_and_transparent_legacy_v1_upgrade(
             upgraded_row = sess.execute(
                 user_profiles_table.select().where(user_profiles_table.c.analyst_id == "legacy.user")
             ).mappings().one()
-            assert str(upgraded_row["password_hash"]).startswith("scrypt_hkdf$")
+            assert str(upgraded_row["password_hash"]).startswith("argon2id_hkdf$3$65536$4$")
     finally:
         stor.dispose()
 

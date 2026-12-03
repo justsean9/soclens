@@ -861,8 +861,9 @@ def extract_domain_logos(
                             "exclusion_reason": excl_reason,
                         }
                     )
-                if img.parent and img.parent.name and img.parent.name.lower() == "picture":
-                    for source in img.parent.find_all("source"):
+                picture_tag = img.find_parent("picture")
+                if picture_tag is not None:
+                    for source in picture_tag.find_all("source"):
                         for p_attr in ("srcset", "data-srcset"):
                             p_ss = str(source.get(p_attr, "") or "").strip()
                             if p_ss:

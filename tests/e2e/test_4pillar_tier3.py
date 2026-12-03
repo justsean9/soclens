@@ -154,7 +154,7 @@ def test_t3_f01_f03_git_hygiene_and_multiplatform_packaging_parity(
     # 3. pyproject.toml + uv.lock parity across 3 target platforms and Python 3.12-3.14.
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))
     deps_blob = "\n".join(str(d).lower() for d in pyproject["project"]["dependencies"])
-    for dep in ("sqlalchemy>=2.0", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for dep in ("sqlalchemy>=2.0", "psycopg[binary,pool]", "pymysql", "fastapi", "uvicorn"):
         assert dep in deps_blob
     assert "uvicorn[standard]" not in deps_blob
     pkg_data = pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
@@ -163,7 +163,7 @@ def test_t3_f01_f03_git_hygiene_and_multiplatform_packaging_parity(
     lock_data = tomllib.loads((_REPO_ROOT / "uv.lock").read_text("utf-8"))
     closure = build_wheelhouse.compute_runtime_closure(lock_data)
     by_name = {str(pkg.get("name", "")).lower(): pkg for pkg in closure}
-    for req in ("sqlalchemy", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for req in ("sqlalchemy", "psycopg", "pymysql", "fastapi", "uvicorn"):
         assert req in by_name
         assert by_name[req].get("wheels") or by_name[req].get("sdist")
     assert set(build_wheelhouse.DEFAULT_PLATFORMS) >= {
@@ -719,7 +719,10 @@ def test_t3_f13_f14_web_sse_streams_offline_static_tiles_blur_png_and_double_con
     assert any(p.suffix.lower() == ".css" for p in assets)
     assert any(p.suffix.lower() == ".js" for p in assets)
 
-    external_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)", re.IGNORECASE)
+    external_url_re = re.compile(
+        r"https?://(?!(?:127\.0\.0\.1|localhost|www\.w3\.org/(?:2000/svg|1999/xhtml|1998/Math/MathML)))[A-Za-z0-9]",
+        re.IGNORECASE,
+    )
     bundle_text = ""
     for asset in assets:
         txt = asset.read_text(encoding="utf-8")
@@ -891,7 +894,10 @@ def test_t3_f03_f14_release_bundle_and_package_data_include_offline_static_zero_
     )
     assert bundle_zip.is_file()
 
-    external_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)", re.IGNORECASE)
+    external_url_re = re.compile(
+        r"https?://(?!(?:127\.0\.0\.1|localhost|www\.w3\.org/(?:2000/svg|1999/xhtml|1998/Math/MathML)))[A-Za-z0-9]",
+        re.IGNORECASE,
+    )
     with zipfile.ZipFile(bundle_zip, "r") as zf:
         members = set(zf.namelist())
         static_web_assets = [

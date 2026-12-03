@@ -379,7 +379,8 @@ def test_postgres_mysql_dialects_tls_pooling_and_error_sanitization(
     pg_status = StorageManager.test_connection(pg_cfg)
     assert pg_status["ok"] is True
     assert pg_status["dialect"] == "postgres"
-    assert "ssl_context" in drivers["postgres"].connect_calls[-1]
+    assert drivers["postgres"].connect_calls[-1].get("sslmode") == "verify-full"
+    assert drivers["postgres"].connect_calls[-1].get("sslrootcert") == str(ca_file)
 
     pg_stor = StorageManager(pg_cfg)
     pg_stor.ensure_schema()
@@ -798,7 +799,7 @@ def test_external_db_engines_set_bounded_connect_timeouts(
     )
     pg_res = test_db_connection(pg_cfg)
     assert pg_res["ok"] is True
-    assert float(drivers["postgres"].connect_calls[-1]["timeout"]) == pytest.approx(15.0)
+    assert float(drivers["postgres"].connect_calls[-1]["connect_timeout"]) == pytest.approx(15.0)
 
     my_cfg = DatabaseConfig(
         dsn="mysql+pymysql://soc:pw@mysql.internal:3306/soclens",

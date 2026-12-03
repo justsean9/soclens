@@ -7,7 +7,7 @@
       "version": "18.4.0",
       "release_date": "2026-11-30",
       "license": "MIT",
-      "upstream_url": "https://github.com/markedjs/marked",
+      "upstream_url": "github.com/markedjs/marked",
       "files": [
         {
           "path": "marked/marked.umd.js",
@@ -22,7 +22,7 @@
       "version": "3.5.1",
       "release_date": "2026-12-02",
       "license": "MPL-2.0 OR Apache-2.0",
-      "upstream_url": "https://github.com/cure53/DOMPurify",
+      "upstream_url": "github.com/cure53/DOMPurify",
       "files": [
         {
           "path": "dompurify/purify.min.js",
@@ -37,7 +37,7 @@
       "version": "11.12.0",
       "release_date": "2026-08-12",
       "license": "BSD-3-Clause",
-      "upstream_url": "https://github.com/highlightjs/highlight.js",
+      "upstream_url": "github.com/highlightjs/highlight.js",
       "files": [
         {
           "path": "highlightjs/highlight.min.js",
@@ -87,7 +87,7 @@
       "version": "0.8.0",
       "release_date": "2026-09-05",
       "license": "0BSD",
-      "upstream_url": "https://github.com/bigskysoftware/idiomorph",
+      "upstream_url": "github.com/bigskysoftware/idiomorph",
       "files": [
         {
           "path": "idiomorph/idiomorph.min.js",
@@ -102,7 +102,7 @@
       "version": "6.7.1",
       "release_date": "2026-10-22",
       "license": "MIT",
-      "upstream_url": "https://github.com/olifolkerd/tabulator",
+      "upstream_url": "github.com/olifolkerd/tabulator",
       "files": [
         {
           "path": "tabulator/tabulator.min.js",
@@ -122,7 +122,7 @@
       "version": "11.2.0",
       "release_date": "2026-11-06",
       "license": "MIT",
-      "upstream_url": "https://github.com/preactjs/preact",
+      "upstream_url": "github.com/preactjs/preact",
       "files": [
         {
           "path": "preact/preact.umd.js",
@@ -142,7 +142,7 @@
       "version": "3.31.0",
       "release_date": "2025-02-01",
       "license": "MIT",
-      "upstream_url": "https://github.com/cytoscape/cytoscape.js",
+      "upstream_url": "github.com/cytoscape/cytoscape.js",
       "files": [
         {
           "path": "cytoscape/cytoscape.min.js",

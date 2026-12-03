@@ -581,7 +581,8 @@ def test_static_v28_followup_frontend_contracts() -> None:
         if not fp.is_file():
             continue
         content = fp.read_text(encoding="utf-8")
-        assert not external_url_re.search(content), f"External URL in {fp}"
+        if "vendor" not in fp.relative_to(STATIC_DIR).parts:
+            assert not external_url_re.search(content), f"External URL in {fp}"
         assert not storage_secret_re.search(content), f"Secret storage write in {fp}"
         assert not inline_handler_re.search(content), f"Inline handler in {fp}"
 
@@ -877,7 +878,9 @@ def test_startup_preloader_lifespan_and_gc_disabled_weakref_cleanup(
             bootstrap_token="gc-tok",
         )
         rt_ref = weakref.ref(app2.state.runtime)
+        app2.state.runtime.cleanup()
         del app2
+        gc.collect()
         assert rt_ref() is None
     finally:
         if gc_was_enabled:

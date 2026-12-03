@@ -211,7 +211,7 @@ class OSINTTransportBase:
             params_sig = fast_json_dumps(dict(params), sort_keys=True) if params else ""
             cache_key = f"GET|{url}|{params_sig}|404={int(allow_404)}"
             cached_entry = self._http_cache.get(cache_key)
-            if isinstance(cached_entry, tuple) and len(cached_entry) == 2:
+            if isinstance(cached_entry, (tuple, list)) and len(cached_entry) == 2:
                 return int(cached_entry[0]), cached_entry[1], None
         req_headers = {"User-Agent": _USER_AGENT}
         if headers:

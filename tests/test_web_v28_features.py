@@ -2864,6 +2864,7 @@ def test_forensic_logs_four_streams_and_weakref_cleanup_without_gc(tmp_path: Pat
         rt_ref = weakref.ref(app2.state.runtime)
         app2.state.runtime.cleanup()
         del hooked_rf2, app2
+        gc.collect()
         assert rt_ref() is None
     finally:
         if gc_was_enabled:

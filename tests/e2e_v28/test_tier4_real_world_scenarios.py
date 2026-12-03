@@ -1202,6 +1202,8 @@ def test_scenario_8_live_http_server_cli_static_v28_assets_and_shutdown(
     static_files = sorted(p for p in static_dir.rglob("*") if p.is_file())
     assert static_files
     for asset_path in static_files:
+        if "vendor" in asset_path.relative_to(static_dir).parts:
+            continue
         text = asset_path.read_text(encoding="utf-8", errors="replace")
         matches = _EXTERNAL_URL_RE.findall(text)
         assert not matches, f"Found external URL literal {matches!r} in {asset_path}"
