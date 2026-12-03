@@ -49,7 +49,7 @@ One-command Linux setup and launcher for SOCLens with PostgreSQL and local
 DB-derived mock Recorded Future & SentinelOne API endpoints.
 
 By default, this script:
-  1. Ensures a Python virtual environment with soclens + pg8000 installed
+  1. Ensures a Python virtual environment with soclens + psycopg installed
      (reuses ./.venv or uv, or runs ./install_offline.sh offline).
   2. Starts a PostgreSQL 16 Docker/Podman container bound to 127.0.0.1
      (default port 5433, auto-selecting an available port if busy) and generates
@@ -261,20 +261,20 @@ detect_container_runtime() {
 find_python_cmd() {
     local cand
     for cand in "${WORKSPACE_DIR}/.venv/bin/python" "${REPO_ROOT}/.venv/bin/python"; do
-        if [[ -x "${cand}" ]] && "${cand}" -c 'import soclens, pg8000' >/dev/null 2>&1; then
+        if [[ -x "${cand}" ]] && "${cand}" -c 'import soclens, psycopg' >/dev/null 2>&1; then
             echo "${cand}"
             return 0
         fi
     done
     if command -v uv >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/pyproject.toml" ]]; then
-        if uv run --project "${REPO_ROOT}" python -c 'import soclens, pg8000' >/dev/null 2>&1; then
+        if uv run --project "${REPO_ROOT}" python -c 'import soclens, psycopg' >/dev/null 2>&1; then
             echo "uv run --project ${REPO_ROOT} python"
             return 0
         fi
     fi
     for cand in python3.14 python3.13 python3.12 python3; do
         if command -v "${cand}" >/dev/null 2>&1; then
-            if "${cand}" -c 'import sys, soclens, pg8000; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
+            if "${cand}" -c 'import sys, soclens, psycopg; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
                 echo "$(command -v "${cand}")"
                 return 0
             fi
@@ -297,7 +297,7 @@ ensure_python_env() {
             return 0
         fi
     fi
-    echo "[-] Could not locate a Python 3.12+ environment with soclens and pg8000 installed." >&2
+    echo "[-] Could not locate a Python 3.12+ environment with soclens and psycopg installed." >&2
     echo "    Run ./install_offline.sh (or 'uv sync') in ${REPO_ROOT} first." >&2
     exit 1
 }
@@ -501,11 +501,11 @@ if [[ -z "${S1_PORT}" ]]; then
     S1_PORT="$(find_free_port "${PY_RUN}" 18444 18499 127.0.0.1)" || S1_PORT=0
 fi
 
-# Ensure pg_db and (when multi-db) mock_pg_db exist on Postgres via pg8000
+# Ensure pg_db and (when multi-db) mock_pg_db exist on Postgres via psycopg
 echo "[*] Verifying PostgreSQL connection and databases..."
 ${PY_RUN} - "${PG_HOST}" "${PG_PORT}" "${PG_USER}" "${PG_PASSWORD}" "${PG_DB}" "${MOCK_PG_DB}" "${SINGLE_DB}" <<'PY'
 import re, sys, time
-import pg8000
+import psycopg
 
 host, port, user, password, primary_db, mock_db, single_db = (
     sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], int(sys.argv[7])
@@ -519,7 +519,7 @@ last_exc = None
 conn = None
 for _ in range(15):
     try:
-        conn = pg8000.connect(host=host, port=port, user=user, password=password, database=primary_db, timeout=5)
+        conn = psycopg.connect(host=host, port=port, user=user, password=password, dbname=primary_db, connect_timeout=5)
         break
     except Exception as exc:
         last_exc = exc

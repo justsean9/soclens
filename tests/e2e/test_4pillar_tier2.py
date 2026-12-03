@@ -696,7 +696,7 @@ def test_t2_f03_01_uv_lock_excludes_uvicorn_standard_and_native_db_drivers() -> 
     assert forbidden_pkgs.isdisjoint(names), f"Forbidden native/extra packages in closure: {forbidden_pkgs & names}"
 
     by_name = {str(pkg["name"]).lower(): pkg for pkg in closure}
-    for pure_pkg in ("pg8000", "pymysql", "starlette", "uvicorn"):
+    for pure_pkg in ("psycopg", "pymysql", "fastapi", "uvicorn"):
         assert pure_pkg in by_name
         wheels = [str(w.get("url") or "").rsplit("/", 1)[-1] for w in by_name[pure_pkg].get("wheels", [])]
         assert wheels and all(w.endswith("-none-any.whl") for w in wheels), (

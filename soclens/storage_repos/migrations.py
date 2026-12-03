@@ -566,6 +566,33 @@ class PostgresSyncListener:
         driver_conn = getattr(raw_conn, "driver_connection", None) or getattr(
             raw_conn, "connection", raw_conn
         )
+        # Native psycopg 3 connection exposes conn.notifies(timeout=...) generator
+        notifies_fn = getattr(driver_conn, "notifies", None)
+        if callable(notifies_fn):
+            deadline = time.monotonic() + wait_total
+            try:
+                while not stop_event.is_set():
+                    if self._wake_event.is_set():
+                        self._wake_event.clear()
+                        return stop_event.is_set()
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return False
+                    step = min(0.25, rem)
+                    got = 0
+                    for _notif in notifies_fn(timeout=step, stop_after=1):
+                        got += 1
+                        break
+                    if got > 0:
+                        self._received_count += got
+                        return stop_event.is_set()
+                return True
+            except Exception as exc:
+                logger.debug("PostgresSyncListener psycopg notifies reset: %s", exc)
+                self._reset_connection()
+                rem = max(0.0, deadline - time.monotonic())
+                return stop_event.wait(timeout=rem) if rem > 0 else stop_event.is_set()
+
         sock = getattr(driver_conn, "_usock", None)
         deadline = time.monotonic() + wait_total
         try:

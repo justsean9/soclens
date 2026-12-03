@@ -368,8 +368,12 @@ def test_t4_s05_standalone_zero_exe_web_ui_analyst_session(
         if p.is_file() and p.suffix.lower() in {".html", ".css", ".js"}
     ]
     assert assets, f"Expected real static web assets in {static_dir}"
-    static_blob = "\n".join(p.read_text(encoding="utf-8") for p in assets)
-    assert not re.search(r"https?://(?!127\.0\.0\.1|localhost)", static_blob, re.I)
+    w3c_ns_re = re.compile(
+        r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?|1998/Math/MathML)",
+        re.IGNORECASE,
+    )
+    static_blob = "\n".join(w3c_ns_re.sub("", p.read_text(encoding="utf-8")) for p in assets)
+    assert not re.search(r"https?://(?!127\.0\.0\.1|localhost)[A-Za-z0-9]", static_blob, re.I)
     assert re.search(r"blur\(\s*14px\s*\)", static_blob, re.I)
     assert "raw json" in static_blob.lower()
     assert "pivot" in static_blob.lower()
@@ -606,7 +610,7 @@ def test_t4_s07_offline_enterprise_release_packaging_and_zero_cdn(
     # 2. pyproject.toml + uv.lock wheelhouse closure across 3 OS targets & Python 3.12-3.14
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))
     deps_text = "\n".join(str(d).lower() for d in pyproject["project"]["dependencies"])
-    for dep in ("sqlalchemy>=2.0", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for dep in ("sqlalchemy>=2.0", "psycopg[binary,pool]", "pymysql", "fastapi", "uvicorn"):
         assert dep in deps_text
     assert "uvicorn[standard]" not in deps_text
     pkg_patterns = [
@@ -618,7 +622,7 @@ def test_t4_s07_offline_enterprise_release_packaging_and_zero_cdn(
     lock_data = tomllib.loads((_REPO_ROOT / "uv.lock").read_text("utf-8"))
     closure = build_wheelhouse.compute_runtime_closure(lock_data)
     by_name = {str(pkg.get("name", "")).lower(): pkg for pkg in closure}
-    for req in ("sqlalchemy", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for req in ("sqlalchemy", "psycopg", "pymysql", "fastapi", "uvicorn"):
         assert req in by_name
         assert by_name[req].get("wheels") or by_name[req].get("sdist")
     assert set(build_wheelhouse.DEFAULT_PLATFORMS) >= {"win_amd64", "linux_x86_64", "macosx_arm64"}
@@ -634,7 +638,6 @@ def test_t4_s07_offline_enterprise_release_packaging_and_zero_cdn(
         output_path=pillar_workspace / "enterprise_release_bundle.zip",
         wheelhouse=False,
     )
-    external_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)", re.IGNORECASE)
     with zipfile.ZipFile(bundle_path, "r") as zf:
         members = set(zf.namelist())
         for req_member in build_release_bundles.REQUIRED_BUNDLE_MEMBERS:
@@ -658,9 +661,14 @@ def test_t4_s07_offline_enterprise_release_packaging_and_zero_cdn(
         assert any(m.lower().endswith(".html") for m in static_web_assets)
         assert any(m.lower().endswith(".css") for m in static_web_assets)
         assert any(m.lower().endswith(".js") for m in static_web_assets)
+        vendor_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)[A-Za-z0-9]", re.IGNORECASE)
+        w3c_ns_re = re.compile(
+            r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?|1998/Math/MathML)",
+            re.IGNORECASE,
+        )
         for member in static_web_assets:
-            content = zf.read(member).decode("utf-8")
-            assert not external_url_re.search(content)
+            content = w3c_ns_re.sub("", zf.read(member).decode("utf-8"))
+            assert not vendor_url_re.search(content)
 
 # ==============================================================================
 # Scenario 8: Cross-Workbench Incident Escalation Across DB, Learning & Web

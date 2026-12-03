@@ -1128,6 +1128,42 @@ def _handle_db(args: argparse.Namespace, *, use_json: bool = False) -> int:
                 print(f"[+] Pushed AI Policy to {storage.dialect} DB as Admin source of record (profile={db_cfg.profile_name}).")
             return 0
 
+        if sub == "migrate":
+            target = str(getattr(args, "target", "head") or "head")
+            res = storage.run_alembic_upgrade(target=target)
+            payload = {"ok": True, "dialect": storage.dialect, **res}
+            if use_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(
+                    f"[+] Alembic migration complete ({storage.dialect}): "
+                    f"{res.get('previous_revision') or 'none'} -> {res.get('current_revision')}"
+                )
+            return 0
+
+        if sub == "current":
+            status = storage.get_alembic_status()
+            payload = {"ok": True, "dialect": storage.dialect, **status}
+            if use_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"Dialect          : {storage.dialect}")
+                print(f"Current revision : {status.get('current_revision') or 'none'}")
+                print(f"Head revision    : {status.get('head_revision')}")
+                print(f"Up to date       : {'YES' if status.get('up_to_date') else 'NO'}")
+            return 0
+
+        if sub == "history":
+            history = storage.get_alembic_history()
+            payload = {"ok": True, "dialect": storage.dialect, "revisions": history}
+            if use_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                for rev in history:
+                    marker = "*" if rev.get("is_current") else " "
+                    print(f" {marker} {rev.get('revision')} <- {rev.get('down_revision') or 'base'} : {rev.get('doc')}")
+            return 0
+
         print(f"Unknown db subcommand: {sub}", file=sys.stderr)
         return 1
     finally:

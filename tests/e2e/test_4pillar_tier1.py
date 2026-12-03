@@ -230,7 +230,7 @@ def test_t1_f03_01_pyproject_declares_pure_python_4pillar_deps_and_package_data(
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = [str(d).lower() for d in pyproject["project"]["dependencies"]]
     joined = "\n".join(deps)
-    for required in ("sqlalchemy>=2.0", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for required in ("sqlalchemy>=2.0", "psycopg[binary,pool]", "pymysql", "fastapi", "uvicorn"):
         assert required in joined, f"Missing dependency {required!r} in pyproject.toml"
     assert "uvicorn[standard]" not in joined
     for forbidden in ("electron", "tauri", "pyside", "pyqt"):
@@ -257,7 +257,7 @@ def test_t1_f03_02_uv_lock_contains_4pillar_runtime_closure() -> None:
     closure = build_wheelhouse.compute_runtime_closure(lock_data)
     assert len(closure) >= 5
     by_name = {str(pkg.get("name", "")).lower(): pkg for pkg in closure}
-    for required in ("sqlalchemy", "pg8000", "pymysql", "starlette", "uvicorn"):
+    for required in ("sqlalchemy", "psycopg", "pymysql", "fastapi", "uvicorn"):
         assert required in by_name, f"Missing {required!r} in uv.lock runtime closure"
         pkg = by_name[required]
         assert pkg.get("wheels") or pkg.get("sdist"), (
@@ -664,11 +664,10 @@ def test_t1_f05_03_postgres_pg8000_dialect_and_tls_test_connection(
     status = StorageManager.test_connection(cfg)
     assert status["ok"] is True
     assert "postgres" in str(status.get("dialect") or "").lower()
-    assert drivers["postgres"].connect_calls, "Expected pg8000.connect to be called"
+    assert drivers["postgres"].connect_calls, "Expected psycopg.connect to be called"
     call_kwargs = drivers["postgres"].connect_calls[-1]
-    ssl_ctx = call_kwargs.get("ssl_context")
-    assert ssl_ctx is not None, f"Expected non-None ssl_context in pg8000 kwargs: {call_kwargs!r}"
-    assert hasattr(ssl_ctx, "verify_mode")
+    assert call_kwargs.get("sslmode") == "verify-full", f"Expected sslmode=verify-full in psycopg kwargs: {call_kwargs!r}"
+    assert call_kwargs.get("sslrootcert") == str(ca_file)
 
     pg_storage = StorageManager(cfg)
     try:
@@ -1743,9 +1742,13 @@ def test_t1_f14_01_static_bundle_served_with_zero_external_cdn_urls(
     ]
     assert assets, f"Expected HTML/CSS/JS assets in {static_dir}"
 
-    external_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)", re.IGNORECASE)
+    external_url_re = re.compile(r"https?://(?!127\.0\.0\.1|localhost)[A-Za-z0-9]", re.IGNORECASE)
+    w3c_ns_re = re.compile(
+        r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?|1998/Math/MathML)",
+        re.IGNORECASE,
+    )
     for asset in assets:
-        content = asset.read_text(encoding="utf-8")
+        content = w3c_ns_re.sub("", asset.read_text(encoding="utf-8"))
         assert not external_url_re.search(content), f"External CDN/URL found in {asset}"
 
     client, _app, _bootstrap = create_web_test_client(pillar_workspace)

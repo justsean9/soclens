@@ -9,7 +9,6 @@ import logging
 import os
 import random
 import socket
-import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -22,20 +21,32 @@ from urllib.parse import quote, quote_plus
 
 from sqlalchemy import (
     Table,
-    create_engine,
-    event,
     inspect,
     text,
 )
 from sqlalchemy.dialects import postgresql as pg_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.engine import URL, Engine, make_url
-from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from soclens.agent.audit import redact_sensitive_data
 from soclens.core_config.config import get_workspace_dir
 from soclens.platform.identity import resolve_analyst_identity
+from soclens.storage_repos.alembic_env import (
+    get_alembic_current,
+    get_alembic_history,
+    run_alembic_upgrade,
+)
+from soclens.storage_repos.engine_factory import (
+    _attach_idle_pre_ping as _attach_idle_pre_ping,
+)
+from soclens.storage_repos.engine_factory import (
+    _build_engine_for_config as _build_engine_impl,
+)
+from soclens.storage_repos.engine_factory import (
+    test_db_connection as _test_db_connection_impl,
+)
 from soclens.storage_repos.migrations import (
     PostgresSyncListener,
     emit_postgres_sync_notify,
@@ -59,6 +70,7 @@ from soclens.storage_repos.tables import (
 _PyList = list
 _T = TypeVar("_T")
 logger = logging.getLogger("soclens.storage_repos")
+_PG8000_DEPRECATION_WARNED = False
 
 def _safe_getuser() -> str:
     try:
@@ -404,7 +416,7 @@ class DatabaseConfig:
                 self.dsn = f"sqlite:///{self.sqlite_path.as_posix()}"
         elif self.backend == "postgres":
             url_obj = URL.create(
-                drivername="postgresql+pg8000",
+                drivername="postgresql+psycopg",
                 username=self.username or None,
                 password=self.password or None,
                 host=self.host or "127.0.0.1",
@@ -425,11 +437,26 @@ class DatabaseConfig:
 
     @staticmethod
     def _normalize_driver_dsn(raw_dsn: str) -> str:
+        global _PG8000_DEPRECATION_WARNED
         low = raw_dsn.lower()
+        if low.startswith("postgresql+pg8000://"):
+            if not _PG8000_DEPRECATION_WARNED:
+                _PG8000_DEPRECATION_WARNED = True
+                logger.warning(
+                    "Legacy 'postgresql+pg8000://' DSN detected; rewriting transparently to 'postgresql+psycopg://'."
+                )
+            return "postgresql+psycopg://" + raw_dsn[len("postgresql+pg8000://") :]
+        if low.startswith("postgres+pg8000://"):
+            if not _PG8000_DEPRECATION_WARNED:
+                _PG8000_DEPRECATION_WARNED = True
+                logger.warning(
+                    "Legacy 'postgres+pg8000://' DSN detected; rewriting transparently to 'postgresql+psycopg://'."
+                )
+            return "postgresql+psycopg://" + raw_dsn[len("postgres+pg8000://") :]
         if low.startswith("postgres://"):
-            return "postgresql+pg8000://" + raw_dsn[len("postgres://") :]
+            return "postgresql+psycopg://" + raw_dsn[len("postgres://") :]
         if low.startswith("postgresql://"):
-            return "postgresql+pg8000://" + raw_dsn[len("postgresql://") :]
+            return "postgresql+psycopg://" + raw_dsn[len("postgresql://") :]
         if low.startswith("mysql://"):
             return "mysql+pymysql://" + raw_dsn[len("mysql://") :]
         if low.startswith("mariadb://"):
@@ -465,234 +492,13 @@ class DatabaseConfig:
         )
 
 
-def _validate_pem_path(path_str: str | None, label: str) -> str | None:
-    if not path_str:
-        return None
-    p = Path(path_str).expanduser()
-    if not p.is_file():
-        raise FileNotFoundError(f"{label} file not found: {p}")
-    return str(p)
-
-
-def _build_ssl_context(cfg: DatabaseConfig) -> ssl.SSLContext | None:
-    ca_file = _validate_pem_path(cfg.ssl_ca, "TLS CA")
-    cert_file = _validate_pem_path(cfg.ssl_cert, "TLS client certificate")
-    key_file = _validate_pem_path(cfg.ssl_key, "TLS client key")
-    mode = cfg.ssl_mode
-
-    if not ca_file and not cert_file and mode not in {"require", "verify-ca", "verify-full"}:
-        return None
-
-    if ca_file:
-        ctx = ssl.create_default_context(cafile=ca_file)
-    else:
-        ctx = ssl.create_default_context()
-
-    if mode == "verify-full":
-        ctx.check_hostname = True
-        ctx.verify_mode = ssl.CERT_REQUIRED
-    elif mode == "verify-ca":
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_REQUIRED
-    elif mode == "require":
-        if ca_file:
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_REQUIRED
-        else:
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-    elif ca_file:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_REQUIRED
-
-    if cert_file:
-        ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
-
-    return ctx
-
-
-def _attach_idle_pre_ping(engine: Engine, *, idle_seconds: float = 15.0) -> None:
-    """Ping pooled DB connections only after idle gaps to avoid extra WAN RTTs per query."""
-
-    @event.listens_for(engine, "connect")
-    def _mark_connected(_dbapi_conn: Any, conn_record: Any) -> None:
-        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
-
-    @event.listens_for(engine, "checkin")
-    def _mark_checked_in(_dbapi_conn: Any, conn_record: Any) -> None:
-        conn_record.info["_soclens_last_ok_at"] = time.monotonic()
-
-    @event.listens_for(engine, "checkout")
-    def _ping_if_idle(dbapi_conn: Any, conn_record: Any, _conn_proxy: Any) -> None:
-        now_mono = time.monotonic()
-        last_ok = float(conn_record.info.get("_soclens_last_ok_at") or 0.0)
-        if last_ok > 0.0 and (now_mono - last_ok) < idle_seconds:
-            return
-        try:
-            ok = engine.dialect.do_ping(dbapi_conn)
-        except Exception as exc:
-            raise DisconnectionError() from exc
-        if not ok:
-            raise DisconnectionError()
-        conn_record.info["_soclens_last_ok_at"] = now_mono
-
-
 def _build_engine_for_config(cfg: DatabaseConfig) -> tuple[Engine, str]:
-    raw_dsn = cfg.dsn or ""
-    if not raw_dsn:
-        raise ValueError("Database DSN is empty.")
-    try:
-        url_obj = make_url(raw_dsn)
-    except Exception as exc:
-        raise ValueError(f"Invalid database DSN: {_sanitize_db_error(exc, cfg)}") from exc
-
-    dialect = cfg.effective_dialect()
-    if dialect == "sqlite":
-        db_name = url_obj.database or ""
-        is_memory = db_name in {"", ":memory:"} or "mode=memory" in raw_dsn.lower()
-        if not is_memory and db_name:
-            Path(db_name).expanduser().parent.mkdir(parents=True, exist_ok=True)
-        connect_args: dict[str, Any] = {"timeout": 10.0, "check_same_thread": False}
-        if is_memory:
-            engine = create_engine(url_obj, connect_args=connect_args, future=True)
-        else:
-            engine = create_engine(
-                url_obj,
-                connect_args=connect_args,
-                pool_size=cfg.pool_size,
-                max_overflow=cfg.max_overflow,
-                pool_timeout=cfg.pool_timeout,
-                pool_recycle=cfg.pool_recycle,
-                pool_pre_ping=True,
-                future=True,
-            )
-
-        @event.listens_for(engine, "connect")
-        def _configure_sqlite_pragmas(dbapi_conn: Any, _conn_record: Any) -> None:
-            cursor = dbapi_conn.cursor()
-            try:
-                cursor.execute("PRAGMA busy_timeout=5000")
-                for attempt in range(6):
-                    try:
-                        cursor.execute("PRAGMA journal_mode=WAL")
-                        break
-                    except Exception as exc:
-                        msg = str(exc).lower()
-                        if ("locked" in msg or "busy" in msg) and attempt < 5:
-                            time.sleep(0.015 * (attempt + 1))
-                            continue
-                        raise
-                cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.execute("PRAGMA foreign_keys=ON")
-            finally:
-                cursor.close()
-
-        return engine, "sqlite"
-
-    if dialect == "postgres":
-        ssl_ctx = _build_ssl_context(cfg)
-        pg_connect_args: dict[str, Any] = {}
-        driver_low = (url_obj.drivername or "").lower()
-        connect_timeout = min(15.0, float(cfg.pool_timeout))
-        if "pg8000" in driver_low:
-            pg_connect_args["timeout"] = connect_timeout
-        elif "psycopg" in driver_low:
-            pg_connect_args["connect_timeout"] = max(1, int(connect_timeout))
-        if ssl_ctx is not None:
-            pg_connect_args["ssl_context"] = ssl_ctx
-        engine = create_engine(
-            url_obj,
-            connect_args=pg_connect_args,
-            pool_size=cfg.pool_size,
-            max_overflow=cfg.max_overflow,
-            pool_timeout=cfg.pool_timeout,
-            pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=False,
-            future=True,
-        )
-        _attach_idle_pre_ping(engine)
-        return engine, "postgres"
-
-    if dialect == "mysql":
-        ssl_ctx = _build_ssl_context(cfg)
-        mysql_connect_args: dict[str, Any] = {}
-        driver_low = (url_obj.drivername or "").lower()
-        if "pymysql" in driver_low:
-            mysql_connect_args["connect_timeout"] = max(1, int(min(15.0, float(cfg.pool_timeout))))
-        ssl_dict: dict[str, Any] = {}
-        if cfg.ssl_ca:
-            ssl_dict["ca"] = str(Path(cfg.ssl_ca).expanduser())
-        if cfg.ssl_cert:
-            ssl_dict["cert"] = str(Path(cfg.ssl_cert).expanduser())
-        if cfg.ssl_key:
-            ssl_dict["key"] = str(Path(cfg.ssl_key).expanduser())
-        if cfg.ssl_mode in {"verify-ca", "verify-full"}:
-            ssl_dict["check_hostname"] = cfg.ssl_mode == "verify-full"
-        if ssl_dict:
-            mysql_connect_args["ssl"] = ssl_dict
-        elif ssl_ctx is not None:
-            mysql_connect_args["ssl"] = {"check_hostname": False}
-        engine = create_engine(
-            url_obj,
-            connect_args=mysql_connect_args,
-            pool_size=cfg.pool_size,
-            max_overflow=cfg.max_overflow,
-            pool_timeout=cfg.pool_timeout,
-            pool_recycle=cfg.pool_recycle,
-            pool_pre_ping=False,
-            future=True,
-        )
-        _attach_idle_pre_ping(engine)
-        return engine, "mysql"
-
-    engine = create_engine(
-        url_obj,
-        pool_size=cfg.pool_size,
-        max_overflow=cfg.max_overflow,
-        pool_timeout=cfg.pool_timeout,
-        pool_recycle=cfg.pool_recycle,
-        pool_pre_ping=False,
-        future=True,
-    )
-    _attach_idle_pre_ping(engine)
-    return engine, dialect
+    return _build_engine_impl(cfg, _sanitize_db_error)
 
 
 def test_db_connection(cfg: DatabaseConfig) -> dict[str, Any]:
     """Validate database configuration and execute a live connection/version probe."""
-    dialect = cfg.effective_dialect() if isinstance(cfg, DatabaseConfig) else "unknown"
-    engine: Engine | None = None
-    try:
-        engine, dialect = _build_engine_for_config(cfg)
-        with engine.connect() as conn:
-            if dialect == "sqlite":
-                ver = str(conn.execute(text("SELECT sqlite_version()")).scalar_one() or "")
-            elif dialect == "postgres":
-                ver = str(conn.execute(text("SELECT version()")).scalar_one() or "")
-            elif dialect == "mysql":
-                ver = str(conn.execute(text("SELECT @@version")).scalar_one() or "")
-            else:
-                conn.execute(text("SELECT 1"))
-                ver = "connected"
-        return {
-            "ok": True,
-            "dialect": dialect,
-            "version": ver,
-            "error": None,
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "dialect": dialect,
-            "version": "",
-            "error": _sanitize_db_error(exc, cfg),
-        }
-    finally:
-        if engine is not None:
-            try:
-                engine.dispose()
-            except Exception:
-                pass
+    return _test_db_connection_impl(cfg, _sanitize_db_error)
 
 
 setattr(test_db_connection, "__test__", False)
@@ -827,6 +633,22 @@ class StorageEngineBase:
         self._ensure_ready()
         with self.get_engine().connect() as conn:
             return list_applied_migrations(conn, schema_migrations_table)
+
+    def get_alembic_status(self) -> dict[str, Any]:
+        """Return current and head Alembic revision metadata."""
+        self._ensure_ready()
+        return get_alembic_current(self.get_engine())
+
+    def get_alembic_history(self) -> _PyList[dict[str, Any]]:
+        """Return ordered Alembic migration history."""
+        self._ensure_ready()
+        return get_alembic_history(self.get_engine())
+
+    def run_alembic_upgrade(self, *, target: str = "head") -> dict[str, Any]:
+        """Run programmatic Alembic upgrade (bridging legacy v1-v3 DBs automatically)."""
+        self.ensure_schema()
+        with self.get_engine().begin() as conn:
+            return run_alembic_upgrade(conn, dsn=self._config.dsn or "", target=target)
 
     def get_engine(self) -> Engine:
         """Lazily build and return the underlying SQLAlchemy ``Engine``."""
@@ -1114,6 +936,7 @@ class StorageEngineBase:
                                         self._dialect,
                                         schema_migrations_table,
                                     )
+                                    run_alembic_upgrade(conn, dsn=self._config.dsn or "")
                                     conn.commit()
                                 except Exception:
                                     conn.rollback()
@@ -1133,6 +956,7 @@ class StorageEngineBase:
                             self._dialect,
                             schema_migrations_table,
                         )
+                        run_alembic_upgrade(conn, dsn=self._config.dsn or "")
                         if self._dialect == "mysql":
                             for ddl in (
                                 "CREATE FULLTEXT INDEX idx_alerts_history_ft ON alerts_history (title, search_text)",

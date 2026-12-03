@@ -78,20 +78,28 @@ def _check_database(storage: StorageManager | None, workspace: Path) -> dict[str
             owns_storage = True
         mgr.ensure_schema()
         migrations = mgr.get_applied_migrations()
+        alembic_status = mgr.get_alembic_status()
         latest_ver = max((int(m["version"]) for m in migrations), default=0)
         admin_pw = mgr.has_admin_password()
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        db_ok = latest_ver >= SCHEMA_VERSION and bool(alembic_status.get("up_to_date"))
         return {
             "name": "database",
-            "ok": latest_ver >= SCHEMA_VERSION,
-            "status": "ok" if latest_ver >= SCHEMA_VERSION else "warn",
+            "ok": db_ok,
+            "status": "ok" if db_ok else "warn",
             "dialect": mgr.dialect,
             "schema_version": latest_ver,
             "expected_schema_version": SCHEMA_VERSION,
+            "alembic_current": alembic_status.get("current_revision"),
+            "alembic_head": alembic_status.get("head_revision"),
+            "alembic_up_to_date": bool(alembic_status.get("up_to_date")),
             "applied_migrations": migrations,
             "admin_password_configured": admin_pw,
             "latency_ms": latency_ms,
-            "summary": f"{mgr.dialect} ready (schema v{latest_ver}, {latency_ms} ms)",
+            "summary": (
+                f"{mgr.dialect} ready (schema v{latest_ver}, "
+                f"alembic={alembic_status.get('current_revision')}, {latency_ms} ms)"
+            ),
         }
     except Exception as exc:
         return {

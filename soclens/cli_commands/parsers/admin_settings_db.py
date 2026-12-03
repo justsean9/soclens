@@ -268,6 +268,19 @@ def register_admin_settings_db_parsers(subparsers: Any) -> None:
     p_db_push_pol.add_argument("--workspace", default=None, help="Workspace directory override")
     p_db_push_pol.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
 
+    p_db_migrate = db_sub.add_parser("migrate", help="Run programmatic Alembic database schema migrations to head")
+    p_db_migrate.add_argument("--target", default="head", help="Target Alembic revision (default: head)")
+    p_db_migrate.add_argument("--workspace", default=None, help="Workspace directory override")
+    p_db_migrate.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
+    p_db_current = db_sub.add_parser("current", help="Show active Alembic schema revision and head status")
+    p_db_current.add_argument("--workspace", default=None, help="Workspace directory override")
+    p_db_current.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
+    p_db_history = db_sub.add_parser("history", help="List embedded Alembic schema migration history")
+    p_db_history.add_argument("--workspace", default=None, help="Workspace directory override")
+    p_db_history.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+
     # 11. DB-derived Mock RF & S1 API Lab subcommands
     mock_parser = subparsers.add_parser(
         "mock-api",
