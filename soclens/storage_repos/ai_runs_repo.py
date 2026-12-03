@@ -422,6 +422,12 @@ class AIRunsRepoMixin(FreeformChatsRepoMixin):
             existing = sess.execute(
                 select(ai_runs_table).where(ai_runs_table.c.run_id == clean_run)
             ).mappings().first()
+            if (
+                existing is not None
+                and str(existing["status"] or "") in ("completed", "cancelled", "error")
+                and clean_status in ("queued", "running", "cancelling")
+            ):
+                return self._row_to_ai_run(existing)
             eff_started = (
                 float(started_at)
                 if started_at is not None and started_at > 0
