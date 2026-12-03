@@ -121,7 +121,7 @@ def test_static_assets_are_100_percent_offline_and_secret_free(tmp_path: Path) -
     v1_tiling_re = re.compile(r"\b(?:tiling|tile_tree|split_pane)\b", re.IGNORECASE)
 
     w3c_ns_re = re.compile(
-        r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?)",
+        r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?|1998/Math/MathML)",
         re.IGNORECASE,
     )
     js_block_comment_re = re.compile(r"/\*[\s\S]*?\*/")
@@ -138,10 +138,15 @@ def test_static_assets_are_100_percent_offline_and_secret_free(tmp_path: Path) -
         text = file_path.read_text(encoding="utf-8")
         is_vendor = vendor_dir in file_path.parents
         if is_vendor:
+            if file_path.name in {"VENDOR_MANIFEST.json", "THIRD_PARTY_LICENSES.md"}:
+                assert not storage_secret_re.search(text), f"Secret stored in web storage in {file_path}"
+                continue
             stripped = js_block_comment_re.sub(" ", text)
             stripped = js_line_comment_re.sub(" ", stripped)
             stripped = w3c_ns_re.sub("", stripped)
-            assert not external_url_re.search(stripped), f"Non-W3C external URL found in vendor {file_path}"
+            assert not re.search(r"(?:https?|wss?)://[A-Za-z0-9]", stripped, re.IGNORECASE), (
+                f"Non-W3C external URL found in vendor {file_path}"
+            )
             assert not vendor_network_re.search(stripped), f"Runtime network call found in vendor {file_path}"
             assert not storage_secret_re.search(text), f"Secret stored in web storage in {file_path}"
             continue

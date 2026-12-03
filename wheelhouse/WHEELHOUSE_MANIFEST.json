@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "created_at": "2026-12-03T02:19:16Z",
+  "created_at": "2026-12-03T03:27:27Z",
   "package_name": "soclens",
   "python_versions": [
     "3.12",
@@ -14,6 +14,14 @@
   ],
   "runtime_packages": [
     {
+      "name": "alembic",
+      "version": "1.20.1"
+    },
+    {
+      "name": "annotated-doc",
+      "version": "0.0.7"
+    },
+    {
       "name": "annotated-types",
       "version": "0.8.0"
     },
@@ -22,8 +30,12 @@
       "version": "4.16.0"
     },
     {
-      "name": "asn1crypto",
-      "version": "1.5.1"
+      "name": "argon2-cffi",
+      "version": "25.1.0"
+    },
+    {
+      "name": "argon2-cffi-bindings",
+      "version": "26.2.0"
     },
     {
       "name": "beautifulsoup4",
@@ -52,6 +64,14 @@
     {
       "name": "diskcache-community",
       "version": "5.8.5"
+    },
+    {
+      "name": "fastapi",
+      "version": "0.165.0"
+    },
+    {
+      "name": "filelock",
+      "version": "4.3.2"
     },
     {
       "name": "google-re2",
@@ -86,6 +106,26 @@
       "version": "3.20"
     },
     {
+      "name": "ioc-fanger",
+      "version": "5.1.1"
+    },
+    {
+      "name": "jaraco-classes",
+      "version": "3.4.0"
+    },
+    {
+      "name": "jaraco-context",
+      "version": "6.1.2"
+    },
+    {
+      "name": "jaraco-functools",
+      "version": "4.6.0"
+    },
+    {
+      "name": "jeepney",
+      "version": "0.9.0"
+    },
+    {
       "name": "jinja2",
       "version": "3.1.6"
     },
@@ -94,8 +134,32 @@
       "version": "1.13.0"
     },
     {
+      "name": "keyring",
+      "version": "25.7.0"
+    },
+    {
+      "name": "lxml",
+      "version": "6.2.1"
+    },
+    {
+      "name": "mako",
+      "version": "1.4.3"
+    },
+    {
+      "name": "markdown-it-py",
+      "version": "4.3.0"
+    },
+    {
       "name": "markupsafe",
       "version": "3.0.4"
+    },
+    {
+      "name": "mdurl",
+      "version": "0.1.2"
+    },
+    {
+      "name": "more-itertools",
+      "version": "11.2.1"
     },
     {
       "name": "msal",
@@ -106,6 +170,10 @@
       "version": "2.5.5"
     },
     {
+      "name": "opentelemetry-api",
+      "version": "1.45.3"
+    },
+    {
       "name": "orjson",
       "version": "3.13.0"
     },
@@ -114,12 +182,24 @@
       "version": "26.4"
     },
     {
-      "name": "pg8000",
-      "version": "1.31.6"
-    },
-    {
       "name": "pgvector",
       "version": "0.5.1"
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0"
+    },
+    {
+      "name": "psycopg",
+      "version": "3.3.9"
+    },
+    {
+      "name": "psycopg-binary",
+      "version": "3.3.9"
+    },
+    {
+      "name": "psycopg-pool",
+      "version": "3.3.3"
     },
     {
       "name": "pycparser",
@@ -132,6 +212,10 @@
     {
       "name": "pydantic-core",
       "version": "2.50.5"
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.0"
     },
     {
       "name": "pyjwt",
@@ -162,6 +246,10 @@
       "version": "1.3.0"
     },
     {
+      "name": "pywin32-ctypes",
+      "version": "0.2.3"
+    },
+    {
       "name": "pyyaml",
       "version": "6.0.4"
     },
@@ -178,12 +266,24 @@
       "version": "2.34.2"
     },
     {
+      "name": "requests-file",
+      "version": "3.0.1"
+    },
+    {
+      "name": "rich",
+      "version": "15.0.0"
+    },
+    {
+      "name": "rich-argparse",
+      "version": "1.8.0"
+    },
+    {
       "name": "rustworkx",
       "version": "0.18.1"
     },
     {
-      "name": "scramp",
-      "version": "1.5.0"
+      "name": "secretstorage",
+      "version": "3.5.0"
     },
     {
       "name": "soupsieve",
@@ -202,12 +302,20 @@
       "version": "1.10.0"
     },
     {
+      "name": "structlog",
+      "version": "26.1.0"
+    },
+    {
       "name": "tenacity",
       "version": "9.2.1"
     },
     {
       "name": "tiktoken",
       "version": "0.14.0"
+    },
+    {
+      "name": "tldextract",
+      "version": "5.4.0"
     },
     {
       "name": "toon-format",
@@ -252,9 +360,25 @@
       "version": "0.48.0"
     }
   ],
-  "wheel_count": 153,
-  "total_bytes": 212257409,
+  "wheel_count": 206,
+  "total_bytes": 360154366,
   "wheels": [
+    {
+      "filename": "alembic-1.20.1-py3-none-any.whl",
+      "package": "alembic",
+      "version": "1.20.1",
+      "role": "runtime",
+      "sha256": "9970712cfb81ea26c8658d378aaa5b8f6ff9146e5bb111d70497c164016cf598",
+      "size": 270355
+    },
+    {
+      "filename": "annotated_doc-0.0.7-py3-none-any.whl",
+      "package": "annotated-doc",
+      "version": "0.0.7",
+      "role": "runtime",
+      "sha256": "6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6",
+      "size": 5286
+    },
     {
       "filename": "annotated_types-0.8.0-py3-none-any.whl",
       "package": "annotated-types",
@@ -272,12 +396,36 @@
       "size": 134521
     },
     {
-      "filename": "asn1crypto-1.5.1-py2.py3-none-any.whl",
-      "package": "asn1crypto",
-      "version": "1.5.1",
+      "filename": "argon2_cffi-25.1.0-py3-none-any.whl",
+      "package": "argon2-cffi",
+      "version": "25.1.0",
       "role": "runtime",
-      "sha256": "db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67",
-      "size": 105045
+      "sha256": "fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741",
+      "size": 14657
+    },
+    {
+      "filename": "argon2_cffi_bindings-26.2.0-cp310-abi3-macosx_11_0_arm64.whl",
+      "package": "argon2-cffi-bindings",
+      "version": "26.2.0",
+      "role": "runtime",
+      "sha256": "5ec171ae5e52691b5f111d815cb656a8142bedc1408c3db904d1a11df44604ca",
+      "size": 24273
+    },
+    {
+      "filename": "argon2_cffi_bindings-26.2.0-cp310-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "package": "argon2-cffi-bindings",
+      "version": "26.2.0",
+      "role": "runtime",
+      "sha256": "2d475baecbcb506e40ab1cb05a84c9cc913a8950061a4045fd0ec0eb54aa7fa2",
+      "size": 26650
+    },
+    {
+      "filename": "argon2_cffi_bindings-26.2.0-cp310-abi3-win_amd64.whl",
+      "package": "argon2-cffi-bindings",
+      "version": "26.2.0",
+      "role": "runtime",
+      "sha256": "d2d4ae065e7cce4b286d3eb7c59128bfd11f8e407863b88629e9d391b864a3df",
+      "size": 25783
     },
     {
       "filename": "beautifulsoup4-4.15.0-py3-none-any.whl",
@@ -416,6 +564,22 @@
       "size": 83349
     },
     {
+      "filename": "fastapi-0.165.0-py3-none-any.whl",
+      "package": "fastapi",
+      "version": "0.165.0",
+      "role": "runtime",
+      "sha256": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b",
+      "size": 159475
+    },
+    {
+      "filename": "filelock-4.3.2-py3-none-any.whl",
+      "package": "filelock",
+      "version": "4.3.2",
+      "role": "runtime",
+      "sha256": "02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b",
+      "size": 244905
+    },
+    {
       "filename": "google_re2-1.1.20251105-1-cp312-cp312-macosx_13_0_arm64.whl",
       "package": "google-re2",
       "version": "1.1.20251105",
@@ -544,6 +708,46 @@
       "size": 69583
     },
     {
+      "filename": "ioc_fanger-5.1.1-py3-none-any.whl",
+      "package": "ioc-fanger",
+      "version": "5.1.1",
+      "role": "runtime",
+      "sha256": "813aaf6a0ba00f84208eb9d260f5ea1273f0327fdf4cc3003ef6ad25bc5df0d7",
+      "size": 8118
+    },
+    {
+      "filename": "jaraco.classes-3.4.0-py3-none-any.whl",
+      "package": "jaraco-classes",
+      "version": "3.4.0",
+      "role": "runtime",
+      "sha256": "f662826b6bed8cace05e7ff873ce0f9283b5c924470fe664fff1c2f00f581790",
+      "size": 6777
+    },
+    {
+      "filename": "jaraco_context-6.1.2-py3-none-any.whl",
+      "package": "jaraco-context",
+      "version": "6.1.2",
+      "role": "runtime",
+      "sha256": "bf8150b79a2d5d91ae48629d8b427a8f7ba0e1097dd6202a9059f29a36379535",
+      "size": 7871
+    },
+    {
+      "filename": "jaraco_functools-4.6.0-py3-none-any.whl",
+      "package": "jaraco-functools",
+      "version": "4.6.0",
+      "role": "runtime",
+      "sha256": "99e3dc0060c5cbe8fcd1cdb36258e2a65ca40f1566b2033b12abb1bb44dd3c30",
+      "size": 11677
+    },
+    {
+      "filename": "jeepney-0.9.0-py3-none-any.whl",
+      "package": "jeepney",
+      "version": "0.9.0",
+      "role": "runtime",
+      "sha256": "97e5714520c16fc0a45695e5365a2e11b81ea79bba796e26f9f1d178cb182683",
+      "size": 49010
+    },
+    {
       "filename": "jinja2-3.1.6-py3-none-any.whl",
       "package": "jinja2",
       "version": "3.1.6",
@@ -624,6 +828,102 @@
       "size": 437465
     },
     {
+      "filename": "keyring-25.7.0-py3-none-any.whl",
+      "package": "keyring",
+      "version": "25.7.0",
+      "role": "runtime",
+      "sha256": "be4a0b195f149690c166e850609a477c532ddbfbaed96a404d4e43f8d5e2689f",
+      "size": 39160
+    },
+    {
+      "filename": "lxml-6.2.1-cp312-cp312-macosx_10_13_universal2.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "55b9e8ce2531603df4e7e82b2b9a8a9bbd76280cc690e305833e639e0824d85e",
+      "size": 8806413
+    },
+    {
+      "filename": "lxml-6.2.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "dbddc40890ba9aa021709f81f74ece3af741cdcc49c2e385822c455695ad37d8",
+      "size": 5114015
+    },
+    {
+      "filename": "lxml-6.2.1-cp312-cp312-win_amd64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "104de12ae0c6fae326225dd5f4b04e73226378acab0e4656b151515a7ab8fff7",
+      "size": 4067467
+    },
+    {
+      "filename": "lxml-6.2.1-cp313-cp313-macosx_10_13_universal2.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "759d057e3e59f5aace82069c7855016f5a0cb86e2fef517db1e64492efcd4bed",
+      "size": 8801769
+    },
+    {
+      "filename": "lxml-6.2.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "e4f933b8cd9364790f72a2492e67d3b72eb41ec551d2833ba08b3d6473b28f71",
+      "size": 5101376
+    },
+    {
+      "filename": "lxml-6.2.1-cp313-cp313-win_amd64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "312dcab1b25318de631490c7ba849bf4fcaa93715a3f79ac1ef05c4f2835a368",
+      "size": 4063214
+    },
+    {
+      "filename": "lxml-6.2.1-cp314-cp314-macosx_10_15_universal2.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "5358dd5661a33aaf60022f2a2367d9296a788f3f2e2560dbcdbefb6d88fefbd3",
+      "size": 8837809
+    },
+    {
+      "filename": "lxml-6.2.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "585fc40de519e0c54dc0cb6f187cbfe73668b81bd1c9a42e7210437b6bb4fe7e",
+      "size": 5109581
+    },
+    {
+      "filename": "lxml-6.2.1-cp314-cp314-win_amd64.whl",
+      "package": "lxml",
+      "version": "6.2.1",
+      "role": "runtime",
+      "sha256": "4507e3c6e0586c7d26aae76afe0c397a438f428ec8b9924ed60b2a482b6c24c7",
+      "size": 4143787
+    },
+    {
+      "filename": "mako-1.4.3-py3-none-any.whl",
+      "package": "mako",
+      "version": "1.4.3",
+      "role": "runtime",
+      "sha256": "723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f",
+      "size": 80164
+    },
+    {
+      "filename": "markdown_it_py-4.3.0-py3-none-any.whl",
+      "package": "markdown-it-py",
+      "version": "4.3.0",
+      "role": "runtime",
+      "sha256": "7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa",
+      "size": 96951
+    },
+    {
       "filename": "markupsafe-3.0.4-cp312-cp312-macosx_11_0_arm64.whl",
       "package": "markupsafe",
       "version": "3.0.4",
@@ -694,6 +994,22 @@
       "role": "runtime",
       "sha256": "c1bc67752d5f21013cfe430df4062441714eab79f65a6a05e01505957e9c35fe",
       "size": 14501
+    },
+    {
+      "filename": "mdurl-0.1.2-py3-none-any.whl",
+      "package": "mdurl",
+      "version": "0.1.2",
+      "role": "runtime",
+      "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+      "size": 9979
+    },
+    {
+      "filename": "more_itertools-11.2.1-py3-none-any.whl",
+      "package": "more-itertools",
+      "version": "11.2.1",
+      "role": "runtime",
+      "sha256": "35a7377edd1dd6608dcb2cdf534ded55ea32d49448875ad042cd3f879fb1ded0",
+      "size": 74405
     },
     {
       "filename": "msal-1.39.0-py3-none-any.whl",
@@ -776,6 +1092,14 @@
       "size": 12710543
     },
     {
+      "filename": "opentelemetry_api-1.45.3-py3-none-any.whl",
+      "package": "opentelemetry-api",
+      "version": "1.45.3",
+      "role": "runtime",
+      "sha256": "7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf",
+      "size": 60336
+    },
+    {
       "filename": "orjson-3.13.0-cp312-cp312-macosx_15_0_arm64.whl",
       "package": "orjson",
       "version": "3.13.0",
@@ -856,20 +1180,172 @@
       "size": 140049
     },
     {
-      "filename": "pg8000-1.31.6-py3-none-any.whl",
-      "package": "pg8000",
-      "version": "1.31.6",
-      "role": "runtime",
-      "sha256": "1ffe27af94fa5b37ce6885b98d591dc75562ff076859bf50ca7729af59345a80",
-      "size": 57878
-    },
-    {
       "filename": "pgvector-0.5.1-py3-none-any.whl",
       "package": "pgvector",
       "version": "0.5.1",
       "role": "runtime",
       "sha256": "ec5bcd5ffaefe6ecb2dcc9564ca921d284564b969183bc837a144604773af8ea",
       "size": 31056
+    },
+    {
+      "filename": "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52",
+      "size": 4852329
+    },
+    {
+      "filename": "pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca",
+      "size": 7144542
+    },
+    {
+      "filename": "pillow-13.0.0-cp312-cp312-win_amd64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
+      "size": 7272166
+    },
+    {
+      "filename": "pillow-13.0.0-cp313-cp313-macosx_11_0_arm64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "f11a3c1358bb3c68012a7b1f41b223c3db9f7bfde90b481df028cfe1c3363313",
+      "size": 4852187
+    },
+    {
+      "filename": "pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582",
+      "size": 7142544
+    },
+    {
+      "filename": "pillow-13.0.0-cp313-cp313-win_amd64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42",
+      "size": 7284777
+    },
+    {
+      "filename": "pillow-13.0.0-cp314-cp314-macosx_11_0_arm64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "d9b0a2bee3f3e03e9f29057aedb807dbf1e1d96ee1b9d0f422d9db6c8583271d",
+      "size": 4852269
+    },
+    {
+      "filename": "pillow-13.0.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d",
+      "size": 7142574
+    },
+    {
+      "filename": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+      "package": "pillow",
+      "version": "13.0.0",
+      "role": "runtime",
+      "sha256": "f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a",
+      "size": 7281830
+    },
+    {
+      "filename": "psycopg-3.3.9-py3-none-any.whl",
+      "package": "psycopg",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "d2d7d04a1ce6dab4f5b27316bea3b52585cafa2f2d631e5b09dd69823f5c26f6",
+      "size": 219041
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp312-cp312-macosx_11_0_arm64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "08689018e9169ca8e6769f5b3f2ce748442bda95b5f1ec260995a8ff63e6d6a4",
+      "size": 4111565
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "a99f0b9a19ed7a56bf5d6776456b8f15f5364db8853b0f5d184db394a45c391d",
+      "size": 3913036
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp312-cp312-win_amd64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "1ce1a6f04211626ca1a3deadee560235e8686e3888fb18f78d2be3e83bceabc4",
+      "size": 2907832
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp313-cp313-macosx_11_0_arm64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "e835af41e74176041d2290b167af92b74793b916ca3413598c39b535dd3674a5",
+      "size": 4114709
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "180e4a99904d7a77f826fbb6dd16834bb3313675d8a6f055e39742fda00c33dc",
+      "size": 3915163
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp313-cp313-win_amd64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "417c3fe0ac2079a82a8c72ba214a65c66c22036a5d2d8c24c77c5708a58938b9",
+      "size": 2907276
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp314-cp314-macosx_11_0_arm64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "e853041acf10de2dcb595167138dc9fc27de293d67caa1d80ed282ec27a28e87",
+      "size": 4118288
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "4992acd5a7479013d52615b8c23fdce9bc22f3cacbfb1007fa474e6b5ebe94c7",
+      "size": 3918359
+    },
+    {
+      "filename": "psycopg_binary-3.3.9-cp314-cp314-win_amd64.whl",
+      "package": "psycopg-binary",
+      "version": "3.3.9",
+      "role": "runtime",
+      "sha256": "109c5df5b0e5117e01a42d3b56a2f4ccd5431bd54d25efdfc89df095ac9f9605",
+      "size": 3009572
+    },
+    {
+      "filename": "psycopg_pool-3.3.3-py3-none-any.whl",
+      "package": "psycopg-pool",
+      "version": "3.3.3",
+      "role": "runtime",
+      "sha256": "9b9cd6a4fcec47a410f7e82d408540e7f77b478509e91b44c1a5457a13e5ff37",
+      "size": 40304
     },
     {
       "filename": "pycparser-3.12-py3-none-any.whl",
@@ -960,6 +1436,14 @@
       "size": 2278977
     },
     {
+      "filename": "pygments-2.21.0-py3-none-any.whl",
+      "package": "pygments",
+      "version": "2.21.0",
+      "role": "runtime",
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "size": 1250147
+    },
+    {
       "filename": "pyjwt-2.15.1-py3-none-any.whl",
       "package": "pyjwt",
       "version": "2.15.1",
@@ -1014,6 +1498,14 @@
       "role": "runtime",
       "sha256": "9f7dd9260bec99044219159a329f64f039087f9d1a2124c9442556f2fe6f82ec",
       "size": 10562
+    },
+    {
+      "filename": "pywin32_ctypes-0.2.3-py3-none-any.whl",
+      "package": "pywin32-ctypes",
+      "version": "0.2.3",
+      "role": "runtime",
+      "sha256": "8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8",
+      "size": 30756
     },
     {
       "filename": "pyyaml-6.0.4-cp312-cp312-macosx_11_0_arm64.whl",
@@ -1240,6 +1732,30 @@
       "size": 73075
     },
     {
+      "filename": "requests_file-3.0.1-py2.py3-none-any.whl",
+      "package": "requests-file",
+      "version": "3.0.1",
+      "role": "runtime",
+      "sha256": "d0f5eb94353986d998f80ac63c7f146a307728be051d4d1cd390dbdb59c10fa2",
+      "size": 4514
+    },
+    {
+      "filename": "rich-15.0.0-py3-none-any.whl",
+      "package": "rich",
+      "version": "15.0.0",
+      "role": "runtime",
+      "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+      "size": 310654
+    },
+    {
+      "filename": "rich_argparse-1.8.0-py3-none-any.whl",
+      "package": "rich-argparse",
+      "version": "1.8.0",
+      "role": "runtime",
+      "sha256": "d2a3ce7854654e2253c578763ab0a32f05016f23a55fadba7b9a91b6c0e92142",
+      "size": 25616
+    },
+    {
       "filename": "rustworkx-0.18.1-cp310-abi3-macosx_11_0_arm64.whl",
       "package": "rustworkx",
       "version": "0.18.1",
@@ -1264,12 +1780,12 @@
       "size": 2283143
     },
     {
-      "filename": "scramp-1.5.0-py3-none-any.whl",
-      "package": "scramp",
-      "version": "1.5.0",
+      "filename": "secretstorage-3.5.0-py3-none-any.whl",
+      "package": "secretstorage",
+      "version": "3.5.0",
       "role": "runtime",
-      "sha256": "8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa",
-      "size": 20233
+      "sha256": "0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137",
+      "size": 15554
     },
     {
       "filename": "setuptools-84.2.1-py3-none-any.whl",
@@ -1326,6 +1842,14 @@
       "role": "runtime",
       "sha256": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4",
       "size": 80571
+    },
+    {
+      "filename": "structlog-26.1.0-py3-none-any.whl",
+      "package": "structlog",
+      "version": "26.1.0",
+      "role": "runtime",
+      "sha256": "e081a26d6c373e6d201eca24eede26d8ffab07f88f477822e679183428d3d91e",
+      "size": 73764
     },
     {
       "filename": "tenacity-9.2.1-py3-none-any.whl",
@@ -1406,6 +1930,14 @@
       "role": "runtime",
       "sha256": "eceeff0c62419bc78d4b6e70a4762a4d25df3ae8f2d5946e3853ce93e7a57098",
       "size": 988046
+    },
+    {
+      "filename": "tldextract-5.4.0-py3-none-any.whl",
+      "package": "tldextract",
+      "version": "5.4.0",
+      "role": "runtime",
+      "sha256": "7f02aed30bd3b6ad5717192eb859a39b20aafc7caf3917d9cf6cb00a58efb34f",
+      "size": 107482
     },
     {
       "filename": "toon_format-1.2.0-py3-none-any.whl",

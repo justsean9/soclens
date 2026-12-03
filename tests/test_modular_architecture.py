@@ -43,7 +43,7 @@ def test_split_backend_facades_are_compact_and_importable() -> None:
     from soclens import agent, mock_lab
     from soclens.web import admin_routes, ai_routes, settings_routes
 
-    assert soclens.__version__ == "3.2.0"
+    assert soclens.__version__ == "3.3.0"
     assert agent.SocAgentOrchestrator is not None
     assert agent.audit.redact_sensitive_data is not None
     assert mock_lab.MockAPIManager is not None
