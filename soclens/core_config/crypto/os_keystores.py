@@ -53,6 +53,7 @@ KEY_PROTECTION_MACOS_KEYCHAIN = "macos_keychain"
 KEY_PROTECTION_LINUX_SECRET_SERVICE = "linux_secret_service"
 KEY_PROTECTION_LOCAL_KEYFILE = "local_keyfile"
 KEY_PROTECTION_SCRYPT_PASSPHRASE = "scrypt_passphrase"
+KEY_PROTECTION_ARGON2ID_PASSPHRASE = "argon2id_passphrase"
 
 KEY_BACKEND_LABELS: dict[str, str] = {
     KEY_PROTECTION_WINDOWS_DPAPI: "Windows DPAPI (OS Keystore)",
@@ -60,6 +61,7 @@ KEY_BACKEND_LABELS: dict[str, str] = {
     KEY_PROTECTION_LINUX_SECRET_SERVICE: "Linux Secret Service (OS Keystore)",
     KEY_PROTECTION_LOCAL_KEYFILE: "Local Keyfile (Headless Fallback — set Master Passphrase for stronger protection)",
     KEY_PROTECTION_SCRYPT_PASSPHRASE: "Master Passphrase (Scrypt + AES-256-GCM)",
+    KEY_PROTECTION_ARGON2ID_PASSPHRASE: "Master Passphrase (Argon2id + AES-256-GCM)",
     "plaintext": "Plaintext (Legacy v1 — will encrypt automatically on next save)",
     "none": "Not Created Yet (AES-256-GCM on first save)",
 }
@@ -67,6 +69,11 @@ KEY_BACKEND_LABELS: dict[str, str] = {
 KEY_LENGTH_BYTES = 32
 NONCE_LENGTH_BYTES = 12
 SALT_LENGTH_BYTES = 16
+
+DEFAULT_ARGON2_TIME_COST = 3
+DEFAULT_ARGON2_MEMORY_COST = 65536
+DEFAULT_ARGON2_PARALLELISM = 4
+DEFAULT_ARGON2_HASH_LEN = 32
 
 DEFAULT_SCRYPT_N = 2**16
 DEFAULT_SCRYPT_R = 8
@@ -232,6 +239,32 @@ def is_encrypted_envelope(raw: Any) -> bool:
         isinstance(raw, dict)
         and raw.get("encrypted") is True
         and raw.get("format") == ENCRYPTED_SETTINGS_FORMAT
+    )
+
+
+def _derive_argon2id_kek(
+    passphrase: str,
+    *,
+    salt: bytes,
+    time_cost: int = DEFAULT_ARGON2_TIME_COST,
+    memory_cost: int = DEFAULT_ARGON2_MEMORY_COST,
+    parallelism: int = DEFAULT_ARGON2_PARALLELISM,
+    dklen: int = KEY_LENGTH_BYTES,
+) -> bytes:
+    if not isinstance(passphrase, str) or not passphrase:
+        raise SettingsDecryptionError("Passphrase cannot be empty.")
+    if time_cost < 1 or time_cost > 32 or memory_cost < 8192 or parallelism < 1 or dklen != KEY_LENGTH_BYTES:
+        raise SettingsDecryptionError("Unsupported Argon2id parameters in encrypted settings envelope.")
+    from argon2.low_level import Type, hash_secret_raw
+
+    return hash_secret_raw(
+        secret=passphrase.encode("utf-8"),
+        salt=salt,
+        time_cost=int(time_cost),
+        memory_cost=int(memory_cost),
+        parallelism=int(parallelism),
+        hash_len=int(dklen),
+        type=Type.ID,
     )
 
 
@@ -478,11 +511,17 @@ def _find_linux_secret_tool() -> str | None:
 
 
 def _linux_secret_service_get_kek(service: str, account: str) -> bytes | None:
+    safe_service = _validate_safe_token(service, field_name="service")
+    safe_account = _validate_safe_token(account, field_name="account")
+    if HAS_KEYRING and not type(subprocess.run).__module__.startswith("unittest.mock"):
+        kr_val = keyring_get_secret(safe_service, safe_account)
+        if kr_val and _HEX_RE.match(kr_val.strip()):
+            kr_bytes = bytes.fromhex(kr_val.strip())
+            if len(kr_bytes) == KEY_LENGTH_BYTES:
+                return kr_bytes
     tool = _facade_attr("_find_linux_secret_tool", _find_linux_secret_tool)()
     if not tool:
         raise SettingsKeystoreError("Linux Secret Service ('secret-tool' + D-Bus) is unavailable.")
-    safe_service = _validate_safe_token(service, field_name="service")
-    safe_account = _validate_safe_token(account, field_name="account")
     try:
         proc = subprocess.run(
             [

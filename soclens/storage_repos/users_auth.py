@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -49,6 +50,10 @@ class UsersAuthMixin(StorageEngineBase):
     _SCRYPT_R = 8
     _SCRYPT_P = 1
     _SCRYPT_DKLEN = 32
+    _ARGON2_TIME_COST = 3
+    _ARGON2_MEMORY_COST = 65536
+    _ARGON2_PARALLELISM = 4
+    _ARGON2_HASH_LEN = 32
     MIN_ADMIN_PASSWORD_LENGTH = 20
 
     @classmethod
@@ -102,32 +107,69 @@ class UsersAuthMixin(StorageEngineBase):
         return expanded[:32], expanded[32:64]
 
     @classmethod
+    def _derive_user_auth_and_kek_argon2id(
+        cls,
+        password: str,
+        salt: bytes,
+        *,
+        time_cost: int | None = None,
+        memory_cost: int | None = None,
+        parallelism: int | None = None,
+    ) -> tuple[bytes, bytes]:
+        """Single-pass Argon2id + HKDF-SHA256 derivation yielding ``(auth_verifier, kek)``."""
+        from argon2.low_level import Type, hash_secret_raw
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        eff_t = cls._ARGON2_TIME_COST if time_cost is None else int(time_cost)
+        eff_m = cls._ARGON2_MEMORY_COST if memory_cost is None else int(memory_cost)
+        eff_p = cls._ARGON2_PARALLELISM if parallelism is None else int(parallelism)
+        master = hash_secret_raw(
+            secret=password.encode("utf-8"),
+            salt=salt,
+            time_cost=eff_t,
+            memory_cost=eff_m,
+            parallelism=eff_p,
+            hash_len=cls._ARGON2_HASH_LEN,
+            type=Type.ID,
+        )
+        expanded = HKDF(
+            algorithm=hashes.SHA256(),
+            length=64,
+            salt=salt,
+            info=b"soclens-user-kdf-v3",
+        ).derive(master)
+        return expanded[:32], expanded[32:64]
+
+    @classmethod
     def _build_user_kdf_v2(cls, password: str) -> tuple[str, str, bytes]:
-        """Generate ``(password_hash_v2, salt_b64, kek)`` using a single Scrypt pass."""
+        """Generate ``(password_hash_v3, salt_b64, kek)`` using Argon2id + HKDF."""
         salt = os.urandom(16)
-        eff_n = cls._effective_scrypt_n()
-        verifier, kek = cls._derive_user_auth_and_kek_v2(
+        verifier, kek = cls._derive_user_auth_and_kek_argon2id(
             password,
             salt,
-            n_val=eff_n,
-            r_val=cls._SCRYPT_R,
-            p_val=cls._SCRYPT_P,
+            time_cost=cls._ARGON2_TIME_COST,
+            memory_cost=cls._ARGON2_MEMORY_COST,
+            parallelism=cls._ARGON2_PARALLELISM,
         )
         salt_b64 = base64.b64encode(salt).decode("ascii")
         ver_b64 = base64.b64encode(verifier).decode("ascii")
-        pw_hash = f"scrypt_hkdf${eff_n}${cls._SCRYPT_R}${cls._SCRYPT_P}${salt_b64}${ver_b64}"
+        pw_hash = (
+            f"argon2id_hkdf${cls._ARGON2_TIME_COST}${cls._ARGON2_MEMORY_COST}"
+            f"${cls._ARGON2_PARALLELISM}${salt_b64}${ver_b64}"
+        )
         return pw_hash, salt_b64, kek
 
     @classmethod
     def _verify_and_derive_user_kek_v2(cls, password: str, stored_hash: str) -> tuple[bool, bytes | None, int]:
-        """Verify a ``scrypt_hkdf$...`` hash and return ``(ok, kek, n_val)`` in one pass."""
+        """Verify ``argon2id_hkdf$...`` or legacy ``scrypt_hkdf$...`` and return ``(ok, kek, cost)``."""
         parts = stored_hash.split("$")
-        if len(parts) != 6 or parts[0] != "scrypt_hkdf":
+        if len(parts) != 6 or parts[0] not in ("argon2id_hkdf", "scrypt_hkdf"):
             return False, None, 0
         try:
-            n_val = int(parts[1])
-            r_val = int(parts[2])
-            p_val = int(parts[3])
+            p1 = int(parts[1])
+            p2 = int(parts[2])
+            p3 = int(parts[3])
             salt = base64.b64decode(parts[4].encode("ascii"))
             expected = base64.b64decode(parts[5].encode("ascii"))
         except Exception:
@@ -135,41 +177,55 @@ class UsersAuthMixin(StorageEngineBase):
         if not salt or len(expected) != 32:
             return False, None, 0
         try:
-            verifier, kek = cls._derive_user_auth_and_kek_v2(
-                password,
-                salt,
-                n_val=n_val,
-                r_val=r_val,
-                p_val=p_val,
-            )
+            if parts[0] == "argon2id_hkdf":
+                verifier, kek = cls._derive_user_auth_and_kek_argon2id(
+                    password,
+                    salt,
+                    time_cost=p1,
+                    memory_cost=p2,
+                    parallelism=p3,
+                )
+            else:
+                verifier, kek = cls._derive_user_auth_and_kek_v2(
+                    password,
+                    salt,
+                    n_val=p1,
+                    r_val=p2,
+                    p_val=p3,
+                )
         except Exception:
             return False, None, 0
         if not secrets.compare_digest(verifier, expected):
             return False, None, 0
-        return True, kek, n_val
+        return True, kek, p1
+
+    @classmethod
+    def _admin_argon2_hasher(cls) -> Any:
+        from argon2 import PasswordHasher
+
+        return PasswordHasher(
+            time_cost=cls._ARGON2_TIME_COST,
+            memory_cost=cls._ARGON2_MEMORY_COST,
+            parallelism=cls._ARGON2_PARALLELISM,
+            hash_len=cls._ARGON2_HASH_LEN,
+        )
 
     @classmethod
     def _hash_admin_password(cls, password: str) -> str:
-        salt = os.urandom(16)
-        eff_n = cls._effective_scrypt_n()
-        digest = hashlib.scrypt(
-            password.encode("utf-8"),
-            salt=salt,
-            n=eff_n,
-            r=cls._SCRYPT_R,
-            p=cls._SCRYPT_P,
-            maxmem=cls._scrypt_maxmem(eff_n, cls._SCRYPT_R, cls._SCRYPT_P),
-            dklen=cls._SCRYPT_DKLEN,
-        )
-        salt_b64 = base64.b64encode(salt).decode("ascii")
-        dig_b64 = base64.b64encode(digest).decode("ascii")
-        return f"scrypt${eff_n}${cls._SCRYPT_R}${cls._SCRYPT_P}${salt_b64}${dig_b64}"
+        return str(cls._admin_argon2_hasher().hash(password))
 
     @classmethod
     def _verify_admin_password_hash(cls, password: str, stored_hash: str) -> bool:
         if not password or not stored_hash:
             return False
-        if stored_hash.startswith("scrypt_hkdf$"):
+        if stored_hash.startswith("$argon2"):
+            from argon2.exceptions import VerifyMismatchError
+
+            try:
+                return bool(cls._admin_argon2_hasher().verify(stored_hash, password))
+            except (VerifyMismatchError, Exception):
+                return False
+        if stored_hash.startswith(("scrypt_hkdf$", "argon2id_hkdf$")):
             ok, _kek, _n = cls._verify_and_derive_user_kek_v2(password, stored_hash)
             return ok
         parts = stored_hash.split("$")
@@ -268,7 +324,7 @@ class UsersAuthMixin(StorageEngineBase):
         }
 
     def verify_admin_password(self, password: str, *, scope: str = "global") -> bool:
-        """Verify ``password`` against the DB-stored Scrypt hash in constant time."""
+        """Verify ``password`` against the DB-stored Argon2id or legacy Scrypt hash (auto-rehashing on login)."""
         self._ensure_ready()
         clean_scope = (scope or "global").strip() or "global"
         with self.session() as sess:
@@ -279,7 +335,24 @@ class UsersAuthMixin(StorageEngineBase):
             ).first()
         if row is None or not row[0]:
             return False
-        return self._verify_admin_password_hash(str(password or ""), str(row[0]))
+        stored_hash = str(row[0])
+        raw_pw = str(password or "")
+        if not self._verify_admin_password_hash(raw_pw, stored_hash):
+            return False
+        needs_upgrade = not stored_hash.startswith("$argon2id$")
+        if not needs_upgrade:
+            with contextlib.suppress(Exception):
+                needs_upgrade = bool(self._admin_argon2_hasher().check_needs_rehash(stored_hash))
+        if needs_upgrade:
+            new_hash = self._hash_admin_password(raw_pw)
+            self._run_write_tx(
+                lambda s: s.execute(
+                    update(admin_auth_table)
+                    .where(admin_auth_table.c.scope == clean_scope)
+                    .values(password_hash=new_hash, updated_at=time.time())
+                )
+            )
+        return True
 
     def clear_admin_password(self, *, scope: str = "global") -> bool:
         """Remove the configured Admin password from the DB."""
@@ -637,10 +710,9 @@ class UsersAuthMixin(StorageEngineBase):
         kek_salt = str(row[2] or "")
         wrapped_dek = str(row[3] or "")
         updated_at_val = float(row[10] or 0.0)
-        eff_target_n = self._effective_scrypt_n()
 
-        if stored_hash.startswith("scrypt_hkdf$"):
-            ok, derived_kek, stored_n = self._verify_and_derive_user_kek_v2(str(password), stored_hash)
+        if stored_hash.startswith(("argon2id_hkdf$", "scrypt_hkdf$")):
+            ok, derived_kek, _stored_cost = self._verify_and_derive_user_kek_v2(str(password), stored_hash)
             if not ok or derived_kek is None:
                 return None
             if not wrapped_dek:
@@ -656,7 +728,7 @@ class UsersAuthMixin(StorageEngineBase):
                 )
             else:
                 dek = self._unwrap_user_dek(wrapped_dek, derived_kek)
-                if stored_n < eff_target_n:
+                if stored_hash.startswith("scrypt_hkdf$"):
                     upg_hash, upg_salt, upg_kek = self._build_user_kdf_v2(str(password))
                     upg_wrapped = self._wrap_user_dek(dek, upg_kek)
                     updated_at_val = time.time()

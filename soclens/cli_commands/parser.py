@@ -5,6 +5,11 @@ from __future__ import annotations
 import argparse
 import logging
 
+try:
+    from rich_argparse import RichHelpFormatter as _HelpFormatter
+except ImportError:  # pragma: no cover
+    _HelpFormatter = argparse.RawDescriptionHelpFormatter  # type: ignore[misc,assignment]
+
 from soclens import __version__
 from soclens.cli_commands.parsers import (
     _attach_ssl_flags_recursive,
@@ -23,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="soclens",
         description="SOCLens",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_HelpFormatter,
     )
     parser.add_argument(
         "--version",

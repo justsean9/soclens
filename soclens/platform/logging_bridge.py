@@ -7,11 +7,13 @@ import re
 import threading
 import weakref
 from collections import deque
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import structlog
 
 from soclens.agent.audit import redact_sensitive_data
 
@@ -101,6 +103,83 @@ class LogEntry:
     message: str
     created_utc: datetime | None = None
     search_blob: str = ""
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+_SENSITIVE_CTX_KEY_RE = re.compile(
+    r"(?:^|_)(?:secret|token|password|passphrase|api_key|authorization)(?:$|_)",
+    re.IGNORECASE,
+)
+
+
+def _redact_structlog_event(
+    _logger: Any, _method_name: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    """Redact sensitive values in structlog event dictionaries before emission."""
+    out: dict[str, Any] = {}
+    for k, v in event_dict.items():
+        if _SENSITIVE_CTX_KEY_RE.search(str(k)):
+            out[k] = "<REDACTED>"
+        elif isinstance(v, str):
+            out[k] = _redact_log_text(v)
+        else:
+            out[k] = redact_sensitive_data(v, preserve_env_var_refs=True)
+    return out
+
+
+def configure_structlog() -> None:
+    """Configure structlog with contextvars merging, secret redaction, and stdlib bridge."""
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.add_logger_name,
+            _redact_structlog_event,
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        cache_logger_on_first_use=True,
+    )
+
+
+configure_structlog()
+
+
+def get_structured_logger(name: str = "soclens") -> Any:
+    """Return a configured structlog bound logger."""
+    return structlog.get_logger(name)
+
+
+def bind_log_context(**kwargs: Any) -> None:
+    """Bind correlation keys (request_id, analyst_id, run_id, connector, event_key) to contextvars."""
+    cleaned = {k: v for k, v in kwargs.items() if v is not None}
+    if cleaned:
+        structlog.contextvars.bind_contextvars(**cleaned)
+
+
+def unbind_log_context(*keys: str) -> None:
+    """Unbind specific keys from structlog contextvars."""
+    if keys:
+        structlog.contextvars.unbind_contextvars(*keys)
+
+
+def clear_log_context() -> None:
+    """Clear all bound structlog contextvars for the current task/thread."""
+    structlog.contextvars.clear_contextvars()
+
+
+def get_bound_log_context() -> dict[str, Any]:
+    """Return redacted snapshot of currently bound structlog contextvars."""
+    ctx = dict(structlog.contextvars.get_contextvars())
+    return {
+        k: (
+            "<REDACTED>"
+            if _SENSITIVE_CTX_KEY_RE.search(str(k))
+            else (_redact_log_text(v) if isinstance(v, str) else redact_sensitive_data(v, preserve_env_var_refs=True))
+        )
+        for k, v in ctx.items()
+    }
 
 
 def _canonical_level(level: str | int) -> str:
@@ -318,6 +397,7 @@ class AppLogStore:
             message=safe_message,
             created_utc=created_utc,
             search_blob=f"{safe_logger.lower()}\n{safe_message.lower()}",
+            context=dict(entry.context) if entry.context else get_bound_log_context(),
         )
         with self._lock:
             self._entries.append(normalized)
@@ -410,6 +490,7 @@ class AppLogHandler(logging.Handler):
             )
             created_utc = datetime.fromtimestamp(record.created, tz=UTC)
             timestamp = created_utc.strftime("%H:%M:%S")
+            bound_ctx = get_bound_log_context()
             store.append(
                 LogEntry(
                     timestamp=timestamp,
@@ -418,6 +499,7 @@ class AppLogHandler(logging.Handler):
                     logger_name=record.name or "root",
                     message=msg,
                     created_utc=created_utc,
+                    context=bound_ctx,
                 )
             )
         except Exception:

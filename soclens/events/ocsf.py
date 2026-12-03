@@ -426,6 +426,16 @@ def runtime_log_to_ocsf(
     time_ms = parse_timestamp_ms(getattr(entry, "created_utc", None) or ts_iso)
     uid = f"rt-{idx}-{getattr(entry, 'timestamp', '')}"
 
+    raw_ctx = getattr(entry, "context", None)
+    ctx_dict = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
+    unmapped_obj: dict[str, Any] = {
+        "source": source,
+        "logger_name": logger_name,
+        "level": lvl,
+    }
+    if ctx_dict:
+        unmapped_obj["context"] = ctx_dict
+
     return {
         "time": time_ms,
         "timezone_offset": 0,
@@ -454,13 +464,7 @@ def runtime_log_to_ocsf(
             logged_time_ms=time_ms,
             version=version,
         ),
-        "unmapped": redact_sensitive_data(
-            {
-                "source": source,
-                "logger_name": logger_name,
-                "level": lvl,
-            }
-        ),
+        "unmapped": redact_sensitive_data(unmapped_obj),
     }
 
 

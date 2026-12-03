@@ -15,66 +15,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from soclens.platform.ioc_utils import extract_registrable_domain as _psl_extract_registrable_domain
+
 logger = logging.getLogger("soclens.connectors.osint")
 
 _USER_AGENT = "SOCLens-OSINT/2.1 (+https://github.com/justsean9/soclens)"
-
-_TWO_LEVEL_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
-    {
-        "co.uk",
-        "org.uk",
-        "gov.uk",
-        "ac.uk",
-        "me.uk",
-        "net.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "edu.au",
-        "gov.au",
-        "co.nz",
-        "net.nz",
-        "org.nz",
-        "co.jp",
-        "or.jp",
-        "ne.jp",
-        "go.jp",
-        "ac.jp",
-        "com.br",
-        "net.br",
-        "org.br",
-        "gov.br",
-        "co.in",
-        "net.in",
-        "org.in",
-        "gov.in",
-        "co.za",
-        "org.za",
-        "com.mx",
-        "org.mx",
-        "com.sg",
-        "com.hk",
-        "com.tw",
-        "com.cn",
-        "com.tr",
-        "co.kr",
-        "co.il",
-        "com.ar",
-        "com.co",
-        "com.pe",
-        "com.ua",
-        "com.pl",
-        "com.es",
-        "co.id",
-        "com.my",
-        "com.ph",
-        "com.vn",
-        "co.th",
-        "com.sa",
-        "com.eg",
-        "com.ng",
-    }
-)
 
 _WELL_KNOWN_PORTS: dict[int, str] = {
     21: "FTP",
@@ -405,15 +350,8 @@ def resolve_osint_source_key(name: str) -> str | None:
 
 
 def extract_registrable_domain(domain: str) -> str:
-    """Extract the likely registrable apex domain for RDAP/WHOIS fallback."""
-    clean = domain.strip().lower().rstrip(".")
-    parts = [p for p in clean.split(".") if p]
-    if len(parts) <= 2:
-        return clean
-    last_two = ".".join(parts[-2:])
-    if last_two in _TWO_LEVEL_PUBLIC_SUFFIXES and len(parts) >= 3:
-        return ".".join(parts[-3:])
-    return last_two
+    """Extract the registrable apex domain via offline Mozilla Public Suffix List."""
+    return _psl_extract_registrable_domain(domain)
 
 
 def is_public_ip(value: str) -> bool:

@@ -16,9 +16,6 @@ from soclens.connectors.osint.catalog_helpers import (
     _HEX_HASH_RE as _HEX_HASH_RE,
 )
 from soclens.connectors.osint.catalog_helpers import (
-    _TWO_LEVEL_PUBLIC_SUFFIXES as _TWO_LEVEL_PUBLIC_SUFFIXES,
-)
-from soclens.connectors.osint.catalog_helpers import (
     _USER_AGENT as _USER_AGENT,
 )
 from soclens.connectors.osint.catalog_helpers import (

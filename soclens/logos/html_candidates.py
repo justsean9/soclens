@@ -377,7 +377,10 @@ def extract_domain_logos(
             return result
 
         html = response.text if isinstance(getattr(response, "text", None), str) else ""
-        soup = BeautifulSoup(html, "html.parser")
+        try:
+            soup = BeautifulSoup(html, "lxml")
+        except Exception:
+            soup = BeautifulSoup(html, "html.parser")
 
         has_visible_imgs = _has_visible_img_tags(soup)
         has_real_icons = _has_real_icon_or_manifest_links(soup)

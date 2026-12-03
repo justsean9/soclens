@@ -15,10 +15,10 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from soclens.core_config.crypto.os_keystores import (
+    DEFAULT_ARGON2_MEMORY_COST,
+    DEFAULT_ARGON2_PARALLELISM,
+    DEFAULT_ARGON2_TIME_COST,
     DEFAULT_KEYCHAIN_ACCOUNT,
-    DEFAULT_SCRYPT_N,
-    DEFAULT_SCRYPT_P,
-    DEFAULT_SCRYPT_R,
     ENCRYPTED_SETTINGS_CIPHER,
     ENCRYPTED_SETTINGS_FORMAT,
     ENCRYPTED_SETTINGS_SCHEMA_VERSION,
@@ -26,6 +26,7 @@ from soclens.core_config.crypto.os_keystores import (
     ENCRYPTION_MODE_PASSPHRASE,
     KEY_BACKEND_LABELS,
     KEY_LENGTH_BYTES,
+    KEY_PROTECTION_ARGON2ID_PASSPHRASE,
     KEY_PROTECTION_LINUX_SECRET_SERVICE,
     KEY_PROTECTION_LOCAL_KEYFILE,
     KEY_PROTECTION_MACOS_KEYCHAIN,
@@ -43,6 +44,7 @@ from soclens.core_config.crypto.os_keystores import (
     _b64d,
     _b64e,
     _build_payload_aad,
+    _derive_argon2id_kek,
     _derive_scrypt_kek,
     _dpapi_protect,
     _dpapi_unprotect,
@@ -178,22 +180,24 @@ def _wrap_dek_passphrase(dek: bytes, passphrase: str) -> dict[str, Any]:
         raise ValueError(
             f"Master passphrase must be at least {MIN_PASSPHRASE_LENGTH} characters long."
         )
-    scrypt_n = int(_facade_attr("DEFAULT_SCRYPT_N", DEFAULT_SCRYPT_N))
+    time_cost = int(_facade_attr("DEFAULT_ARGON2_TIME_COST", DEFAULT_ARGON2_TIME_COST))
+    memory_cost = int(_facade_attr("DEFAULT_ARGON2_MEMORY_COST", DEFAULT_ARGON2_MEMORY_COST))
+    parallelism = int(_facade_attr("DEFAULT_ARGON2_PARALLELISM", DEFAULT_ARGON2_PARALLELISM))
     salt = os.urandom(SALT_LENGTH_BYTES)
-    kek = _derive_scrypt_kek(
+    kek = _derive_argon2id_kek(
         passphrase,
         salt=salt,
-        n=scrypt_n,
-        r=DEFAULT_SCRYPT_R,
-        p=DEFAULT_SCRYPT_P,
+        time_cost=time_cost,
+        memory_cost=memory_cost,
+        parallelism=parallelism,
     )
     meta: dict[str, Any] = {
-        "type": KEY_PROTECTION_SCRYPT_PASSPHRASE,
-        "kdf": "scrypt",
+        "type": KEY_PROTECTION_ARGON2ID_PASSPHRASE,
+        "kdf": "argon2id",
         "salt": _b64e(salt),
-        "n": scrypt_n,
-        "r": DEFAULT_SCRYPT_R,
-        "p": DEFAULT_SCRYPT_P,
+        "time_cost": time_cost,
+        "memory_cost": memory_cost,
+        "parallelism": parallelism,
         "dklen": KEY_LENGTH_BYTES,
     }
     wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta)
@@ -284,6 +288,58 @@ def _unwrap_dek(
             kek,
             meta=meta,
             error_message="Failed to unwrap settings key with local keyfile.",
+        )
+
+    if kp_type == KEY_PROTECTION_ARGON2ID_PASSPHRASE:
+        if not passphrase:
+            raise SettingsLockedError(
+                "Settings file is protected by a master passphrase and is currently locked."
+            )
+        if key_protection.get("kdf") != "argon2id":
+            raise SettingsDecryptionError(
+                f"Unsupported settings KDF: {key_protection.get('kdf')!r}."
+            )
+        salt = _b64d(
+            key_protection.get("salt"),
+            field_name="key_protection.salt",
+            expected_len=SALT_LENGTH_BYTES,
+        )
+        try:
+            time_cost = int(key_protection["time_cost"])
+            memory_cost = int(key_protection["memory_cost"])
+            parallelism = int(key_protection["parallelism"])
+            dklen = int(key_protection.get("dklen", KEY_LENGTH_BYTES))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SettingsDecryptionError("Invalid Argon2id parameters in encrypted settings file.") from exc
+        wrap_nonce = _b64d(
+            key_protection.get("wrap_nonce"),
+            field_name="key_protection.wrap_nonce",
+            expected_len=NONCE_LENGTH_BYTES,
+        )
+        wrapped = _b64d(key_protection.get("wrapped_dek"), field_name="key_protection.wrapped_dek")
+        kek = _derive_argon2id_kek(
+            passphrase,
+            salt=salt,
+            time_cost=time_cost,
+            memory_cost=memory_cost,
+            parallelism=parallelism,
+            dklen=dklen,
+        )
+        meta = {
+            "type": kp_type,
+            "kdf": "argon2id",
+            "salt": key_protection["salt"],
+            "time_cost": time_cost,
+            "memory_cost": memory_cost,
+            "parallelism": parallelism,
+            "dklen": dklen,
+        }
+        return _unwrap_dek_with_kek(
+            wrapped,
+            wrap_nonce,
+            kek,
+            meta=meta,
+            error_message="Incorrect master passphrase or tampered settings file.",
         )
 
     if kp_type == KEY_PROTECTION_SCRYPT_PASSPHRASE:

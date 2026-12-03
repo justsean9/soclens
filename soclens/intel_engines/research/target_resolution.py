@@ -59,7 +59,9 @@ def classify_research_target(
     raw_query: str, explicit_type: str | None = None
 ) -> ResolvedTarget:
     """Classify a user query or RF entity ID into a normalized ``ResolvedTarget``."""
-    clean = raw_query.strip() if isinstance(raw_query, str) else ""
+    from soclens.platform.ioc_utils import fang_ioc
+
+    clean = fang_ioc(raw_query.strip()) if isinstance(raw_query, str) else ""
     if not clean:
         raise ValueError("Research target cannot be empty.")
 

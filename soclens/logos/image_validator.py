@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import posixpath
 import re
 import struct
 import urllib.parse
-import xml.etree.ElementTree as ET
-import zlib
 from collections.abc import Iterable
+
+from lxml import etree as lxml_etree  # type: ignore[import-untyped]
+from PIL import Image, UnidentifiedImageError
 
 from soclens.logos.keywords_models import (
     _BYPASSABLE_LAYOUT_PROMO_KEYWORDS,
@@ -25,6 +27,16 @@ from soclens.logos.keywords_models import (
     UI_ICON_KEYWORDS,
     ExtractorConfig,
     ImageInfo,
+)
+
+Image.MAX_IMAGE_PIXELS = 25_000_000
+
+_HARDENED_SVG_PARSER = lxml_etree.XMLParser(
+    resolve_entities=False,
+    no_network=True,
+    load_dtd=False,
+    huge_tree=False,
+    collect_ids=False,
 )
 
 logger = logging.getLogger("soclens.logos.extractor")
@@ -512,14 +524,18 @@ def _parse_svg_info(data: bytes) -> ImageInfo | None:
     height: int | None = None
     has_primitive = False
 
+    if re.search(rb"<!(?:entity|doctype)\b", data[:8192], re.IGNORECASE):
+        if re.search(rb"<!entity\b", data[:8192], re.IGNORECASE):
+            return None
+
     try:
-        root = ET.fromstring(text)
-        root_tag = root.tag.rsplit("}", 1)[-1].lower()
+        root = lxml_etree.fromstring(text.encode("utf-8"), parser=_HARDENED_SVG_PARSER)
+        root_tag = str(root.tag).rsplit("}", 1)[-1].lower()
         if root_tag != "svg":
             return None
 
         for elem in root.iter():
-            local_tag = elem.tag.rsplit("}", 1)[-1].lower()
+            local_tag = str(elem.tag).rsplit("}", 1)[-1].lower()
             if local_tag in _SVG_PRIMITIVES:
                 has_primitive = True
                 break
@@ -543,7 +559,10 @@ def _parse_svg_info(data: bytes) -> ImageInfo | None:
             if w_attr and h_attr and w_attr > 0 and h_attr > 0:
                 width = max(1, round(w_attr))
                 height = max(1, round(h_attr))
-    except ET.ParseError:
+    except lxml_etree.XMLSyntaxError:
+        # Reject entity/XXE payloads even if malformed
+        if re.search(r"<!entity\b", text, re.IGNORECASE):
+            return None
         # Fallback regex inspection for SVGs with undeclared prefixes
         svg_match = re.search(r"<svg\b([^>]*)>", stripped_root, flags=re.IGNORECASE | re.DOTALL)
         if not svg_match:
@@ -583,141 +602,56 @@ def _parse_svg_info(data: bytes) -> ImageInfo | None:
     return ImageInfo(format="SVG", mime_type="image/svg+xml", width=width, height=height)
 
 
-def _parse_jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
-    pos = 2
-    n = len(data)
-    sof_markers = {
-        0xC0,
-        0xC1,
-        0xC2,
-        0xC3,
-        0xC5,
-        0xC6,
-        0xC7,
-        0xC9,
-        0xCA,
-        0xCB,
-        0xCD,
-        0xCE,
-        0xCF,
-    }
-    while pos < n - 1:
-        if data[pos] != 0xFF:
-            pos += 1
-            continue
-        while pos < n and data[pos] == 0xFF:
-            pos += 1
-        if pos >= n:
-            break
-        marker = data[pos]
-        pos += 1
-        if marker in (0x00, 0x01) or (0xD0 <= marker <= 0xD9):
-            continue
-        if pos + 2 > n:
-            break
-        seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
-        if seg_len < 2 or pos + seg_len > n:
-            break
-        if marker in sof_markers and pos + 7 <= n:
-            h, w = struct.unpack(">HH", data[pos + 3 : pos + 7])
-            return w, h
-        pos += seg_len
-    return None
+_PILLOW_MIME_MAP: dict[str, str] = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+    "ICO": "image/x-icon",
+    "BMP": "image/bmp",
+    "TIFF": "image/tiff",
+}
 
 
 def parse_image_info(data: bytes) -> ImageInfo | None:
-    """Pure-Python magic-byte and image dimension parser (PNG, JPEG, GIF, WEBP, ICO, BMP, SVG)."""
+    """Decode and verify raster images via Pillow (with decompression-bomb guard) or SVG via hardened lxml."""
     if not data:
         return None
 
-    # PNG
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        if len(data) >= 33 and data[12:16] == b"IHDR":
-            ihdr_len = struct.unpack(">I", data[8:12])[0]
-            if ihdr_len != 13:
-                return None
-            w, h, bit_depth, color_type, comp, filt, interlace = struct.unpack(
-                ">IIBBBBB", data[16:29]
-            )
-            if (
-                w == 0
-                or h == 0
-                or w > 0x7FFFFFFF
-                or h > 0x7FFFFFFF
-                or bit_depth not in (1, 2, 4, 8, 16)
-                or color_type not in (0, 2, 3, 4, 6)
-                or comp != 0
-                or filt != 0
-                or interlace not in (0, 1)
-            ):
-                return None
-            expected_crc = zlib.crc32(data[12:29]) & 0xFFFFFFFF
-            actual_crc = struct.unpack(">I", data[29:33])[0]
-            if actual_crc != expected_crc:
-                return None
-            return ImageInfo(format="PNG", mime_type="image/png", width=w, height=h)
-        return None
+    head_low = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if b"<svg" in head_low or head_low.startswith(b"<?xml"):
+        svg_info = _parse_svg_info(data)
+        if svg_info is not None:
+            return svg_info
 
-    # JPEG
-    if data.startswith(b"\xff\xd8\xff"):
-        dims = _parse_jpeg_dimensions(data)
-        if dims is not None:
-            return ImageInfo(format="JPEG", mime_type="image/jpeg", width=dims[0], height=dims[1])
-        return None
-
-    # GIF
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        if len(data) >= 10:
-            w, h = struct.unpack("<HH", data[6:10])
-            return ImageInfo(format="GIF", mime_type="image/gif", width=w, height=h)
-        return None
-
-    # WEBP
-    if len(data) >= 25 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        chunk = data[12:16]
-        if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
-            raw_w, raw_h = struct.unpack("<HH", data[26:30])
-            return ImageInfo(
-                format="WEBP",
-                mime_type="image/webp",
-                width=raw_w & 0x3FFF,
-                height=raw_h & 0x3FFF,
-            )
-        if chunk == b"VP8L" and data[20] == 0x2F:
-            bits = struct.unpack("<I", data[21:25])[0]
-            w = (bits & 0x3FFF) + 1
-            h = ((bits >> 14) & 0x3FFF) + 1
-            return ImageInfo(format="WEBP", mime_type="image/webp", width=w, height=h)
-        if chunk == b"VP8X" and len(data) >= 30:
-            w = int.from_bytes(data[24:27], "little") + 1
-            h = int.from_bytes(data[27:30], "little") + 1
-            return ImageInfo(format="WEBP", mime_type="image/webp", width=w, height=h)
-        if len(data) >= 30 and chunk not in (b"VP8 ", b"VP8L", b"VP8X"):
-            return ImageInfo(format="WEBP", mime_type="image/webp", width=None, height=None)
-        return None
-
-    # ICO / CUR
-    if data[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00") and len(data) >= 6:
-        count = struct.unpack("<H", data[4:6])[0]
-        if count == 0 or 6 + 16 * count > len(data):
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt = str(img.format or "").upper()
+            width, height = img.size
+            img.verify()
+        if not fmt or width <= 0 or height <= 0:
             return None
-        best_w, best_h = 0, 0
-        for idx in range(count):
-            offset = 6 + 16 * idx
-            entry_w = data[offset] or 256
-            entry_h = data[offset + 1] or 256
-            if entry_w * entry_h >= best_w * best_h:
-                best_w, best_h = entry_w, entry_h
-        mime = "image/x-icon" if data[2] == 1 else "image/cur"
-        return ImageInfo(format="ICO", mime_type=mime, width=best_w, height=best_h)
-
-    # BMP
-    if data[:2] == b"BM" and len(data) >= 26:
-        w, raw_h = struct.unpack("<ii", data[18:26])
-        return ImageInfo(format="BMP", mime_type="image/bmp", width=w, height=abs(raw_h))
-
-    # SVG
-    return _parse_svg_info(data)
+        mime = _PILLOW_MIME_MAP.get(fmt, f"image/{fmt.lower()}")
+        if fmt == "ICO" and len(data) >= 3 and data[2] == 2:
+            mime = "image/cur"
+        return ImageInfo(format=fmt, mime_type=mime, width=int(width), height=int(height))
+    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError) as exc:
+        if not isinstance(exc, Image.DecompressionBombError) and len(data) >= 25 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+                raw_w, raw_h = struct.unpack("<HH", data[26:30])
+                return ImageInfo(format="WEBP", mime_type="image/webp", width=raw_w & 0x3FFF, height=raw_h & 0x3FFF)
+            if chunk == b"VP8L" and data[20] == 0x2F:
+                bits = struct.unpack("<I", data[21:25])[0]
+                return ImageInfo(format="WEBP", mime_type="image/webp", width=(bits & 0x3FFF) + 1, height=((bits >> 14) & 0x3FFF) + 1)
+            if chunk == b"VP8X" and len(data) >= 30:
+                return ImageInfo(
+                    format="WEBP",
+                    mime_type="image/webp",
+                    width=int.from_bytes(data[24:27], "little") + 1,
+                    height=int.from_bytes(data[27:30], "little") + 1,
+                )
+        return _parse_svg_info(data)
 
 
 def validate_image_bytes(

@@ -149,16 +149,50 @@ def cached_user_regex(pattern: str, ignore_case: bool = True) -> Any:
 # ---------------------------------------------------------------------------
 _diskcache: Any = None
 try:
-    import diskcache as _diskcache  # type: ignore[import-not-found,import-untyped,no-redef]
+    import diskcache_community as _diskcache  # type: ignore[import-not-found,import-untyped,no-redef]
 
     HAS_DISKCACHE = True
 except ImportError:
-    _diskcache = None
-    HAS_DISKCACHE = False
+    try:
+        import diskcache as _diskcache  # type: ignore[import-not-found,import-untyped,no-redef]
+
+        HAS_DISKCACHE = True
+    except ImportError:
+        _diskcache = None
+        HAS_DISKCACHE = False
+
+
+if _diskcache is not None:
+
+    class _SafeJSONDisk(_diskcache.Disk):  # type: ignore[misc]
+        """Pickle-free diskcache Disk backend using deterministic orjson UTF-8 bytes."""
+
+        _JSON_TAG = "__soclens_orjson__:"
+
+        def store(self, value: Any, read: bool, key: Any = None) -> tuple[Any, ...]:
+            if read:
+                return super().store(value, read, key=key)
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return super().store(bytes(value), False, key=key)
+            if value is None or isinstance(value, (bool, int, float, str)):
+                return super().store(value, False, key=key)
+            encoded = self._JSON_TAG + fast_json_dumps(value)
+            return super().store(encoded, False, key=key)
+
+        def fetch(self, mode: int, filename: Any, value: Any, read: bool) -> Any:
+            if mode == getattr(_diskcache, "MODE_PICKLE", 4):
+                raise ValueError("Pickle deserialization is disabled in TTLDiskCache")
+            raw = super().fetch(mode, filename, value, read)
+            if isinstance(raw, str) and raw.startswith(self._JSON_TAG):
+                return fast_json_loads(raw[len(self._JSON_TAG) :])
+            return raw
+
+else:
+    _SafeJSONDisk = None  # type: ignore[assignment,misc]
 
 
 class TTLDiskCache:
-    """Thread-safe TTL cache backed by ``diskcache.Cache`` (SQLite WAL + mmap) with RAM fallback."""
+    """Thread-safe TTL cache backed by ``diskcache.Cache`` (SQLite WAL + pickle-free SafeJSONDisk) with RAM fallback."""
 
     def __init__(
         self,
@@ -185,11 +219,13 @@ class TTLDiskCache:
                 return self._dc
             try:
                 self._dir.mkdir(parents=True, exist_ok=True)
-                self._dc = _diskcache.Cache(
-                    str(self._dir),
-                    size_limit=self._size_limit,
-                    eviction_policy="least-recently-stored",
-                )
+                cache_kwargs: dict[str, Any] = {
+                    "size_limit": self._size_limit,
+                    "eviction_policy": "least-recently-stored",
+                }
+                if _SafeJSONDisk is not None:
+                    cache_kwargs["disk"] = _SafeJSONDisk
+                self._dc = _diskcache.Cache(str(self._dir), **cache_kwargs)
             except Exception as exc:
                 self._dc_failed = True
                 logger.debug("Falling back to in-memory TTL cache for %s: %s", self._dir, exc)
@@ -499,6 +535,7 @@ def describe_perf_backends() -> dict[str, bool]:
         "orjson": HAS_ORJSON,
         "tenacity": HAS_TENACITY,
         "keyring": HAS_KEYRING,
+        "pickle_free_disk_cache": True,
     }
 
 

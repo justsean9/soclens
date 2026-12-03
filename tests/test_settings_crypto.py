@@ -185,7 +185,7 @@ def test_master_passphrase_lifecycle_lock_unlock_no_clobber_and_mode_switch(
     )
     assert info["encrypted"] is True
     assert info["encryption_mode"] == "passphrase"
-    assert info["key_backend"] == crypto_mod.KEY_PROTECTION_SCRYPT_PASSPHRASE
+    assert info["key_backend"] == crypto_mod.KEY_PROTECTION_ARGON2ID_PASSPHRASE
     assert info["locked"] is False
 
     # Saving while unlocked succeeds immediately without re-prompting

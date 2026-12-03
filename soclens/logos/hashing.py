@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from soclens.core_config.config import (
     get_ignored_hashes,
@@ -19,6 +22,7 @@ logger = logging.getLogger("soclens.logos.hashing")
 
 VALID_HASH_LENGTHS: frozenset[int] = frozenset({32, 40, 64})
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
+_PERCEPTUAL_HASH_RE = re.compile(r"^(dhash|ahash):([0-9a-f]{16})$")
 
 # Known generic noise and placeholder image hashes
 # (WordPress default icons, 1x1 transparent spacers, empty files)
@@ -40,19 +44,68 @@ DEFAULT_IGNORED_HASHES: dict[str, str] = {
     "d41d8cd98f00b204e9800998ecf8427e": "Empty file / zero-byte payload (MD5)",
     "da39a3ee5e6b4b0d3255bfef95601890afd80709": "Empty file / zero-byte payload (SHA-1)",
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "Empty file / zero-byte payload (SHA-256)",
+    # Perceptual blank/solid spacer rule
+    "dhash:0000000000000000": "Blank or solid-color 1x1 spacer (perceptual dhash)",
 }
 
 
 def normalize_hash(raw: str) -> str | None:
-    """Normalize a hex hash (MD5, SHA-1, or SHA-256), stripping optional ``hash:`` prefix."""
+    """Normalize a hex hash (MD5, SHA-1, SHA-256) or perceptual ``dhash:``/``ahash:`` rule."""
     if not isinstance(raw, str):
         raw = str(raw)
     clean = raw.strip().lower()
     if clean.startswith("hash:"):
         clean = clean[len("hash:") :].strip()
+    pm = _PERCEPTUAL_HASH_RE.fullmatch(clean)
+    if pm:
+        return f"{pm.group(1)}:{pm.group(2)}"
     if len(clean) in VALID_HASH_LENGTHS and _HEX_RE.fullmatch(clean):
         return clean
     return None
+
+
+def hamming_distance_hex(h1: str, h2: str) -> int:
+    """Return Hamming distance between two equal-length hexadecimal perceptual hashes."""
+    c1 = str(h1 or "").strip().lower().split(":", 1)[-1]
+    c2 = str(h2 or "").strip().lower().split(":", 1)[-1]
+    if not c1 or len(c1) != len(c2):
+        return 64
+    return (int(c1, 16) ^ int(c2, 16)).bit_count()
+
+
+def compute_perceptual_hashes(img_data: bytes) -> dict[str, str]:
+    """Compute 64-bit ``dhash`` and ``ahash`` hex strings via Pillow (empty dict on non-raster)."""
+    if not img_data:
+        return {}
+    try:
+        with Image.open(io.BytesIO(img_data)) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                gray = bg.convert("L")
+            else:
+                gray = img.convert("L")
+
+            d_img = gray.resize((9, 8), Image.Resampling.LANCZOS)
+            d_px = list(d_img.get_flattened_data() if hasattr(d_img, "get_flattened_data") else d_img.getdata())
+            d_bits = 0
+            for row in range(8):
+                base = row * 9
+                for col in range(8):
+                    d_bits = (d_bits << 1) | (1 if d_px[base + col] > d_px[base + col + 1] else 0)
+
+            a_img = gray.resize((8, 8), Image.Resampling.LANCZOS)
+            a_px = list(a_img.get_flattened_data() if hasattr(a_img, "get_flattened_data") else a_img.getdata())
+            mean = sum(a_px) / len(a_px)
+            a_bits = 0
+            for val in a_px:
+                a_bits = (a_bits << 1) | (1 if val >= mean else 0)
+
+        return {"dhash": f"{d_bits:016x}", "ahash": f"{a_bits:016x}"}
+    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError):
+        return {}
 
 
 def compute_image_hashes(img_data: bytes) -> dict[str, str]:
@@ -156,7 +209,19 @@ def _parse_ignored_hash_line(raw_line: str) -> tuple[str | None, str]:
                     comment = parts[1].strip()
         else:
             left, right = (part.strip() for part in line.split(":", 1))
-            if normalize_hash(left) is not None:
+            if left.lower() in ("dhash", "ahash") and ":" not in right:
+                tok_parts = right.split(None, 1)
+                candidate = f"{left.lower()}:{tok_parts[0]}"
+                if normalize_hash(candidate) is not None:
+                    line = candidate
+                    comment = tok_parts[1].strip() if len(tok_parts) > 1 else ""
+            elif left.lower() in ("dhash", "ahash") and ":" in right:
+                h_part, c_part = (p.strip() for p in right.split(":", 1))
+                candidate = f"{left.lower()}:{h_part}"
+                if normalize_hash(candidate) is not None:
+                    line = candidate
+                    comment = c_part
+            elif normalize_hash(left) is not None:
                 line = left
                 comment = right
     elif " " in line:
@@ -244,8 +309,10 @@ def load_ignored_hashes(
 def match_ignored_hash(
     hashes: Mapping[str, str] | str,
     ignored_hashes: Mapping[str, str],
+    *,
+    max_hamming_distance: int = 4,
 ) -> tuple[str | None, str | None]:
-    """Check whether a hash string or hash dict matches any ignored hash."""
+    """Check whether a hash string or hash dict matches any exact or perceptual ignored hash."""
     if not ignored_hashes:
         return None, None
 
@@ -261,4 +328,16 @@ def match_ignored_hash(
             norm = normalize_hash(str(raw))
             if norm is not None and norm in ignored_hashes:
                 return norm, ignored_hashes[norm]
+
+    for palgo in ("dhash", "ahash"):
+        pval = str(hashes.get(palgo) or "").strip().lower()
+        if not pval:
+            continue
+        exact_key = f"{palgo}:{pval}"
+        if exact_key in ignored_hashes:
+            return exact_key, ignored_hashes[exact_key]
+        prefix = f"{palgo}:"
+        for ig_key, reason in ignored_hashes.items():
+            if ig_key.startswith(prefix) and hamming_distance_hex(pval, ig_key) <= max_hamming_distance:
+                return ig_key, reason
     return None, None
