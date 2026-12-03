@@ -77,15 +77,44 @@
       bubbleEl.appendChild(bodyEl);
     }
     const content = String(s.content || "");
-    if (typeof o.renderMarkdown === "function") {
-      bodyEl.innerHTML = o.renderMarkdown(content);
+    const renderFn =
+      typeof o.renderMarkdown === "function"
+        ? o.renderMarkdown
+        : window.SOCLensMarkdown && typeof window.SOCLensMarkdown.renderSafeMarkdown === "function"
+          ? window.SOCLensMarkdown.renderSafeMarkdown
+          : null;
+
+    if (renderFn) {
+      const sanitizedHtml = String(renderFn(content) || "");
+      if (window.Idiomorph && typeof window.Idiomorph.morph === "function") {
+        window.Idiomorph.morph(bodyEl, sanitizedHtml, {
+          morphStyle: "innerHTML",
+          restoreFocus: true,
+        });
+      } else {
+        bodyEl.innerHTML = sanitizedHtml;
+      }
     } else {
       bodyEl.textContent = content;
     }
   }
 
+  function morphHtml(targetEl, sanitizedHtml) {
+    if (!targetEl) return;
+    const html = String(sanitizedHtml || "");
+    if (window.Idiomorph && typeof window.Idiomorph.morph === "function") {
+      window.Idiomorph.morph(targetEl, html, {
+        morphStyle: "innerHTML",
+        restoreFocus: true,
+      });
+    } else {
+      targetEl.innerHTML = html;
+    }
+  }
+
   window.SOCLensChatStream = {
     createRafPatcher: createRafPatcher,
+    morphHtml: morphHtml,
     patchStreamingBubble: patchStreamingBubble,
   };
 })();

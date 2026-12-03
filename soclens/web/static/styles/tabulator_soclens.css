@@ -1,0 +1,54 @@
+/* SOCLens Theme Bridge for Vendored Tabulator v6.7 Virtual Data Grids */
+
+.tabulator.sl-tabulator-grid,
+.sl-data-grid .tabulator {
+  background-color: var(--bg-panel, #0f1623);
+  border: 1px solid var(--border, #263244);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--text, #e2e8f0);
+  font-size: 12px;
+}
+
+.sl-data-grid .tabulator .tabulator-header {
+  background-color: var(--bg-elevated, #172133);
+  border-bottom: 1px solid var(--border, #263244);
+  color: var(--text-bright, #f8fafc);
+  font-weight: 600;
+}
+
+.sl-data-grid .tabulator .tabulator-header .tabulator-col {
+  background-color: var(--bg-elevated, #172133);
+  border-right: 1px solid var(--border, #263244);
+}
+
+.sl-data-grid .tabulator .tabulator-header .tabulator-col.tabulator-sortable:hover {
+  background-color: var(--bg-card, #1e293b);
+}
+
+.sl-data-grid .tabulator .tabulator-tableholder .tabulator-table {
+  background-color: transparent;
+  color: var(--text, #e2e8f0);
+}
+
+.sl-data-grid .tabulator-row {
+  background-color: var(--bg-panel, #0f1623);
+  border-bottom: 1px solid var(--border, #1e293b);
+  color: var(--text, #e2e8f0);
+}
+
+.sl-data-grid .tabulator-row.tabulator-row-even {
+  background-color: var(--bg-card, #131c2e);
+}
+
+.sl-data-grid .tabulator-row.tabulator-selectable:hover {
+  background-color: var(--bg-hover, rgba(56, 189, 248, 0.12));
+}
+
+.sl-data-grid .tabulator-row.tabulator-selected {
+  background-color: var(--accent-soft, rgba(56, 189, 248, 0.22));
+}
+
+.sl-data-grid .tabulator-row .tabulator-cell {
+  border-right: 1px solid var(--border, #1e293b);
+  padding: 6px 8px;
+}

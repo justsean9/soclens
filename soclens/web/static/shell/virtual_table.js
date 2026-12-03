@@ -145,5 +145,11 @@
 
   window.SOCLensVirtualTable = {
     render: renderVirtualTable,
+    createDataGrid: function (opts) {
+      if (window.SOCLensDataGrid && typeof window.SOCLensDataGrid.createGrid === "function") {
+        return window.SOCLensDataGrid.createGrid(opts);
+      }
+      return null;
+    },
   };
 })();

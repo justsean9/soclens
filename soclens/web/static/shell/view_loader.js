@@ -6,18 +6,23 @@
 
   const VIEW_BUNDLES = {
     "free-chat": [
+      "/static/views/chat/markdown_engine.js",
       "/static/views/chat/stream_renderer.js",
       "/static/views/chat/tools_trace_card.js",
       "/static/views/chat/scroll_controller.js",
       "/static/views/chat/persona_picker.js",
+      "/static/views/chat/chat_status_bar.js",
       "/static/views/free_chat.js",
     ],
     "queue-chat": [
+      "/static/views/chat/markdown_engine.js",
       "/static/views/chat/stream_renderer.js",
       "/static/views/chat/tools_trace_card.js",
       "/static/views/chat/scroll_controller.js",
       "/static/views/chat/persona_picker.js",
+      "/static/views/chat/chat_status_bar.js",
       "/static/views/queue/models_and_normalizers.js",
+      "/static/views/queue/queue_summary_bar.js",
       "/static/views/queue/inspector_pane.js",
       "/static/views/queue/triage_chat_dock.js",
       "/static/views/queue/bulk_actions.js",
@@ -29,6 +34,7 @@
       "/static/views/settings/schemas_and_helpers.js",
       "/static/views/settings/field_validators.js",
       "/static/views/settings/dirty_state_guard.js",
+      "/static/views/settings/settings_status_card.js",
       "/static/views/settings/user_profile_panel.js",
       "/static/views/settings/appearance_panel.js",
       "/static/views/settings/mappings_multi_panel.js",
@@ -36,6 +42,7 @@
     ],
     admin: [
       "/static/views/admin/helpers.js",
+      "/static/views/admin/admin_health_panel.js",
       "/static/views/admin/dashboard_tab.js",
       "/static/views/admin/watchlists_tab.js",
       "/static/views/admin/detections_tab.js",

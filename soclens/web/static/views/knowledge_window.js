@@ -1237,6 +1237,9 @@
     const savedScrollTop = tableWrap ? tableWrap.scrollTop : 0;
     const list = getFilteredEntries();
     if (visBadge) visBadge.textContent = list.length + " Visible";
+    if (window.SOCLensDataGrid && typeof window.SOCLensDataGrid.loadColumnLayouts === "function") {
+      window.SOCLensDataGrid.loadColumnLayouts();
+    }
     const includedSet = new Set(Array.isArray(snapshotData.included_ids) ? snapshotData.included_ids.map(String) : []);
 
     tbody.innerHTML = "";

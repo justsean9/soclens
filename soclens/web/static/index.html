@@ -4,7 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SOCLens — SOC Triage, Hunt &amp; Governance Workbench</title>
+  <link rel="stylesheet" href="/static/vendor/tabulator/tabulator.min.css" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles/tabulator_soclens.css" />
 </head>
 <body>
   <div id="slAppShell" class="app-shell">
@@ -19,7 +21,7 @@
         <span id="sl-brand-logo" class="brand-logo">SL</span>
         <img id="sl-brand-logo-img" class="brand-logo-img sl-hidden" alt="Brand Logo" />
         <span id="sl-brand-title" class="brand-title">SOCLens</span>
-        <span id="sl-version-badge" class="proto-pill">v3.2</span>
+        <span id="sl-version-badge" class="proto-pill">v3.3</span>
         <span id="sl-profile-badge" class="status-pill" title="Active Profile and Database Dialect">default • sqlite</span>
         <span id="sl-brand-banner" class="brand-banner-pill sl-hidden" data-tone="info"></span>
         <span id="navActiveViewPill" class="nav-active-view-pill sl-hidden" title="Active View">AI Threat Hunt</span>
@@ -711,6 +713,20 @@
     </div>
   </div>
 
+  <script src="/static/vendor/marked/marked.umd.js"></script>
+  <script src="/static/vendor/dompurify/purify.min.js"></script>
+  <script src="/static/vendor/highlightjs/highlight.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/json.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/yaml.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/sql.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/bash.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/powershell.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/python.min.js"></script>
+  <script src="/static/vendor/highlightjs/languages/http.min.js"></script>
+  <script src="/static/vendor/idiomorph/idiomorph.min.js"></script>
+  <script src="/static/vendor/tabulator/tabulator.min.js"></script>
+  <script src="/static/vendor/preact/preact.umd.js"></script>
+  <script src="/static/vendor/preact/hooks.umd.js"></script>
   <script src="/static/api.js"></script>
   <script src="/static/integrations_client.js"></script>
   <script src="/static/ui_audit.js"></script>
@@ -721,12 +737,16 @@
   <script src="/static/shell/toast_tray.js"></script>
   <script src="/static/shell/a11y_focus_trap.js"></script>
   <script src="/static/shell/virtual_table.js"></script>
+  <script src="/static/shell/data_grid.js"></script>
+  <script src="/static/shell/ui_runtime.js"></script>
   <script src="/static/shell/onboarding_wizard.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/views/chat/markdown_engine.js"></script>
   <script src="/static/views/chat/stream_renderer.js"></script>
   <script src="/static/views/chat/tools_trace_card.js"></script>
   <script src="/static/views/chat/scroll_controller.js"></script>
   <script src="/static/views/chat/persona_picker.js"></script>
+  <script src="/static/views/chat/chat_status_bar.js"></script>
   <script src="/static/views/free_chat.js"></script>
 </body>
 </html>

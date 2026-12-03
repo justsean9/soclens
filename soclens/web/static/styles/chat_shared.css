@@ -649,3 +649,60 @@
   color: var(--text-dim);
   white-space: nowrap;
 }
+
+/* v3.3 Rich Markdown Code Headers & Highlight.js Token Theme */
+.md-code-wrap {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+.md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.md-code-lang {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.md-code-actions {
+  display: flex;
+  gap: 6px;
+}
+.md-code-wrap .md-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+.hljs-keyword,
+.hljs-selector-tag {
+  color: var(--accent-bright, #38bdf8);
+  font-weight: 600;
+}
+.hljs-string,
+.hljs-attr {
+  color: var(--ok, #4ade80);
+}
+.hljs-number,
+.hljs-literal {
+  color: var(--warn, #fbbf24);
+}
+.hljs-comment {
+  color: var(--text-muted, #94a3b8);
+  font-style: italic;
+}
+.hljs-built_in,
+.hljs-symbol {
+  color: var(--info, #a78bfa);
+}

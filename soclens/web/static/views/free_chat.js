@@ -2229,7 +2229,7 @@
         const showThinking = showThinkingEl ? showThinkingEl.checked : true;
         const bodyEl = existingBubble.querySelector(".ff-answer-body");
         if (bodyEl) {
-          bodyEl.innerHTML = renderSafeMarkdown(targetMsg.content || "");
+          window.SOCLensChatStream.morphHtml(bodyEl, renderSafeMarkdown(targetMsg.content || ""));
         }
         let thinkBox = existingBubble.querySelector(".thinking-box");
         const thinkArr = Array.isArray(targetMsg.thinking) ? targetMsg.thinking : [];

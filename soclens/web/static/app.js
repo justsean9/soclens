@@ -581,6 +581,9 @@
   }
 
   function renderSafeMarkdown(rawText) {
+    if (window.SOCLensMarkdown && typeof window.SOCLensMarkdown.renderSafeMarkdown === "function") {
+      return window.SOCLensMarkdown.renderSafeMarkdown(rawText);
+    }
     const escaped = escapeHtml(rawText || "");
     const lines = escaped.split(/\r?\n/);
     const out = [];

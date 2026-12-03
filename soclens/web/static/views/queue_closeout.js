@@ -4738,7 +4738,12 @@
       const lb = document.createElement("div");
       lb.className = "ff-md-body";
       if (shell && typeof shell.renderSafeMarkdown === "function") {
-        lb.innerHTML = shell.renderSafeMarkdown(rp.content || ("*" + (rp.phase || "Running live investigation across team workspace…") + "*"));
+        const html = shell.renderSafeMarkdown(rp.content || ("*" + (rp.phase || "Running live investigation across team workspace…") + "*"));
+        if (window.SOCLensChatStream && typeof window.SOCLensChatStream.morphHtml === "function") {
+          window.SOCLensChatStream.morphHtml(lb, html);
+        } else {
+          lb.innerHTML = html;
+        }
       } else {
         lb.textContent = rp.content || rp.phase || "Running live investigation...";
       }
@@ -5346,7 +5351,12 @@
       ? "*Querying local DB, Splunk, SentinelOne, Recorded Future, and OSINT (read-only)…*"
       : "");
     if (shell && typeof shell.renderSafeMarkdown === "function") {
-      mdBody.innerHTML = shell.renderSafeMarkdown(bodyText);
+      const mdHtml = shell.renderSafeMarkdown(bodyText);
+      if (window.SOCLensChatStream && typeof window.SOCLensChatStream.morphHtml === "function") {
+        window.SOCLensChatStream.morphHtml(mdBody, mdHtml);
+      } else {
+        mdBody.innerHTML = mdHtml;
+      }
     } else {
       mdBody.style.whiteSpace = "pre-wrap";
       mdBody.textContent = bodyText;

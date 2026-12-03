@@ -431,6 +431,9 @@
     const savedScrollTop = tableWrap ? tableWrap.scrollTop : 0;
     const visible = getVisibleEntries();
     if (visBadge) visBadge.textContent = visible.length + " Event" + (visible.length === 1 ? "" : "s");
+    if (window.SOCLensDataGrid && typeof window.SOCLensDataGrid.loadColumnLayouts === "function") {
+      window.SOCLensDataGrid.loadColumnLayouts();
+    }
 
     tbody.innerHTML = "";
     if (!visible.length) {
