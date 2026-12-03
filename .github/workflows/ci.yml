@@ -39,6 +39,9 @@ jobs:
       - name: Verify Wheelhouse Manifest & Lockfile Sync
         run: python3 scripts/build_wheelhouse.py --verify --manifest-only
 
+      - name: Run Offline Dependency & Vendor Audit
+        run: python3 scripts/audit_dependencies.py --offline
+
       - name: Verify Static JS Syntax
         run: python3 scripts/dev.py js
 

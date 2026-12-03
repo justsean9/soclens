@@ -1,0 +1,77 @@
+name: Dependency Health & Supply-Chain Audit
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - .github/requirements/**
+      - soclens/web/static/vendor/**
+  schedule:
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv-scanner:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932  # v2.7.1
+    with:
+      scan-args: "--lockfile=uv.lock"
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-2.0, GPL-3.0
+
+  dependency-health-audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run Dependency Health Audit (Online)
+        id: audit
+        continue-on-error: ${{ github.event_name == 'schedule' }}
+        run: python3 scripts/audit_dependencies.py --online --fail-on-archived --max-direct-stale-days 730
+
+      - name: Open or Update Dependency Health Issue on Scheduled Failure
+        if: github.event_name == 'schedule' && steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXISTING=$(gh issue list --label "dependency-health" --state open --json number --jq '.[0].number // empty')
+          BODY="Scheduled dependency health audit failed in workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Review the job step summary for details."
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "Scheduled Dependency Health Audit Failed" --label "dependency-health" --body "$BODY"
+          fi
+          exit 1
