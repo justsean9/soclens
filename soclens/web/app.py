@@ -26,7 +26,7 @@ from soclens.platform.logging_bridge import (
     LOG_SOURCE_OPTIONS,
     source_matches_filter,
 )
-from soclens.platform.perf import compile_fast_regex, fast_json_loads
+from soclens.platform.perf import fast_json_loads
 from soclens.web.api_admin import ADMIN_ROUTES
 from soclens.web.api_ai import AI_ROUTES
 from soclens.web.api_mock import MOCK_ROUTES
@@ -77,7 +77,7 @@ def _resolve_static_dir() -> Path:
 STATIC_DIR = _resolve_static_dir()
 _RESOLVED_STATIC_DIR = STATIC_DIR.resolve()
 _STATIC_ETAG_CACHE: dict[tuple[str, int, int], str] = {}
-_IMAGE_KEY_RE = compile_fast_regex(r"^[A-Za-z0-9.:_-]+$")
+_IMAGE_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.:_-")
 
 CORE_ROUTER = APIRouter()
 
@@ -438,7 +438,7 @@ def alerts_endpoint(request: Request, runtime: WebRuntimeState = Depends(get_run
 @CORE_ROUTER.get("/api/alerts/image/{image_key}", tags=["alerts"])
 def alert_image_endpoint(image_key: str, runtime: WebRuntimeState = Depends(get_runtime)) -> Response:
     clean_key = str(image_key or "").strip()
-    if not clean_key or ".." in clean_key or not _IMAGE_KEY_RE.fullmatch(clean_key):
+    if not clean_key or ".." in clean_key or not all(ch in _IMAGE_KEY_CHARS for ch in clean_key):
         return JSONResponse({"ok": False, "error": "Invalid image key."}, status_code=404)
 
     img_bytes: bytes | None = runtime.alert_cache.get_image_bytes(clean_key)

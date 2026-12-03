@@ -264,7 +264,7 @@
     if (purify && typeof purify.sanitize === "function") {
       return purify.sanitize(String(rawHtml), STRICT_SOC_PURIFY_CONFIG);
     }
-    return String(rawHtml).replace(/<script\b[\s\S]*?<\/script>/gi, "");
+    return _escapeHtml(String(rawHtml));
   }
 
   if (typeof window !== "undefined") {
