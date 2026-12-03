@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import ssl
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -28,6 +29,15 @@ from soclens.core_config.settings import (
 
 _TRUTHY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _FALSY_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
+
+
+def get_tls_min_version() -> ssl.TLSVersion:
+    """Return the configured minimum TLS protocol version (defaults to TLS 1.3)."""
+    raw = _eff_setting("tls_min_version")
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in {"1.2", "tlsv1.2", "tls1.2"}:
+        return ssl.TLSVersion.TLSv1_2
+    return ssl.TLSVersion.TLSv1_3
 
 
 def parse_ssl_verify(
@@ -365,11 +375,19 @@ class AbortableHTTPAdapter(HTTPAdapter):
         block: bool = False,
         **pool_kwargs: Any,
     ) -> Any:
+        if "ssl_context" not in pool_kwargs:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = get_tls_min_version()
+            pool_kwargs["ssl_context"] = ctx
         res = super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
         self._patch_pool_manager(self.poolmanager)
         return res
 
     def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        if "ssl_context" not in proxy_kwargs:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = get_tls_min_version()
+            proxy_kwargs["ssl_context"] = ctx
         manager = super().proxy_manager_for(proxy, **proxy_kwargs)
         if not str(proxy or "").lower().startswith("socks"):
             self._patch_pool_manager(manager)

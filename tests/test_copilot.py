@@ -707,6 +707,25 @@ def test_microsoft_auth_manager_client_creds_and_refresh(tmp_path: Path) -> None
                 scope="https://cert-api.example.test/.default",
                 session=sess,
             )
+
+        # Encrypted PKCS#8 PEM private key works when passphrase is supplied via env/param
+        from soclens.copilot_runtime.auth import _load_client_cert_credential
+
+        enc_pem_path = tmp_path / "entra_client_cert_enc.pem"
+        enc_pw = "CertKeyPassphrase!2026"
+        enc_pem_path.write_bytes(
+            cert.public_bytes(serialization.Encoding.PEM)
+            + priv_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.BestAvailableEncryption(enc_pw.encode("utf-8")),
+            )
+        )
+        with pytest.raises(RuntimeError, match="Invalid or locked"):
+            _load_client_cert_credential(str(enc_pem_path), cert_password="wrong-password")
+        loaded_enc = _load_client_cert_credential(str(enc_pem_path), cert_password=enc_pw)
+        assert loaded_enc["thumbprint"]
+        assert "BEGIN PRIVATE KEY" in loaded_enc["private_key"]
     finally:
         clear_microsoft_auth_cache()
 

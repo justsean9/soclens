@@ -54,7 +54,7 @@ def test_default_save_encrypts_full_payload_and_hides_all_fields(tmp_path: Path)
     assert envelope["schema_version"] == 2
     assert envelope["encrypted"] is True
     assert envelope["format"] == crypto_mod.ENCRYPTED_SETTINGS_FORMAT
-    assert envelope["cipher"] == "AES-256-GCM"
+    assert envelope["cipher"] == "AES-256-GCM-SIV"
     assert envelope["mode"] == "os_keystore"
     assert "nonce" in envelope and "ciphertext" in envelope
 
@@ -175,7 +175,7 @@ def test_master_passphrase_lifecycle_lock_unlock_no_clobber_and_mode_switch(
         settings_path=cfg_path,
     )
 
-    with pytest.raises(ValueError, match="at least 8 characters"):
+    with pytest.raises(ValueError, match="at least 14 characters"):
         settings_mod.encrypt_settings_store(mode="passphrase", passphrase="short", settings_path=cfg_path)
 
     info = settings_mod.encrypt_settings_store(
@@ -421,7 +421,7 @@ def test_cli_settings_encryption_commands_and_locked_error_handling(
     assert rc == 0, err
     path_info = json.loads(out)
     assert path_info["encrypted"] is True
-    assert path_info["cipher"] == "AES-256-GCM"
+    assert path_info["cipher"] == "AES-256-GCM-SIV"
 
     # Dry-run encrypt
     rc, out, err = _run_cli(["settings", "encrypt", "--passphrase", "--dry-run", "--json"], monkeypatch, capsys)
@@ -520,3 +520,89 @@ def test_cli_settings_encryption_commands_and_locked_error_handling(
     assert rc == 0, err
     rf_tty = next(i for i in json.loads(out)["settings"] if i["key"] == "rf_api_token")
     assert rf_tty["value"] == "cli-secret-tok-777"
+
+
+def test_legacy_aes256gcm_16byte_salt_envelope_backward_compat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Legacy v2 AES-256-GCM envelopes (16-byte salt, no wrap_cipher) decrypt cleanly."""
+    from argon2.low_level import Type, hash_secret_raw
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    cfg_path = tmp_path / "legacy_v2" / "settings.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    passphrase = "legacy-strong-passphrase-2026"
+    salt = os.urandom(16)
+    kek = hash_secret_raw(
+        secret=passphrase.encode("utf-8"),
+        salt=salt,
+        time_cost=3,
+        memory_cost=65536,
+        parallelism=4,
+        hash_len=32,
+        type=Type.ID,
+    )
+    dek = os.urandom(32)
+    kp_meta = {
+        "type": crypto_mod.KEY_PROTECTION_ARGON2ID_PASSPHRASE,
+        "kdf": "argon2id",
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "time_cost": 3,
+        "memory_cost": 65536,
+        "parallelism": 4,
+        "dklen": 32,
+    }
+    wrap_nonce = os.urandom(12)
+    wrap_aad = json.dumps(
+        {"purpose": "dek-wrap", "format": crypto_mod.ENCRYPTED_SETTINGS_FORMAT, **kp_meta},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    wrapped_dek = AESGCM(kek).encrypt(wrap_nonce, dek, wrap_aad)
+    key_protection = {
+        **kp_meta,
+        "wrap_nonce": base64.b64encode(wrap_nonce).decode("ascii"),
+        "wrapped_dek": base64.b64encode(wrapped_dek).decode("ascii"),
+    }
+    header = {
+        "schema_version": 2,
+        "encrypted": True,
+        "format": crypto_mod.ENCRYPTED_SETTINGS_FORMAT,
+        "mode": "passphrase",
+        "cipher": "AES-256-GCM",
+        "key_protection": key_protection,
+    }
+    payload_aad = json.dumps(
+        {
+            "format": header["format"],
+            "schema_version": header["schema_version"],
+            "mode": header["mode"],
+            "cipher": header["cipher"],
+            "key_protection": header["key_protection"],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    nonce = os.urandom(12)
+    ct = AESGCM(dek).encrypt(nonce, b'{"profiles":{"default":{"rf_api_token":"old-v2-tok"}}}', payload_aad)
+    legacy_env = {
+        **header,
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ct).decode("ascii"),
+    }
+    cfg_path.write_text(json.dumps(legacy_env), encoding="utf-8")
+
+    info = crypto_mod.inspect_settings_file_encryption(cfg_path)
+    assert info["encrypted"] is True
+    assert info["cipher"] == "AES-256-GCM"
+
+    dec = crypto_mod.decrypt_settings_envelope(legacy_env, settings_path=cfg_path, passphrase=passphrase)
+    assert dec["profiles"]["default"]["rf_api_token"] == "old-v2-tok"
+
+    # Uncreated passphrase-mode inspection reports argon2id_passphrase (not scrypt_passphrase)
+    monkeypatch.setenv("SOCLENS_SETTINGS_ENCRYPTION_MODE", "passphrase")
+    uncreated_info = crypto_mod.inspect_settings_file_encryption(tmp_path / "does_not_exist.json")
+    assert uncreated_info["key_backend"] == crypto_mod.KEY_PROTECTION_ARGON2ID_PASSPHRASE

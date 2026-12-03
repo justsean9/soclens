@@ -50,10 +50,11 @@ class UsersAuthMixin(StorageEngineBase):
     _SCRYPT_R = 8
     _SCRYPT_P = 1
     _SCRYPT_DKLEN = 32
-    _ARGON2_TIME_COST = 3
-    _ARGON2_MEMORY_COST = 65536
+    _ARGON2_TIME_COST = 4
+    _ARGON2_MEMORY_COST = 131072
     _ARGON2_PARALLELISM = 4
     _ARGON2_HASH_LEN = 32
+    _ARGON2_SALT_LEN = 32
     MIN_ADMIN_PASSWORD_LENGTH = 20
 
     @classmethod
@@ -142,10 +143,45 @@ class UsersAuthMixin(StorageEngineBase):
         return expanded[:32], expanded[32:64]
 
     @classmethod
+    def _derive_user_auth_and_kek_argon2id_v4(
+        cls,
+        password: str,
+        salt: bytes,
+        *,
+        time_cost: int | None = None,
+        memory_cost: int | None = None,
+        parallelism: int | None = None,
+    ) -> tuple[bytes, bytes]:
+        """Single-pass Argon2id + HKDF-SHA512 derivation yielding ``(auth_verifier, kek)``."""
+        from argon2.low_level import Type, hash_secret_raw
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        eff_t = cls._ARGON2_TIME_COST if time_cost is None else int(time_cost)
+        eff_m = cls._ARGON2_MEMORY_COST if memory_cost is None else int(memory_cost)
+        eff_p = cls._ARGON2_PARALLELISM if parallelism is None else int(parallelism)
+        master = hash_secret_raw(
+            secret=password.encode("utf-8"),
+            salt=salt,
+            time_cost=eff_t,
+            memory_cost=eff_m,
+            parallelism=eff_p,
+            hash_len=cls._ARGON2_HASH_LEN,
+            type=Type.ID,
+        )
+        expanded = HKDF(
+            algorithm=hashes.SHA512(),
+            length=64,
+            salt=salt,
+            info=b"soclens-user-kdf-v4",
+        ).derive(master)
+        return expanded[:32], expanded[32:64]
+
+    @classmethod
     def _build_user_kdf_v2(cls, password: str) -> tuple[str, str, bytes]:
-        """Generate ``(password_hash_v3, salt_b64, kek)`` using Argon2id + HKDF."""
-        salt = os.urandom(16)
-        verifier, kek = cls._derive_user_auth_and_kek_argon2id(
+        """Generate ``(password_hash_v4, salt_b64, kek)`` using Argon2id + HKDF-SHA512."""
+        salt = os.urandom(cls._ARGON2_SALT_LEN)
+        verifier, kek = cls._derive_user_auth_and_kek_argon2id_v4(
             password,
             salt,
             time_cost=cls._ARGON2_TIME_COST,
@@ -155,16 +191,16 @@ class UsersAuthMixin(StorageEngineBase):
         salt_b64 = base64.b64encode(salt).decode("ascii")
         ver_b64 = base64.b64encode(verifier).decode("ascii")
         pw_hash = (
-            f"argon2id_hkdf${cls._ARGON2_TIME_COST}${cls._ARGON2_MEMORY_COST}"
+            f"argon2id_hkdf512${cls._ARGON2_TIME_COST}${cls._ARGON2_MEMORY_COST}"
             f"${cls._ARGON2_PARALLELISM}${salt_b64}${ver_b64}"
         )
         return pw_hash, salt_b64, kek
 
     @classmethod
     def _verify_and_derive_user_kek_v2(cls, password: str, stored_hash: str) -> tuple[bool, bytes | None, int]:
-        """Verify ``argon2id_hkdf$...`` or legacy ``scrypt_hkdf$...`` and return ``(ok, kek, cost)``."""
+        """Verify ``argon2id_hkdf512$...``, ``argon2id_hkdf$...``, or legacy ``scrypt_hkdf$...``."""
         parts = stored_hash.split("$")
-        if len(parts) != 6 or parts[0] not in ("argon2id_hkdf", "scrypt_hkdf"):
+        if len(parts) != 6 or parts[0] not in ("argon2id_hkdf512", "argon2id_hkdf", "scrypt_hkdf"):
             return False, None, 0
         try:
             p1 = int(parts[1])
@@ -177,7 +213,15 @@ class UsersAuthMixin(StorageEngineBase):
         if not salt or len(expected) != 32:
             return False, None, 0
         try:
-            if parts[0] == "argon2id_hkdf":
+            if parts[0] == "argon2id_hkdf512":
+                verifier, kek = cls._derive_user_auth_and_kek_argon2id_v4(
+                    password,
+                    salt,
+                    time_cost=p1,
+                    memory_cost=p2,
+                    parallelism=p3,
+                )
+            elif parts[0] == "argon2id_hkdf":
                 verifier, kek = cls._derive_user_auth_and_kek_argon2id(
                     password,
                     salt,
@@ -208,6 +252,7 @@ class UsersAuthMixin(StorageEngineBase):
             memory_cost=cls._ARGON2_MEMORY_COST,
             parallelism=cls._ARGON2_PARALLELISM,
             hash_len=cls._ARGON2_HASH_LEN,
+            salt_len=cls._ARGON2_SALT_LEN,
         )
 
     @classmethod
@@ -225,7 +270,7 @@ class UsersAuthMixin(StorageEngineBase):
                 return bool(cls._admin_argon2_hasher().verify(stored_hash, password))
             except (VerifyMismatchError, Exception):
                 return False
-        if stored_hash.startswith(("scrypt_hkdf$", "argon2id_hkdf$")):
+        if stored_hash.startswith(("scrypt_hkdf$", "argon2id_hkdf$", "argon2id_hkdf512$")):
             ok, _kek, _n = cls._verify_and_derive_user_kek_v2(password, stored_hash)
             return ok
         parts = stored_hash.split("$")
@@ -408,50 +453,116 @@ class UsersAuthMixin(StorageEngineBase):
         )
 
     @staticmethod
-    def _wrap_user_dek(dek: bytes, kek: bytes) -> str:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    def _user_dek_v2_aad(analyst_id: str) -> bytes:
+        clean = str(analyst_id or "").strip()
+        return f"soclens-user-dek-v2:{clean}".encode() if clean else b"soclens-user-dek-v2"
+
+    @staticmethod
+    def _user_cred_v2_aad(
+        *,
+        analyst_id: str,
+        profile_name: str,
+        service: str,
+        instance_id: str,
+    ) -> bytes:
+        return json.dumps(
+            {
+                "purpose": "user-cred-v2",
+                "analyst_id": str(analyst_id or "").strip(),
+                "profile_name": str(profile_name or "").strip(),
+                "service": str(service or "").strip().lower(),
+                "instance_id": str(instance_id or "").strip(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+    @classmethod
+    def _wrap_user_dek(cls, dek: bytes, kek: bytes, *, analyst_id: str = "") -> str:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
         nonce = os.urandom(12)
-        ct = AESGCM(kek).encrypt(nonce, dek, b"soclens-user-dek-v1")
-        return "v1:" + base64.b64encode(nonce + ct).decode("ascii")
+        ct = AESGCMSIV(kek).encrypt(nonce, dek, cls._user_dek_v2_aad(analyst_id))
+        return "v2:" + base64.b64encode(nonce + ct).decode("ascii")
 
-    @staticmethod
-    def _unwrap_user_dek(wrapped: str, kek: bytes) -> bytes:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    @classmethod
+    def _unwrap_user_dek(cls, wrapped: str, kek: bytes, *, analyst_id: str = "") -> bytes:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESGCMSIV
 
         raw = str(wrapped or "").strip()
-        if not raw.startswith("v1:"):
-            raise ValueError("Unsupported wrapped DEK format.")
-        blob = base64.b64decode(raw[3:].encode("ascii"))
-        if len(blob) < 13:
-            raise ValueError("Corrupted wrapped DEK.")
-        return AESGCM(kek).decrypt(blob[:12], blob[12:], b"soclens-user-dek-v1")
+        if raw.startswith("v2:"):
+            blob = base64.b64decode(raw[3:].encode("ascii"))
+            if len(blob) < 13:
+                raise ValueError("Corrupted wrapped DEK.")
+            return AESGCMSIV(kek).decrypt(blob[:12], blob[12:], cls._user_dek_v2_aad(analyst_id))
+        if raw.startswith("v1:"):
+            blob = base64.b64decode(raw[3:].encode("ascii"))
+            if len(blob) < 13:
+                raise ValueError("Corrupted wrapped DEK.")
+            return AESGCM(kek).decrypt(blob[:12], blob[12:], b"soclens-user-dek-v1")
+        raise ValueError("Unsupported wrapped DEK format.")
 
-    @staticmethod
-    def _encrypt_user_secret(secrets_dict: dict[str, str], dek: bytes) -> str:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    @classmethod
+    def _encrypt_user_secret(
+        cls,
+        secrets_dict: dict[str, str],
+        dek: bytes,
+        *,
+        analyst_id: str = "",
+        profile_name: str = "",
+        service: str = "",
+        instance_id: str = "",
+    ) -> str:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
         clean = {str(k): str(v) for k, v in secrets_dict.items() if v is not None and str(v).strip()}
         if not clean:
             return ""
         nonce = os.urandom(12)
         plaintext = json.dumps(clean, separators=(",", ":")).encode("utf-8")
-        ct = AESGCM(dek).encrypt(nonce, plaintext, b"soclens-user-cred-v1")
-        return "v1:" + base64.b64encode(nonce + ct).decode("ascii")
+        aad = cls._user_cred_v2_aad(
+            analyst_id=analyst_id,
+            profile_name=profile_name,
+            service=service,
+            instance_id=instance_id,
+        )
+        ct = AESGCMSIV(dek).encrypt(nonce, plaintext, aad)
+        return "v2:" + base64.b64encode(nonce + ct).decode("ascii")
 
-    @staticmethod
-    def _decrypt_user_secret(secret_enc: str, dek: bytes) -> dict[str, str]:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    @classmethod
+    def _decrypt_user_secret(
+        cls,
+        secret_enc: str,
+        dek: bytes,
+        *,
+        analyst_id: str = "",
+        profile_name: str = "",
+        service: str = "",
+        instance_id: str = "",
+    ) -> dict[str, str]:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESGCMSIV
 
         raw = str(secret_enc or "").strip()
         if not raw:
             return {}
-        if not raw.startswith("v1:"):
+        if raw.startswith("v2:"):
+            blob = base64.b64decode(raw[3:].encode("ascii"))
+            if len(blob) < 13:
+                return {}
+            aad = cls._user_cred_v2_aad(
+                analyst_id=analyst_id,
+                profile_name=profile_name,
+                service=service,
+                instance_id=instance_id,
+            )
+            plaintext = AESGCMSIV(dek).decrypt(blob[:12], blob[12:], aad)
+        elif raw.startswith("v1:"):
+            blob = base64.b64decode(raw[3:].encode("ascii"))
+            if len(blob) < 13:
+                return {}
+            plaintext = AESGCM(dek).decrypt(blob[:12], blob[12:], b"soclens-user-cred-v1")
+        else:
             return {}
-        blob = base64.b64decode(raw[3:].encode("ascii"))
-        if len(blob) < 13:
-            return {}
-        plaintext = AESGCM(dek).decrypt(blob[:12], blob[12:], b"soclens-user-cred-v1")
         parsed = json.loads(plaintext.decode("utf-8"))
         return {str(k): str(v) for k, v in parsed.items() if isinstance(v, str)} if isinstance(parsed, dict) else {}
 
@@ -628,7 +739,7 @@ class UsersAuthMixin(StorageEngineBase):
                 )
             pw_hash, kek_salt, kek = self._build_user_kdf_v2(raw_pw)
             dek_out = os.urandom(32)
-            wrapped_dek = self._wrap_user_dek(dek_out, kek)
+            wrapped_dek = self._wrap_user_dek(dek_out, kek, analyst_id=clean_id)
 
         def _tx(sess: Session) -> None:
             existing = sess.execute(
@@ -711,13 +822,13 @@ class UsersAuthMixin(StorageEngineBase):
         wrapped_dek = str(row[3] or "")
         updated_at_val = float(row[10] or 0.0)
 
-        if stored_hash.startswith(("argon2id_hkdf$", "scrypt_hkdf$")):
+        if stored_hash.startswith(("argon2id_hkdf512$", "argon2id_hkdf$", "scrypt_hkdf$")):
             ok, derived_kek, _stored_cost = self._verify_and_derive_user_kek_v2(str(password), stored_hash)
             if not ok or derived_kek is None:
                 return None
             if not wrapped_dek:
                 dek = os.urandom(32)
-                new_wrapped = self._wrap_user_dek(dek, derived_kek)
+                new_wrapped = self._wrap_user_dek(dek, derived_kek, analyst_id=clean_id)
                 updated_at_val = time.time()
                 self._run_write_tx(
                     lambda s: s.execute(
@@ -727,10 +838,22 @@ class UsersAuthMixin(StorageEngineBase):
                     )
                 )
             else:
-                dek = self._unwrap_user_dek(wrapped_dek, derived_kek)
-                if stored_hash.startswith("scrypt_hkdf$"):
+                dek = self._unwrap_user_dek(wrapped_dek, derived_kek, analyst_id=clean_id)
+                needs_kdf_upgrade = not stored_hash.startswith("argon2id_hkdf512$")
+                if not needs_kdf_upgrade:
+                    parts = stored_hash.split("$")
+                    try:
+                        needs_kdf_upgrade = (
+                            int(parts[1]) < self._ARGON2_TIME_COST
+                            or int(parts[2]) < self._ARGON2_MEMORY_COST
+                            or int(parts[3]) < self._ARGON2_PARALLELISM
+                        )
+                    except (IndexError, ValueError):
+                        needs_kdf_upgrade = True
+                needs_dek_upgrade = not wrapped_dek.startswith("v2:")
+                if needs_kdf_upgrade or needs_dek_upgrade:
                     upg_hash, upg_salt, upg_kek = self._build_user_kdf_v2(str(password))
-                    upg_wrapped = self._wrap_user_dek(dek, upg_kek)
+                    upg_wrapped = self._wrap_user_dek(dek, upg_kek, analyst_id=clean_id)
                     updated_at_val = time.time()
                     self._run_write_tx(
                         lambda s: s.execute(
@@ -751,10 +874,10 @@ class UsersAuthMixin(StorageEngineBase):
                 dek = os.urandom(32)
             else:
                 legacy_kek = self._derive_user_kek(str(password), kek_salt)
-                dek = self._unwrap_user_dek(wrapped_dek, legacy_kek)
-            # Transparently upgrade legacy v1 double-Scrypt row to single-pass v2 on login
+                dek = self._unwrap_user_dek(wrapped_dek, legacy_kek, analyst_id=clean_id)
+            # Transparently upgrade legacy v1 double-Scrypt row to single-pass v4 on login
             upg_hash, upg_salt, upg_kek = self._build_user_kdf_v2(str(password))
-            upg_wrapped = self._wrap_user_dek(dek, upg_kek)
+            upg_wrapped = self._wrap_user_dek(dek, upg_kek, analyst_id=clean_id)
             updated_at_val = time.time()
             self._run_write_tx(
                 lambda s: s.execute(
@@ -814,7 +937,7 @@ class UsersAuthMixin(StorageEngineBase):
         if existing_hash:
             if not current_password:
                 raise ValueError("Current user password is incorrect.")
-            if existing_hash.startswith("scrypt_hkdf$"):
+            if existing_hash.startswith(("argon2id_hkdf512$", "argon2id_hkdf$", "scrypt_hkdf$")):
                 ok, old_kek, _old_n = self._verify_and_derive_user_kek_v2(str(current_password), existing_hash)
                 if not ok or old_kek is None:
                     raise ValueError("Current user password is incorrect.")
@@ -822,11 +945,11 @@ class UsersAuthMixin(StorageEngineBase):
                 if not self._verify_admin_password_hash(str(current_password), existing_hash):
                     raise ValueError("Current user password is incorrect.")
                 old_kek = self._derive_user_kek(str(current_password), str(row[2] or ""))
-            dek = self._unwrap_user_dek(str(row[3] or ""), old_kek) if row[3] else os.urandom(32)
+            dek = self._unwrap_user_dek(str(row[3] or ""), old_kek, analyst_id=clean_id) if row[3] else os.urandom(32)
         else:
             dek = os.urandom(32)
         new_hash, new_salt, new_kek = self._build_user_kdf_v2(raw_new)
-        new_wrapped = self._wrap_user_dek(dek, new_kek)
+        new_wrapped = self._wrap_user_dek(dek, new_kek, analyst_id=clean_id)
         self._run_write_tx(
             lambda s: s.execute(
                 update(user_profiles_table)
@@ -919,21 +1042,51 @@ class UsersAuthMixin(StorageEngineBase):
                     if dek is None:
                         raise ValueError("User session must be unlocked to store encrypted secrets.")
                     merged_secrets = (
-                        self._decrypt_user_secret(new_secret_enc, dek) if new_secret_enc else {}
+                        self._decrypt_user_secret(
+                            new_secret_enc,
+                            dek,
+                            analyst_id=clean_id,
+                            profile_name=clean_prof,
+                            service=clean_svc,
+                            instance_id=clean_inst,
+                        )
+                        if new_secret_enc
+                        else {}
                     )
                     for cf in secret_clear:
                         merged_secrets.pop(cf, None)
                     merged_secrets.update(clean_secrets)
-                    new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
+                    new_secret_enc = self._encrypt_user_secret(
+                        merged_secrets,
+                        dek,
+                        analyst_id=clean_id,
+                        profile_name=clean_prof,
+                        service=clean_svc,
+                        instance_id=clean_inst,
+                    )
                     new_input_at = now
                 elif secret_clear and new_secret_enc:
                     if dek is None:
                         raise ValueError("User session must be unlocked to update encrypted secrets.")
-                    merged_secrets = self._decrypt_user_secret(new_secret_enc, dek)
+                    merged_secrets = self._decrypt_user_secret(
+                        new_secret_enc,
+                        dek,
+                        analyst_id=clean_id,
+                        profile_name=clean_prof,
+                        service=clean_svc,
+                        instance_id=clean_inst,
+                    )
                     for cf in secret_clear:
                         merged_secrets.pop(cf, None)
                     if merged_secrets:
-                        new_secret_enc = self._encrypt_user_secret(merged_secrets, dek)
+                        new_secret_enc = self._encrypt_user_secret(
+                            merged_secrets,
+                            dek,
+                            analyst_id=clean_id,
+                            profile_name=clean_prof,
+                            service=clean_svc,
+                            instance_id=clean_inst,
+                        )
                         new_input_at = now
                     else:
                         new_secret_enc = ""
@@ -1054,12 +1207,26 @@ class UsersAuthMixin(StorageEngineBase):
                 if new_secret_enc:
                     if dek is None:
                         raise ValueError("User session must be unlocked to update encrypted secrets.")
-                    merged = self._decrypt_user_secret(new_secret_enc, dek)
+                    merged = self._decrypt_user_secret(
+                        new_secret_enc,
+                        dek,
+                        analyst_id=clean_id,
+                        profile_name=clean_prof,
+                        service=clean_svc,
+                        instance_id=clean_inst,
+                    )
                     if clean_field in merged:
                         merged.pop(clean_field, None)
                         changed = True
                     if merged:
-                        new_secret_enc = self._encrypt_user_secret(merged, dek)
+                        new_secret_enc = self._encrypt_user_secret(
+                            merged,
+                            dek,
+                            analyst_id=clean_id,
+                            profile_name=clean_prof,
+                            service=clean_svc,
+                            instance_id=clean_inst,
+                        )
                     else:
                         new_secret_enc = ""
                         if not new_username:
@@ -1173,7 +1340,14 @@ class UsersAuthMixin(StorageEngineBase):
             }
             if dek is not None and enc:
                 try:
-                    dec = self._decrypt_user_secret(enc, dek)
+                    dec = self._decrypt_user_secret(
+                        enc,
+                        dek,
+                        analyst_id=clean_id,
+                        profile_name=clean_prof,
+                        service=str(r[0]),
+                        instance_id=str(r[1]),
+                    )
                     item["secrets"] = dec
                     item["api_token_configured"] = bool(dec.get("api_token"))
                     item["sandbox_token_configured"] = bool(dec.get("sandbox_token"))

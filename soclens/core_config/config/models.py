@@ -219,6 +219,7 @@ class LocalLLMConfig:
     ms_client_id: str = ""
     ms_client_secret: str | None = field(default=None, repr=False)
     ms_client_cert_path: str | None = None
+    ms_client_cert_password: str | None = field(default=None, repr=False)
     ms_account: str | None = None
     ms_oauth_scope: str | None = None
     ms_authority_host: str = DEFAULT_MS_AUTHORITY_HOST

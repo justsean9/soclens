@@ -15,17 +15,21 @@ import httpx
 
 from soclens import __version__
 from soclens.agent.audit import redact_sensitive_data
-from soclens.core_config.config import get_rf_verify_ssl
+from soclens.core_config.config import get_rf_verify_ssl, get_tls_min_version
 from soclens.platform.perf import HAS_HTTP2, fast_json_loads
 
 logger = logging.getLogger("soclens.platform.http_async")
 
 
 def _build_ssl_context_or_bool(verify: bool | str) -> ssl.SSLContext | bool:
+    if verify is False:
+        return False
     if isinstance(verify, str) and verify.strip():
         ctx = ssl.create_default_context(cafile=verify.strip())
-        return ctx
-    return bool(verify)
+    else:
+        ctx = ssl.create_default_context()
+    ctx.minimum_version = get_tls_min_version()
+    return ctx
 
 
 class AsyncHTTPPool:

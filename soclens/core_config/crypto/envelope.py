@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from soclens.core_config.crypto.os_keystores import (
     DEFAULT_ARGON2_MEMORY_COST,
@@ -33,9 +32,12 @@ from soclens.core_config.crypto.os_keystores import (
     KEY_PROTECTION_SCRYPT_PASSPHRASE,
     KEY_PROTECTION_WINDOWS_DPAPI,
     KEYCHAIN_SERVICE_NAME,
+    LEGACY_ENCRYPTED_SETTINGS_CIPHER,
+    LEGACY_SALT_LENGTH_BYTES,
     MIN_PASSPHRASE_LENGTH,
     NONCE_LENGTH_BYTES,
     SALT_LENGTH_BYTES,
+    SUPPORTED_ENCRYPTED_SETTINGS_CIPHERS,
     SUPPORTED_ENCRYPTION_MODES,
     SettingsCryptoError,
     SettingsDecryptionError,
@@ -55,6 +57,7 @@ from soclens.core_config.crypto.os_keystores import (
     _local_keyfile_get_or_create_kek,
     _macos_keychain_get_kek,
     _macos_keychain_store_kek,
+    _make_aead,
     _resolve_path_key,
     _unwrap_dek_with_kek,
     _validate_safe_token,
@@ -115,8 +118,9 @@ def _wrap_dek_os_keystore(
                 "type": KEY_PROTECTION_MACOS_KEYCHAIN,
                 "service": KEYCHAIN_SERVICE_NAME,
                 "account": account,
+                "wrap_cipher": ENCRYPTED_SETTINGS_CIPHER,
             }
-            wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta)
+            wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta, cipher=ENCRYPTED_SETTINGS_CIPHER)
             return {
                 **meta,
                 "wrap_nonce": _b64e(wrap_nonce),
@@ -147,8 +151,9 @@ def _wrap_dek_os_keystore(
                 "type": KEY_PROTECTION_LINUX_SECRET_SERVICE,
                 "service": KEYCHAIN_SERVICE_NAME,
                 "account": account,
+                "wrap_cipher": ENCRYPTED_SETTINGS_CIPHER,
             }
-            wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta)
+            wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta, cipher=ENCRYPTED_SETTINGS_CIPHER)
             return {
                 **meta,
                 "wrap_nonce": _b64e(wrap_nonce),
@@ -166,8 +171,9 @@ def _wrap_dek_os_keystore(
     meta = {
         "type": KEY_PROTECTION_LOCAL_KEYFILE,
         "key_id": key_id,
+        "wrap_cipher": ENCRYPTED_SETTINGS_CIPHER,
     }
-    wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta)
+    wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta, cipher=ENCRYPTED_SETTINGS_CIPHER)
     return {
         **meta,
         "wrap_nonce": _b64e(wrap_nonce),
@@ -199,8 +205,9 @@ def _wrap_dek_passphrase(dek: bytes, passphrase: str) -> dict[str, Any]:
         "memory_cost": memory_cost,
         "parallelism": parallelism,
         "dklen": KEY_LENGTH_BYTES,
+        "wrap_cipher": ENCRYPTED_SETTINGS_CIPHER,
     }
-    wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta)
+    wrap_nonce, wrapped = _wrap_dek_with_kek(dek, kek, meta=meta, cipher=ENCRYPTED_SETTINGS_CIPHER)
     return {
         **meta,
         "wrap_nonce": _b64e(wrap_nonce),
@@ -214,11 +221,13 @@ def _unwrap_dek(
     passphrase: str | None = None,
 ) -> bytes:
     kp_type = key_protection.get("type")
+    has_wrap_cipher = "wrap_cipher" in key_protection
+    wrap_cipher = str(key_protection.get("wrap_cipher") or LEGACY_ENCRYPTED_SETTINGS_CIPHER)
     if kp_type == KEY_PROTECTION_WINDOWS_DPAPI:
         entropy_salt = _b64d(
             key_protection.get("entropy_salt"),
             field_name="key_protection.entropy_salt",
-            expected_len=SALT_LENGTH_BYTES,
+            expected_len=(LEGACY_SALT_LENGTH_BYTES, SALT_LENGTH_BYTES),
         )
         wrapped = _b64d(key_protection.get("wrapped_dek"), field_name="key_protection.wrapped_dek")
         dek = _facade_attr("_dpapi_unprotect", _dpapi_unprotect)(wrapped, entropy=b"soclens-settings-dpapi-v1:" + entropy_salt)
@@ -240,13 +249,16 @@ def _unwrap_dek(
             raise SettingsDecryptionError(
                 f"macOS Keychain key '{service}/{account}' not found; cannot decrypt settings.json."
             )
-        meta = {"type": kp_type, "service": service, "account": account}
+        meta: dict[str, Any] = {"type": kp_type, "service": service, "account": account}
+        if has_wrap_cipher:
+            meta["wrap_cipher"] = wrap_cipher
         return _unwrap_dek_with_kek(
             wrapped,
             wrap_nonce,
             kek,
             meta=meta,
             error_message="Failed to unwrap settings key with macOS Keychain master key.",
+            cipher=wrap_cipher,
         )
 
     if kp_type == KEY_PROTECTION_LINUX_SECRET_SERVICE:
@@ -264,12 +276,15 @@ def _unwrap_dek(
                 f"Linux Secret Service key '{service}/{account}' not found; cannot decrypt settings.json."
             )
         meta = {"type": kp_type, "service": service, "account": account}
+        if has_wrap_cipher:
+            meta["wrap_cipher"] = wrap_cipher
         return _unwrap_dek_with_kek(
             wrapped,
             wrap_nonce,
             kek,
             meta=meta,
             error_message="Failed to unwrap settings key with Linux Secret Service master key.",
+            cipher=wrap_cipher,
         )
 
     if kp_type == KEY_PROTECTION_LOCAL_KEYFILE:
@@ -282,12 +297,15 @@ def _unwrap_dek(
         wrapped = _b64d(key_protection.get("wrapped_dek"), field_name="key_protection.wrapped_dek")
         kek = _facade_attr("_local_keyfile_get_kek", _local_keyfile_get_kek)(key_id)
         meta = {"type": kp_type, "key_id": key_id}
+        if has_wrap_cipher:
+            meta["wrap_cipher"] = wrap_cipher
         return _unwrap_dek_with_kek(
             wrapped,
             wrap_nonce,
             kek,
             meta=meta,
             error_message="Failed to unwrap settings key with local keyfile.",
+            cipher=wrap_cipher,
         )
 
     if kp_type == KEY_PROTECTION_ARGON2ID_PASSPHRASE:
@@ -302,7 +320,7 @@ def _unwrap_dek(
         salt = _b64d(
             key_protection.get("salt"),
             field_name="key_protection.salt",
-            expected_len=SALT_LENGTH_BYTES,
+            expected_len=(LEGACY_SALT_LENGTH_BYTES, SALT_LENGTH_BYTES),
         )
         try:
             time_cost = int(key_protection["time_cost"])
@@ -334,12 +352,15 @@ def _unwrap_dek(
             "parallelism": parallelism,
             "dklen": dklen,
         }
+        if has_wrap_cipher:
+            meta["wrap_cipher"] = wrap_cipher
         return _unwrap_dek_with_kek(
             wrapped,
             wrap_nonce,
             kek,
             meta=meta,
             error_message="Incorrect master passphrase or tampered settings file.",
+            cipher=wrap_cipher,
         )
 
     if kp_type == KEY_PROTECTION_SCRYPT_PASSPHRASE:
@@ -354,7 +375,7 @@ def _unwrap_dek(
         salt = _b64d(
             key_protection.get("salt"),
             field_name="key_protection.salt",
-            expected_len=SALT_LENGTH_BYTES,
+            expected_len=(LEGACY_SALT_LENGTH_BYTES, SALT_LENGTH_BYTES),
         )
         try:
             n = int(key_protection["n"])
@@ -379,12 +400,15 @@ def _unwrap_dek(
             "p": p,
             "dklen": dklen,
         }
+        if has_wrap_cipher:
+            meta["wrap_cipher"] = wrap_cipher
         return _unwrap_dek_with_kek(
             wrapped,
             wrap_nonce,
             kek,
             meta=meta,
             error_message="Incorrect master passphrase or corrupted settings file.",
+            cipher=wrap_cipher,
         )
 
     raise SettingsDecryptionError(f"Unsupported key protection backend: {kp_type!r}.")
@@ -507,7 +531,7 @@ def encrypt_settings_payload(
     plaintext = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
         "utf-8"
     )
-    ciphertext = AESGCM(dek).encrypt(nonce, plaintext, aad)
+    ciphertext = _make_aead(ENCRYPTED_SETTINGS_CIPHER, dek).encrypt(nonce, plaintext, aad)
 
     envelope: dict[str, Any] = {
         **envelope_header,
@@ -534,8 +558,9 @@ def decrypt_settings_envelope(
     if not is_encrypted_envelope(envelope):
         raise SettingsDecryptionError("Input is not a valid SOCLens encrypted settings envelope.")
 
-    if envelope.get("cipher") != ENCRYPTED_SETTINGS_CIPHER:
-        raise SettingsDecryptionError(f"Unsupported cipher: {envelope.get('cipher')!r}.")
+    cipher = envelope.get("cipher")
+    if cipher not in SUPPORTED_ENCRYPTED_SETTINGS_CIPHERS:
+        raise SettingsDecryptionError(f"Unsupported cipher: {cipher!r}.")
     if envelope.get("schema_version") != ENCRYPTED_SETTINGS_SCHEMA_VERSION:
         raise SettingsDecryptionError(
             f"Unsupported encrypted settings schema_version: {envelope.get('schema_version')!r}."
@@ -578,7 +603,7 @@ def decrypt_settings_envelope(
         dek = _unwrap_dek(key_protection, passphrase=eff_pass)
 
     try:
-        plaintext_bytes = AESGCM(dek).decrypt(nonce, ciphertext, aad)
+        plaintext_bytes = _make_aead(str(cipher), dek).decrypt(nonce, ciphertext, aad)
     except InvalidTag as exc:
         raise SettingsDecryptionError(
             "Settings file authentication failed (file was tampered with or key mismatch)."
@@ -611,7 +636,7 @@ def inspect_settings_file_encryption(settings_path: Path | str) -> dict[str, Any
         default_backend = _facade_attr("detect_default_os_keystore_backend", detect_default_os_keystore_backend)()
         default_mode = get_preferred_encryption_mode()
         pending_backend = (
-            KEY_PROTECTION_SCRYPT_PASSPHRASE
+            KEY_PROTECTION_ARGON2ID_PASSPHRASE
             if default_mode == ENCRYPTION_MODE_PASSPHRASE
             else default_backend
         )
@@ -666,6 +691,7 @@ def inspect_settings_file_encryption(settings_path: Path | str) -> dict[str, Any
             )
             manually_locked = resolved in _MANUALLY_LOCKED_PATHS
 
+        cipher_name = str(parsed.get("cipher") or ENCRYPTED_SETTINGS_CIPHER)
         if mode == ENCRYPTION_MODE_PASSPHRASE:
             has_env_pw = False
             if not is_unlocked_in_mem and not manually_locked:
@@ -675,16 +701,16 @@ def inspect_settings_file_encryption(settings_path: Path | str) -> dict[str, Any
                     has_env_pw = False
             locked = not is_unlocked_in_mem and not has_env_pw
             lock_state = "Locked" if locked else "Unlocked"
-            summary = f"Encrypted ({ENCRYPTED_SETTINGS_CIPHER} | {label} — {lock_state})"
+            summary = f"Encrypted ({cipher_name} | {label} — {lock_state})"
         else:
             locked = False
-            summary = f"Encrypted ({ENCRYPTED_SETTINGS_CIPHER} | {label})"
+            summary = f"Encrypted ({cipher_name} | {label})"
 
         return {
             "exists": True,
             "encrypted": True,
             "schema_version": int(parsed.get("schema_version") or ENCRYPTED_SETTINGS_SCHEMA_VERSION),
-            "cipher": str(parsed.get("cipher") or ENCRYPTED_SETTINGS_CIPHER),
+            "cipher": cipher_name,
             "encryption_mode": mode,
             "key_backend": kp_type,
             "key_backend_label": label,

@@ -40,6 +40,10 @@ def _build_ssl_context(cfg: DatabaseConfig) -> ssl.SSLContext | None:
     else:
         ctx = ssl.create_default_context()
 
+    from soclens.core_config.config import get_tls_min_version
+
+    ctx.minimum_version = get_tls_min_version()
+
     if mode == "verify-full":
         ctx.check_hostname = True
         ctx.verify_mode = ssl.CERT_REQUIRED

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESGCMSIV
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from soclens.platform.perf import HAS_KEYRING, keyring_get_secret, keyring_set_secret
@@ -39,7 +39,12 @@ def _clean_subprocess_env() -> dict[str, str]:
 
 ENCRYPTED_SETTINGS_SCHEMA_VERSION = 2
 ENCRYPTED_SETTINGS_FORMAT = "soclens-encrypted-settings-v1"
-ENCRYPTED_SETTINGS_CIPHER = "AES-256-GCM"
+ENCRYPTED_SETTINGS_CIPHER = "AES-256-GCM-SIV"
+LEGACY_ENCRYPTED_SETTINGS_CIPHER = "AES-256-GCM"
+SUPPORTED_ENCRYPTED_SETTINGS_CIPHERS: tuple[str, ...] = (
+    ENCRYPTED_SETTINGS_CIPHER,
+    LEGACY_ENCRYPTED_SETTINGS_CIPHER,
+)
 
 ENCRYPTION_MODE_OS_KEYSTORE = "os_keystore"
 ENCRYPTION_MODE_PASSPHRASE = "passphrase"
@@ -60,18 +65,19 @@ KEY_BACKEND_LABELS: dict[str, str] = {
     KEY_PROTECTION_MACOS_KEYCHAIN: "macOS Keychain (OS Keystore)",
     KEY_PROTECTION_LINUX_SECRET_SERVICE: "Linux Secret Service (OS Keystore)",
     KEY_PROTECTION_LOCAL_KEYFILE: "Local Keyfile (Headless Fallback — set Master Passphrase for stronger protection)",
-    KEY_PROTECTION_SCRYPT_PASSPHRASE: "Master Passphrase (Scrypt + AES-256-GCM)",
-    KEY_PROTECTION_ARGON2ID_PASSPHRASE: "Master Passphrase (Argon2id + AES-256-GCM)",
+    KEY_PROTECTION_SCRYPT_PASSPHRASE: "Master Passphrase (Scrypt + AES-256-GCM-SIV)",
+    KEY_PROTECTION_ARGON2ID_PASSPHRASE: "Master Passphrase (Argon2id + AES-256-GCM-SIV)",
     "plaintext": "Plaintext (Legacy v1 — will encrypt automatically on next save)",
-    "none": "Not Created Yet (AES-256-GCM on first save)",
+    "none": "Not Created Yet (AES-256-GCM-SIV on first save)",
 }
 
 KEY_LENGTH_BYTES = 32
 NONCE_LENGTH_BYTES = 12
-SALT_LENGTH_BYTES = 16
+SALT_LENGTH_BYTES = 32
+LEGACY_SALT_LENGTH_BYTES = 16
 
-DEFAULT_ARGON2_TIME_COST = 3
-DEFAULT_ARGON2_MEMORY_COST = 65536
+DEFAULT_ARGON2_TIME_COST = 4
+DEFAULT_ARGON2_MEMORY_COST = 131072
 DEFAULT_ARGON2_PARALLELISM = 4
 DEFAULT_ARGON2_HASH_LEN = 32
 
@@ -80,7 +86,7 @@ DEFAULT_SCRYPT_R = 8
 DEFAULT_SCRYPT_P = 1
 MIN_SCRYPT_N = 2**12
 MAX_SCRYPT_N = 2**20
-MIN_PASSPHRASE_LENGTH = 8
+MIN_PASSPHRASE_LENGTH = 14
 
 KEYCHAIN_SERVICE_NAME = "soclens.core_config.settings"
 DEFAULT_KEYCHAIN_ACCOUNT = "master-kek-v1"
@@ -121,7 +127,12 @@ def _b64e(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-def _b64d(encoded: Any, *, field_name: str, expected_len: int | None = None) -> bytes:
+def _b64d(
+    encoded: Any,
+    *,
+    field_name: str,
+    expected_len: int | tuple[int, ...] | None = None,
+) -> bytes:
     if not isinstance(encoded, str) or not encoded.strip():
         raise SettingsDecryptionError(f"Encrypted settings field '{field_name}' is missing or invalid.")
     try:
@@ -130,10 +141,12 @@ def _b64d(encoded: Any, *, field_name: str, expected_len: int | None = None) -> 
         raise SettingsDecryptionError(
             f"Encrypted settings field '{field_name}' contains invalid base64."
         ) from exc
-    if expected_len is not None and len(raw) != expected_len:
-        raise SettingsDecryptionError(
-            f"Encrypted settings field '{field_name}' has unexpected length {len(raw)}."
-        )
+    if expected_len is not None:
+        allowed = (expected_len,) if isinstance(expected_len, int) else tuple(expected_len)
+        if len(raw) not in allowed:
+            raise SettingsDecryptionError(
+                f"Encrypted settings field '{field_name}' has unexpected length {len(raw)}."
+            )
     return raw
 
 
@@ -287,15 +300,24 @@ def _derive_scrypt_kek(
     return kdf.derive(passphrase.encode("utf-8"))
 
 
+def _make_aead(cipher: str, key: bytes) -> AESGCM | AESGCMSIV:
+    if cipher == ENCRYPTED_SETTINGS_CIPHER:
+        return AESGCMSIV(key)
+    if cipher == LEGACY_ENCRYPTED_SETTINGS_CIPHER:
+        return AESGCM(key)
+    raise SettingsDecryptionError(f"Unsupported cipher: {cipher!r}.")
+
+
 def _wrap_dek_with_kek(
     dek: bytes,
     kek: bytes,
     *,
     meta: dict[str, Any],
+    cipher: str = ENCRYPTED_SETTINGS_CIPHER,
 ) -> tuple[bytes, bytes]:
     wrap_nonce = os.urandom(NONCE_LENGTH_BYTES)
     wrap_aad = _canonical_json_bytes({"purpose": "dek-wrap", "format": ENCRYPTED_SETTINGS_FORMAT, **meta})
-    wrapped = AESGCM(kek).encrypt(wrap_nonce, dek, wrap_aad)
+    wrapped = _make_aead(cipher, kek).encrypt(wrap_nonce, dek, wrap_aad)
     return wrap_nonce, wrapped
 
 
@@ -306,10 +328,11 @@ def _unwrap_dek_with_kek(
     *,
     meta: dict[str, Any],
     error_message: str,
+    cipher: str = LEGACY_ENCRYPTED_SETTINGS_CIPHER,
 ) -> bytes:
     wrap_aad = _canonical_json_bytes({"purpose": "dek-wrap", "format": ENCRYPTED_SETTINGS_FORMAT, **meta})
     try:
-        dek = AESGCM(kek).decrypt(wrap_nonce, wrapped_dek, wrap_aad)
+        dek = _make_aead(cipher, kek).decrypt(wrap_nonce, wrapped_dek, wrap_aad)
     except InvalidTag as exc:
         raise SettingsDecryptionError(error_message) from exc
     if len(dek) != KEY_LENGTH_BYTES:

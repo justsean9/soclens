@@ -314,6 +314,7 @@ def get_local_llm_config(
     ms_client_id: str | None = None,
     ms_client_secret: str | None = None,
     ms_client_cert_path: str | None = None,
+    ms_client_cert_password: str | None = None,
     ms_account: str | None = None,
     ms_oauth_scope: str | None = None,
     ms_authority_host: str | None = None,
@@ -370,6 +371,11 @@ def get_local_llm_config(
         _clean_optional_str(ms_client_cert_path)
         if ms_client_cert_path is not None
         else _eff_setting("ms_copilot_client_cert_path")
+    )
+    resolved_client_cert_password = (
+        _clean_optional_str(ms_client_cert_password)
+        if ms_client_cert_password is not None
+        else _eff_setting("ms_copilot_client_cert_password")
     )
     resolved_account = (
         _clean_optional_str(ms_account)
@@ -627,6 +633,7 @@ def get_local_llm_config(
         ms_client_id=resolved_client_id,
         ms_client_secret=resolved_client_secret,
         ms_client_cert_path=resolved_client_cert_path,
+        ms_client_cert_password=resolved_client_cert_password,
         ms_account=resolved_account,
         ms_oauth_scope=resolved_oauth_scope,
         ms_authority_host=resolved_authority_host,

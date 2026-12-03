@@ -119,7 +119,7 @@ def test_atomic_save_permissions_unknown_keys_and_corrupt_recovery(tmp_path: Pat
     assert "CustomApp" not in raw_disk
     envelope = json.loads(raw_disk)
     assert envelope["encrypted"] is True
-    assert envelope["cipher"] == "AES-256-GCM"
+    assert envelope["cipher"] == "AES-256-GCM-SIV"
 
     # Legacy plaintext v1 file with unknown top-level and profile keys migrates seamlessly
     legacy_payload = {

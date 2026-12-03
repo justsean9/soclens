@@ -196,7 +196,7 @@ def test_argon2id_envelope_and_users_auth_auto_rehash(tmp_path: Path) -> None:
             row = sess.execute(
                 select(user_profiles_table.c.password_hash).where(user_profiles_table.c.analyst_id == "alice")
             ).first()
-        assert row is not None and str(row[0]).startswith("argon2id_hkdf$")
+        assert row is not None and str(row[0]).startswith("argon2id_hkdf512$")
 
         # Simulate legacy scrypt_hkdf$ user row with wrapped DEK and verify login upgrades to argon2id_hkdf$ + preserves DEK
         v1_salt = os.urandom(16)
@@ -205,7 +205,7 @@ def test_argon2id_envelope_and_users_auth_auto_rehash(tmp_path: Path) -> None:
             f"scrypt_hkdf$4096$8$1${base64.b64encode(v1_salt).decode()}${base64.b64encode(ver).decode()}"
         )
         orig_dek = os.urandom(32)
-        orig_wrapped = stor._wrap_user_dek(orig_dek, old_kek)
+        orig_wrapped = stor._wrap_user_dek(orig_dek, old_kek, analyst_id="alice")
         stor._run_write_tx(
             lambda s: s.execute(
                 update(user_profiles_table)
@@ -220,7 +220,39 @@ def test_argon2id_envelope_and_users_auth_auto_rehash(tmp_path: Path) -> None:
             row_after = sess.execute(
                 select(user_profiles_table.c.password_hash).where(user_profiles_table.c.analyst_id == "alice")
             ).first()
-        assert row_after is not None and str(row_after[0]).startswith("argon2id_hkdf$")
+        assert row_after is not None and str(row_after[0]).startswith("argon2id_hkdf512$")
+
+        # v2 user vault uses AES-256-GCM-SIV with context-bound AAD rejecting cross-row swaps
+        enc_v2 = stor._encrypt_user_secret(
+            {"api_token": "tok-splunk-prod"},
+            unlocked_dek,
+            analyst_id="alice",
+            profile_name="default",
+            service="splunk",
+            instance_id="primary",
+        )
+        assert enc_v2.startswith("v2:")
+        dec_ok = stor._decrypt_user_secret(
+            enc_v2,
+            unlocked_dek,
+            analyst_id="alice",
+            profile_name="default",
+            service="splunk",
+            instance_id="primary",
+        )
+        assert dec_ok == {"api_token": "tok-splunk-prod"}
+
+        from cryptography.exceptions import InvalidTag
+
+        with pytest.raises(InvalidTag):
+            stor._decrypt_user_secret(
+                enc_v2,
+                unlocked_dek,
+                analyst_id="alice",
+                profile_name="default",
+                service="sentinelone",
+                instance_id="primary",
+            )
     finally:
         stor.dispose()
 

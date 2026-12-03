@@ -1093,7 +1093,7 @@ def test_mock_api_security_hardening_encrypted_config_host_check_and_cli_redacti
     assert s1_tok not in raw_cfg_text
     outer = json.loads(raw_cfg_text)
     assert outer["format"] == "soclens-mock-config-v1"
-    assert outer["cipher"] == "AES-256-GCM"
+    assert outer["cipher"] == "AES-256-GCM-SIV"
 
     reloaded = MockAPIManager(ws_dir)
     assert reloaded.rf_config.api_token == rf_tok

@@ -446,7 +446,7 @@ def test_create_app_and_unlock_survive_unreachable_external_db(
             "rf_api_token": "rf-vault-secret-123",
         }
     )
-    encrypt_settings_store(mode="passphrase", passphrase="VaultPass!23")
+    encrypt_settings_store(mode="passphrase", passphrase="VaultPass!2345")
     lock_settings()
 
     monkeypatch.setenv(
@@ -473,7 +473,7 @@ def test_create_app_and_unlock_survive_unreachable_external_db(
                 "POST",
                 "/api/settings/unlock",
                 headers=hdrs,
-                json_body={"passphrase": "VaultPass!23"},
+                json_body={"passphrase": "VaultPass!2345"},
             )
         )
         assert unlock_res.status == 200

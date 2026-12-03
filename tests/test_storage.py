@@ -425,6 +425,34 @@ def test_postgres_mysql_dialects_tls_pooling_and_error_sanitization(
         DatabaseConfig(backend="custom", dsn="")
 
 
+def test_tls_min_version_enforcement_for_http_and_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ssl
+
+    from soclens.platform.http_async import _build_ssl_context_or_bool
+    from soclens.storage_repos.engine_factory import _build_ssl_context
+
+    monkeypatch.delenv("SOCLENS_TLS_MIN_VERSION", raising=False)
+    http_ctx = _build_ssl_context_or_bool(True)
+    assert isinstance(http_ctx, ssl.SSLContext)
+    assert http_ctx.minimum_version == ssl.TLSVersion.TLSv1_3
+    assert _build_ssl_context_or_bool(False) is False
+
+    db_ctx = _build_ssl_context(
+        DatabaseConfig(
+            backend="postgres",
+            dsn="postgresql+pg8000://soc:pw@pg.internal.example:5432/soclens",
+            ssl_mode="verify-full",
+        )
+    )
+    assert db_ctx is not None
+    assert db_ctx.minimum_version == ssl.TLSVersion.TLSv1_3
+
+    monkeypatch.setenv("SOCLENS_TLS_MIN_VERSION", "1.2")
+    http_ctx_12 = _build_ssl_context_or_bool(True)
+    assert isinstance(http_ctx_12, ssl.SSLContext)
+    assert http_ctx_12.minimum_version == ssl.TLSVersion.TLSv1_2
+
+
 def test_store_adapters_scoping_and_learning_store_revisions(isolated_db_ws: Path) -> None:
     db_path = isolated_db_ws / ".soclens_cache" / "soclens.db"
     stor_a = StorageManager(

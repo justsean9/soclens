@@ -291,6 +291,11 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         description='Path to PEM CA certificate bundle for corporate SSL inspection.',
     ),
     SettingSpec(
+        key='tls_min_version',  category='network',  label='Minimum TLS Version',
+        env_vars=('SOCLENS_TLS_MIN_VERSION',),  choices=('1.3', '1.2'),  default='1.3',
+        description='Minimum TLS protocol version for outbound HTTPS and database TLS connections (default 1.3; set 1.2 only for legacy appliances).',
+    ),
+    SettingSpec(
         key='https_proxy',  category='network',  label='HTTPS Proxy URL',
         env_vars=('HTTPS_PROXY', 'https_proxy'),  value_type='url',  mask_url_credentials=True,
         description='HTTPS proxy URL (e.g. http://proxy.corp:8080).',
@@ -409,6 +414,11 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         env_vars=('SOCLENS_MS_COPILOT_CLIENT_CERT_PATH', 'AZURE_CLIENT_CERTIFICATE_PATH'),
         value_type='path',
         description='Optional path to a PEM X.509 certificate + private key for Entra ID Service Principal certificate auth (replaces static client secret).',
+    ),
+    SettingSpec(
+        key='ms_copilot_client_cert_password',  category='ai',  label='MS Entra Client Cert Password',
+        env_vars=('SOCLENS_MS_COPILOT_CLIENT_CERT_PASSWORD', 'AZURE_CLIENT_CERTIFICATE_PASSWORD'),  secret=True,
+        description='Optional passphrase for decrypting a password-protected PKCS#8 PEM private key in ms_copilot_client_cert_path.',
     ),
     SettingSpec(
         key='ms_copilot_account',  category='ai',  label='Preferred MS Entra Account (UPN)',

@@ -154,27 +154,51 @@ class _MsalHttpClient:
         )
 
 
-def _load_client_cert_credential(cert_path: str) -> dict[str, Any]:
-    """Load an X.509 PEM certificate + private key for MSAL ConfidentialClientApplication."""
+def _load_client_cert_credential(
+    cert_path: str,
+    *,
+    cert_password: str | None = None,
+) -> dict[str, Any]:
+    """Load an X.509 PEM certificate + (optionally encrypted) PKCS#8 private key for MSAL."""
     resolved = Path(cert_path).expanduser()
     if not resolved.is_file():
         raise RuntimeError(f"Entra client certificate file not found: {resolved}")
     raw_bytes = resolved.read_bytes()
     if len(raw_bytes) > 262_144:
         raise RuntimeError(f"Entra client certificate file exceeds 256 KB limit: {resolved}")
-    pem_text = raw_bytes.decode("utf-8", errors="strict")
+    eff_password = cert_password
+    if eff_password is None:
+        eff_password = (
+            os.environ.get("SOCLENS_MS_COPILOT_CLIENT_CERT_PASSWORD")
+            or os.environ.get("AZURE_CLIENT_CERTIFICATE_PASSWORD")
+            or None
+        )
+    pw_bytes = eff_password.encode("utf-8") if eff_password else None
     try:
         cert = x509.load_pem_x509_certificate(raw_bytes)
-        serialization.load_pem_private_key(raw_bytes, password=None)
+        priv_key = serialization.load_pem_private_key(raw_bytes, password=pw_bytes)
     except Exception as exc:
         raise RuntimeError(
-            f"Invalid unencrypted PEM certificate/private key at {resolved}: {exc}"
+            f"Invalid or locked PEM certificate/private key at {resolved}: {exc}"
         ) from exc
+    key_size = getattr(priv_key, "key_size", None)
+    from cryptography.hazmat.primitives.asymmetric import rsa as _rsa_mod
+
+    if isinstance(priv_key, _rsa_mod.RSAPrivateKey) and isinstance(key_size, int) and key_size < 2048:
+        raise RuntimeError(
+            f"Entra client RSA private key at {resolved} is {key_size} bits; minimum 2048 bits required."
+        )
+    unencrypted_key_pem = priv_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     sha256_hex = cert.fingerprint(hashes.SHA256()).hex().upper()
     return {
-        "private_key": pem_text,
+        "private_key": unencrypted_key_pem,
         "thumbprint": sha256_hex,
-        "public_certificate": pem_text,
+        "public_certificate": cert_pem,
     }
 
 
@@ -351,6 +375,7 @@ class MicrosoftAuthManager:
         client_id: str,
         client_secret: str | None = None,
         client_cert_path: str | None = None,
+        client_cert_password: str | None = None,
         require_confidential: bool = False,
         allow_confidential: bool = True,
         session: requests.Session | None = None,
@@ -366,7 +391,11 @@ class MicrosoftAuthManager:
 
         credential: Any = None
         if allow_confidential and (eff_cert or eff_secret):
-            credential = _load_client_cert_credential(eff_cert) if eff_cert else eff_secret
+            credential = (
+                _load_client_cert_credential(eff_cert, cert_password=client_cert_password)
+                if eff_cert
+                else eff_secret
+            )
 
         if require_confidential and credential is None:
             raise RuntimeError(

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESGCMSIV
 
 from soclens.connectors.recorded_future.formatters import (
     normalize_alert_v3,
@@ -100,7 +100,10 @@ class MockAPIManager:
         key = base64.b64decode(key_b64.encode("ascii"))
         nonce = base64.b64decode(str(raw_cfg.get("nonce") or "").encode("ascii"))
         ciphertext = base64.b64decode(str(raw_cfg.get("ciphertext") or "").encode("ascii"))
-        plaintext = AESGCM(key).decrypt(nonce, ciphertext, b"soclens-mock-config-v1")
+        if raw_cfg.get("cipher") == "AES-256-GCM-SIV":
+            plaintext = AESGCMSIV(key).decrypt(nonce, ciphertext, b"soclens-mock-config-v2")
+        else:
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, b"soclens-mock-config-v1")
         parsed = json.loads(plaintext.decode("utf-8"))
         return parsed if isinstance(parsed, Mapping) else None
 
@@ -156,14 +159,14 @@ class MockAPIManager:
         }
         key = self._get_or_create_mock_key_locked()
         nonce = os.urandom(12)
-        encrypted = AESGCM(key).encrypt(
+        encrypted = AESGCMSIV(key).encrypt(
             nonce,
             json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-            b"soclens-mock-config-v1",
+            b"soclens-mock-config-v2",
         )
         envelope = {
             "format": "soclens-mock-config-v1",
-            "cipher": "AES-256-GCM",
+            "cipher": "AES-256-GCM-SIV",
             "nonce": base64.b64encode(nonce).decode("ascii"),
             "ciphertext": base64.b64encode(encrypted).decode("ascii"),
         }
