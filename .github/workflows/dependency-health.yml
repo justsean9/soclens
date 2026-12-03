@@ -1,6 +1,16 @@
 name: Dependency Health & Supply-Chain Audit
 
 on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - .github/requirements/**
+      - soclens/web/static/vendor/**
+      - .github/workflows/dependency-health.yml
   pull_request:
     branches:
       - main

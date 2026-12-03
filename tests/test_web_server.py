@@ -693,6 +693,7 @@ def test_admin_watchlists_add_remove_and_es_bundle_validation(tmp_path: Path) ->
 def test_create_app_discarded_without_lifespan_detaches_handler_and_disposes_storage_without_gc(
     tmp_path: Path,
 ) -> None:
+    gc.collect()
     pkg_logger = logging.getLogger("soclens")
     before = sum(isinstance(h, AppLogHandler) for h in pkg_logger.handlers)
 
