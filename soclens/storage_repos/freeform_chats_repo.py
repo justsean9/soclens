@@ -102,6 +102,7 @@ class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):
             "pinned": bool(row["pinned"]),
             "provider": str(row["provider"]),
             "model": str(row["model"]),
+            "persona_id": str(row.get("persona_id") or ""),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
             "message_count": int(message_count),
@@ -208,6 +209,7 @@ class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):
         pinned: bool = False,
         provider: str = "",
         model: str = "",
+        persona_id: str = "",
         owner_id: str | None = None,
         owner_workstation: str | None = None,
         is_shared: bool = False,
@@ -258,6 +260,7 @@ class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):
             "pinned": bool(pinned),
             "provider": safe_provider,
             "model": safe_model,
+            "persona_id": str(persona_id or "").strip()[:128],
             "created_at": now_iso,
             "updated_at": now_iso,
         }
@@ -342,6 +345,7 @@ class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):
         pinned: bool | None = None,
         provider: str | None = None,
         model: str | None = None,
+        persona_id: str | None = None,
         is_shared: bool | None = None,
         shared_with: _PyList[str] | None = None,
         actor_id: str | None = None,
@@ -373,6 +377,8 @@ class FreeformChatsRepoMixin(KnowledgeMaintenanceMixin):
             updates["provider"] = str(redact_sensitive_data(str(provider).strip()))[:64]
         if model is not None:
             updates["model"] = str(redact_sensitive_data(str(model).strip()))[:128]
+        if persona_id is not None:
+            updates["persona_id"] = str(persona_id).strip()[:128]
         if shared_with is not None:
             sw_list = self._parse_shared_with(shared_with)
             updates["shared_with_json"] = json.dumps(sw_list, separators=(",", ":"))

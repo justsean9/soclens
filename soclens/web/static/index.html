@@ -19,7 +19,7 @@
         <span id="sl-brand-logo" class="brand-logo">SL</span>
         <img id="sl-brand-logo-img" class="brand-logo-img sl-hidden" alt="Brand Logo" />
         <span id="sl-brand-title" class="brand-title">SOCLens</span>
-        <span id="sl-version-badge" class="proto-pill">v3.0</span>
+        <span id="sl-version-badge" class="proto-pill">v3.2</span>
         <span id="sl-profile-badge" class="status-pill" title="Active Profile and Database Dialect">default • sqlite</span>
         <span id="sl-brand-banner" class="brand-banner-pill sl-hidden" data-tone="info"></span>
         <span id="navActiveViewPill" class="nav-active-view-pill sl-hidden" title="Active View">AI Threat Hunt</span>
@@ -226,6 +226,8 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <select id="ffProviderSelect" class="select" style="width:auto;padding:3px 8px;" aria-label="LLM Provider"></select>
               <select id="ffModelSelect" class="select" style="width:auto;padding:3px 8px;" aria-label="LLM Model"></select>
+              <select id="ffPersonaSelect" class="select" style="width:auto;padding:3px 8px;" aria-label="SOC Persona"></select>
+              <span id="ffPersonaBadge" class="status-pill sl-hidden" title="Active SOC Persona"></span>
               <input id="ffManualModelInput" class="input ff-manual-model-input sl-hidden" type="text" placeholder="Custom model ID..." autocomplete="off" aria-label="Manual LLM Model ID" />
               <button id="ffRefreshModelsBtn" class="btn btn-xs btn-cyan" type="button" title="Probe available models for selected provider">Refresh Models</button>
               <span id="ffModelStatusBadge" class="status-pill" title="AI model discovery status">Models: cached</span>
@@ -451,6 +453,8 @@
               <div class="q-model-controls">
                 <select id="qProviderSelect" class="select q-model-select" aria-label="Queue AI Provider"></select>
                 <select id="qModelSelect" class="select q-model-select" aria-label="Queue AI Model"></select>
+                <select id="qPersonaSelect" class="select q-model-select" aria-label="Queue SOC Persona"></select>
+                <span id="qPersonaBadge" class="status-pill sl-hidden" title="Active Queue SOC Persona"></span>
               </div>
               <button class="btn btn-xs btn-accent-outline" id="qRunTriageBtn" type="button">Run AI Triage</button>
               <button class="btn btn-xs btn-warn sl-hidden" id="qMsAuthBtn" type="button" title="Sign in or manage Microsoft Entra ID authentication for Copilot">MS Auth</button>
@@ -722,6 +726,7 @@
   <script src="/static/views/chat/stream_renderer.js"></script>
   <script src="/static/views/chat/tools_trace_card.js"></script>
   <script src="/static/views/chat/scroll_controller.js"></script>
+  <script src="/static/views/chat/persona_picker.js"></script>
   <script src="/static/views/free_chat.js"></script>
 </body>
 </html>

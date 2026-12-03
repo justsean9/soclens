@@ -258,8 +258,13 @@ def _dump_sqlite_all_text(db_path: Path, storage: Any = None) -> str:
             ]
             for tbl in tables:
                 safe_tbl = tbl.replace('"', '""')
-                for row in conn.execute(f'SELECT * FROM "{safe_tbl}"').fetchall():
-                    parts.append(str(row))
+                try:
+                    for row in conn.execute(f'SELECT * FROM "{safe_tbl}"').fetchall():
+                        parts.append(str(row))
+                except sqlite3.OperationalError as exc:
+                    if "no such module: vec0" in str(exc).lower():
+                        continue
+                    raise
         finally:
             conn.close()
 
@@ -681,7 +686,6 @@ def test_t2_f03_01_uv_lock_excludes_uvicorn_standard_and_native_db_drivers() -> 
         "uvloop",
         "httptools",
         "watchfiles",
-        "websockets",
         "psycopg2",
         "psycopg2-binary",
         "asyncpg",

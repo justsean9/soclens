@@ -1642,7 +1642,7 @@ def test_splunk_es_detections_governance_and_client_methods() -> None:
         "dispatch_es_detection_backfill",
     }
     assert expected_mutating.issubset(FORBIDDEN_MUTATING_METHOD_NAMES)
-    assert len(READONLY_TOOL_NAMES) == 32
+    assert len(READONLY_TOOL_NAMES) == 35
     assert not (set(READONLY_TOOL_NAMES) & set(FORBIDDEN_MUTATING_METHOD_NAMES))
 
     # Pure-RBA _detect_action_capabilities: action.notable="0" stays False despite leftover rule_title

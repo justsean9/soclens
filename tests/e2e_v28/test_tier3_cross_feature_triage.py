@@ -731,7 +731,7 @@ def test_pair5_ai_policy_32_tools_gate_and_learning_mode_manual_vs_auto(
     assert pol_resp.status_code == 200
     pol_body = pol_resp.json()
     assert set(pol_body["readonly_tools"]) == set(READONLY_32_TOOLS)
-    assert len(pol_body["readonly_tools"]) == 32
+    assert len(pol_body["readonly_tools"]) == 35
 
     upd = client.patch(
         "/api/ai/policy",

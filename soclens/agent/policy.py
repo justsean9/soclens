@@ -218,6 +218,7 @@ class AIPolicyConfig:
     auto_env_discovery_enabled: bool = False
     auto_splunk_learning_enabled: bool = False
     auto_s1_learning_enabled: bool = False
+    auto_query_optimization_enabled: bool = True
     env_tenant_fields: list[str] = field(default_factory=lambda: list(DEFAULT_ENV_TENANT_FIELDS))
     cross_search_enabled: bool = True
     splunk_search_enabled: bool = True
@@ -244,6 +245,7 @@ class AIPolicyConfig:
         self.auto_env_discovery_enabled = _coerce_bool(self.auto_env_discovery_enabled, False)
         self.auto_splunk_learning_enabled = _coerce_bool(self.auto_splunk_learning_enabled, False)
         self.auto_s1_learning_enabled = _coerce_bool(self.auto_s1_learning_enabled, False)
+        self.auto_query_optimization_enabled = _coerce_bool(self.auto_query_optimization_enabled, True)
         self.env_tenant_fields = _normalize_env_tenant_fields(self.env_tenant_fields)
         self.cross_search_enabled = _coerce_bool(self.cross_search_enabled, True)
         self.splunk_search_enabled = _coerce_bool(self.splunk_search_enabled, True)
@@ -289,6 +291,7 @@ class AIPolicyConfig:
             "auto_env_discovery_enabled": self.auto_env_discovery_enabled,
             "auto_splunk_learning_enabled": self.auto_splunk_learning_enabled,
             "auto_s1_learning_enabled": self.auto_s1_learning_enabled,
+            "auto_query_optimization_enabled": self.auto_query_optimization_enabled,
             "env_tenant_fields": list(self.env_tenant_fields),
             "cross_search_enabled": self.cross_search_enabled,
             "splunk_search_enabled": self.splunk_search_enabled,
@@ -319,6 +322,7 @@ class AIPolicyConfig:
             auto_env_discovery_enabled=_coerce_bool(raw.get("auto_env_discovery_enabled"), False),
             auto_splunk_learning_enabled=_coerce_bool(raw.get("auto_splunk_learning_enabled"), False),
             auto_s1_learning_enabled=_coerce_bool(raw.get("auto_s1_learning_enabled"), False),
+            auto_query_optimization_enabled=_coerce_bool(raw.get("auto_query_optimization_enabled"), True),
             env_tenant_fields=_normalize_env_tenant_fields(raw.get("env_tenant_fields")),
             cross_search_enabled=_coerce_bool(raw.get("cross_search_enabled"), True),
             splunk_search_enabled=_coerce_bool(raw.get("splunk_search_enabled"), True),

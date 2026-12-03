@@ -165,6 +165,7 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
         status_callback: Callable[[str], None] | None = None,
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
+        persona: Any | None = None,
         _raw_model: str | None = None,
         model_fallback_reason: str | None = None,
     ) -> _AgentLoopOutcome:
@@ -355,10 +356,37 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
             latest_watermark = eff_init_wm or _str_or_none(getattr(client, "watermark", None))
             latest_done = True
 
+            from soclens.agent.orchestrator.context_folding import (
+                DirectLineFolder,
+                apply_observation_masking,
+            )
+            from soclens.agent.orchestrator.spill_cache import (
+                RunToolSpillCache,
+                reset_active_spill_cache,
+                set_active_spill_cache,
+            )
+            from soclens.llm_runtime.toon_compactor import compact_tool_result
+
+            spill_cache = RunToolSpillCache()
+            spill_token = set_active_spill_cache(spill_cache)
+            dl_folder = DirectLineFolder(fold_threshold_tokens=7000)
+
             policy = self._policy_store.load()
             permitted_initial = (
                 self._permitted_tools(policy) if mode == "full_investigation" else []
             )
+            raw_persona_tools = getattr(persona, "allowed_tools", None) if persona is not None else None
+            persona_allowed_set: set[str] | None = (
+                {str(t).strip() for t in raw_persona_tools if str(t).strip()}
+                if isinstance(raw_persona_tools, Sequence)
+                and not isinstance(raw_persona_tools, (str, bytes))
+                and len(raw_persona_tools) > 0
+                else None
+            )
+            if persona_allowed_set is not None:
+                permitted_initial = [
+                    spec for spec in permitted_initial if spec.name in persona_allowed_set
+                ]
             sys_prompt, messages, prompt_audit_payload = prompt_builder(
                 is_copilot, permitted_initial, policy
             )
@@ -399,6 +427,7 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                     ("ioc_sightings", "IOC sighting", "IOC sightings"),
                     ("alerts_history", "historical alert", "historical alerts"),
                     ("knowledge_hits", "SOC knowledge entry", "SOC knowledge entries"),
+                    ("entity_graph_hits", "entity graph node", "entity graph nodes"),
                 ):
                     stat_val = int(precheck_stats.get(stat_key) or 0)
                     if stat_val > 0:
@@ -456,7 +485,9 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
             ask_only_followup_done = False
 
             initial_max_steps = (
-                clamped_override if clamped_override is not None else policy.max_tool_steps
+                min(policy.max_tool_steps, clamped_override)
+                if clamped_override is not None
+                else policy.max_tool_steps
             )
             max_turns = 2 if mode == "ask_only" else max(initial_max_steps + 4, 6)
             turn_idx = 0
@@ -488,7 +519,9 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                     return _outcome(status="cancelled", answer_markdown="Halted by AI Kill Switch.")
 
                 effective_max_steps = (
-                    clamped_override if clamped_override is not None else policy.max_tool_steps
+                    min(policy.max_tool_steps, clamped_override)
+                    if clamped_override is not None
+                    else policy.max_tool_steps
                 )
                 if mode == "full_investigation":
                     max_turns = max(max_turns, effective_max_steps + 4)
@@ -501,6 +534,10 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                     and executed_steps < effective_max_steps
                 ):
                     permitted_now = self._permitted_tools(policy)
+                    if persona_allowed_set is not None:
+                        permitted_now = [
+                            spec for spec in permitted_now if spec.name in persona_allowed_set
+                        ]
                     allowed_tool_names = {spec.name for spec in permitted_now}
                     if not is_copilot:
                         schemas = self._registry.openai_schemas(allowed_names=allowed_tool_names)
@@ -524,6 +561,9 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                         chat_kwargs["thinking_callback"] = thinking_redactor.feed
                 if status_callback is not None and _client_accepts_kwarg(client, "status_callback"):
                     chat_kwargs["status_callback"] = _emit_status
+                persona_temp = getattr(persona, "temperature", None) if persona is not None else None
+                if persona_temp is not None and _client_accepts_kwarg(client, "temperature"):
+                    chat_kwargs["temperature"] = float(persona_temp)
                 if synthesis_requested:
                     _emit_status("Synthesizing final response…")
                 elif is_copilot:
@@ -539,13 +579,39 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                             chat_kwargs["conversation_id"] = latest_conv_id
                         send_messages = messages
                     else:
-                        chat_kwargs["system_prompt"] = None
-                        if latest_conv_id:
-                            chat_kwargs["conversation_id"] = latest_conv_id
-                        send_messages = copilot_turn_messages
+                        masked_msgs = apply_observation_masking(
+                            copilot_turn_messages,
+                            keep_recent_tool_turns=3,
+                            is_copilot=True,
+                        )
+                        if dl_folder.should_fold():
+                            folded_text = dl_folder.build_folded_state(
+                                question=str(prompt_audit_payload.get("question") or ""),
+                                persona_name=getattr(persona, "name", "") if persona is not None else "",
+                                observations=collected_observations,
+                                executed_tool_calls=executed_tool_calls,
+                            )
+                            latest_conv_id = None
+                            if isinstance(client, LocalLLMClient):
+                                client._initial_conversation_id = None
+                                tr_fold = getattr(client, "_copilot_transport", None)
+                                if tr_fold is not None:
+                                    tr_fold.conversation_id = None
+                            chat_kwargs["system_prompt"] = sys_prompt
+                            chat_kwargs.pop("conversation_id", None)
+                            send_messages = [{"role": "user", "content": folded_text}, *masked_msgs]
+                        else:
+                            chat_kwargs["system_prompt"] = None
+                            if latest_conv_id:
+                                chat_kwargs["conversation_id"] = latest_conv_id
+                            send_messages = masked_msgs
                 else:
                     chat_kwargs["system_prompt"] = sys_prompt
-                    send_messages = messages
+                    send_messages = (
+                        apply_observation_masking(messages, keep_recent_tool_turns=3, is_copilot=False)
+                        if turn_idx > 1
+                        else messages
+                    )
                     if tools_param:
                         chat_kwargs["tools"] = tools_param
 
@@ -623,6 +689,12 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                 resp_model_str = _str_or_none(resp.get("model"))
                 if resp_model_str is not None:
                     resolved_model = resp_model_str
+                if is_copilot:
+                    dl_folder.record_turn_tokens(
+                        send_messages,
+                        system_prompt=chat_kwargs.get("system_prompt"),
+                        response_text=str(resp.get("content") or ""),
+                    )
                 latest_conv_id = (
                     _str_or_none(resp.get("conversation_id"))
                     or _str_or_none(getattr(client, "conversation_id", None))
@@ -1304,6 +1376,55 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                         )
                         break
 
+                    if persona_allowed_set is not None and tool_name not in persona_allowed_set:
+                        reason = f"Tool '{tool_name}' is outside active persona tool scope."
+                        self._audit(
+                            run_id=run_id,
+                            event_key=event_key,
+                            provider=provider_name,
+                            mode=mode,
+                            event_type="blocked_action",
+                            tool_name=tool_name,
+                            allowed=False,
+                            reason=reason,
+                            payload={"rule": "persona_tool_scope"},
+                        )
+                        blocked_actions.append(
+                            {
+                                "tool_name": tool_name,
+                                "rule": "persona_tool_scope",
+                                "reason": reason,
+                                "arguments": redact_sensitive_data(tool_args),
+                            }
+                        )
+                        _emit_tool_event(
+                            {
+                                "kind": "tool_blocked",
+                                "tool_name": tool_name,
+                                "rule": "persona_tool_scope",
+                                "reason": reason,
+                            }
+                        )
+                        turn_tool_messages.append(
+                            self._format_tool_feedback_message(
+                                call_id=call["id"],
+                                tool_name=tool_name,
+                                ok=False,
+                                body=json.dumps(
+                                    {
+                                        "ok": False,
+                                        "blocked": True,
+                                        "rule": "persona_tool_scope",
+                                        "reason": reason,
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                is_copilot=is_copilot,
+                                source=call_source,
+                            )
+                        )
+                        continue
+
                     _emit_status(
                         f"Executing read-only tool: {tool_name} (step {executed_steps + 1}/{effective_max_steps})…"
                     )
@@ -1315,6 +1436,9 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                             "step": executed_steps + 1,
                         }
                     )
+                    import time as _time_mod
+
+                    _tool_t0 = _time_mod.monotonic()
                     exec_res = self._registry.execute(
                         tool_name,
                         tool_args,
@@ -1325,6 +1449,26 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                         event_key=event_key,
                         provider=provider_name,
                     )
+                    _tool_dur_ms = (_time_mod.monotonic() - _tool_t0) * 1000.0
+                    try:
+                        from soclens.agent.learning.query_telemetry import (
+                            record_tool_query_telemetry,
+                        )
+
+                        stor_ref = getattr(self, "_resolve_storage", lambda: None)()
+                        if stor_ref is not None:
+                            record_tool_query_telemetry(
+                                stor_ref,
+                                run_id=run_id,
+                                event_key=event_key,
+                                tool_name=tool_name,
+                                tool_args=tool_args,
+                                tool_output=exec_res.get("result") if isinstance(exec_res, Mapping) else exec_res,
+                                duration_ms=_tool_dur_ms,
+                                tenant_fields=getattr(policy, "env_tenant_fields", ()),
+                            )
+                    except Exception:
+                        pass
 
                     if exec_res.get("blocked"):
                         blocked_sig_counts[sig] = blocked_sig_counts.get(sig, 0) + 1
@@ -1406,7 +1550,13 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
 
                     if exec_res.get("ok"):
                         redacted_obj = redact_sensitive_data(exec_res.get("result"))
-                        serialized = json.dumps(redacted_obj, ensure_ascii=False, default=str)
+                        spill_cache.store(call["id"], tool_name=tool_name, payload=redacted_obj)
+                        comp = compact_tool_result(
+                            redacted_obj,
+                            call_id=call["id"],
+                            is_copilot=is_copilot,
+                        )
+                        serialized = comp.raw_json_redacted
                         res_hash = _hash_text(serialized)
                         if (
                             len(serialized) >= _IDENTICAL_RESULT_STUB_MIN_CHARS
@@ -1420,7 +1570,10 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                         else:
                             if len(serialized) >= _IDENTICAL_RESULT_STUB_MIN_CHARS:
                                 seen_large_results[res_hash] = tool_name
-                            tool_text = _truncate_for_llm(serialized, _MAX_TOOL_RESULT_LLM_CHARS)
+                            if is_copilot or comp.spilled or comp.savings_pct >= 15.0:
+                                tool_text = comp.compacted_text
+                            else:
+                                tool_text = _truncate_for_llm(serialized, _MAX_TOOL_RESULT_LLM_CHARS)
 
                         executed_tool_calls.append(
                             {
@@ -1428,6 +1581,8 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                                 "arguments": redact_sensitive_data(tool_args),
                                 "ok": True,
                                 "summary": tool_text[:300],
+                                "compaction": comp.to_metadata(),
+                                "toon_output": comp.compacted_text if comp.format == "toon" else "",
                             }
                         )
                         if len(collected_matched_findings) < _MAX_MATCHED_FINDINGS:
@@ -1466,6 +1621,8 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                                 "ok": True,
                                 "summary": tool_text[:300],
                                 "step": executed_steps,
+                                "compaction": comp.to_metadata(),
+                                "toon_output": comp.compacted_text if comp.format == "toon" else "",
                             }
                         )
                         _emit_thinking(
@@ -1693,6 +1850,11 @@ class OrchestratorLoopMixin(OrchestratorPromptsMixin):
                         )
                         if isinstance(restored_transport_stop, threading.Event):
                             cur_transport._stop_event = restored_transport_stop
+            try:
+                spill_cache.clear()
+                reset_active_spill_cache(spill_token)
+            except Exception:
+                pass
             if active_client_id is not None:
                 with self._active_clients_lock:
                     rem = self._active_client_ids.get(active_client_id, 0) - 1

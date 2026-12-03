@@ -70,6 +70,7 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
             "auto_env_discovery_enabled",
             "auto_splunk_learning_enabled",
             "auto_s1_learning_enabled",
+            "auto_query_optimization_enabled",
             "env_tenant_fields",
             "cross_search_enabled",
             "splunk_search_enabled",
@@ -96,6 +97,7 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
             "auto_env_discovery_enabled",
             "auto_splunk_learning_enabled",
             "auto_s1_learning_enabled",
+            "auto_query_optimization_enabled",
             "cross_search_enabled",
             "splunk_search_enabled",
             "splunk_es_enabled",
@@ -134,6 +136,7 @@ async def update_ai_policy_endpoint(request: Request) -> JSONResponse:
             "auto_env_discovery_enabled",
             "auto_splunk_learning_enabled",
             "auto_s1_learning_enabled",
+            "auto_query_optimization_enabled",
             "env_tenant_fields",
         )
         for lk_field in admin_only_learning_fields:

@@ -102,6 +102,7 @@ async def ai_threads_endpoint(request: Request) -> JSONResponse:
     if shared_with:
         is_shared = True
     provider = _normalize_optional_provider(body.get("provider")) or ""
+    persona_id = str(body.get("persona_id") or "").strip()[:128]
     model = (
         _normalize_request_model(
             body.get("model"),
@@ -127,6 +128,7 @@ async def ai_threads_endpoint(request: Request) -> JSONResponse:
                 owner_workstation=owner_ws,
                 is_shared=is_shared,
                 shared_with=shared_with,
+                persona_id=persona_id,
             )
             created = runtime.storage.create_freeform_thread(
                 thread_id=thread_id,
@@ -254,6 +256,11 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
         if "provider" in body and body.get("provider") is not None
         else None
     )
+    persona_id = (
+        str(body.get("persona_id") or "").strip()[:128]
+        if "persona_id" in body and body.get("persona_id") is not None
+        else None
+    )
     model = (
         (
             _normalize_request_model(
@@ -273,6 +280,7 @@ async def ai_thread_detail_endpoint(request: Request) -> JSONResponse:
                 runtime.storage.update_freeform_thread,
                 is_shared=is_shared,
                 shared_with=shared_with,
+                persona_id=persona_id,
                 actor_id=viewer_id,
                 enforce_ownership=True,
             )
@@ -327,15 +335,21 @@ async def queue_chats_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "event_key is required."}, status_code=400)
     title = str(body.get("title") or "").strip()[:160]
     chat_id = str(body.get("chat_id") or "").strip()[:128] or None
+    persona_id = str(body.get("persona_id") or "").strip()[:128]
     analyst_id, _ = _active_analyst(runtime, request)
 
     def _create() -> tuple[dict[str, Any], int]:
         try:
+            qchat_kw = _filter_supported_kwargs(
+                runtime.storage.create_queue_item_chat,
+                persona_id=persona_id,
+            )
             chat = runtime.storage.create_queue_item_chat(
                 event_key,
                 chat_id=chat_id,
                 title=title,
                 created_by=analyst_id,
+                **qchat_kw,
             )
         except (sqlite3.IntegrityError, IntegrityError):
             return {"ok": False, "error": f"Chat already exists: {chat_id}"}, 409
@@ -433,24 +447,35 @@ async def queue_chat_detail_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     title = str(body.get("title") or "").strip()[:160]
+    persona_id = (
+        str(body.get("persona_id") or "").strip()[:128]
+        if "persona_id" in body and body.get("persona_id") is not None
+        else None
+    )
     event_key_body = str(body.get("event_key") or "").strip()
-    if not title:
-        return JSONResponse({"ok": False, "error": "title is required."}, status_code=400)
+    if not title and persona_id is None:
+        return JSONResponse({"ok": False, "error": "title or persona_id is required."}, status_code=400)
 
     def _rename() -> tuple[dict[str, Any], int]:
         ren_kw = _filter_supported_kwargs(
             runtime.storage.rename_queue_item_chat,
             event_key=event_key_body or None,
+            persona_id=persona_id,
         )
-        updated = runtime.storage.rename_queue_item_chat(chat_id, title=title, **ren_kw)
+        updated = runtime.storage.rename_queue_item_chat(chat_id, title=title or None, **ren_kw)
         if updated is None and chat_id == "default" and event_key_body:
+            qchat_kw = _filter_supported_kwargs(
+                runtime.storage.create_queue_item_chat,
+                persona_id=persona_id or "",
+            )
             runtime.storage.create_queue_item_chat(
                 event_key_body,
                 chat_id="default",
-                title=title,
+                title=title or "Main Triage Chat",
                 created_by=analyst_id,
+                **qchat_kw,
             )
-            updated = runtime.storage.rename_queue_item_chat(chat_id, title=title, **ren_kw)
+            updated = runtime.storage.rename_queue_item_chat(chat_id, title=title or None, **ren_kw)
         if updated is None:
             return {"ok": False, "error": f"Queue chat not found: {chat_id}"}, 404
         runtime.sse_bus.publish(
@@ -555,6 +580,8 @@ async def chat_presence_endpoint(request: Request) -> JSONResponse:
                     ttl = 90.0
                 else:
                     live_payload = {"status": "typing"}
+                    if body.get("persona_id") is not None:
+                        live_payload["persona_id"] = str(body.get("persona_id") or "").strip()[:128]
                     ttl = 14.0
                 runtime.storage.upsert_live_chat_state(
                     scope_type=scope_type,

@@ -1738,6 +1738,20 @@
       return;
     }
 
+    if (activeInspTab === "entity_graph") {
+      if (window.SOCLensEntityGraphPanel) {
+        window.SOCLensEntityGraphPanel.mount(body, { canMutate: isAdminMode() });
+      }
+      return;
+    }
+
+    if (activeInspTab === "query_opt") {
+      if (window.SOCLensQueryOptimizationPanel) {
+        window.SOCLensQueryOptimizationPanel.mount(body, { canMutate: isAdminMode() });
+      }
+      return;
+    }
+
     if (!entry) {
       body.appendChild(el("div", { className: "setting-row-card", style: { gridTemplateColumns: "1fr" } },
         "Select a SOC Knowledge entry on the left to inspect, edit, guard-scan, or view revisions."));
@@ -2419,6 +2433,8 @@
       ["simulator", "3. AI Retrieval Simulator"],
       ["seed", "4. Base Seed Files"],
       ["envmap", "5. Env Map (Splunk, S1 & Tenants)"],
+      ["entity_graph", "6. Entity Graph (CIM/ES/S1)"],
+      ["query_opt", "7. Query Optimization & Sandbox"],
     ]) {
       const tb = el("button", {
         type: "button",

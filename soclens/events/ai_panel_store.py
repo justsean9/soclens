@@ -67,6 +67,7 @@ class EventAIPanelEntry:
     chat_id: str = ""
     chat_title: str = ""
     analyst_id: str = ""
+    persona_id: str = ""
     thinking_steps: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,6 +93,7 @@ class EventAIPanelEntry:
             "chat_id": self.chat_id,
             "chat_title": _redact_text(self.chat_title),
             "analyst_id": _redact_text(self.analyst_id),
+            "persona_id": str(self.persona_id or ""),
         }
 
     @classmethod
@@ -140,6 +142,7 @@ class EventAIPanelEntry:
             chat_id=_first_str(raw.get("chat_id"), ignore_dash=False),
             chat_title=_redact_text(_first_str(raw.get("chat_title"), ignore_dash=False)),
             analyst_id=_redact_text(_first_str(raw.get("analyst_id"), ignore_dash=False)),
+            persona_id=_first_str(raw.get("persona_id"), ignore_dash=False),
             thinking_steps=thinking_steps,
         )
 
@@ -434,6 +437,7 @@ class EventAIStore:
         chat_id: str = "",
         chat_title: str = "",
         analyst_id: str = "",
+        persona_id: str = "",
         profile_name: str | None = None,
     ) -> EventAIPanelEntry:
         """Attach an ``InvestigationResult`` panel to ``event`` and persist atomically."""
@@ -455,6 +459,7 @@ class EventAIStore:
             chat_id=str(chat_id or "").strip()[:128],
             chat_title=_redact_text(str(chat_title or "").strip()[:256]),
             analyst_id=_redact_text(str(analyst_id or "").strip()[:128]),
+            persona_id=str(persona_id or "").strip()[:128],
             thinking_steps=_sanitize_thinking_steps(getattr(result, "thinking_steps", None) or []),
         )
         stor = self._storage

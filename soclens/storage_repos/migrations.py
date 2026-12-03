@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger("soclens.storage_repos.migrations")
 
-SCHEMA_VERSION: int = 2
+SCHEMA_VERSION: int = 3
 POSTGRES_SYNC_CHANNEL: str = "soclens_sync"
 
 POSTGRES_GIN_INDEX_STATEMENTS: tuple[str, ...] = (
@@ -38,6 +38,12 @@ POSTGRES_GIN_INDEX_STATEMENTS: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS idx_soc_learnings_fts_gin "
         "ON soc_learnings USING gin ("
         "to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, '') || ' ' || coalesce(tags_text, ''))"
+        ")"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_soc_entities_fts_gin "
+        "ON soc_entities USING gin ("
+        "to_tsvector('english', coalesce(canonical_name, '') || ' ' || coalesce(display_name, '') || ' ' || coalesce(aliases_json, ''))"
         ")"
     ),
 )
@@ -207,6 +213,133 @@ def _migration_v2_postgres_pk_gin_and_kdf(conn: Any, dialect: str) -> None:
     ensure_composite_pks_and_indexes(conn, dialect)
 
 
+def _add_column_if_missing(
+    conn: Any,
+    insp: Any,
+    table_name: str,
+    col_name: str,
+    ddl_by_dialect: dict[str, str],
+    dialect: str,
+) -> None:
+    """Idempotently add a column to an existing table if it is not yet present."""
+    with contextlib.suppress(SQLAlchemyError):
+        if not insp.has_table(table_name):
+            return
+        cols = {str(c.get("name") or "").lower() for c in insp.get_columns(table_name)}
+        if col_name.lower() in cols:
+            return
+        ddl = ddl_by_dialect.get(dialect) or ddl_by_dialect.get("default")
+        if ddl:
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {ddl}"))
+
+
+def _try_enable_sqlite_vec(conn: Any) -> bool:
+    """Load sqlite-vec into an active SQLite connection and create vec0 table when supported."""
+    try:
+        import sqlite_vec  # type: ignore[import-untyped]
+    except ImportError:
+        return False
+    try:
+        raw_conn = getattr(conn, "connection", None)
+        driver_conn = getattr(raw_conn, "driver_connection", None) or getattr(
+            raw_conn, "connection", raw_conn
+        )
+        if driver_conn is None or not hasattr(driver_conn, "enable_load_extension"):
+            return False
+        driver_conn.enable_load_extension(True)
+        try:
+            sqlite_vec.load(driver_conn)
+        finally:
+            with contextlib.suppress(Exception):
+                driver_conn.enable_load_extension(False)
+        conn.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS soc_learnings_vec USING vec0("
+                "learning_id TEXT PRIMARY KEY, "
+                "embedding float[384])"
+            )
+        )
+        return True
+    except Exception as exc:
+        logger.debug("sqlite-vec virtual table skipped: %s", exc)
+        return False
+
+
+def _migration_v3_personas_entity_graph_and_query_telemetry(conn: Any, dialect: str) -> None:
+    """v3: Add persona_id / metadata_json / locked columns, FTS5/GIN entity indexes, and vector tables."""
+    _facade = sys.modules.get("soclens.storage_repos.migrations")
+    _inspect = getattr(_facade, "inspect", inspect) if _facade is not None else inspect
+    insp = _inspect(conn)
+
+    persona_col_ddl = {
+        "sqlite": "persona_id VARCHAR(128) NOT NULL DEFAULT ''",
+        "postgres": "persona_id VARCHAR(128) NOT NULL DEFAULT ''",
+        "mysql": "persona_id VARCHAR(128) NOT NULL DEFAULT ''",
+    }
+    for tbl in ("freeform_threads", "queue_item_chats", "event_ai_panels", "ai_runs"):
+        _add_column_if_missing(conn, insp, tbl, "persona_id", persona_col_ddl, dialect)
+
+    _add_column_if_missing(
+        conn,
+        insp,
+        "soc_learnings",
+        "metadata_json",
+        {
+            "sqlite": "metadata_json TEXT NOT NULL DEFAULT '{}'",
+            "postgres": "metadata_json TEXT NOT NULL DEFAULT '{}'",
+            "mysql": "metadata_json TEXT NOT NULL",
+        },
+        dialect,
+    )
+    _add_column_if_missing(
+        conn,
+        insp,
+        "soc_learnings",
+        "locked",
+        {
+            "sqlite": "locked BOOLEAN NOT NULL DEFAULT 0",
+            "postgres": "locked BOOLEAN NOT NULL DEFAULT FALSE",
+            "mysql": "locked TINYINT(1) NOT NULL DEFAULT 0",
+        },
+        dialect,
+    )
+
+    if dialect == "sqlite":
+        conn.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS soc_entities_fts USING fts5("
+                "entity_id UNINDEXED, "
+                "entity_type UNINDEXED, "
+                "canonical_name, "
+                "display_name, "
+                "aliases_text, "
+                "attributes_text)"
+            )
+        )
+        _try_enable_sqlite_vec(conn)
+    elif dialect == "postgres":
+        with contextlib.suppress(SQLAlchemyError):
+            conn.execute(text(POSTGRES_GIN_INDEX_STATEMENTS[-1]))
+        with contextlib.suppress(SQLAlchemyError):
+            has_vec = conn.execute(
+                text("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
+            ).first()
+            if has_vec is not None:
+                conn.execute(
+                    text("ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS embedding vector(384)")
+                )
+
+    if dialect in ("sqlite", "postgres"):
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS ix_soc_entities_type_name ON soc_entities (entity_type, canonical_name)",
+            "CREATE INDEX IF NOT EXISTS ix_soc_entity_edges_src_rel ON soc_entity_edges (src_entity_id, rel_type, valid_until)",
+            "CREATE INDEX IF NOT EXISTS ix_soc_entity_edges_dst_rel ON soc_entity_edges (dst_entity_id, rel_type, valid_until)",
+            "CREATE INDEX IF NOT EXISTS ix_query_telemetry_conn_scope ON query_telemetry (connector, target_scope, created_at)",
+        ):
+            with contextlib.suppress(SQLAlchemyError):
+                conn.execute(text(idx_sql))
+
+
 MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration(
         version=1,
@@ -219,6 +352,12 @@ MIGRATIONS: tuple[SchemaMigration, ...] = (
         name="postgres_pk_gin_and_kdf_v2",
         description="PostgreSQL composite primary key migration fix, GIN full-text indexes, and KDF v2.",
         apply_fn=_migration_v2_postgres_pk_gin_and_kdf,
+    ),
+    SchemaMigration(
+        version=3,
+        name="personas_entity_graph_and_query_telemetry_v3",
+        description="v3 schema: soc_personas, soc_entities, soc_entity_edges, query_telemetry, FTS5/GIN, and vector tables.",
+        apply_fn=_migration_v3_personas_entity_graph_and_query_telemetry,
     ),
 )
 
@@ -233,6 +372,7 @@ def run_schema_migrations(
     # Always ensure baseline FTS / composite PK / GIN invariants even on pre-populated DBs
     _migration_v1_baseline(conn, norm_dialect)
     ensure_composite_pks_and_indexes(conn, norm_dialect)
+    _migration_v3_personas_entity_graph_and_query_telemetry(conn, norm_dialect)
 
     existing_rows = conn.execute(sa_select(schema_migrations_table.c.version)).all()
     applied_versions = {int(r[0]) for r in existing_rows if r and r[0] is not None}

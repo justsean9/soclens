@@ -451,6 +451,7 @@ def test_t1_f04_02_storage_db_never_persists_settings_api_keys_or_vault_refs(
             dumped = "\n".join(
                 str(row)
                 for table in tables
+                if not table.startswith("soc_learnings_vec")
                 for row in conn.execute(f'SELECT * FROM "{table}"').fetchall()
             )
         raw_db_bytes = cfg.sqlite_path.read_bytes().decode("latin-1", errors="ignore")

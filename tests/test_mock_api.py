@@ -701,7 +701,13 @@ def test_shared_db_isolation_blocks_real_history_knowledge_and_rf_fallback(tmp_p
             policy=pol,
         )
         assert precheck_txt == ""
-        assert precheck_stats == {"ioc_sightings": 0, "alerts_history": 0, "prior_panels": 0, "knowledge_hits": 0}
+        assert precheck_stats == {
+            "ioc_sightings": 0,
+            "alerts_history": 0,
+            "prior_panels": 0,
+            "knowledge_hits": 0,
+            "entity_graph_hits": 0,
+        }
         assert runtime.ai_orchestrator._build_knowledge_system_block(policy=pol, query_text="SecretMegaBank") == ""
 
         # 2. Local DB tools return isolated sanitized results ONLY (never real DB secrets)

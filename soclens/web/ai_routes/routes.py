@@ -9,6 +9,15 @@ from .chat_investigate import (
     ai_investigate_endpoint,
     ai_panels_endpoint,
 )
+from .entities import (
+    knowledge_entities_centrality_endpoint,
+    knowledge_entities_duplicates_endpoint,
+    knowledge_entities_graph_endpoint,
+    knowledge_entities_list_endpoint,
+    knowledge_entities_merge_endpoint,
+    knowledge_entities_path_endpoint,
+    knowledge_entity_pin_endpoint,
+)
 from .knowledge import (
     knowledge_approve_endpoint,
     knowledge_cleanup_legacy_endpoint,
@@ -41,12 +50,27 @@ from .microsoft_auth import (
     ai_microsoft_auth_logout_endpoint,
     ai_microsoft_auth_status_endpoint,
 )
+from .personas import (
+    ai_persona_create_endpoint,
+    ai_persona_detail_endpoint,
+    ai_persona_export_endpoint,
+    ai_persona_import_endpoint,
+    ai_persona_reset_endpoint,
+    ai_personas_list_endpoint,
+)
 from .policy_models import (
     ai_kill_switch_endpoint,
     ai_models_endpoint,
     audit_log_endpoint,
     get_ai_policy_endpoint,
     update_ai_policy_endpoint,
+)
+from .query_optimization import (
+    knowledge_query_benchmark_endpoint,
+    knowledge_query_optimize_endpoint,
+    knowledge_query_scorecard_endpoint,
+    knowledge_query_strategy_lock_endpoint,
+    knowledge_query_telemetry_endpoint,
 )
 from .run_tracker import (
     ai_run_detail_endpoint,
@@ -87,6 +111,12 @@ AI_ROUTES: list[Route] = [
     Route("/api/ai/policy", update_ai_policy_endpoint, methods=["POST", "PATCH"]),
     Route("/api/ai/kill-switch", ai_kill_switch_endpoint, methods=["POST"]),
     Route("/api/ai/models", ai_models_endpoint, methods=["GET"]),
+    Route("/api/ai/personas", ai_personas_list_endpoint, methods=["GET"]),
+    Route("/api/ai/personas", ai_persona_create_endpoint, methods=["POST"]),
+    Route("/api/ai/personas/import", ai_persona_import_endpoint, methods=["POST"]),
+    Route("/api/ai/personas/{persona_id:str}/export", ai_persona_export_endpoint, methods=["GET"]),
+    Route("/api/ai/personas/{persona_id:str}/reset", ai_persona_reset_endpoint, methods=["POST"]),
+    Route("/api/ai/personas/{persona_id:str}", ai_persona_detail_endpoint, methods=["GET", "PUT", "PATCH", "DELETE"]),
     Route("/api/audit", audit_log_endpoint, methods=["GET"]),
     Route("/api/ai/audit", audit_log_endpoint, methods=["GET"]),
     Route("/api/knowledge", knowledge_list_endpoint, methods=["GET"]),
@@ -129,4 +159,16 @@ AI_ROUTES: list[Route] = [
     Route("/api/learnings/{entry_id}/revisions", knowledge_revisions_endpoint, methods=["GET"]),
     Route("/api/knowledge/{entry_id}", knowledge_delete_endpoint, methods=["DELETE"]),
     Route("/api/learnings/{entry_id}", knowledge_delete_endpoint, methods=["DELETE"]),
+    Route("/api/knowledge/entities", knowledge_entities_list_endpoint, methods=["GET"]),
+    Route("/api/knowledge/entities/graph", knowledge_entities_graph_endpoint, methods=["GET"]),
+    Route("/api/knowledge/entities/path", knowledge_entities_path_endpoint, methods=["GET"]),
+    Route("/api/knowledge/entities/centrality", knowledge_entities_centrality_endpoint, methods=["GET"]),
+    Route("/api/knowledge/entities/duplicates", knowledge_entities_duplicates_endpoint, methods=["GET"]),
+    Route("/api/knowledge/entities/merge", knowledge_entities_merge_endpoint, methods=["POST"]),
+    Route("/api/knowledge/entities/{entity_id:str}/pin", knowledge_entity_pin_endpoint, methods=["POST"]),
+    Route("/api/knowledge/query-scorecard", knowledge_query_scorecard_endpoint, methods=["GET"]),
+    Route("/api/knowledge/query-telemetry", knowledge_query_telemetry_endpoint, methods=["GET"]),
+    Route("/api/knowledge/query-optimize", knowledge_query_optimize_endpoint, methods=["POST"]),
+    Route("/api/knowledge/query-benchmark", knowledge_query_benchmark_endpoint, methods=["POST"]),
+    Route("/api/knowledge/query-strategies/{entry_id:str}/lock", knowledge_query_strategy_lock_endpoint, methods=["POST"]),
 ]

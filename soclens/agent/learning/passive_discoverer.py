@@ -94,6 +94,55 @@ class PassiveEnvironmentDiscoverer:
                 merged.append(cand)
         return merged
 
+    def extract_entity_graph(
+        self,
+        *,
+        tool_name: str,
+        tool_output: Any,
+        storage: Any,
+        tenant_fields: Sequence[str] | None = None,
+    ) -> dict[str, int]:
+        """Extract CIM/ES/S1/RF entities and edges from ``tool_output`` into ``storage``."""
+        if storage is None or tool_output is None or not callable(getattr(storage, "upsert_entity", None)):
+            return {"entities": 0, "edges": 0}
+        if isinstance(tool_output, Mapping) and (tool_output.get("ok") is False or tool_output.get("blocked") is True):
+            return {"entities": 0, "edges": 0}
+
+        rows: list[Mapping[str, Any]] = []
+        if isinstance(tool_output, Mapping):
+            for key in ("results", "notables", "findings", "threats", "agents", "activities", "alerts", "entities", "assets", "identities", "items", "events"):
+                val = tool_output.get(key)
+                if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
+                    rows.extend(r for r in val if isinstance(r, Mapping))
+            if not rows:
+                rows.append(tool_output)
+        elif isinstance(tool_output, Sequence) and not isinstance(tool_output, (str, bytes)):
+            rows.extend(r for r in tool_output if isinstance(r, Mapping))
+        if not rows:
+            return {"entities": 0, "edges": 0}
+
+        from soclens.agent.learning.entity_extractors import (
+            GraphExtractionBatch,
+            extract_rf_entities,
+            extract_s1_entities,
+            extract_splunk_cim_entities,
+            extract_splunk_es_entities,
+        )
+
+        batch = GraphExtractionBatch(tenant_fields=_normalize_env_tenant_fields(tenant_fields))
+        clean_tool = str(tool_name or "").strip().lower()
+        if clean_tool.startswith("splunk_es_"):
+            extract_splunk_es_entities(rows, batch, source_tool=clean_tool)
+            extract_splunk_cim_entities(rows, batch, source_tool=clean_tool)
+        elif clean_tool.startswith("splunk_"):
+            extract_splunk_cim_entities(rows, batch, source_tool=clean_tool)
+            extract_splunk_es_entities(rows, batch, source_tool=clean_tool)
+        elif clean_tool.startswith("s1_"):
+            extract_s1_entities(rows, batch, source_tool=clean_tool)
+        elif clean_tool.startswith("rf_"):
+            extract_rf_entities(rows, batch, source_tool=clean_tool)
+        return batch.persist(storage)
+
     def _extract_tenant_and_fp_candidates(
         self,
         *,

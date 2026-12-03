@@ -296,6 +296,7 @@ def test_t3_f04_f05_secret_redaction_and_no_vault_creds_across_storage_dialects(
         dumped = "\n".join(
             str(row)
             for tbl in tables
+            if not tbl.startswith("soc_learnings_vec")
             for row in conn.execute(f'SELECT * FROM "{tbl}"').fetchall()
         )
     raw_sqlite = db_path.read_bytes().decode("latin-1", errors="ignore")

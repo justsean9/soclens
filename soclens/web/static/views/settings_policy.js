@@ -5858,6 +5858,9 @@
           if (typeof data.auto_s1_learning_enabled === "boolean") {
             policyDraft.auto_s1_learning_enabled = data.auto_s1_learning_enabled;
           }
+          if (typeof data.auto_query_optimization_enabled === "boolean") {
+            policyDraft.auto_query_optimization_enabled = data.auto_query_optimization_enabled;
+          }
           if (Array.isArray(data.env_tenant_fields)) {
             policyDraft.env_tenant_fields = data.env_tenant_fields.slice();
           }

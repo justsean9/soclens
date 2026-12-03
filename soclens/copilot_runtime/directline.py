@@ -91,6 +91,8 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
         )
         self._user_id = self._resolve_user_id(config.ms_directline_user_id)
         self._pending_oauth_cards: list[dict[str, Any]] = []
+        self._stream_url: str | None = None
+        self._use_websocket: bool = bool(getattr(config, "ms_directline_use_websocket", True))
 
     def _resolve_user_id(self, configured_id: str | None) -> str:
         raw = (configured_id or "").strip()
@@ -109,6 +111,7 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
         super().reset_conversation()
         self._dl_token = None
         self._watermark = None
+        self._stream_url = None
         self._pending_oauth_cards.clear()
 
     def _refresh_directline_token(self) -> str | None:
@@ -377,6 +380,7 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
             )
         if isinstance(data, dict) and data.get("token"):
             self._dl_token = str(data["token"]).strip()
+        self._stream_url = str(data.get("streamUrl") or "").strip() or None if isinstance(data, dict) else None
         self.conversation_id = conv_id
         self._watermark = None
         self._pending_oauth_cards.clear()
@@ -585,7 +589,51 @@ class CopilotDirectLineTransport(_BaseCopilotTransport):
                     for r_txt in replies:
                         self._emit_callback(stream_callback, r_txt)
 
-        while time.monotonic() < deadline:
+        ws_completed = False
+        if self._stream_url and self._use_websocket:
+            from soclens.copilot_runtime.directline_ws import DirectLineWebSocketConsumer
+
+            def _ws_turn_complete(batch: list[dict[str, Any]]) -> bool:
+                for act in batch:
+                    if act.get("type") != "message":
+                        continue
+                    frm_raw = act.get("from")
+                    frm: dict[str, Any] = frm_raw if isinstance(frm_raw, dict) else {}
+                    if str(frm.get("id") or "") == self._user_id:
+                        continue
+                    txt = str(act.get("text") or "").strip()
+                    if txt and not _is_transitional_copilot_text(txt):
+                        return True
+                return False
+
+            ws_res = DirectLineWebSocketConsumer(recv_poll_seconds=0.25).consume_turn(
+                self._stream_url,
+                initial_watermark=self._watermark,
+                timeout_seconds=max(5.0, float(self.config.timeout)),
+                stop_event=self._stop_event,
+                is_turn_complete_fn=_ws_turn_complete,
+            )
+            if ws_res.watermark:
+                self._watermark = ws_res.watermark
+            if ws_res.cancelled:
+                self._check_cancelled(send_url)
+            if ws_res.completed:
+                ws_completed = True
+                raw_activities.extend(ws_res.activities)
+                for act in ws_res.activities:
+                    if act.get("type") != "message":
+                        continue
+                    frm_raw = act.get("from")
+                    frm_d: dict[str, Any] = frm_raw if isinstance(frm_raw, dict) else {}
+                    if str(frm_d.get("id") or "") == self._user_id:
+                        continue
+                    txt = str(act.get("text") or "").strip()
+                    if txt and not _is_transitional_copilot_text(txt):
+                        replies.append(txt)
+                        if stream_callback is not None:
+                            self._emit_callback(stream_callback, txt)
+
+        while not ws_completed and time.monotonic() < deadline:
             self._check_cancelled(send_url)
             poll_count += 1
             now_mono = time.monotonic()

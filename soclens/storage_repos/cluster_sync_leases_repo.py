@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from soclens.agent.audit import redact_sensitive_data
 from soclens.platform.identity import normalize_analyst_id
-from soclens.storage_repos.ai_runs_repo import AIRunsRepoMixin
+from soclens.storage_repos.query_telemetry_repo import QueryTelemetryRepoMixin
 from soclens.storage_repos.tables import (
     ai_runs_table,
     alert_snapshots_table,
@@ -43,7 +43,7 @@ _T = TypeVar("_T")
 logger = logging.getLogger("soclens.storage_repos")
 
 
-class ClusterSyncLeasesRepoMixin(AIRunsRepoMixin):
+class ClusterSyncLeasesRepoMixin(QueryTelemetryRepoMixin):
     def list_profile_share_users(self, profile_name: str | None = None) -> _PyList[dict[str, str]]:
         """Return known analysts/users in the given profile for targeted chat sharing."""
         self._ensure_ready()

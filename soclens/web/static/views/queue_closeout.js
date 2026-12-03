@@ -4986,6 +4986,10 @@
         if (ov.provider) invBody.provider = ov.provider;
         if (ov.model) invBody.model = ov.model;
       }
+      if (window.SOCLensPersonaPicker) {
+        const qPersona = window.SOCLensPersonaPicker.getSelected("queue");
+        if (qPersona) invBody.persona_id = qPersona;
+      }
       const res = await API.apiFetch("/api/ai/investigate", {
         method: "POST",
         body: invBody,
@@ -7134,6 +7138,23 @@
       bindEvents();
       syncQueueChatVisibilityUi();
       syncTimePickerUi();
+      if (window.SOCLensPersonaPicker) {
+        window.SOCLensPersonaPicker.mount({
+          key: "queue",
+          selectId: "qPersonaSelect",
+          badgeId: "qPersonaBadge",
+          onChange: function (pid) {
+            const focused = getFocusedItem();
+            if (focused && focused.event_key) {
+              const cid = getActiveChatId(focused.event_key);
+              API.apiFetch("/api/queue/chats/" + encodeURIComponent(cid), {
+                method: "PATCH",
+                body: { event_key: focused.event_key, persona_id: pid },
+              }).catch(function () {});
+            }
+          },
+        });
+      }
       loadQueue({ refresh: false });
       loadQueueAiRuns();
     },

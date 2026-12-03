@@ -120,13 +120,31 @@ def test_static_assets_are_100_percent_offline_and_secret_free(tmp_path: Path) -
     )
     v1_tiling_re = re.compile(r"\b(?:tiling|tile_tree|split_pane)\b", re.IGNORECASE)
 
+    w3c_ns_re = re.compile(
+        r"https?://www\.w3\.org/(?:2000/svg|1999/xhtml|1999/xlink|2000/xmlns/?)",
+        re.IGNORECASE,
+    )
+    js_block_comment_re = re.compile(r"/\*[\s\S]*?\*/")
+    js_line_comment_re = re.compile(r"(^|[^\S\r\n])//[^\r\n]*", re.MULTILINE)
+    vendor_network_re = re.compile(r"\b(?:fetch\s*\(|XMLHttpRequest|WebSocket)\b")
+
     combined_js = ""
     combined_css = ""
     index_html = ""
+    vendor_dir = STATIC_DIR / "vendor"
     for file_path in sorted(STATIC_DIR.rglob("*")):
         if not file_path.is_file():
             continue
         text = file_path.read_text(encoding="utf-8")
+        is_vendor = vendor_dir in file_path.parents
+        if is_vendor:
+            stripped = js_block_comment_re.sub(" ", text)
+            stripped = js_line_comment_re.sub(" ", stripped)
+            stripped = w3c_ns_re.sub("", stripped)
+            assert not external_url_re.search(stripped), f"Non-W3C external URL found in vendor {file_path}"
+            assert not vendor_network_re.search(stripped), f"Runtime network call found in vendor {file_path}"
+            assert not storage_secret_re.search(text), f"Secret stored in web storage in {file_path}"
+            continue
         assert not external_url_re.search(text), f"External URL found in {file_path}"
         assert not storage_secret_re.search(text), f"Secret stored in web storage in {file_path}"
         assert not inline_handler_re.search(text), f"Inline event handler found in {file_path}"

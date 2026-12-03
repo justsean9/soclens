@@ -221,6 +221,7 @@ def _match_native_wheel(
 
     exact_candidates: list[dict[str, Any]] = []
     abi3_candidates: list[tuple[tuple[int, int], dict[str, Any]]] = []
+    py3_none_candidates: list[dict[str, Any]] = []
     for entry in wheels:
         url = str(entry.get("url") or "")
         filename = url.rsplit("/", 1)[-1]
@@ -234,11 +235,16 @@ def _match_native_wheel(
         abi3_ver = _abi3_min_version(filename)
         if abi3_ver is not None and abi3_ver <= target_py:
             abi3_candidates.append((abi3_ver, entry))
+            continue
+        if "-py3-none-" in filename:
+            py3_none_candidates.append(entry)
 
     candidates = exact_candidates
     if not candidates and abi3_candidates:
         highest_abi3 = max(ver for ver, _ in abi3_candidates)
         candidates = [entry for ver, entry in abi3_candidates if ver == highest_abi3]
+    if not candidates and py3_none_candidates:
+        candidates = py3_none_candidates
 
     if not candidates:
         raise RuntimeError(

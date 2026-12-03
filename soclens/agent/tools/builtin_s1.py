@@ -366,6 +366,7 @@ def register_s1_tools(
                     "group_ids": {"type": "array", "items": {"type": "string"}},
                     "query_type": {"type": "string"},
                     "limit": {"type": "integer"},
+                    "slice_seconds": {"type": "integer"},
                 },
                 "required": ["query", "from_date", "to_date"],
             },

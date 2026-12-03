@@ -3253,6 +3253,7 @@
       client_id: getTabClientId() || undefined,
       provider: provider || undefined,
       model: model || undefined,
+      persona_id: (window.SOCLensPersonaPicker && window.SOCLensPersonaPicker.getSelected("freeform")) || undefined,
       template: template,
       enable_tools: useTools,
       mode: useTools ? "full_investigation" : "ask_only",
@@ -3995,6 +3996,21 @@
       }
       loadPolicy();
       loadModels();
+      if (window.SOCLensPersonaPicker) {
+        window.SOCLensPersonaPicker.mount({
+          key: "freeform",
+          selectId: "ffPersonaSelect",
+          badgeId: "ffPersonaBadge",
+          onChange: function (pid) {
+            if (activeThreadId && !String(activeThreadId).startsWith("draft-")) {
+              API.apiFetch("/api/ai/threads/" + encodeURIComponent(activeThreadId), {
+                method: "PATCH",
+                body: { persona_id: pid },
+              }).catch(function () {});
+            }
+          },
+        });
+      }
       loadKnowledgeOverview();
       loadFreeformAiRuns();
       threadsLoadPromise = loadThreads();

@@ -20,9 +20,10 @@
     { id: "watchlists", label: "2. RF Watchlists (21 ListTypes)" },
     { id: "brands", label: "3. Brand Logo Sync & Audit" },
     { id: "branding", label: "4. Interface Branding" },
-    { id: "ai_policy", label: "5. AI Policy & 32 Tools (DB)" },
+    { id: "ai_policy", label: "5. AI Policy & 35 Tools (DB)" },
     { id: "admin_settings", label: "6. Admin Settings & DB Sync" },
     { id: "mock_lab", label: "7. Mock RF & S1 Lab" },
+    { id: "personas", label: "8. Personas Studio" },
   ];
 
   const TOOL_GROUPS = {
@@ -58,6 +59,9 @@
     local_search_alerts_history: "local_db",
     local_lookup_ioc_sightings: "local_db",
     local_search_soc_knowledge: "local_db",
+    local_lookup_entity_graph: "local_db",
+    local_propose_query_strategy: "local_db",
+    local_expand_tool_result: "local_db",
   };
 
   let shell = null;
@@ -570,6 +574,7 @@
         auto_env_discovery_enabled: Boolean(draft.auto_env_discovery_enabled),
         auto_splunk_learning_enabled: Boolean(draft.auto_splunk_learning_enabled),
         auto_s1_learning_enabled: Boolean(draft.auto_s1_learning_enabled),
+        auto_query_optimization_enabled: draft.auto_query_optimization_enabled !== false,
         env_tenant_fields: Array.isArray(draft.env_tenant_fields)
           ? draft.env_tenant_fields
           : String(draft.env_tenant_fields || "tenant, customer, client, fi, org, bunit")
@@ -612,7 +617,7 @@
           auto_s1_learning_enabled: Boolean(res.policy && res.policy.auto_s1_learning_enabled),
           env_tenant_fields: Array.isArray(res.policy && res.policy.env_tenant_fields) ? res.policy.env_tenant_fields : undefined,
         });
-        shell.showToast("AI Policy & 32 Tools pushed to DB source of record.");
+        shell.showToast("AI Policy & 35 Tools pushed to DB source of record.");
       }
       renderBody();
     } catch (err) {
@@ -794,6 +799,9 @@
     else if (activeSubtab === "ai_policy" && isAdminEnabled()) return loadAdminAiPolicy();
     else if (activeSubtab === "admin_settings" && isAdminEnabled()) return loadAdminSettingsSubtab();
     else if (activeSubtab === "mock_lab" && isAdminEnabled()) return loadMockLab();
+    else if (activeSubtab === "personas" && window.SOCLensAdminPersonasTab) {
+      return window.SOCLensAdminPersonasTab.load().then(renderBody);
+    }
     return Promise.resolve();
   }
 
@@ -3426,6 +3434,7 @@
       ["background_triage_enabled", "Background Auto-Triage"],
       ["auto_splunk_learning_enabled", "Background Learning: Splunk Searches"],
       ["auto_s1_learning_enabled", "Background Learning: SentinelOne API"],
+      ["auto_query_optimization_enabled", "Auto Query Optimization (Post-Run Curator)"],
       ["auto_env_discovery_enabled", "Auto-Triage Env Scan (Full Splunk + S1)"],
       ["cross_search_enabled", "Cross-Source Search"],
       ["splunk_search_enabled", "Gate: Splunk Core Search"],
@@ -4282,6 +4291,12 @@
     else if (activeSubtab === "ai_policy") renderAiPolicyAndControl(body);
     else if (activeSubtab === "admin_settings") renderAdminSettingsSubtab(body);
     else if (activeSubtab === "mock_lab") renderMockLab(body);
+    else if (activeSubtab === "personas" && window.SOCLensAdminPersonasTab) {
+      window.SOCLensAdminPersonasTab.render(body, {
+        shell: shell,
+        canMutate: Boolean(isAdminEnabled() || isTier2Enabled()),
+      });
+    }
 
     if (sameSubtab) {
       for (const [sid, topVal] of Object.entries(savedInnerScrolls)) {

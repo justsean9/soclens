@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soclens"
-version = "3.1.0"
+version = "3.2.0"
 description = "SOCLens — Open-source (AGPL-3.0-only) decentralized agentic SOC workbench (Web UI & CLI) giving analysts local-first control over Splunk ES, SentinelOne, Recorded Future, 16 passive OSINT feeds, read-only AI investigation, and PAM secret stores"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -49,11 +49,20 @@ dependencies = [
     "python-dateutil>=2.9.0",
     "orjson>=3.10.0",
     "h2>=4.1.0",
+    "pydantic>=2.10",
+    "python-frontmatter>=1.1.0",
+    "rustworkx>=0.15.0",
+    "rapidfuzz>=3.10.0",
+    "sqlite-vec>=0.1.6",
+    "pgvector>=0.3.6",
+    "toon-format[pydantic]>=0.9.0",
+    "tiktoken>=0.8.0",
+    "websockets>=14.0",
+    "tenacity>=9.0.0",
 ]
 
 [project.optional-dependencies]
 perf = [
-    "tenacity>=9.0.0",
     "keyring>=25.0.0",
 ]
 dev = [

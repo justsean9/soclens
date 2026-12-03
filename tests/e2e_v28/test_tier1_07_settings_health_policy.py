@@ -231,7 +231,7 @@ def test_ai_policy_32_tool_gate_and_learning_mode_sse(
     assert get_resp.status_code == 200
     get_body = get_resp.json()
     assert get_body["ok"] is True
-    assert len(get_body["readonly_tools"]) == 32
+    assert len(get_body["readonly_tools"]) == 35
     assert set(get_body["readonly_tools"]) == set(READONLY_32_TOOLS)
 
     patch_resp = authed_admin_client.client.patch(

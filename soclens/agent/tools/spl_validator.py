@@ -189,10 +189,13 @@ READONLY_TOOL_NAMES: frozenset[str] = frozenset(
         "rf_get_watchlist_entities",
         "osint_enrich_target",
         "unified_research_target",
-        # Local DB-First Tools (3)
+        # Local DB-First Tools (5+)
         "local_search_alerts_history",
         "local_lookup_ioc_sightings",
         "local_search_soc_knowledge",
+        "local_lookup_entity_graph",
+        "local_propose_query_strategy",
+        "local_expand_tool_result",
     }
 )
 

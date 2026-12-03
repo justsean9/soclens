@@ -62,6 +62,10 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
             tags = json.loads(row.get("tags_json") or "[]")
         except ValueError:
             tags = []
+        try:
+            metadata = json.loads(row.get("metadata_json") or "{}")
+        except ValueError:
+            metadata = {}
         raw_tid = str(row.get("tenant_id") or "").strip()
         raw_tfield = str(row.get("tenant_field") or "").strip()
         raw_tscope = str(row.get("tenant_scope") or "").strip().lower()
@@ -83,6 +87,8 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
             "seen_count": int(row["seen_count"]),
             "use_count": int(row["use_count"]),
             "pinned": bool(row["pinned"]),
+            "locked": bool(row.get("locked", False)),
+            "metadata": dict(metadata) if isinstance(metadata, dict) else {},
             "tags": [str(t) for t in tags] if isinstance(tags, list) else [],
             "tenant_id": raw_tid,
             "tenant_field": raw_tfield,
@@ -106,6 +112,8 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
         seen_count: int = 1,
         use_count: int = 0,
         pinned: bool = False,
+        locked: bool | None = None,
+        metadata: Mapping[str, Any] | None = None,
         tags: Sequence[str] | None = None,
         tenant_id: str | None = None,
         tenant_field: str | None = None,
@@ -190,6 +198,21 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
             else:
                 eff_tscope = "unmapped"
 
+            if metadata is not None:
+                safe_meta = redact_sensitive_data(dict(metadata), preserve_env_var_refs=True)
+                eff_meta_json = _json_dumps_safe(safe_meta if isinstance(safe_meta, Mapping) else {})
+            elif existing is not None:
+                eff_meta_json = str(existing.get("metadata_json") or "{}")
+            else:
+                eff_meta_json = "{}"
+
+            if locked is not None:
+                eff_locked = bool(locked)
+            elif existing is not None:
+                eff_locked = bool(existing.get("locked", False))
+            else:
+                eff_locked = False
+
             values = {
                 "fingerprint": fp[:256],
                 "category": str(category or "environment_fact")[:64],
@@ -201,6 +224,8 @@ class KnowledgeMaintenanceMixin(EventsAuditPolicyMixin):
                 "seen_count": max(1, int(seen_count)),
                 "use_count": max(0, int(use_count)),
                 "pinned": bool(pinned),
+                "locked": eff_locked,
+                "metadata_json": eff_meta_json,
                 "tags_json": _json_dumps_safe(clean_tags),
                 "tags_text": tags_text,
                 "tenant_id": eff_tid,

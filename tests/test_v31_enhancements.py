@@ -60,13 +60,13 @@ def test_schema_migrations_v2_recorded_idempotently(tmp_path: Path) -> None:
         stor.ensure_schema()
         applied_first = stor.get_applied_migrations()
         versions = [m["version"] for m in applied_first]
-        assert versions == [1, 2]
-        assert SCHEMA_VERSION == 2
+        assert versions == [1, 2, 3]
+        assert SCHEMA_VERSION == 3
 
         # Re-running ensure_schema is completely idempotent
         stor.ensure_schema()
         applied_second = stor.get_applied_migrations()
-        assert [m["version"] for m in applied_second] == [1, 2]
+        assert [m["version"] for m in applied_second] == [1, 2, 3]
     finally:
         stor.dispose()
 

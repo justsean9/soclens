@@ -552,6 +552,14 @@ class WebRuntimeState(RuntimeLifecycleMixin):
                 mock_local_iocs_fn=_mock_local_iocs,
             )
 
+            from soclens.agent.personas import PersonaManager
+
+            self.persona_manager = PersonaManager(storage=_get_storage)
+
+            def _get_persona_manager() -> PersonaManager | None:
+                rt = runtime_ref()
+                return rt.persona_manager if rt is not None else None
+
             injected_orch = _get_session_override_obj(session_state, "ai_orchestrator")
             if isinstance(injected_orch, SocAgentOrchestrator):
                 self.ai_orchestrator = injected_orch
@@ -564,6 +572,7 @@ class WebRuntimeState(RuntimeLifecycleMixin):
                     llm_client_factory=llm_factory if callable(llm_factory) else _get_llm_client,
                     storage=_get_storage,
                     learning_manager=_get_learning_manager,
+                    persona_manager=_get_persona_manager,
                     local_db_isolated=_is_ai_mock_isolated,
                 )
 

@@ -330,6 +330,7 @@ class AIRunsRepoMixin(FreeformChatsRepoMixin):
             "provider": str(row.get("provider") or ""),
             "model": str(row.get("model") or ""),
             "mode": str(row.get("mode") or "ask_only"),
+            "persona_id": str(row.get("persona_id") or ""),
             "question": str(row.get("question") or ""),
             "status": status,
             "is_active": is_active,
@@ -359,6 +360,7 @@ class AIRunsRepoMixin(FreeformChatsRepoMixin):
         provider: str | None = None,
         model: str | None = None,
         mode: str | None = None,
+        persona_id: str | None = None,
         question: str | None = None,
         status: str = "running",
         phase: str | None = None,
@@ -463,6 +465,11 @@ class AIRunsRepoMixin(FreeformChatsRepoMixin):
                     str(mode).strip()[:64]
                     if mode is not None
                     else (str(existing["mode"]) if existing else "ask_only")
+                ),
+                "persona_id": (
+                    str(persona_id).strip()[:128]
+                    if persona_id is not None
+                    else (str(existing.get("persona_id") or "") if existing else "")
                 ),
                 "question": (
                     safe_question

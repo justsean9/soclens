@@ -67,6 +67,7 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
     attached_title = str(body.get("attached_title") or "").strip() or None
     thread_id = str(body.get("thread_id") or "").strip() or None
     session_id = str(body.get("session_id") or thread_id or "chat-1").strip() or "chat-1"
+    persona_id = str(body.get("persona_id") or "").strip()[:128] or None
     provider = _normalize_optional_provider(body.get("provider"))
     raw_model = body.get("model")
     model = _normalize_request_model(
@@ -441,6 +442,8 @@ async def ai_chat_stream_endpoint(request: Request) -> Any:
                 chat_kwargs["system_prompt_override"] = template_system_prompt
             if _accepts_kwarg(runtime.ai_orchestrator.chat, "thinking_callback"):
                 chat_kwargs["thinking_callback"] = tracker.on_thinking
+            if persona_id and _accepts_kwarg(runtime.ai_orchestrator.chat, "persona_id"):
+                chat_kwargs["persona_id"] = persona_id
             if sentinel_reason is not None and _accepts_kwarg(
                 runtime.ai_orchestrator.chat, "model_fallback_reason"
             ):
@@ -734,6 +737,7 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
     )
 
     lower_question = question.lower()
+    persona_id = str(body.get("persona_id") or "").strip()[:128] or None
     if lower_question == "/learn":
         return JSONResponse(
             {"ok": False, "error": "Usage: /learn <what is good/bad or institutional takeaway>"},
@@ -983,6 +987,8 @@ async def ai_investigate_endpoint(request: Request) -> JSONResponse:
                 investigate_kwargs["stream_callback"] = tracker.on_token
             if _accepts_kwarg(runtime.ai_orchestrator.investigate, "thinking_callback"):
                 investigate_kwargs["thinking_callback"] = tracker.on_thinking
+            if persona_id and _accepts_kwarg(runtime.ai_orchestrator.investigate, "persona_id"):
+                investigate_kwargs["persona_id"] = persona_id
             if prior_history and _accepts_kwarg(runtime.ai_orchestrator.investigate, "history"):
                 investigate_kwargs["history"] = prior_history
             if sentinel_reason is not None and _accepts_kwarg(

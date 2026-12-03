@@ -122,6 +122,17 @@ class LearningIngestionTakeawaysMixin(LearningGovernanceTenantsMixin):
                 eff_tenants = list(getattr(self._resolve_policy_store().load(), "env_tenant_fields", ()))
             except Exception:
                 eff_tenants = None
+        stor = self._resolve_storage()
+        if stor is not None and callable(getattr(self._discoverer, "extract_entity_graph", None)):
+            try:
+                self._discoverer.extract_entity_graph(
+                    tool_name=tool_name,
+                    tool_output=tool_output,
+                    storage=stor,
+                    tenant_fields=eff_tenants,
+                )
+            except Exception:
+                pass
         candidates = self._discoverer.extract(
             tool_name=tool_name,
             tool_args=tool_args,

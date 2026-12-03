@@ -618,7 +618,7 @@ def test_default_registry_has_exact_32_readonly_tools_and_zero_write_overlap() -
     specs = registry.list_tools()
     names = {spec.name for spec in specs}
 
-    assert len(specs) == 32
+    assert len(specs) == 35
     assert names == READONLY_TOOL_NAMES
     assert {
         "local_search_alerts_history",
@@ -632,7 +632,7 @@ def test_default_registry_has_exact_32_readonly_tools_and_zero_write_overlap() -
         assert set(spec.underlying_methods).isdisjoint(FORBIDDEN_MUTATING_METHOD_NAMES)
 
     schemas = registry.openai_schemas()
-    assert len(schemas) == 32
+    assert len(schemas) == 35
     filtered = registry.openai_schemas(allowed_names={"splunk_search", "rf_get_alert"})
     assert {item["function"]["name"] for item in filtered} == {"splunk_search", "rf_get_alert"}
 
@@ -897,24 +897,39 @@ def test_all_32_readonly_tool_wrappers_with_mocked_clients_and_lazy_factories(
         ("local_search_alerts_history", {"query": "CobaltStrike", "limit": 10}),
         ("local_lookup_ioc_sightings", {"indicator": "cve-2024-1234"}),
         ("local_search_soc_knowledge", {"query": "bastion-01"}),
+        ("local_lookup_entity_graph", {"query": "WKSTN-042"}),
+        ("local_propose_query_strategy", {"connector": "splunk", "target_scope": "index=main", "after_query": "index=main | head 10"}),
+        ("local_expand_tool_result", {"call_id": "call-1"}),
     ]
     assert {name for name, _ in calls} == READONLY_TOOL_NAMES
 
-    for tool_name, args in calls:
-        res = registry.execute(
-            tool_name,
-            args,
-            mode="full_investigation",
-            policy=policy,
-            audit=audit,
-            run_id="run-29",
-            event_key="rf_alert::rfa-1",
-            provider="openai",
-        )
-        assert res["ok"] is True, f"{tool_name} failed: {res}"
-        assert res["tool"] == tool_name
-        # Output must be strictly JSON-serializable for LLM tool responses
-        json.dumps(res)
+    from soclens.agent.orchestrator.spill_cache import (
+        RunToolSpillCache,
+        reset_active_spill_cache,
+        set_active_spill_cache,
+    )
+
+    _spill = RunToolSpillCache()
+    _spill.store("call-1", tool_name="splunk_search", payload={"results": [{"host": "web-01"}]})
+    _spill_tok = set_active_spill_cache(_spill)
+    try:
+        for tool_name, args in calls:
+            res = registry.execute(
+                tool_name,
+                args,
+                mode="full_investigation",
+                policy=policy,
+                audit=audit,
+                run_id="run-29",
+                event_key="rf_alert::rfa-1",
+                provider="openai",
+            )
+            assert res["ok"] is True, f"{tool_name} failed: {res}"
+            assert res["tool"] == tool_name
+            # Output must be strictly JSON-serializable for LLM tool responses
+            json.dumps(res)
+    finally:
+        reset_active_spill_cache(_spill_tok)
 
     mock_splunk.run_search.assert_called_once()
     mock_es.query_threat_intel.assert_called_once_with("ip_intel", query={"ip": "1.2.3.4"}, limit=50)

@@ -263,7 +263,7 @@ def test_grounded_api_constants_completeness() -> None:
     assert "ext:aws:" in RF_OFFICIAL_16_ENTITY_PREFIXES
     assert "vuln:" not in RF_OFFICIAL_16_ENTITY_PREFIXES
 
-    assert len(READONLY_32_TOOLS) == 32
+    assert len(READONLY_32_TOOLS) == 35
     assert set(READONLY_32_TOOLS) == set(READONLY_TOOL_NAMES)
 
     assert "disconnect" in S1_FORBIDDEN_ACTIONS

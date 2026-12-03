@@ -273,6 +273,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
             "chat_id": chat_id,
             "chat_title": chat_title,
             "analyst_id": analyst_id,
+            "persona_id": str(clean.get("persona_id") or "").strip()[:128],
         }
         def _tx(sess: Session) -> None:
             existing = sess.execute(
@@ -375,6 +376,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
             "chat_id": chat_id,
             "chat_title": chat_title,
             "analyst_id": analyst_id,
+            "persona_id": str(clean.get("persona_id") or "").strip()[:128],
         }
 
     @staticmethod
@@ -406,6 +408,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
             "chat_id": str(row.get("chat_id") or ""),
             "chat_title": str(row.get("chat_title") or ""),
             "analyst_id": str(row.get("analyst_id") or ""),
+            "persona_id": str(row.get("persona_id") or ""),
         }
 
     def get_event_panels_map(
@@ -567,6 +570,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
                     "event_key": str(cr["event_key"]),
                     "title": str(cr["title"] or "Main Triage Chat"),
                     "created_by": str(cr["created_by"] or ""),
+                    "persona_id": str(cr.get("persona_id") or ""),
                     "created_at": str(cr["created_at"] or ""),
                     "updated_at": str(cr["updated_at"] or last_ts_by_cid.get(cid, "")),
                     "panel_count": counts_by_cid.get(cid, 0),
@@ -599,6 +603,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
         chat_id: str | None = None,
         title: str = "",
         created_by: str = "",
+        persona_id: str = "",
         profile_name: str | None = None,
     ) -> dict[str, Any]:
         """Create a named unified queue chat thread attached to ``event_key``."""
@@ -627,6 +632,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
             "event_key": clean_key,
             "title": eff_title,
             "created_by": eff_actor,
+            "persona_id": str(persona_id or "").strip()[:128],
             "created_at": now_iso,
             "updated_at": now_iso,
         }
@@ -665,17 +671,21 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
         self,
         chat_id: str,
         *,
-        title: str,
+        title: str | None = None,
+        persona_id: str | None = None,
         event_key: str | None = None,
         profile_name: str | None = None,
     ) -> dict[str, Any] | None:
-        """Rename a unified queue item chat and sync child panel metadata."""
+        """Rename or update persona on a unified queue item chat and sync child panel metadata."""
         clean_cid = str(chat_id or "").strip()
         clean_ev = str(event_key or "").strip() if event_key is not None else ""
-        clean_title = str(
-            redact_sensitive_data(str(title or "").strip(), preserve_env_var_refs=True)
-        )[:256]
-        if not clean_cid or not clean_title:
+        clean_title = (
+            str(redact_sensitive_data(str(title or "").strip(), preserve_env_var_refs=True))[:256]
+            if title is not None
+            else ""
+        )
+        clean_persona = str(persona_id).strip()[:128] if persona_id is not None else None
+        if not clean_cid or (not clean_title and clean_persona is None):
             return None
         self._ensure_ready()
         clean_prof = self._effective_profile(profile_name)
@@ -717,16 +727,22 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
                     event_ai_panels_table.c.chat_id == clean_cid,
                 )
             )
+            chat_updates: dict[str, Any] = {"updated_at": now_iso}
+            if clean_title:
+                chat_updates["title"] = clean_title
+            if clean_persona is not None:
+                chat_updates["persona_id"] = clean_persona
             sess.execute(
                 update(queue_item_chats_table)
                 .where(chat_match)
-                .values(title=clean_title, updated_at=now_iso)
+                .values(**chat_updates)
             )
-            sess.execute(
-                update(event_ai_panels_table)
-                .where(panel_match)
-                .values(chat_title=clean_title)
-            )
+            if clean_title:
+                sess.execute(
+                    update(event_ai_panels_table)
+                    .where(panel_match)
+                    .values(chat_title=clean_title)
+                )
             updated = sess.execute(
                 select(queue_item_chats_table).where(chat_match)
             ).mappings().one()
@@ -738,6 +754,7 @@ class EventsAuditPolicyMixin(AlertsMappingsMixin):
                 "event_key": str(updated["event_key"]),
                 "title": str(updated["title"]),
                 "created_by": str(updated["created_by"] or ""),
+                "persona_id": str(updated.get("persona_id") or ""),
                 "created_at": str(updated["created_at"] or ""),
                 "updated_at": str(updated["updated_at"] or ""),
                 "panel_count": int(cnt or 0),

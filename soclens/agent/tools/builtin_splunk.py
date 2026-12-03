@@ -41,14 +41,40 @@ def register_splunk_tools(
         client = get_splunk()
         if client is None:
             return {"ok": False, "error": "Splunk is not configured."}
+        exec_strategy = (_opt_str(args, "execution_strategy") or "auto").lower()
+        slice_sec_raw = args.get("slice_seconds")
+        slice_sec = int(slice_sec_raw) if isinstance(slice_sec_raw, (int, float)) and slice_sec_raw > 0 else None
+        max_slices = _opt_int(args, "max_slices", 40, min_val=1, max_val=40)
+        stop_first_raw = args.get("stop_on_first_results")
+        stop_first = int(stop_first_raw) if isinstance(stop_first_raw, (int, float)) and stop_first_raw > 0 else None
+        earliest = _opt_str(args, "earliest") or "-24h"
+        latest = _opt_str(args, "latest") or "now"
+        app = _opt_str(args, "app")
+        count = _opt_int(args, "count", 50, min_val=1, max_val=200)
+        timeout = _opt_int(args, "timeout", 120, min_val=1, max_val=300)
+        if exec_strategy == "windowed" or (exec_strategy == "auto" and slice_sec is not None):
+            from soclens.connectors.splunk.windowed_slicer import run_windowed_splunk_search
+
+            return run_windowed_splunk_search(
+                client,
+                spl,
+                earliest=earliest,
+                latest=latest,
+                app=app,
+                count=count,
+                timeout=timeout,
+                slice_seconds=slice_sec,
+                max_slices=max_slices,
+                stop_on_first_results=stop_first,
+            )
         return client.run_search(
             spl,
-            earliest=_opt_str(args, "earliest") or "-24h",
-            latest=_opt_str(args, "latest") or "now",
-            app=_opt_str(args, "app"),
-            count=_opt_int(args, "count", 50, min_val=1, max_val=200),
+            earliest=earliest,
+            latest=latest,
+            app=app,
+            count=count,
             offset=_opt_int(args, "offset", 0, min_val=0, max_val=10000),
-            timeout=_opt_int(args, "timeout", 120, min_val=1, max_val=300),
+            timeout=timeout,
         )
 
     registry.register(
@@ -71,6 +97,10 @@ def register_splunk_tools(
                     "count": {"type": "integer", "description": "Max results (default 50, max 200)."},
                     "offset": {"type": "integer", "description": "Result offset (default 0)."},
                     "timeout": {"type": "integer", "description": "Search timeout in seconds."},
+                    "execution_strategy": {"type": "string", "enum": ["auto", "monolithic", "windowed"]},
+                    "slice_seconds": {"type": "integer"},
+                    "max_slices": {"type": "integer"},
+                    "stop_on_first_results": {"type": "integer"},
                 },
                 "required": ["spl"],
             },

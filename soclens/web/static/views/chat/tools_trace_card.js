@@ -98,6 +98,15 @@
         head.appendChild(durEl);
       }
 
+      const compMeta = item.compaction && typeof item.compaction === "object" ? item.compaction : null;
+      if (compMeta && compMeta.savings_pct > 0) {
+        const savEl = document.createElement("span");
+        savEl.className = "readonly-badge";
+        savEl.style.marginLeft = "6px";
+        savEl.textContent = "TOON -" + String(compMeta.savings_pct) + "%";
+        head.appendChild(savEl);
+      }
+
       row.appendChild(head);
 
       if (item.args && Object.keys(item.args).length) {
@@ -113,7 +122,36 @@
         result: item.result !== undefined ? item.result : (item.output !== undefined ? item.output : null),
         error: item.error || null,
       };
-      row.appendChild(createRawIoDrawer(rawPayload));
+      if (item.toon_output) {
+        const viewToggleWrap = document.createElement("div");
+        viewToggleWrap.style.cssText = "margin-top:4px;display:flex;align-items:center;gap:6px;";
+        let showToon = true;
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "btn btn-xs";
+        toggleBtn.textContent = "View: Compacted TOON (Switch to Redacted Raw JSON)";
+        const preBox = document.createElement("pre");
+        preBox.className = "tool-raw-pre";
+        preBox.textContent = String(item.toon_output);
+        toggleBtn.addEventListener("click", function () {
+          showToon = !showToon;
+          toggleBtn.textContent = showToon
+            ? "View: Compacted TOON (Switch to Redacted Raw JSON)"
+            : "View: Redacted Raw JSON (Switch to Compacted TOON)";
+          preBox.textContent = showToon ? String(item.toon_output) : safeJsonStringify(rawPayload);
+        });
+        viewToggleWrap.appendChild(toggleBtn);
+        row.appendChild(viewToggleWrap);
+        const drawer = document.createElement("details");
+        drawer.className = "tool-raw-details";
+        const dSum = document.createElement("summary");
+        dSum.textContent = "Tool Payload (TOON / Raw JSON)";
+        drawer.appendChild(dSum);
+        drawer.appendChild(preBox);
+        row.appendChild(drawer);
+      } else {
+        row.appendChild(createRawIoDrawer(rawPayload));
+      }
       rowsWrap.appendChild(row);
     });
 

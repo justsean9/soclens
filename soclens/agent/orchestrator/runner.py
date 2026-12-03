@@ -50,6 +50,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
         llm_client_factory: Callable[[], LocalLLMClient] | None = None,
         storage: Any | Callable[[], Any | None] | None = None,
         learning_manager: Any | Callable[[], Any | None] | None = None,
+        persona_manager: Any | Callable[[], Any | None] | None = None,
         local_db_isolated: Callable[[], bool] | bool = False,
     ) -> None:
         self._registry = registry
@@ -58,8 +59,10 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
         self._llm_client_factory = llm_client_factory
         self._storage = storage
         self._learning_manager = learning_manager
+        self._persona_manager = persona_manager
         self._local_db_isolated = local_db_isolated
         self._fallback_learning_manager: Any | None = None
+        self._fallback_persona_manager: Any | None = None
         self._active_clients_lock = threading.Lock()
         self._active_client_ids: dict[int, int] = {}
         self._active_runs_lock = threading.Lock()
@@ -113,6 +116,39 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 )
             return self._fallback_learning_manager
         return None
+
+    def _resolve_persona_manager(self) -> Any | None:
+        raw = self._persona_manager
+        if raw is not None:
+            if hasattr(raw, "_mock_return_value"):
+                return raw
+            if callable(raw):
+                try:
+                    return raw()
+                except Exception:
+                    return None
+            return raw
+        stor = self._resolve_storage()
+        if stor is not None and callable(getattr(stor, "list_personas", None)):
+            if self._fallback_persona_manager is None:
+                from soclens.agent.personas import PersonaManager
+
+                self._fallback_persona_manager = PersonaManager(storage=stor)
+            return self._fallback_persona_manager
+        return None
+
+    def _resolve_active_persona(self, persona_id: str | None) -> Any | None:
+        pm = self._resolve_persona_manager()
+        if pm is None:
+            return None
+        try:
+            if persona_id and str(persona_id).strip():
+                found = pm.get_persona(str(persona_id).strip())
+                if found is not None and getattr(found, "enabled", True):
+                    return found
+            return pm.get_default_persona()
+        except Exception:
+            return None
 
 
     def stop_run(self, run_id: str) -> bool:
@@ -550,6 +586,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
         system_prompt_override: str | None = None,
+        persona_id: str | None = None,
         conversation_id: str | None = None,
         conversation_token: str | None = None,
         watermark: str | None = None,
@@ -677,6 +714,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 policy=policy,
                 query_text=f"{question}\n{bounded_ctx[:1000]}",
             )
+            active_persona = self._resolve_active_persona(persona_id)
             sys_prompt = self._build_system_prompt(
                 mode=mode,
                 is_copilot=is_copilot,
@@ -685,6 +723,9 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 knowledge_context=knowledge_ctx,
                 tenant_fields=getattr(policy, "env_tenant_fields", None),
                 system_prompt_override=system_prompt_override,
+                persona_identity=str(getattr(active_persona, "identity_prompt", "") or ""),
+                persona_rules=str(getattr(active_persona, "investigation_rules", "") or ""),
+                untrusted_strict_mode=bool(getattr(active_persona, "untrusted_strict_mode", False)),
             )
             initial_user_prompt = self._build_initial_user_prompt(
                 event_key=event_key,
@@ -712,6 +753,11 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
             }
             return sys_prompt, messages_out, audit_payload
 
+        investigate_persona = self._resolve_active_persona(persona_id)
+        eff_steps_override = max_tool_steps_override
+        if eff_steps_override is None and investigate_persona is not None and investigate_persona.max_tool_steps is not None:
+            eff_steps_override = int(investigate_persona.max_tool_steps)
+
         outcome = self._execute_agent_loop(
             run_id=run_id,
             ts=ts,
@@ -733,7 +779,8 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
             initial_watermark=_str_or_none(watermark),
             status_callback=status_callback,
             tool_event_callback=tool_event_callback,
-            max_tool_steps_override=max_tool_steps_override,
+            max_tool_steps_override=eff_steps_override,
+            persona=investigate_persona,
         )
         return InvestigationResult(
             run_id=outcome.run_id,
@@ -777,6 +824,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
         tool_event_callback: Callable[[dict[str, Any]], None] | None = None,
         max_tool_steps_override: int | None = None,
         model_fallback_reason: str | None = None,
+        persona_id: str | None = None,
         conversation_id: str | None = None,
         conversation_token: str | None = None,
         watermark: str | None = None,
@@ -891,6 +939,7 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 policy=policy,
                 query_text=f"{user_prompt or ''}\n{(attached_context or '')[:1000]}",
             )
+            active_persona = self._resolve_active_persona(persona_id)
             sys_prompt = self._build_chat_system_prompt(
                 enable_tools=enable_tools,
                 is_copilot=is_copilot,
@@ -899,6 +948,9 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 local_db_enabled=getattr(policy, "local_db_enabled", True),
                 knowledge_context=knowledge_ctx,
                 tenant_fields=getattr(policy, "env_tenant_fields", None),
+                persona_identity=str(getattr(active_persona, "identity_prompt", "") or ""),
+                persona_rules=str(getattr(active_persona, "investigation_rules", "") or ""),
+                untrusted_strict_mode=bool(getattr(active_persona, "untrusted_strict_mode", False)),
             )
             chat_messages = self._build_chat_messages(
                 user_prompt=user_prompt,
@@ -917,6 +969,11 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
                 "local_db_precheck": precheck_stats,
             }
             return sys_prompt, chat_messages, audit_payload
+
+        chat_persona = self._resolve_active_persona(persona_id)
+        eff_chat_steps = max_tool_steps_override
+        if eff_chat_steps is None and chat_persona is not None and chat_persona.max_tool_steps is not None:
+            eff_chat_steps = int(chat_persona.max_tool_steps)
 
         outcome = self._execute_agent_loop(
             run_id=run_id,
@@ -939,7 +996,8 @@ class SocAgentOrchestrator(OrchestratorLoopMixin):
             initial_watermark=_str_or_none(watermark),
             status_callback=status_callback,
             tool_event_callback=tool_event_callback,
-            max_tool_steps_override=max_tool_steps_override,
+            max_tool_steps_override=eff_chat_steps,
+            persona=chat_persona,
         )
         return ChatTurnResult(
             run_id=outcome.run_id,
