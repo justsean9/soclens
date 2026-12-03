@@ -159,78 +159,8 @@ jobs:
       - name: Upload compiled app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ${{ matrix.target == 'win_amd64' && vars.SIGNPATH_ORGANIZATION_ID != '' && 'app-win_amd64-unsigned' || format('app-{0}', matrix.target) }}
+          name: app-${{ matrix.target }}
           path: bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-${{ matrix.target }}*
-
-  sign-windows-app:
-    needs: [prepare, build-device-apps]
-    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-    runs-on: windows-latest
-    permissions:
-      contents: read
-      actions: read
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Resolve unsigned Windows app artifact ID
-        id: win_artifact
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          $artifactId = gh api "/repos/$env:REPO/actions/runs/$env:RUN_ID/artifacts?name=app-win_amd64-unsigned" --jq '.artifacts[0].id // empty'
-          if ([string]::IsNullOrWhiteSpace($artifactId)) {
-            throw "Missing app-win_amd64-unsigned artifact for run $env:RUN_ID"
-          }
-          "artifact_id=$artifactId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Sign Windows app with SignPath Foundation
-        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'soclens' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.win_artifact.outputs.artifact_id }}
-          wait-for-completion: true
-          output-artifact-directory: bundles/v${{ needs.prepare.outputs.version }}
-
-      - name: Verify Authenticode signature and signed Windows ZIP
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          $zipPath = "bundles/v$env:VERSION/soclens-v$env:VERSION-app-win_amd64.zip"
-          if (-not (Test-Path $zipPath)) {
-            throw "Signed Windows ZIP not found at $zipPath"
-          }
-          python scripts/build_device_apps.py --verify --skip-smoke --target win_amd64 --version "$env:VERSION" --output-dir "bundles/v$env:VERSION"
-          $extractDir = Join-Path $env:RUNNER_TEMP "verify-win-sign"
-          if (Test-Path $extractDir) {
-            Remove-Item -Recurse -Force $extractDir
-          }
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $exePath = Join-Path $extractDir "SOCLens\SOCLens.exe"
-          $sig = Get-AuthenticodeSignature -FilePath $exePath
-          Write-Host "Authenticode status: $($sig.Status); Subject: $($sig.SignerCertificate.Subject)"
-          if ($sig.Status -ne 'Valid') {
-            throw "Invalid Authenticode signature on SOCLens.exe: $($sig.Status) ($($sig.StatusMessage))"
-          }
-
-      - name: Upload signed Windows app artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: app-win_amd64
-          path: bundles/v${{ needs.prepare.outputs.version }}/soclens-v${{ needs.prepare.outputs.version }}-app-win_amd64.zip
 
   publish-container:
     needs: prepare
@@ -295,16 +225,7 @@ jobs:
           push-to-registry: true
 
   publish-release:
-    needs: [prepare, build-offline-bundles, build-device-apps, publish-container, sign-windows-app]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.prepare.result == 'success' &&
-        needs.build-offline-bundles.result == 'success' &&
-        needs.build-device-apps.result == 'success' &&
-        needs.publish-container.result == 'success' &&
-        (needs.sign-windows-app.result == 'success' || needs.sign-windows-app.result == 'skipped')
-      }}
+    needs: [prepare, build-offline-bundles, build-device-apps, publish-container]
     runs-on: ubuntu-latest
     permissions:
       contents: write

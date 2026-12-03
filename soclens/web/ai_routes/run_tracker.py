@@ -862,6 +862,8 @@ async def ai_run_stop_endpoint(request: Request) -> JSONResponse:
                             _publish_live_states(runtime, scope_type=sc_type, scope_id=sc_id, sub_id=sb_id)
             except Exception:
                 pass
+            eff_status = str((updated_row or {}).get("status") or next_status)
+            eff_phase = str((updated_row or {}).get("phase") or next_phase)
             runtime.sse_bus.publish(
                 "ai_run_updated",
                 redact_web_payload(
@@ -870,9 +872,9 @@ async def ai_run_stop_endpoint(request: Request) -> JSONResponse:
                         "scope_type": str(row.get("scope_type") or "freeform"),
                         "scope_id": str(row.get("scope_id") or ""),
                         "sub_id": str(row.get("sub_id") or "default"),
-                        "status": next_status,
-                        "is_active": next_status in ("queued", "running", "cancelling"),
-                        "phase": next_phase,
+                        "status": eff_status,
+                        "is_active": eff_status in ("queued", "running", "cancelling"),
+                        "phase": eff_phase,
                     }
                 ),
             )

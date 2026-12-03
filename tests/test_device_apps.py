@@ -554,7 +554,6 @@ class TestAppIconsAndDeviceAppPackager:
         jobs = release_yml["jobs"]
         assert "build-offline-bundles" in jobs
         assert "build-device-apps" in jobs
-        assert "sign-windows-app" in jobs
         assert "publish-container" in jobs
         assert "publish-release" in jobs
 
@@ -581,33 +580,7 @@ class TestAppIconsAndDeviceAppPackager:
             if "Upload compiled app artifact" in str(step.get("name") or "")
         )
         assert upload_step["with"]["path"].endswith("app-${{ matrix.target }}*")
-        assert "app-win_amd64-unsigned" in str(upload_step["with"]["name"])
-
-        sign_job = jobs["sign-windows-app"]
-        assert sign_job["needs"] == ["prepare", "build-device-apps"]
-        assert "SIGNPATH_ORGANIZATION_ID != ''" in str(sign_job.get("if") or "")
-        assert sign_job["runs-on"] == "windows-latest"
-        assert sign_job["permissions"]["actions"] == "read"
-        signpath_step = next(
-            step
-            for step in sign_job["steps"]
-            if str(step.get("uses") or "").startswith("SignPath/github-action-submit-signing-request@")
-        )
-        assert signpath_step["with"]["api-token"] == "${{ secrets.SIGNPATH_API_TOKEN }}"
-        assert signpath_step["with"]["organization-id"] == "${{ vars.SIGNPATH_ORGANIZATION_ID }}"
-        assert signpath_step["with"]["wait-for-completion"] is True
-        assert "output-artifact-directory" in signpath_step["with"]
-        assert any(
-            "Get-AuthenticodeSignature" in str(step.get("run") or "")
-            for step in sign_job["steps"]
-        )
-        signed_upload_step = next(
-            step
-            for step in sign_job["steps"]
-            if "Upload signed Windows app artifact" in str(step.get("name") or "")
-        )
-        assert signed_upload_step["with"]["name"] == "app-win_amd64"
-        assert signed_upload_step["with"]["path"].endswith("app-win_amd64.zip")
+        assert upload_step["with"]["name"] == "app-${{ matrix.target }}"
 
         container_job = jobs["publish-container"]
         assert container_job["permissions"]["packages"] == "write"
@@ -627,10 +600,6 @@ class TestAppIconsAndDeviceAppPackager:
             for step in container_job["steps"]
         )
         assert "publish-container" in jobs["publish-release"]["needs"]
-        assert "sign-windows-app" in jobs["publish-release"]["needs"]
-        assert "needs.sign-windows-app.result == 'skipped'" in str(
-            jobs["publish-release"].get("if") or ""
-        )
         assert "slsa-provenance" in jobs
         slsa_job = jobs["slsa-provenance"]
         assert slsa_job["needs"] == ["prepare", "publish-release"]
@@ -693,13 +662,6 @@ class TestAppIconsAndDeviceAppPackager:
             if "Compute base64 subjects" in str(step.get("name") or "")
         )
         assert "app-win_amd64.zip" in str(subjects_step.get("run") or "")
-
-        security_md = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        assert "Windows Code Signing Policy" in security_md
-        assert "Free code signing provided by" in security_md
-        assert "SignPath Foundation" in security_md
-        assert "SIGNPATH_API_TOKEN" in security_md
-        assert "SIGNPATH_ORGANIZATION_ID" in security_md
 
         publish_steps = jobs["publish-release"]["steps"]
         install_idx = next(
