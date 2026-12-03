@@ -708,6 +708,8 @@ def test_create_app_discarded_without_lifespan_detaches_handler_and_disposes_sto
         assert storage._engine is not None
 
         del app
+        gc.collect()
+        gc.collect()
         assert rt_ref() is None
         after = sum(isinstance(h, AppLogHandler) for h in pkg_logger.handlers)
         assert after == before
