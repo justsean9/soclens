@@ -516,6 +516,8 @@ def _poll_live_sync_step(
             )
         live_by_scope: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for st in snap.get("live_states", {}).values():
+            if _is_local_run_state(st):
+                continue
             sk = (
                 str(st.get("scope_type") or ""),
                 str(st.get("scope_id") or ""),

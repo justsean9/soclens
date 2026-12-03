@@ -62,6 +62,13 @@ def run_pytest(extra_args: list[str]) -> int:
     cmd = [py, "-m", "pytest"]
     if has_xdist and not any(a.startswith("-n") for a in extra_args):
         cmd.extend(["-n", "auto"])
+    elif not has_xdist and not any(a.startswith("-n") for a in extra_args):
+        print(
+            "[!] pytest-xdist not installed; running sequentially. "
+            "Run 'uv sync --dev' (or 'uv sync --all-extras') for CI-parity parallel testing.",
+            file=sys.stderr,
+            flush=True,
+        )
     cmd.extend(extra_args)
     return _run(cmd, label="pytest")
 
