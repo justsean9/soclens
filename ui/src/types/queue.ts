@@ -7,7 +7,15 @@ export type AlertCategory =
   | "edr"
   | "email_security"
   | "threat_intel"
+  | "itsm"
+  | "incident_response"
+  | "collaboration"
+  | "identity"
+  | "network_edge"
+  | "appsec"
   | "cloud"
+  | "vuln_mgmt"
+  | "demo"
   | "custom"
   | string;
 

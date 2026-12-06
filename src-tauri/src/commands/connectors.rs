@@ -130,7 +130,7 @@ fn collect_tenant_fields(settings: &ConnectorSettings, policy_fields: &[String])
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn record_sync_batch(
+pub(crate) async fn record_sync_batch(
     pool: &DbPool,
     source: &str,
     tenant_field: Option<&str>,
@@ -389,6 +389,15 @@ pub async fn sync_connectors_detailed_inner(
             .await;
         }
     }
+    crate::commands::connectors_top25::sync_top25_connectors(
+        pool,
+        &settings,
+        &secrets,
+        &mut total_synced,
+        &mut discovered_set,
+        &mut sources,
+    )
+    .await;
 
     let http_cfg = build_http_client_config(&settings, 20);
     for cfg in load_custom_providers(pool).await {
@@ -804,7 +813,7 @@ pub async fn list_discovered_tenants(
         .map_err(|e| e.to_string())
 }
 
-async fn record_discovery(
+pub(crate) async fn record_discovery(
     pool: &DbPool,
     source: &str,
     tenant_field: &str,
@@ -985,6 +994,15 @@ pub async fn run_knowledge_discovery_inner(
             .await;
         }
     }
+    crate::commands::connectors_top25::run_top25_knowledge_discovery(
+        pool,
+        &settings,
+        &secrets,
+        &policy,
+        &mut tenants_discovered,
+        &mut sources,
+    )
+    .await;
 
     state
         .storage

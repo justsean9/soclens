@@ -1,5 +1,6 @@
 use super::handlers_external::{connector_http_options, infer_rf_entity_type, rf_connector};
-use super::{arg_str, tenant_matches_scope, ToolExecutionOutput};
+use super::helpers::{arg_str, osint_api_keys};
+use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
@@ -17,9 +18,10 @@ pub(crate) async fn execute_local_or_unified_tool(
         "unified_research_target" => {
             let ind = arg_str(args, "indicator");
             let (ca_bundle, https_proxy) = connector_http_options(params);
+            let osint_keys = osint_api_keys(params);
             let bundle = lookup_ioc_across_16_feeds_with_http_options(
                 &ind,
-                &params.secrets,
+                &osint_keys,
                 ca_bundle,
                 https_proxy,
             )

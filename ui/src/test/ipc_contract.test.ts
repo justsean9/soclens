@@ -800,4 +800,139 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ],
     ]);
   });
+
+  it("invokes all 5 Company Trio escalation IPC commands with exact camelCase keys", async () => {
+    await soclensApi.escalateAlertToServiceNow({
+      alertId: "alert_es_1",
+      table: "sn_si_incident",
+      shortDescription: "[HIGH] Encoded PowerShell Staging",
+      description: "Confirmed macro download cradle on WS-FIN-042.example.",
+      urgency: "1",
+      impact: "2",
+      confirmed: true,
+    });
+    await soclensApi.getXMattersOnCall("SOC Tier-2 On-Call");
+    await soclensApi.pageOnCallXMatters({
+      alertId: "alert_es_1",
+      targetGroup: "SOC Tier-2 On-Call",
+      summary: "Active C2 beacon requires containment",
+      priority: "high",
+      createIncident: true,
+      confirmed: true,
+    });
+    await soclensApi.listSlackChannels();
+    await soclensApi.slackEscalateOrWarRoom({
+      alertId: "alert_es_1",
+      mode: "create_war_room",
+      warRoomSlug: "inc-es-notable-4821",
+      topic: "ES-NOTABLE-4821 | PowerShell C2",
+      inviteUsers: ["U01SOCLEAD", "U02IRENG"],
+      summary: "Spinning up war room for active C2 investigation.",
+      confirmed: true,
+    });
+
+    expect(invokeSpy.mock.calls).toEqual([
+      [
+        "escalate_alert_to_servicenow",
+        {
+          alertId: "alert_es_1",
+          table: "sn_si_incident",
+          shortDescription: "[HIGH] Encoded PowerShell Staging",
+          description: "Confirmed macro download cradle on WS-FIN-042.example.",
+          urgency: "1",
+          impact: "2",
+          confirmed: true,
+        },
+        undefined,
+      ],
+      ["get_xmatters_on_call", { group: "SOC Tier-2 On-Call" }, undefined],
+      [
+        "page_on_call_xmatters",
+        {
+          alertId: "alert_es_1",
+          targetGroup: "SOC Tier-2 On-Call",
+          summary: "Active C2 beacon requires containment",
+          priority: "high",
+          createIncident: true,
+          confirmed: true,
+        },
+        undefined,
+      ],
+      ["list_slack_channels", {}, undefined],
+      [
+        "slack_escalate_or_war_room",
+        {
+          alertId: "alert_es_1",
+          mode: "create_war_room",
+          warRoomSlug: "inc-es-notable-4821",
+          topic: "ES-NOTABLE-4821 | PowerShell C2",
+          inviteUsers: ["U01SOCLEAD", "U02IRENG"],
+          summary: "Spinning up war room for active C2 investigation.",
+          confirmed: true,
+        },
+        undefined,
+      ],
+    ]);
+  });
+
+  it("omits undefined optional keys in Company Trio IPC commands", async () => {
+    await soclensApi.escalateAlertToServiceNow({
+      alertId: "alert_es_2",
+      shortDescription: "Minimal SNOW Escalation",
+      description: "Details attached.",
+    });
+    await soclensApi.getXMattersOnCall();
+    await soclensApi.pageOnCallXMatters({
+      alertId: "alert_es_2",
+      summary: "Page default group",
+      priority: "medium",
+      createIncident: false,
+    });
+    await soclensApi.slackEscalateOrWarRoom({
+      alertId: "alert_es_2",
+      mode: "post_alert",
+      channelId: "C01SOCALERT",
+      summary: "Post Block Kit alert",
+    });
+
+    expect(invokeSpy.mock.calls).toEqual([
+      [
+        "escalate_alert_to_servicenow",
+        {
+          alertId: "alert_es_2",
+          shortDescription: "Minimal SNOW Escalation",
+          description: "Details attached.",
+        },
+        undefined,
+      ],
+      ["get_xmatters_on_call", {}, undefined],
+      [
+        "page_on_call_xmatters",
+        {
+          alertId: "alert_es_2",
+          summary: "Page default group",
+          priority: "medium",
+          createIncident: false,
+        },
+        undefined,
+      ],
+      [
+        "slack_escalate_or_war_room",
+        {
+          alertId: "alert_es_2",
+          mode: "post_alert",
+          channelId: "C01SOCALERT",
+          summary: "Post Block Kit alert",
+        },
+        undefined,
+      ],
+    ]);
+    expect(invokeSpy.mock.calls[0][1]).not.toHaveProperty("table");
+    expect(invokeSpy.mock.calls[0][1]).not.toHaveProperty("confirmed");
+    expect(invokeSpy.mock.calls[1][1]).not.toHaveProperty("group");
+    expect(invokeSpy.mock.calls[2][1]).not.toHaveProperty("targetGroup");
+    expect(invokeSpy.mock.calls[2][1]).not.toHaveProperty("confirmed");
+    expect(invokeSpy.mock.calls[3][1]).not.toHaveProperty("warRoomSlug");
+    expect(invokeSpy.mock.calls[3][1]).not.toHaveProperty("confirmed");
+  });
 });

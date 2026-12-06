@@ -4,7 +4,12 @@ import {
   Minimize2, Minus, PanelRight, Pencil, Pin, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
 import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
-import { ChatToolPickerModal, countEnabledTools, DEFAULT_CHAT_TOOL_CONFIG } from "../../components/chat/ChatToolPickerModal";
+import {
+  ChatToolPickerModal,
+  countEnabledTools,
+  DEFAULT_CHAT_TOOL_CONFIG,
+  FALLBACK_TOOL_CATALOG,
+} from "../../components/chat/ChatToolPickerModal";
 import { ChatComposer, ChatTimeline } from "../../components/chat/DualChat";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -181,7 +186,10 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   const effectiveModelError = modelProbeError || selectedProvInfo?.error || "";
   const isProbing = Boolean(props.modelsLoading) || probingModels;
-  const totalTools = props.toolCatalog && props.toolCatalog.length > 0 ? props.toolCatalog.length : 35;
+  const totalTools =
+    props.toolCatalog && props.toolCatalog.length > 0
+      ? props.toolCatalog.length
+      : FALLBACK_TOOL_CATALOG.length;
   const toolCount = countEnabledTools(toolConfig, totalTools);
   const activeRuns = props.activeRuns ?? [];
   const activeStreams = liveStates.filter((s) => s.kind === "stream" && s.status === "running");

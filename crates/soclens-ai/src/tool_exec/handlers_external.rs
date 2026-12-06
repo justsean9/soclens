@@ -1,4 +1,7 @@
-use super::{arg_limit, arg_str, tenant_matches_scope, ToolExecutionOutput};
+use super::helpers::{
+    arg_limit, arg_str, blocked_out, err_out, not_configured_out, ok_out, osint_api_keys,
+};
+use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
@@ -31,7 +34,7 @@ pub(crate) fn connector_http_options(params: &ChatTurnParams) -> (Option<&str>, 
     (ca_bundle, https_proxy)
 }
 
-/// Strictly filter SentinelOne threat rows to the active tenant scope (+ `global`).
+/// Strictly filter threat/alert rows to the active tenant scope (+ `global`).
 pub fn filter_threats_for_tenant(
     items: Vec<AlertQueueItem>,
     active_tenant: &str,
@@ -43,8 +46,7 @@ pub fn filter_threats_for_tenant(
 }
 
 pub(crate) fn infer_rf_entity_type(indicator: &str, explicit: &str) -> &'static str {
-    let e = explicit.trim().to_ascii_lowercase();
-    match e.as_str() {
+    match explicit.trim().to_ascii_lowercase().as_str() {
         "ip" => "ip",
         "domain" => "domain",
         "hash" => "hash",
@@ -97,7 +99,7 @@ pub(crate) fn rf_connector(params: &ChatTurnParams) -> Option<RecordedFutureConn
     })
 }
 
-fn splunk_connector(params: &ChatTurnParams) -> Option<SplunkConnector> {
+pub(crate) fn splunk_connector(params: &ChatTurnParams) -> Option<SplunkConnector> {
     let base = params.settings.splunk_base_url.trim();
     let tok = params
         .secrets
@@ -120,7 +122,7 @@ fn splunk_connector(params: &ChatTurnParams) -> Option<SplunkConnector> {
     })
 }
 
-fn s1_connector(params: &ChatTurnParams) -> Option<SentinelOneConnector> {
+pub(crate) fn s1_connector(params: &ChatTurnParams) -> Option<SentinelOneConnector> {
     let base = params.settings.s1_base_url.trim();
     let tok = params
         .secrets
@@ -148,9 +150,10 @@ pub(crate) async fn execute_external_tool(
     match tool_name {
         "osint_lookup_ioc" => {
             let ind = arg_str(args, "indicator");
+            let osint_keys = osint_api_keys(params);
             let bundle = lookup_ioc_across_16_feeds_with_http_options(
                 &ind,
-                &params.secrets,
+                &osint_keys,
                 ca_bundle,
                 https_proxy,
             )
@@ -182,7 +185,11 @@ pub(crate) async fn execute_external_tool(
                     "Checked 16 OSINT feeds for {} ({ok_count} responded)",
                     bundle.indicator
                 ),
-                result_json: json!({ "indicator": bundle.indicator, "kind": bundle.kind, "feeds": bundle.feeds }),
+                result_json: json!({
+                    "indicator": bundle.indicator,
+                    "kind": bundle.kind,
+                    "feeds": bundle.feeds
+                }),
                 status: "ok".into(),
                 matched_findings: vec![format!("{} ({})", bundle.indicator, bundle.kind)],
                 sigma_card: None,
@@ -190,9 +197,10 @@ pub(crate) async fn execute_external_tool(
         }
         "osint_enrich_target" => {
             let ind = arg_str(args, "indicator");
+            let osint_keys = osint_api_keys(params);
             let bundle = lookup_ioc_across_16_feeds_with_http_options(
                 &ind,
-                &params.secrets,
+                &osint_keys,
                 ca_bundle,
                 https_proxy,
             )
@@ -241,111 +249,60 @@ pub(crate) async fn execute_external_tool(
             let refanged = refang_text(&ind);
             let etype = infer_rf_entity_type(&refanged, &arg_str(args, "entity_type"));
             if let Err(e) = validate_external_ioc_target(&refanged, Some(etype)) {
-                return ToolExecutionOutput {
-                    summary: format!("RF lookup blocked: {e}"),
-                    result_json: json!({ "error": e.to_string() }),
-                    status: "blocked".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                };
+                return blocked_out(format!("RF lookup blocked: {e}"), e);
             }
-            match rf_connector(params) {
-                Some(c) => match c
-                    .lookup_entity_with_http_options(etype, &refanged, ca_bundle, https_proxy)
-                    .await
-                {
-                    Ok(res) => ToolExecutionOutput {
-                        summary: format!(
-                            "RF {etype} lookup for {refanged}: score {}",
-                            res.risk_score
-                        ),
-                        result_json: json!(res),
-                        status: "ok".into(),
-                        matched_findings: vec![format!("{refanged} (RF {})", res.risk_score)],
-                        sigma_card: None,
-                    },
-                    Err(e) => ToolExecutionOutput {
-                        summary: format!("RF lookup failed: {e}"),
-                        result_json: json!({ "error": e.to_string() }),
-                        status: "error".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                },
-                None => ToolExecutionOutput {
-                    summary: "Recorded Future is not configured".into(),
-                    result_json: json!({ "error": "Recorded Future URL or token is not configured." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
+            let Some(c) = rf_connector(params) else {
+                return not_configured_out("Recorded Future", "URL or token required");
+            };
+            match c
+                .lookup_entity_with_http_options(etype, &refanged, ca_bundle, https_proxy)
+                .await
+            {
+                Ok(res) => ToolExecutionOutput {
+                    summary: format!("RF {etype} lookup for {refanged}: score {}", res.risk_score),
+                    result_json: json!(res),
+                    status: "ok".into(),
+                    matched_findings: vec![format!("{refanged} (RF {})", res.risk_score)],
                     sigma_card: None,
                 },
+                Err(e) => err_out("RF lookup failed", e),
             }
         }
         "rf_search_alerts" => {
             let limit = arg_limit(args, 15);
-            match rf_connector(params) {
-                Some(c) => match c
-                    .fetch_alerts_with_http_options("ws_default", limit, ca_bundle, https_proxy)
-                    .await
-                {
-                    Ok(items) => ToolExecutionOutput {
-                        summary: format!("Fetched {} Recorded Future alert(s)", items.len()),
-                        result_json: json!({ "count": items.len(), "alerts": items.into_iter().map(|a| json!({ "id": a.external_id, "title": a.title, "severity": a.severity, "status": a.status })).collect::<Vec<_>>() }),
-                        status: "ok".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                    Err(e) => ToolExecutionOutput {
-                        summary: format!("RF alerts error: {e}"),
-                        result_json: json!({ "error": e.to_string() }),
-                        status: "error".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                },
-                None => ToolExecutionOutput {
-                    summary: "Recorded Future not configured".into(),
-                    result_json: json!({ "error": "Recorded Future is not configured." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+            let Some(c) = rf_connector(params) else {
+                return not_configured_out("Recorded Future", "URL or token required");
+            };
+            match c
+                .fetch_alerts_with_http_options("ws_default", limit, ca_bundle, https_proxy)
+                .await
+            {
+                Ok(items) => ok_out(
+                    format!("Fetched {} Recorded Future alert(s)", items.len()),
+                    json!({ "count": items.len(), "alerts": items.into_iter().map(|a| json!({ "id": a.external_id, "title": a.title, "severity": a.severity, "status": a.status })).collect::<Vec<_>>() }),
+                ),
+                Err(e) => err_out("RF alerts error", e),
             }
         }
         "rf_search_playbook_alerts" => {
             let limit = arg_limit(args, 15);
-            match rf_connector(params) {
-                Some(c) => match c
-                    .fetch_playbook_alerts_with_http_options(
-                        "ws_default",
-                        limit,
-                        ca_bundle,
-                        https_proxy,
-                    )
-                    .await
-                {
-                    Ok(items) => ToolExecutionOutput {
-                        summary: format!("Fetched {} RF playbook alert(s)", items.len()),
-                        result_json: json!({ "count": items.len(), "alerts": items.into_iter().map(|a| json!({ "id": a.external_id, "title": a.title, "severity": a.severity, "status": a.status })).collect::<Vec<_>>() }),
-                        status: "ok".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                    Err(e) => ToolExecutionOutput {
-                        summary: format!("RF playbook error: {e}"),
-                        result_json: json!({ "error": e.to_string() }),
-                        status: "error".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                },
-                None => ToolExecutionOutput {
-                    summary: "Recorded Future not configured".into(),
-                    result_json: json!({ "error": "Recorded Future is not configured." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+            let Some(c) = rf_connector(params) else {
+                return not_configured_out("Recorded Future", "URL or token required");
+            };
+            match c
+                .fetch_playbook_alerts_with_http_options(
+                    "ws_default",
+                    limit,
+                    ca_bundle,
+                    https_proxy,
+                )
+                .await
+            {
+                Ok(items) => ok_out(
+                    format!("Fetched {} RF playbook alert(s)", items.len()),
+                    json!({ "count": items.len(), "alerts": items.into_iter().map(|a| json!({ "id": a.external_id, "title": a.title, "severity": a.severity, "status": a.status })).collect::<Vec<_>>() }),
+                ),
+                Err(e) => err_out("RF playbook error", e),
             }
         }
         "splunk_search" => {
@@ -356,142 +313,86 @@ pub(crate) async fn execute_external_tool(
             } else {
                 earliest.as_str()
             };
-            match splunk_connector(params) {
-                Some(c) => {
-                    let app = c.app.clone();
-                    match c
-                        .oneshot_search_with_http_options(
-                            &spl,
-                            earliest_ref,
-                            "now",
-                            50,
-                            app.as_deref(),
-                            20,
-                            https_proxy,
-                        )
-                        .await
-                    {
-                        Ok(res) => ToolExecutionOutput {
-                            summary: format!("Splunk returned {} row(s)", res.results.len()),
-                            result_json: json!({ "row_count": res.results.len(), "rows": res.results }),
-                            status: "ok".into(),
-                            matched_findings: vec![],
-                            sigma_card: None,
-                        },
-                        Err(e) => ToolExecutionOutput {
-                            summary: format!("Splunk search failed: {e}"),
-                            result_json: json!({ "error": e.to_string() }),
-                            status: "error".into(),
-                            matched_findings: vec![],
-                            sigma_card: None,
-                        },
-                    }
-                }
-                None => ToolExecutionOutput {
-                    summary: "Splunk not configured".into(),
-                    result_json: json!({ "error": "Splunk URL or token is not configured." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+            let Some(c) = splunk_connector(params) else {
+                return not_configured_out("Splunk", "URL or token required");
+            };
+            let app = c.app.clone();
+            match c
+                .oneshot_search_with_http_options(
+                    &spl,
+                    earliest_ref,
+                    "now",
+                    50,
+                    app.as_deref(),
+                    20,
+                    https_proxy,
+                )
+                .await
+            {
+                Ok(res) => ok_out(
+                    format!("Splunk returned {} row(s)", res.results.len()),
+                    json!({ "row_count": res.results.len(), "rows": res.results }),
+                ),
+                Err(e) => err_out("Splunk search failed", e),
             }
         }
-        "splunk_list_indexes" => match splunk_connector(params) {
-            Some(c) => {
-                let app = c.app.clone();
-                match c
-                    .oneshot_search_with_http_options(
-                        "| eventcount summarize=false index=* | dedup index | table index, count",
-                        "-24h",
-                        "now",
-                        100,
-                        app.as_deref(),
-                        15,
-                        https_proxy,
-                    )
-                    .await
-                {
-                    Ok(res) => ToolExecutionOutput {
-                        summary: format!("Listed {} Splunk index(es)", res.results.len()),
-                        result_json: json!({ "indexes": res.results }),
-                        status: "ok".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                    Err(e) => ToolExecutionOutput {
-                        summary: format!("Splunk index list failed: {e}"),
-                        result_json: json!({ "error": e.to_string() }),
-                        status: "error".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                }
+        "splunk_list_indexes" => {
+            let Some(c) = splunk_connector(params) else {
+                return not_configured_out("Splunk", "URL or token required");
+            };
+            let app = c.app.clone();
+            match c
+                .oneshot_search_with_http_options(
+                    "| eventcount summarize=false index=* | dedup index | table index, count",
+                    "-24h",
+                    "now",
+                    100,
+                    app.as_deref(),
+                    15,
+                    https_proxy,
+                )
+                .await
+            {
+                Ok(res) => ok_out(
+                    format!("Listed {} Splunk index(es)", res.results.len()),
+                    json!({ "indexes": res.results }),
+                ),
+                Err(e) => err_out("Splunk index list failed", e),
             }
-            None => ToolExecutionOutput {
-                summary: "Splunk not configured".into(),
-                result_json: json!({ "error": "Splunk is not configured." }),
-                status: "error".into(),
-                matched_findings: vec![],
-                sigma_card: None,
-            },
-        },
+        }
         "spl_readonly_guard" => {
             let spl = arg_str(args, "spl");
             match validate_readonly_spl(&spl) {
-                Ok(safe) => ToolExecutionOutput {
-                    summary: "Read-only SPL validated".into(),
-                    result_json: json!({ "ok": true, "normalized_spl": safe }),
-                    status: "ok".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
-                Err(e) => ToolExecutionOutput {
-                    summary: format!("SPL blocked: {e}"),
-                    result_json: json!({ "ok": false, "error": e.to_string() }),
-                    status: "blocked".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+                Ok(safe) => ok_out(
+                    "Read-only SPL validated",
+                    json!({ "ok": true, "normalized_spl": safe }),
+                ),
+                Err(e) => blocked_out(format!("SPL blocked: {e}"), e),
             }
         }
         "s1_get_threat_timeline" => {
             let limit = arg_limit(args, 15);
-            match s1_connector(params) {
-                Some(c) => match c
-                    .fetch_threats_with_site_map_and_http_options(
-                        "ws_default",
-                        limit,
-                        &HashMap::new(),
-                        ca_bundle,
-                        https_proxy,
+            let Some(c) = s1_connector(params) else {
+                return not_configured_out("SentinelOne", "console URL or token required");
+            };
+            match c
+                .fetch_threats_with_site_map_and_http_options(
+                    "ws_default",
+                    limit,
+                    &HashMap::new(),
+                    ca_bundle,
+                    https_proxy,
+                )
+                .await
+            {
+                Ok(raw_items) => {
+                    let items = filter_threats_for_tenant(raw_items, &params.tenant_id);
+                    ok_out(
+                        format!("Fetched {} SentinelOne threat(s)", items.len()),
+                        json!({ "count": items.len(), "threats": items.into_iter().map(|t| json!({ "id": t.external_id, "title": t.title, "severity": t.severity, "tenant_id": t.tenant_id, "entities": t.entities })).collect::<Vec<_>>() }),
                     )
-                    .await
-                {
-                    Ok(raw_items) => {
-                        let items = filter_threats_for_tenant(raw_items, &params.tenant_id);
-                        ToolExecutionOutput {
-                            summary: format!("Fetched {} SentinelOne threat(s)", items.len()),
-                            result_json: json!({ "count": items.len(), "threats": items.into_iter().map(|t| json!({ "id": t.external_id, "title": t.title, "severity": t.severity, "tenant_id": t.tenant_id, "entities": t.entities })).collect::<Vec<_>>() }),
-                            status: "ok".into(),
-                            matched_findings: vec![],
-                            sigma_card: None,
-                        }
-                    }
-                    Err(e) => ToolExecutionOutput {
-                        summary: format!("SentinelOne failed: {e}"),
-                        result_json: json!({ "error": e.to_string() }),
-                        status: "error".into(),
-                        matched_findings: vec![],
-                        sigma_card: None,
-                    },
-                },
-                None => ToolExecutionOutput {
-                    summary: "SentinelOne not configured".into(),
-                    result_json: json!({ "error": "SentinelOne is not configured." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+                }
+                Err(e) => err_out("SentinelOne failed", e),
             }
         }
         "sigma_convert_rule" => {
@@ -515,28 +416,13 @@ pub(crate) async fn execute_external_tool(
                         sigma_card: Some(card),
                     }
                 }
-                Ok(_) => ToolExecutionOutput {
-                    summary: "No Sigma rule documents found".into(),
-                    result_json: json!({ "error": "No Sigma documents found in YAML." }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
-                Err(e) => ToolExecutionOutput {
-                    summary: format!("Sigma conversion error: {e}"),
-                    result_json: json!({ "error": e.to_string() }),
-                    status: "error".into(),
-                    matched_findings: vec![],
-                    sigma_card: None,
-                },
+                Ok(_) => err_out(
+                    "No Sigma rule documents found",
+                    "No Sigma documents in YAML.",
+                ),
+                Err(e) => err_out("Sigma conversion error", e),
             }
         }
-        other => ToolExecutionOutput {
-            summary: format!("Unknown tool `{other}`"),
-            result_json: json!({ "error": format!("Tool `{other}` is not implemented.") }),
-            status: "error".into(),
-            matched_findings: vec![],
-            sigma_card: None,
-        },
+        other => err_out(format!("Unknown tool `{other}`"), "not implemented"),
     }
 }

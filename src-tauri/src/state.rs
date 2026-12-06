@@ -12,6 +12,7 @@ use crate::state_persistence::{
 };
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::splunk::EsClosingSchema;
+use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
 use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
@@ -244,49 +245,40 @@ pub fn apply_profile_to_runtime(
             .to_string(),
     };
 
-    for custom_key in [
-        "vault_secret_map",
-        "rf_llm_reasoning_effort",
-        "rf_llm_verify_ssl",
-        "llm_visible_providers",
-        "db_backend",
-        "splunk_app",
-        "splunk_es_tenant_field",
-        "splunk_es_tenant_aliases",
-        "splunk_username",
-        "rf_verify_ssl",
-        "rf_sandbox_base_url",
-        "rf_asi_base_url",
-        "rf_pfi_base_url",
-        "rf_riskrecon_base_url",
-        "verify_ssl",
-        "https_proxy",
-        "ms_copilot_graph_base_url",
-        "ms_copilot_web_grounding",
-        "ms_copilot_d2e_url",
-        "ms_copilot_environment_id",
-        "ms_copilot_agent_schema",
-        "ms_copilot_directline_url",
-        "ms_security_copilot_workspace",
-        "soclens_default_table_fields",
-        "soclens_default_suppress_fields",
-        "soclens_tenant_field",
-        "checkpoint_email_api_url",
-        "checkpoint_email_client_id",
-        "checkpoint_email_region",
-        "checkpoint_email_enabled",
-        "auto_checkpoint_email_learning_enabled",
-        "knowbe4_phisher_api_url",
-        "knowbe4_kmsat_api_url",
-        "knowbe4_enabled",
-        "auto_knowbe4_learning_enabled",
-    ] {
-        if let Some(val) = get(custom_key) {
+    const DEDICATED_RUNTIME_KEYS: &[&str] = &[
+        "splunk_host",
+        "splunk_verify_ssl",
+        "ca_bundle",
+        "s1_console_url",
+        "s1_verify_ssl",
+        "rf_base_url",
+        "rf_llm_provider",
+        "rf_llm_model",
+        "rf_llm_base_url",
+        "ms_copilot_auth_mode",
+        "ms_copilot_tenant_id",
+        "ms_copilot_client_id",
+        "secret_provider",
+        "vault_url",
+        "onepassword_url",
+        "bitwarden_url",
+        "tss_url",
+        "akeyless_url",
+        "soclens_timezone",
+        "soclens_analyst_id",
+        "db_dsn",
+        "postgres_url",
+    ];
+    for spec in SETTING_SPECS {
+        if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
+            continue;
+        }
+        if let Some(val) = get(spec.key) {
             settings
                 .custom_fields
-                .insert(custom_key.to_string(), val.to_string());
+                .insert(spec.key.to_string(), val.to_string());
         } else {
-            settings.custom_fields.remove(custom_key);
+            settings.custom_fields.remove(spec.key);
         }
     }
     // Never retain credential-bearing DSN keys in connector custom_fields.

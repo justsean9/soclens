@@ -1,6 +1,12 @@
 /// <reference types="vite/client" />
 import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/alertProviders";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
+import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
+import {
+  buildTrioDevPreviewHandlers,
+  DEV_PREVIEW_HEALTH_CARDS,
+  DEV_PREVIEW_SETTINGS_CATEGORIES,
+} from "./devPreviewTrio";
 import type {
   ActiveRunInfo, AdminControlledSettingItem, AiModelsCatalog, AiTriageAssessment,
   AlertNote, AlertQueueItem, AlertTriageThread, BootstrapState, Channel, ChatGroup, ChatMessage,
@@ -446,12 +452,7 @@ function installDevPreviewIpc(): void {
     { id: "payload-auditor", name: "Payload Auditor", handle: "payload-auditor", role_title: "Script & Binary Analyst", system_prompt: "Deobfuscate PowerShell, shell scripts, and suspicious payloads.", avatar_badge: "PA" },
   ];
 
-  const customProviders: ProviderDescriptor[] = [{
-    ...resolveProviderDescriptor("proofpoint_tap"),
-    id: "proofpoint_tap", display_name: "Proofpoint TAP", short_badge: "PP-TAP",
-    category: "email_security", ui_card_type: "email_security", accent_color: "blue",
-    builtin: false, configured: true, supports_polling: true, supports_writeback: false,
-  }];
+  const customProviders: ProviderDescriptor[] = [];
   const getAllProviders = (): ProviderDescriptor[] => [
     ...DEFAULT_BUILT_IN_PROVIDERS.map((p) => {
       if (p.id === "splunk_es") {
@@ -539,11 +540,7 @@ function installDevPreviewIpc(): void {
   }];
   const auditLogs: ForensicAuditLog[] = [{ id: "aud_1", actor: "analyst.demo", action: "splunk_search_oneshot", target: "index=edr", status: "ok", detail: "Read-only SPL guard passed", created_at: now }];
   const sigmaLibrary: SigmaLibraryEntry[] = [{ id: "sig_1", title: "Encoded PowerShell Download Cradle", level: "high", logsource: "windows/process_creation", mitre_tags: ["attack.execution", "attack.t1059.001"], source_path: "rules/ps_cradle.yml", yaml: "title: Encoded PowerShell Download Cradle\nstatus: experimental\nlevel: high" }];
-  const tools: ToolDefinition[] = [
-    { name: "splunk_search_oneshot", group: "SIEM", label: "Splunk SPL Search", description: "Run read-only SPL query" },
-    { name: "s1_query_dv", group: "EDR", label: "SentinelOne Deep Visibility", description: "Query S1QL telemetry" },
-    { name: "osint_lookup_ioc", group: "TI", label: "OSINT IOC Lookup", description: "Query passive threat feeds" },
-  ];
+  const tools: ToolDefinition[] = FALLBACK_TOOL_CATALOG;
   const adminSettings: AdminControlledSettingItem[] = [];
   let uiPrefs: { analyst_theme: string; nav_layout: string; ui_zoom: number; text_scale: number; queue_prefs?: Partial<QueueUiPrefs> } = {
     analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1,
@@ -559,6 +556,7 @@ function installDevPreviewIpc(): void {
       kill_switch_engaged: false, max_tool_steps: 8, learning_mode: "passive", env_tenant_fields: ["customer_code", "tenant_id"],
       auto_splunk_learning_enabled: true, auto_s1_learning_enabled: true, auto_rf_learning_enabled: false,
       auto_checkpoint_email_learning_enabled: true, auto_knowbe4_learning_enabled: true,
+      auto_servicenow_learning_enabled: false, auto_xmatters_learning_enabled: false, auto_slack_learning_enabled: false,
     },
     preferences: { minimize_to_tray: false, quit_on_close: true, desktop_notifications: true, timezone: "UTC", show_thinking: true, show_tools: true, show_matched_findings: true },
     branding: { app_title: "SOCLens", subtitle: "Native Threat Hunt & Triage", logo_text: "SL", accent_color: "#38bdf8", banner_text: "", banner_tone: "info" },
@@ -1007,21 +1005,16 @@ function installDevPreviewIpc(): void {
     sync_connectors_detailed: () => ({ total_synced: 0, tenants_discovered: discoveredTenants.length, sources: [] }),
     run_knowledge_discovery: () => ({ tenants_discovered: discoveredTenants.length, learnings_staged: 0, sources: [] }),
     list_discovered_tenants: () => discoveredTenants,
-    test_connector_health: (): ConnectorHealthCard[] => [
-      { id: "splunk_es", label: "Splunk ES", status: "healthy", ok: true, detail: "splunk.example.com:8089", configured: true, latency_ms: 42 },
-      { id: "sentinel_one", label: "SentinelOne", status: "healthy", ok: true, detail: "s1.example.com", configured: true, latency_ms: 61 },
-      { id: "recorded_future", label: "Recorded Future", status: "healthy", ok: true, detail: "api.recordedfuture.example.com", configured: true, latency_ms: 78 },
-      { id: "checkpoint_harmony_email", label: "Check Point Harmony Email", status: "healthy", ok: true, detail: "smart-api.example.com", configured: true, latency_ms: 55 },
-      { id: "knowbe4_phisher", label: "KnowBe4 PhishER", status: "healthy", ok: true, detail: "phisher.example.com/graphql", configured: true, latency_ms: 64 },
-    ],
+    test_connector_health: (): ConnectorHealthCard[] => DEV_PREVIEW_HEALTH_CARDS,
     list_admin_controlled_settings: () => adminSettings,
     upsert_admin_controlled_setting: () => adminSettings,
     delete_admin_controlled_setting: () => adminSettings,
     get_structured_settings: (): StructuredSettingsPayload => ({
-      categories: [{ id: "siem", label: "SIEM & EDR" }, { id: "email", label: "Email Security" }, { id: "ai", label: "AI Providers" }],
+      categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
       settings: [], active_profile: "default", target_profile: "default", profiles: ["default"],
       settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite",
     }),
+    ...buildTrioDevPreviewHandlers(),
     save_settings: () => bootstrap,
     save_structured_settings: () => bootstrap,
     switch_or_create_profile: () => bootstrap,

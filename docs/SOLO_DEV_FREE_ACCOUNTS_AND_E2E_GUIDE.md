@@ -544,17 +544,19 @@ sudo sysctl -w vm.max_map_count=1048575
 
 > **Sequential Run Rule (Avoid OOM on 16–32 GB Workstations):** Do **NOT** launch all 9 profiles simultaneously! Run **one heavy SIEM/CTI profile at a time**, execute its live E2E smoke test, and tear it down cleanly (`down -v`) before starting the next profile.
 
-| Compose Profile | Service(s) & Default Localhost Ports (`127.0.0.1` Only) | Approx. RAM Needed | Kernel `vm.max_map_count` | Key First-Run / API Gotchas |
+| Compose Profile | Live-Verified Services & Localhost Ports (`127.0.0.1` Only) | Approx. RAM Needed | Kernel `vm.max_map_count` | Key First-Run / API Gotchas |
 | :--- | :--- | :---: | :---: | :--- |
-| **`openbao`** | OpenBao (`ghcr.io/openbao/openbao:2.2.2`, KV v2 on `127.0.0.1:18200`) | ~128 MB | Default | MPL-2.0 drop-in HashiCorp Vault replacement; works with `secret_provider = "hashicorp_vault"`. |
-| **`mailpit`** | Mailpit (`axllent/mailpit`, SMTP `127.0.0.1:11025`, UI/API `127.0.0.1:18025`) + Rspamd (`127.0.0.1:11333`) | ~128 MB | Default | Captures local test emails/alert notifications and scores phishing payloads locally. |
-| **`opensearch`** | OpenSearch 2.19.8 (`127.0.0.1:19200`) w/ Security Analytics plugin | ~2 GB | `262144` | Security plugin configurable via `OPENSEARCH_DISABLE_SECURITY_PLUGIN` (`true` for zero-TLS lab HTTP or `false` w/ `OPENSEARCH_INITIAL_ADMIN_PASSWORD`). Query `/_plugins/_security_analytics/alerts?detectorType=windows`. |
-| **`elastic`** | Elasticsearch 8.17 (`127.0.0.1:19201`) + `elastic-init` + Kibana 8.17 (`127.0.0.1:15601`) Basic Free | ~3–4 GB | `262144` | `elastic-init` sets `kibana_system` password automatically. Open Kibana -> **Security -> Alerts** once on first boot to initialize `.alerts-security.alerts-default`. All Kibana `POST` calls need `kbn-xsrf: true`. |
-| **`wazuh`** | Cert Generator + Wazuh 4.11.2 Manager (`127.0.0.1:55000`) + Indexer (`127.0.0.1:19202`) | ~3–4 GB | `262144` | Ephemeral certs generated into Docker volume `wazuh_certs`; Manager JWT TTL is 900s; query vulns on Indexer `wazuh-states-vulnerabilities-*`. |
-| **`dfir-iris`** | DFIR-IRIS v2.4 (`127.0.0.1:18443` HTTPS) + Postgres + RabbitMQ + Celery worker | ~2 GB | Default | Nginx auto-mints self-signed cert in volume; retrieve Bearer key from **My Settings -> API Key**. Use `/api/v2/...` routes. |
-| **`misp`** | MISP Core (`127.0.0.1:18444` HTTPS) + MariaDB 10.11 + Valkey 7.2 | ~2–3 GB | Default | Send **raw** `Authorization: <MISP_ADMIN_KEY>` (**NO** `Bearer` prefix!) + `Accept: application/json`. |
-| **`opencti`** | OpenCTI 6.4.12 Platform (`127.0.0.1:18080/graphql`) + Worker + ES + Redis + MinIO + RabbitMQ | ~6–8 GB | `1048575` | **`OPENCTI_ADMIN_TOKEN` MUST be a valid UUIDv4** (`uuidgen`) or startup crashes! `POST /graphql` only (`GET` -> `405`). |
-| **`splunk-core`** | Splunk Enterprise Core (Web `127.0.0.1:18000`, Management REST `127.0.0.1:18089`) | ~2–4 GB | Default | First boot takes 1–3 min (`Ansible playbook complete`). 60-day trial (or import 6-month 10 GB Dev License). Core SPL only — no ES! |
+| **`openbao`** | `ghcr.io/openbao/openbao:2.2.2` (KV v2 dev mode on `127.0.0.1:18200`) | ~128 MB | Default | MPL-2.0 drop-in HashiCorp Vault replacement; works with `secret_provider = "hashicorp_vault"`. |
+| **`mailpit`** | `axllent/mailpit:latest` (SMTP `127.0.0.1:11025`, UI/API `127.0.0.1:18025`) + `rspamd/rspamd:latest` (`127.0.0.1:11333`) | ~128 MB | Default | Captures local test emails/alert notifications and scores phishing payloads locally. |
+| **`opensearch`** | `opensearchproject/opensearch:2.19.8` (`127.0.0.1:19200`) w/ Security Analytics plugin | ~2 GB | `262144` | Security plugin configurable via `OPENSEARCH_DISABLE_SECURITY_PLUGIN` (`true` for zero-TLS lab HTTP or `false` w/ `OPENSEARCH_INITIAL_ADMIN_PASSWORD`). Query `/_plugins/_security_analytics/alerts?detectorType=windows`. |
+| **`elastic`** | `elasticsearch:8.17.0` (`127.0.0.1:19201`) + `elastic-init` + `kibana:8.17.0` (`127.0.0.1:15601`) Basic Free | ~3–4 GB | `262144` | `elastic-init` sets `kibana_system` password automatically. Set `SOCLENS_E2E_ELASTIC_WRITEBACK=1` to also verify Kibana `POST /api/detection_engine/signals/status` writeback (`kbn-xsrf: true`). |
+| **`wazuh`** | `wazuh-certs-generator:0.0.2` + `wazuh-indexer:4.11.2` (`127.0.0.1:19202`) + `wazuh-indexer-init` + `wazuh-manager:4.11.2` (`127.0.0.1:55000`) | ~3–4 GB | `262144` | `wazuh-indexer-init` applies `${WAZUH_INDEXER_PASSWORD}` over mTLS automatically; certs stay ephemeral in `wazuh_certs` volume; Manager JWT TTL is 900s; query vulns on Indexer `wazuh-states-vulnerabilities-*`. |
+| **`dfir-iris`** | `ghcr.io/dfir-iris/iriswebapp_{app,db,nginx}:v2.4.25` (`127.0.0.1:${IRIS_HOST_PORT:-18443}` HTTPS) + `iris-certs-gen` + RabbitMQ | ~2 GB | Default | `iris-certs-gen` mints ephemeral `0600` TLS key in `iris_certs` volume; retrieve Bearer key from **My Settings -> API Key**. Connector supports `/api/v2/*` with automatic v2.4 route fallback. |
+| **`misp`** | `ghcr.io/misp/misp-docker/{misp-core,misp-nginx}:latest` (MISP 2.5.53, `127.0.0.1:${MISP_HOST_PORT:-18444}` HTTPS) + `misp-certs-gen` + MariaDB 10.11 + Valkey 7.2 | ~2–3 GB | Default | `misp-nginx` fronts `misp-core` FastCGI `:9002` with `0600` TLS key in `misp_certs`. Send **raw** `Authorization: <MISP_ADMIN_KEY>` (**NO** `Bearer` prefix!) + `Accept: application/json`. |
+| **`opencti`** | `ghcr.io/opencti-platform/opencti/{platform,worker}:6.5.10` (`127.0.0.1:${OPENCTI_HOST_PORT:-18080}/graphql`) + ES 8.17 + Redis + MinIO + RabbitMQ | ~6–8 GB | `1048575` | **`OPENCTI_ADMIN_TOKEN` MUST be a valid UUIDv4** (`uuidgen`) or startup crashes! `POST /graphql` only (`GET` -> `405`). Uses GHCR / GCR / Chainguard mirrors to avoid Docker Hub anonymous pull caps. |
+| **`splunk-core`** | `splunk/splunk:10.6.2` (Web `127.0.0.1:18000`, Management REST `127.0.0.1:18089`) | ~2–4 GB | Default | Includes mandatory `SPLUNK_GENERAL_TERMS="--accept-sgt-current-at-splunk-com"` + `SPLUNK_START_ARGS="--accept-license"`. First boot takes 1–3 min (`Ansible playbook complete`). Core SPL only — no ES! |
+
+> **Port Override & Updater Hygiene:** Optional host port overrides `IRIS_HOST_PORT` (default `18443`), `MISP_HOST_PORT` (default `18444`), and `OPENCTI_HOST_PORT` (default `18080`) remain strictly bound to `127.0.0.1`. All containers carry updater opt-out labels (`wud.watch: "false"`, `com.centurylinklabs.watchtower.enable: "false"`).
 
 ### 4.2 Exact Commands — Prepare `.env`, Run Sequentially, and Tear Down Cleanly
 
@@ -564,20 +566,32 @@ cp labs/e2e-free-soc/.env.example labs/e2e-free-soc/.env
 chmod 0600 labs/e2e-free-soc/.env
 # Edit labs/e2e-free-soc/.env and replace every placeholder password/token (use `uuidgen` for OPENCTI_ADMIN_TOKEN!)
 
-# 2. Example: Start lightweight PAM + Mail sandbox (safe to leave running)
-docker compose -f labs/e2e-free-soc/docker-compose.yml --profile openbao --profile mailpit up -d
+# 2. Load local lab env vars into your shell
+set -a && source labs/e2e-free-soc/.env && set +a
 
-# 3. Sequential workflow for each heavy SIEM / CTI / IR profile:
+# 3. Start lightweight PAM + Mail sandbox (safe to leave running) and verify
+docker compose -f labs/e2e-free-soc/docker-compose.yml --profile openbao --profile mailpit up -d
+cargo test -p soclens-secrets --test live_e2e_pam -- --ignored --nocapture
+cargo test -p soclens-connectors --test live_e2e_phase0 live_e2e_mailpit -- --ignored --nocapture
+
+# 4. Sequential workflow for each heavy SIEM / CTI / IR profile:
 #    Choose ONE of: opensearch | elastic | wazuh | dfir-iris | misp | opencti | splunk-core
 PROFILE=opensearch
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile "$PROFILE" up -d
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile "$PROFILE" ps
 
-# 4. Run the matching opt-in live E2E smoke test (requires explicit env vars + --ignored)
-cargo test -p soclens-connectors -- --ignored --nocapture "$PROFILE"
+# 5. Run the matching opt-in live E2E smoke test:
+#    opensearch:  cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_opensearch -- --ignored --nocapture
+#    elastic:     SOCLENS_E2E_ELASTIC_WRITEBACK=1 cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_elastic -- --ignored --nocapture
+#    wazuh:       cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_wazuh -- --ignored --nocapture
+#    dfir-iris:   cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_dfir_iris -- --ignored --nocapture
+#    misp:        cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_misp -- --ignored --nocapture
+#    opencti:     cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_opencti -- --ignored --nocapture
+#    splunk-core: cargo test -p soclens-connectors --test live_e2e_phase0 live_e2e_splunk -- --ignored --nocapture
+cargo test -p soclens-connectors --test live_e2e_docker_soc live_e2e_opensearch -- --ignored --nocapture
 
-# 5. Clean teardown (removes containers AND ephemeral lab volumes so disk/RAM stay clean!)
-docker compose -f labs/e2e-free-soc/docker-compose.yml --profile "$PROFILE" down -v
+# 6. Clean teardown (removes containers AND ephemeral lab volumes so disk/RAM stay clean!)
+docker compose -f labs/e2e-free-soc/docker-compose.yml --profile "$PROFILE" down -v --remove-orphans
 ```
 
 #### Quick Per-Profile One-Liners
@@ -591,23 +605,23 @@ docker compose -f labs/e2e-free-soc/docker-compose.yml --profile mailpit up -d
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile opensearch up -d
 # Elastic Security Basic Free (ES :19201 / Kibana :15601)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile elastic up -d
-# Wazuh 4.x Manager (:55000) + Indexer (:19202)
+# Wazuh 4.11.2 Manager (:55000) + Indexer (:19202)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile wazuh up -d
-# DFIR-IRIS v2.4 (HTTPS :18443)
+# DFIR-IRIS v2.4.25 (HTTPS :18443, override via IRIS_HOST_PORT)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile dfir-iris up -d
-# MISP Core (HTTPS :18444)
+# MISP 2.5.53 Core + Nginx (HTTPS :18444, override via MISP_HOST_PORT)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile misp up -d
-# OpenCTI 6.x (:18080/graphql — set vm.max_map_count=1048575 & >=6-8 GB RAM first!)
+# OpenCTI 6.5.10 (:18080/graphql, override via OPENCTI_HOST_PORT — set vm.max_map_count=1048575 & >=6-8 GB RAM first!)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile opencti up -d
-# Splunk Enterprise Core (Web :18000 / REST :18089)
+# Splunk Enterprise Core 10.6.2 (Web :18000 / REST :18089)
 docker compose -f labs/e2e-free-soc/docker-compose.yml --profile splunk-core up -d
 
-# Full nuclear cleanup across ALL profiles (containers + networks + volumes):
-docker compose -f labs/e2e-free-soc/docker-compose.yml \
-  --profile openbao --profile mailpit --profile opensearch --profile elastic \
-  --profile wazuh --profile dfir-iris --profile misp --profile opencti \
-  --profile splunk-core down -v
+# Full nuclear cleanup across ALL 9 profiles (containers + networks + volumes):
+docker compose -f labs/e2e-free-soc/docker-compose.yml --profile '*' down -v --remove-orphans
 ```
+
+#### Confirmed Live E2E Verification Baseline (10/10 Live PASS + 14/14 Cloud/BYOL)
+All 10 free live wire-protocol tests (**Zero-Key Public OSINT [6 zero-key feeds + 16-feed private-IP block]**, **`openbao` 2.2.2**, **`mailpit` + `rspamd`**, **`opensearch` 2.19.8**, **`elastic` 8.17.0 w/ `SOCLENS_E2E_ELASTIC_WRITEBACK=1`**, **`wazuh` 4.11.2**, **`dfir-iris` v2.4.25**, **`misp` 2.5.53**, **`opencti` 6.5.10**, and **`splunk-core` 10.6.2**) pass end-to-end against real containers/services, and all **14/14** `live_e2e_cloud_byol` tests cleanly skip when credentials are unset. See [labs/e2e-free-soc/README.md](../labs/e2e-free-soc/README.md) for the per-test evidence table.
 
 ### 4.3 Exact SOCLens Setting Keys for Self-Hosted Docker Profiles
 
@@ -670,13 +684,18 @@ SOCLens v4.0 uses a **3-Layer Verification Architecture** so solo devs achieve 1
 2. **Layer 2 — Free Local Docker E2E Labs (`labs/e2e-free-soc/docker-compose.yml`):**
    - Full live TLS/HTTP wire validation against local Wazuh, Elastic Security, OpenSearch Security Analytics, MISP, OpenCTI, DFIR-IRIS, Splunk Core, OpenBao, and Mailpit containers.
 3. **Layer 3 — Opt-In Live Cloud & BYOL `--ignored` Smoke Tests:**
-   - Live tests are marked `#[ignore]` so `cargo test --workspace` stays 100% offline and deterministic.
-   - Export only the env vars for the free account, trial, or BYOL enterprise tenant you want to test and invoke Cargo with `--ignored`:
+   - Live tests are split across 4 dedicated integration targets (`live_e2e_phase0`, `live_e2e_pam`, `live_e2e_docker_soc`, `live_e2e_cloud_byol`) and marked `#[ignore]` so `cargo test --workspace` stays 100% offline and deterministic.
+   - Export only the env vars for the free account, trial, or BYOL enterprise tenant you want to test (unset `live_e2e_cloud_byol` tests cleanly skip — 14/14 verified) and invoke Cargo with `--ignored`:
      ```bash
-     # Run a single live smoke test (example: ServiceNow PDI or Slack Free)
-     cargo test -p soclens-connectors -- --ignored --nocapture servicenow
-     cargo test -p soclens-connectors -- --ignored --nocapture slack
-     cargo test -p soclens-connectors -- --ignored --nocapture osint
+     # Zero-key public OSINT (no Docker or keys required)
+     cargo test -p soclens-connectors --test live_e2e_phase0 live_e2e_osint -- --ignored --nocapture
+
+     # Cloud Free & BYOL (14 tests across ServiceNow, xMatters, Slack, Jira, Okta, Cloudflare, GitHub, and 7 commercial platforms)
+     cargo test -p soclens-connectors --test live_e2e_cloud_byol -- --ignored --nocapture
+
+     # Run a targeted single cloud connector (example: ServiceNow PDI or Slack Free)
+     cargo test -p soclens-connectors --test live_e2e_cloud_byol servicenow -- --ignored --nocapture
+     cargo test -p soclens-connectors --test live_e2e_cloud_byol slack -- --ignored --nocapture
      ```
 
 ---

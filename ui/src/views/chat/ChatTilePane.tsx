@@ -17,6 +17,7 @@ import {
 import {
   countEnabledTools,
   DEFAULT_CHAT_TOOL_CONFIG,
+  FALLBACK_TOOL_CATALOG,
 } from "../../components/chat/ChatToolPickerModal";
 import { ChatComposer, ChatTimeline } from "../../components/chat/DualChat";
 import { TileDropOverlay } from "../../components/chat/TileDropOverlay";
@@ -189,7 +190,7 @@ export function ChatTilePane({
       r.scope_id === pane.scopeId &&
       r.sub_id === pane.subId,
   );
-  const toolCount = countEnabledTools(toolConfig, 35);
+  const toolCount = countEnabledTools(toolConfig, FALLBACK_TOOL_CATALOG.length);
 
   async function handleSend(prompt: string) {
     if (!pane.scopeId) return;

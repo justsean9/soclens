@@ -90,15 +90,16 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.zero".into());
     state.rbac.lock().unwrap().role_override = Some(crate::commands::rbac::CallerRole::Admin);
 
-    let cfg = custom_cfg("proofpoint_tap", "https://tap.example.com/v2/siem/all");
+    let cfg = custom_cfg("custom_mail_gw", "https://tap.example.com/v2/siem/all");
     let desc = save_custom_provider_inner(&state, cfg).await.unwrap();
-    assert!(desc.id == "proofpoint_tap" && desc.supports_polling);
+    assert!(desc.id == "custom_mail_gw" && desc.supports_polling);
     let providers = list_alert_providers_inner(&state).await.unwrap();
     let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
     for want in [
         "checkpoint_harmony_email",
         "knowbe4_phisher",
         "proofpoint_tap",
+        "custom_mail_gw",
     ] {
         assert!(ids.contains(&want), "missing provider {want}");
     }
@@ -127,12 +128,12 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
         &state,
         pp_raw,
         Some("custom_json"),
-        Some("proofpoint_tap"),
+        Some("custom_mail_gw"),
         None,
         true,
     )
     .await;
-    assert_eq!(pp_a.source.as_str(), "proofpoint_tap");
+    assert_eq!(pp_a.source.as_str(), "custom_mail_gw");
 
     let (tok_a, tok_b, tok_c) = (
         "super_secret_token_1234567890abcd",

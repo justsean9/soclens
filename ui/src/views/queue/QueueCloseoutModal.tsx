@@ -18,6 +18,7 @@ import {
   resolveProviderDescriptor,
 } from "../../lib/alertProviders";
 import type { AlertQueueItem, ChatMessage, ProviderDescriptor } from "../../types";
+import { TrioEscalationBar } from "./TrioEscalationBar";
 
 interface QueueCloseoutModalProps {
   open: boolean;
@@ -215,6 +216,17 @@ export function QueueCloseoutModal({
                   placeholder="Document verification & closeout note..."
                 />
               </div>
+
+              {!isBulk && primary && (
+                <TrioEscalationBar
+                  alert={primary}
+                  closeoutNote={comment}
+                  compact
+                  onAppendNote={(line) =>
+                    setComment((prev) => (prev.trim() ? `${prev.trim()}\n${line}` : line))
+                  }
+                />
+              )}
             </>
           )}
         </div>

@@ -31,15 +31,23 @@ import type {
   ProposedLearningItem,
   ProviderDescriptor,
   QueueUiPrefs,
+  ServiceNowEscalationRequest,
+  ServiceNowEscalationResult,
   ShareScope,
   SigmaConversionOutput,
   SigmaConversionProfile,
   SigmaLibraryEntry,
+  SlackChannelListResult,
+  SlackEscalateRequest,
+  SlackEscalateResult,
   SocLearningEntry,
   StructuredSettingsPayload,
   SyncConnectorsReport,
   ToolDefinition,
   UiBranding,
+  XMattersOnCallResult,
+  XMattersPageRequest,
+  XMattersPageResult,
 } from "../types";
 
 export async function ipcInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -250,6 +258,48 @@ export const soclensApi = {
     ipcInvoke<AlertQueueItem>("fetch_alert_notes", { alertId }),
   addAlertNote: (alertId: string, note: string) =>
     ipcInvoke<CloseoutActionResult>("add_alert_note", { alertId, note }),
+  escalateAlertToServiceNow: (args: ServiceNowEscalationRequest) => {
+    const payload: Record<string, unknown> = {
+      alertId: args.alertId,
+      shortDescription: args.shortDescription,
+      description: args.description,
+    };
+    if (args.table !== undefined) payload.table = args.table;
+    if (args.urgency !== undefined) payload.urgency = args.urgency;
+    if (args.impact !== undefined) payload.impact = args.impact;
+    if (args.confirmed !== undefined) payload.confirmed = args.confirmed;
+    return ipcInvoke<ServiceNowEscalationResult>("escalate_alert_to_servicenow", payload);
+  },
+  getXMattersOnCall: (group?: string) => {
+    const payload: Record<string, unknown> = {};
+    if (group !== undefined) payload.group = group;
+    return ipcInvoke<XMattersOnCallResult>("get_xmatters_on_call", payload);
+  },
+  pageOnCallXMatters: (args: XMattersPageRequest) => {
+    const payload: Record<string, unknown> = {
+      alertId: args.alertId,
+      summary: args.summary,
+      priority: args.priority,
+      createIncident: args.createIncident,
+    };
+    if (args.targetGroup !== undefined) payload.targetGroup = args.targetGroup;
+    if (args.confirmed !== undefined) payload.confirmed = args.confirmed;
+    return ipcInvoke<XMattersPageResult>("page_on_call_xmatters", payload);
+  },
+  listSlackChannels: () => ipcInvoke<SlackChannelListResult>("list_slack_channels", {}),
+  slackEscalateOrWarRoom: (args: SlackEscalateRequest) => {
+    const payload: Record<string, unknown> = {
+      alertId: args.alertId,
+      mode: args.mode,
+      summary: args.summary,
+    };
+    if (args.channelId !== undefined) payload.channelId = args.channelId;
+    if (args.warRoomSlug !== undefined) payload.warRoomSlug = args.warRoomSlug;
+    if (args.topic !== undefined) payload.topic = args.topic;
+    if (args.inviteUsers !== undefined) payload.inviteUsers = args.inviteUsers;
+    if (args.confirmed !== undefined) payload.confirmed = args.confirmed;
+    return ipcInvoke<SlackEscalateResult>("slack_escalate_or_war_room", payload);
+  },
   convertSigma: (yaml: string, profile: SigmaConversionProfile) =>
     ipcInvoke<SigmaConversionOutput[]>("convert_sigma", { yaml, profile }),
   listSigmaLibrary: () => ipcInvoke<SigmaLibraryEntry[]>("list_sigma_library"),

@@ -119,24 +119,34 @@ export function PluggableSourcesSection({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Display Name *</span>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Proofpoint TAP" className="h-7 text-xs" />
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Custom SIEM Feed" className="h-7 text-xs" />
             </label>
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Source ID</span>
-              <Input value={sourceId} onChange={(e) => setSourceId(e.target.value)} placeholder={slugifyId(name) || "proofpoint_tap"} className="h-7 font-mono text-xs" />
+              <Input value={sourceId} onChange={(e) => setSourceId(e.target.value)} placeholder={slugifyId(name) || "custom_siem_feed"} className="h-7 font-mono text-xs" />
             </label>
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Badge</span>
-              <Input value={badge} onChange={(e) => setBadge(e.target.value)} placeholder="PP-TAP" className="h-7 font-mono text-xs" />
+              <Input value={badge} onChange={(e) => setBadge(e.target.value)} placeholder="CUSTOM" className="h-7 font-mono text-xs" />
             </label>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Category</span>
               <select aria-label="Custom Source Category" value={category} onChange={(e) => setCategory(e.target.value)} className={SELECT_CLS}>
-                <option value="email_security">Email Security</option><option value="siem">SIEM</option>
-                <option value="edr">EDR / Endpoint</option><option value="threat_intel">Threat Intel</option>
-                <option value="cloud">Cloud / CSPM</option><option value="custom">Custom</option>
+                <option value="email_security">Email Security</option>
+                <option value="siem">SIEM</option>
+                <option value="edr">EDR / Endpoint</option>
+                <option value="threat_intel">Threat Intel</option>
+                <option value="itsm">ITSM / Ticketing</option>
+                <option value="incident_response">Incident Response</option>
+                <option value="collaboration">Collaboration / ChatOps</option>
+                <option value="identity">Identity / IAM</option>
+                <option value="network_edge">Network / Edge / WAF</option>
+                <option value="appsec">AppSec / Code</option>
+                <option value="cloud">Cloud / CNAPP</option>
+                <option value="vuln_mgmt">Vulnerability Mgmt</option>
+                <option value="custom">Custom</option>
               </select>
             </label>
             <label className="space-y-1">
@@ -163,7 +173,7 @@ export function PluggableSourcesSection({
             </label>
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Vault Secret Key</span>
-              <Input value={authSecretKey} onChange={(e) => setAuthSecretKey(e.target.value)} placeholder="custom_proofpoint_tap_key" className="h-7 font-mono text-xs" />
+              <Input value={authSecretKey} onChange={(e) => setAuthSecretKey(e.target.value)} placeholder="custom_siem_feed_key" className="h-7 font-mono text-xs" />
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">

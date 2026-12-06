@@ -422,13 +422,30 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
             .unwrap_or_else(|e| wb_err("KnowBe4 PhishER", e))
         }
         AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
-        _ => (
-            false,
-            format!(
-                "Saved locally ({} has no upstream writeback configured yet).",
-                alert.source_label
-            ),
-        ),
+        _ => {
+            if let Some(res) = crate::commands::closeout_top25::dispatch_top25_writeback(
+                state,
+                &settings,
+                &secrets,
+                alert,
+                action_id,
+                status,
+                disposition,
+                clean_comment,
+                extra_params,
+            )
+            .await
+            {
+                return res;
+            }
+            (
+                false,
+                format!(
+                    "Saved locally ({} has no upstream writeback configured yet).",
+                    alert.source_label
+                ),
+            )
+        }
     }
 }
 

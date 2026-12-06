@@ -8,6 +8,7 @@ import {
   ChatToolPickerModal,
   countEnabledTools,
   DEFAULT_CHAT_TOOL_CONFIG,
+  FALLBACK_TOOL_CATALOG,
 } from "../components/chat/ChatToolPickerModal";
 import { ChatComposer, ChatTimeline } from "../components/chat/DualChat";
 import {
@@ -318,7 +319,8 @@ export function FreeChatView({
 
   const activeToolConfig =
     toolConfigsByKey[activeChannelKey] ?? activeThread?.tool_config ?? DEFAULT_CHAT_TOOL_CONFIG;
-  const toolCount = countEnabledTools(activeToolConfig, 35);
+  const totalTools = FALLBACK_TOOL_CATALOG.length;
+  const toolCount = countEnabledTools(activeToolConfig, totalTools);
 
   async function handleRefreshModels() {
     setProbingModels(true);
@@ -541,7 +543,7 @@ export function FreeChatView({
           title="Select tools enabled for this chat"
         >
           <Wrench className="h-3 w-3" />
-          <span>{toolCount === 0 ? "Ask-Only (0/35)" : `Tools (${toolCount}/35)`}</span>
+          <span>{toolCount === 0 ? `Ask-Only (0/${totalTools})` : `Tools (${toolCount}/${totalTools})`}</span>
         </Button>
       )}
     </div>

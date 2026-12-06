@@ -124,6 +124,9 @@ pub fn can_run_background_env_scan(platform: &str, policy: &AIPolicyConfig) -> b
             policy.auto_checkpoint_email_learning_enabled
         }
         "knowbe4" | "knowbe4_phisher" => policy.auto_knowbe4_learning_enabled,
+        "servicenow" | "service_now" | "snow" => policy.auto_servicenow_learning_enabled,
+        "xmatters" | "x_matters" | "xm" => policy.auto_xmatters_learning_enabled,
+        "slack" | "slack_web_api" => policy.auto_slack_learning_enabled,
         _ => false,
     }
 }

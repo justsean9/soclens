@@ -2,62 +2,23 @@ import type { AlertQueueItem } from "../types";
 import type {
   AlertCategory,
   CloseoutSnippet,
-  ProviderActionSpec,
   ProviderDescriptor,
-  ProviderDispositionOption,
-  ProviderOption,
   QueueColKey,
   QueuePreset,
   QueueUiPrefs,
   UiCardType,
 } from "../types/queue";
+import {
+  act,
+  CLOSED_STATUS_VALUES,
+  DEFAULT_BUILT_IN_PROVIDERS,
+  STD_DISPOSITIONS,
+  STD_STATUSES,
+} from "./alertProviderCatalog";
+
+export { DEFAULT_BUILT_IN_PROVIDERS };
 
 const QUEUE_PREFS_STORAGE_KEY = "soclens_queue_ui_prefs_v1";
-
-const opt = (
-  value: string,
-  label: string,
-  extra: Partial<Pick<ProviderOption, "is_closed" | "is_custom">> = {},
-): ProviderOption => ({ value, label, ...extra });
-
-const disp = (
-  value: string,
-  label: string,
-  tone: ProviderDispositionOption["tone"],
-): ProviderDispositionOption => ({ value, label, tone });
-
-const act = (
-  id: string,
-  label: string,
-  default_status: string,
-  default_disposition: string,
-  extra: Partial<ProviderActionSpec> = {},
-): ProviderActionSpec => ({
-  id,
-  label,
-  kind: extra.kind ?? "closeout",
-  risk_level: extra.risk_level ?? "safe",
-  default_status,
-  default_disposition,
-  requires_note: extra.requires_note ?? true,
-  requires_confirmation: extra.requires_confirmation ?? false,
-  confirmation_hint: extra.confirmation_hint ?? "",
-});
-
-const STD_STATUSES: ProviderOption[] = [
-  opt("new", "New"),
-  opt("in_progress", "In Progress"),
-  opt("closed", "Closed", { is_closed: true }),
-];
-
-const STD_DISPOSITIONS: ProviderDispositionOption[] = [
-  disp("true_positive", "True Positive", "danger"),
-  disp("benign_positive", "Benign Positive", "warn"),
-  disp("false_positive", "False Positive", "ok"),
-  disp("undetermined", "Undetermined", "neutral"),
-];
-
-const CLOSED_STATUS_VALUES = new Set(["closed", "resolved", "dismissed", "no-action", "4", "5", "9"]);
 
 const ES_DISPOSITION_ALIASES: Record<string, string> = {
   true_positive: "disposition:1",
@@ -168,129 +129,47 @@ export function matchProviderDispositionValue(
   return target;
 }
 
-export const DEFAULT_BUILT_IN_PROVIDERS: ProviderDescriptor[] = [
-  {
-    id: "splunk_es", display_name: "Splunk ES", short_badge: "SPLUNK",
-    category: "siem", ui_card_type: "siem_notable", accent_color: "emerald",
-    builtin: true, configured: false, supports_polling: true, supports_writeback: true,
-    statuses: [
-      opt("new", "New (1)"), opt("in_progress", "In Progress (2)"),
-      opt("pending", "Pending (3)"), opt("resolved", "Resolved (4)", { is_closed: true }),
-      opt("closed", "Closed (5)", { is_closed: true }),
-    ],
-    dispositions: STD_DISPOSITIONS,
-    actions: [
-      act("close_true_positive", "Close as True Positive", "closed", "true_positive"),
-      act("close_false_positive", "Close as False Positive", "closed", "false_positive"),
-      act("close_benign_positive", "Close as Benign Positive", "closed", "benign_positive"),
-      act("mark_in_progress", "Mark In Progress", "in_progress", "undetermined", { kind: "triage", requires_note: false }),
-    ],
-  },
-  {
-    id: "sentinel_one", display_name: "SentinelOne", short_badge: "S1",
-    category: "edr", ui_card_type: "endpoint_process", accent_color: "purple",
-    builtin: true, configured: false, supports_polling: true, supports_writeback: true,
-    statuses: [
-      opt("unresolved", "Unresolved"),
-      opt("in_progress", "In Progress"),
-      opt("resolved", "Resolved", { is_closed: true }),
-    ],
-    dispositions: [
-      disp("false_positive", "False Positive", "ok"), disp("true_positive", "True Positive", "danger"),
-      disp("suspicious", "Suspicious", "warn"), disp("undetermined", "Undetermined", "neutral"),
-    ],
-    actions: [
-      act("resolve_fp", "Resolve False Positive", "resolved", "false_positive"),
-      act("resolve_tp", "Resolve True Positive", "resolved", "true_positive"),
-    ],
-  },
-  {
-    id: "recorded_future", display_name: "Recorded Future", short_badge: "RF",
-    category: "threat_intel", ui_card_type: "threat_intel", accent_color: "cyan",
-    builtin: true, configured: false, supports_polling: true, supports_writeback: true,
-    statuses: [
-      opt("new", "New"), opt("pending", "Pending"), opt("in_progress", "Investigating"),
-      opt("resolved", "Resolved", { is_closed: true }), opt("no-action", "No Action", { is_closed: true }),
-    ],
-    dispositions: STD_DISPOSITIONS,
-    actions: [
-      act("resolve_confirmed", "Resolve Confirmed Alert", "resolved", "true_positive"),
-      act("dismiss_no_action", "Dismiss (No Action)", "no-action", "false_positive"),
-    ],
-  },
-  {
-    id: "checkpoint_harmony_email", display_name: "Check Point Harmony Email", short_badge: "CP-EMAIL",
-    category: "email_security", ui_card_type: "email_security", accent_color: "rose",
-    builtin: true, configured: false, supports_polling: true, supports_writeback: true,
-    statuses: [
-      opt("new", "New / Pending"), opt("in_progress", "Investigating"),
-      opt("closed", "Closed / Resolved", { is_closed: true }),
-    ],
-    dispositions: [
-      disp("true_positive", "True Positive (Malicious)", "danger"), disp("false_positive", "False Positive (Benign)", "ok"),
-      disp("benign_positive", "Spam / Graymail", "warn"), disp("undetermined", "Undetermined", "neutral"),
-    ],
-    actions: [
-      act("close_malicious_keep_quarantined", "Confirm Threat & Keep Quarantined", "closed", "true_positive"),
-      act("quarantine", "Quarantine Email Now", "closed", "true_positive", {
-        kind: "remediation", risk_level: "moderate", requires_confirmation: true,
-        confirmation_hint: "Pulls the delivered message from recipient mailbox(es) into Harmony quarantine.",
-      }),
-      act("restore", "Restore to Mailbox (False Positive)", "closed", "false_positive", {
-        risk_level: "destructive", requires_confirmation: true,
-        confirmation_hint: "Releases this quarantined email directly into recipient mailbox(es).",
-      }),
-      act("decline_restore_request", "Decline Restore Request", "closed", "true_positive"),
-    ],
-  },
-  {
-    id: "knowbe4_phisher", display_name: "KnowBe4 PhishER", short_badge: "KB4",
-    category: "email_security", ui_card_type: "email_security", accent_color: "amber",
-    builtin: true, configured: false, supports_polling: true, supports_writeback: true,
-    statuses: [
-      opt("new", "Received / New"), opt("in_progress", "In Review"),
-      opt("closed", "Closed / Resolved", { is_closed: true }),
-    ],
-    dispositions: [
-      disp("threat", "Threat (Malicious)", "danger"), disp("spam", "Spam / Unwanted", "warn"),
-      disp("clean", "Clean (Benign / Sim)", "ok"), disp("undetermined", "Undetermined", "neutral"),
-    ],
-    actions: [
-      act("close_threat", "Close as Threat", "closed", "threat", { risk_level: "moderate" }),
-      act("close_threat_phishrip", "Close as Threat + PhishRIP Purge", "closed", "threat", {
-        kind: "remediation", risk_level: "destructive", requires_confirmation: true,
-        confirmation_hint: "Runs PhishRIP to hunt and quarantine matching emails across tenant mailboxes.",
-      }),
-      act("close_spam", "Close as Spam", "closed", "spam"),
-      act("close_clean", "Close as Clean", "closed", "clean"),
-    ],
-  },
-  {
-    id: "demo", display_name: "Local / Demo", short_badge: "DEMO",
-    category: "custom", ui_card_type: "generic_kv", accent_color: "slate",
-    builtin: true, configured: true, supports_polling: false, supports_writeback: false,
-    statuses: STD_STATUSES, dispositions: STD_DISPOSITIONS,
-    actions: [
-      act("close_true_positive", "Close as True Positive", "closed", "true_positive"),
-      act("close_false_positive", "Close as False Positive", "closed", "false_positive"),
-    ],
-  },
-];
-
 function normalizeSourceKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 }
 
-function inferCategoryAndCard(sourceId: string): { category: AlertCategory; card: UiCardType } {
-  if (/mail|phish|proofpoint|mimecast|sublime|avanan|abnormal|knowbe4/.test(sourceId)) {
+export function inferCategoryAndCard(sourceId: string): { category: AlertCategory; card: UiCardType } {
+  const id = normalizeSourceKey(sourceId);
+  if (/mail|phish|proofpoint|mimecast|sublime|avanan|abnormal|knowbe4/.test(id)) {
     return { category: "email_security", card: "email_security" };
   }
-  if (/edr|crowdstrike|defender|sentinel|carbon|endpoint/.test(sourceId)) {
+  if (/ms_sentinel|siem|splunk|elastic|opensearch|wazuh|qradar|chronicle|panther/.test(id)) {
+    return { category: "siem", card: "siem_notable" };
+  }
+  if (/edr|crowdstrike|defender|sentinel|cortex|carbon|endpoint/.test(id)) {
     return { category: "edr", card: "endpoint_process" };
   }
-  if (/intel|threat|rf|cti/.test(sourceId)) return { category: "threat_intel", card: "threat_intel" };
-  if (/siem|splunk|elastic|qradar|chronicle|panther/.test(sourceId)) {
-    return { category: "siem", card: "siem_notable" };
+  if (/intel|threat|rf|cti|misp|opencti/.test(id)) {
+    return { category: "threat_intel", card: "threat_intel" };
+  }
+  if (/servicenow|snow|jira|itsm|ticket/.test(id)) {
+    return { category: "itsm", card: "generic_kv" };
+  }
+  if (/xmatters|pagerduty|dfir|iris|incident/.test(id)) {
+    return { category: "incident_response", card: "generic_kv" };
+  }
+  if (/slack|teams|chatops/.test(id)) {
+    return { category: "collaboration", card: "generic_kv" };
+  }
+  if (/okta|entra|idp|identity|iam/.test(id)) {
+    return { category: "identity", card: "generic_kv" };
+  }
+  if (/cloudflare|waf|firewall|network_edge|edge/.test(id)) {
+    return { category: "network_edge", card: "siem_notable" };
+  }
+  if (/github|gitlab|appsec|snyk|dependabot/.test(id)) {
+    return { category: "appsec", card: "generic_kv" };
+  }
+  if (/wiz|cloud|cspm|cnapp/.test(id)) {
+    return { category: "cloud", card: "generic_kv" };
+  }
+  if (/tenable|qualys|rapid7|vuln/.test(id)) {
+    return { category: "vuln_mgmt", card: "generic_kv" };
   }
   return { category: "custom", card: "generic_kv" };
 }

@@ -283,6 +283,9 @@ export interface AIPolicyConfig {
   auto_rf_learning_enabled: boolean;
   auto_checkpoint_email_learning_enabled?: boolean;
   auto_knowbe4_learning_enabled?: boolean;
+  auto_servicenow_learning_enabled?: boolean;
+  auto_xmatters_learning_enabled?: boolean;
+  auto_slack_learning_enabled?: boolean;
   disabled_tools?: string[];
   max_identical_tool_calls?: number;
   max_same_tool_failures?: number;
@@ -449,6 +452,86 @@ export interface KnowledgeDiscoveryReport {
   tenants_discovered: number;
   learnings_staged: number;
   sources: ConnectorSyncSourceResult[];
+}
+
+export interface ServiceNowEscalationRequest {
+  alertId: string;
+  table?: string;
+  shortDescription: string;
+  description: string;
+  urgency?: string;
+  impact?: string;
+  confirmed?: boolean;
+}
+
+export interface ServiceNowEscalationResult {
+  ok: boolean;
+  sys_id: string;
+  number: string;
+  url: string;
+  message: string;
+}
+
+export interface XMattersOnCallResponder {
+  name: string;
+  target_name: string;
+  shift: string;
+  escalation_order: number;
+}
+
+export interface XMattersOnCallResult {
+  ok: boolean;
+  group: string;
+  responders: XMattersOnCallResponder[];
+  message: string;
+}
+
+export interface XMattersPageRequest {
+  alertId: string;
+  targetGroup?: string;
+  summary: string;
+  priority: string;
+  createIncident: boolean;
+  confirmed?: boolean;
+}
+
+export interface XMattersPageResult {
+  ok: boolean;
+  id: string;
+  status: string;
+  message: string;
+  on_call_summary: string;
+}
+
+export interface SlackChannelInfo {
+  id: string;
+  name: string;
+  is_private: boolean;
+}
+
+export interface SlackChannelListResult {
+  ok: boolean;
+  channels: SlackChannelInfo[];
+  message: string;
+}
+
+export interface SlackEscalateRequest {
+  alertId: string;
+  mode: "post_alert" | "create_war_room";
+  channelId?: string;
+  warRoomSlug?: string;
+  topic?: string;
+  inviteUsers?: string[];
+  summary: string;
+  confirmed?: boolean;
+}
+
+export interface SlackEscalateResult {
+  ok: boolean;
+  channel_id: string;
+  channel_name: string;
+  ts: string;
+  message: string;
 }
 
 export interface BootstrapState {

@@ -287,7 +287,7 @@ export function AdminSettingsPanel({
           />
         </div>
 
-        <div className="flex flex-wrap gap-1.5 pt-1">
+        <div className="sl-scroll-thin flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pt-1 pr-1">
           {data.categories.map((c) => (
             <button
               key={c.id}

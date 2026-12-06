@@ -45,6 +45,36 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ),
     ("knowbe4_phisher_api_token", "knowbe4_phisher_api_token"),
     ("knowbe4_kmsat_api_token", "knowbe4_kmsat_api_token"),
+    ("abusech_auth_key", "abusech_auth_key"),
+    ("servicenow_password", "servicenow_password"),
+    ("servicenow_client_secret", "servicenow_client_secret"),
+    ("xmatters_api_key", "xmatters_api_key"),
+    ("xmatters_api_secret", "xmatters_api_secret"),
+    ("xmatters_password", "xmatters_password"),
+    ("xmatters_flow_trigger_url", "xmatters_flow_trigger_url"),
+    ("slack_bot_token", "slack_bot_token"),
+    ("slack_webhook_url", "slack_webhook_url"),
+    ("wazuh_manager_password", "wazuh_manager_password"),
+    ("wazuh_indexer_password", "wazuh_indexer_password"),
+    ("elastic_api_key", "elastic_api_key"),
+    ("elastic_password", "elastic_password"),
+    ("opensearch_password", "opensearch_password"),
+    ("opensearch_api_token", "opensearch_api_token"),
+    ("misp_api_key", "misp_api_key"),
+    ("opencti_api_token", "opencti_api_token"),
+    ("dfir_iris_api_key", "dfir_iris_api_key"),
+    ("jira_api_token", "jira_api_token"),
+    ("okta_api_token", "okta_api_token"),
+    ("cloudflare_api_token", "cloudflare_api_token"),
+    ("github_token", "github_token"),
+    ("crowdstrike_client_secret", "crowdstrike_client_secret"),
+    ("ms_defender_client_secret", "ms_defender_client_secret"),
+    ("ms_sentinel_client_secret", "ms_sentinel_client_secret"),
+    ("cortex_xdr_api_key", "cortex_xdr_api_key"),
+    ("wiz_client_secret", "wiz_client_secret"),
+    ("tenable_access_key", "tenable_access_key"),
+    ("tenable_secret_key", "tenable_secret_key"),
+    ("proofpoint_tap_secret", "proofpoint_tap_secret"),
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -259,13 +289,31 @@ pub fn merge_tenant_fields_into_policy(
             policy.env_tenant_fields.insert(0, field);
         }
     }
-    if let Some(val) = effective_values.get("auto_checkpoint_email_learning_enabled") {
-        policy.auto_checkpoint_email_learning_enabled =
-            val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
-    }
-    if let Some(val) = effective_values.get("auto_knowbe4_learning_enabled") {
-        policy.auto_knowbe4_learning_enabled =
-            val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
+    for (key, target) in [
+        (
+            "auto_checkpoint_email_learning_enabled",
+            &mut policy.auto_checkpoint_email_learning_enabled,
+        ),
+        (
+            "auto_knowbe4_learning_enabled",
+            &mut policy.auto_knowbe4_learning_enabled,
+        ),
+        (
+            "auto_servicenow_learning_enabled",
+            &mut policy.auto_servicenow_learning_enabled,
+        ),
+        (
+            "auto_xmatters_learning_enabled",
+            &mut policy.auto_xmatters_learning_enabled,
+        ),
+        (
+            "auto_slack_learning_enabled",
+            &mut policy.auto_slack_learning_enabled,
+        ),
+    ] {
+        if let Some(val) = effective_values.get(key) {
+            *target = val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
+        }
     }
 }
 

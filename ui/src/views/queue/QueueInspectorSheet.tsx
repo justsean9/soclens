@@ -11,6 +11,7 @@ import type { AlertQueueItem, CustomCloseButton, ProviderDescriptor, QueueCopilo
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
 import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
 import { SourceEvidenceCard } from "./SourceEvidenceCard";
+import { TrioEscalationBar } from "./TrioEscalationBar";
 
 export type InspectorTab = "details" | "evidence" | "chat" | "raw";
 export type CopilotBaseProps = Omit<QueueCopilotShellProps, "mode" | "open" | "onChangeMode" | "onClose">;
@@ -246,27 +247,36 @@ export function QueueInspectorSheet({
         {/* Details: @container 2-Column Bento >= 960px, 1-Col on 1080p */}
         <TabsContent ref={detailsScrollRef} value="details" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
           <div className="sl-inspector-bento">
-            <AiTriageCloseoutCard
-              alert={alert} provider={provider} similarAlerts={similarAlerts} triaging={triaging}
-              closeoutNote={closeoutNote} onCloseoutNoteChange={onCloseoutNoteChange}
-              selectedActionId={selectedActionId} onSelectActionId={onSelectActionId}
-              selectedDisposition={selectedDisposition} onSelectDisposition={onSelectDisposition}
-              selectedStatus={selectedStatus} onSelectStatus={onSelectStatus}
-              teachKnowledge={teachKnowledge} onToggleTeachKnowledge={onToggleTeachKnowledge}
-              safetyConfirmed={safetyConfirmed} onSafetyConfirmedChange={onSafetyConfirmedChange}
-              noteTextareaRef={noteTextareaRef} submitting={submittingCloseout}
-              notesLoading={notesLoading} addingNote={addingNote}
-              customCloseButtons={customCloseButtons}
-              onAddCustomCloseButton={onAddCustomCloseButton}
-              onDeleteCustomCloseButton={onDeleteCustomCloseButton}
-              onRefreshNotes={onRefreshNotes} onAddNoteOnly={onAddNoteOnly}
-              onRunAiTriage={onRunAiTriage} onRefineNote={onRefineNote} onApproveAndClose={onApproveAndClose}
-              onEscalateToCopilot={() => {
-                if (onEscalateOpenCopilot) onEscalateOpenCopilot();
-                else onOpenCopilot();
-              }}
-              onSelectSimilarAlert={onSelectSimilarAlert}
-            />
+            <div className="space-y-2.5">
+              <AiTriageCloseoutCard
+                alert={alert} provider={provider} similarAlerts={similarAlerts} triaging={triaging}
+                closeoutNote={closeoutNote} onCloseoutNoteChange={onCloseoutNoteChange}
+                selectedActionId={selectedActionId} onSelectActionId={onSelectActionId}
+                selectedDisposition={selectedDisposition} onSelectDisposition={onSelectDisposition}
+                selectedStatus={selectedStatus} onSelectStatus={onSelectStatus}
+                teachKnowledge={teachKnowledge} onToggleTeachKnowledge={onToggleTeachKnowledge}
+                safetyConfirmed={safetyConfirmed} onSafetyConfirmedChange={onSafetyConfirmedChange}
+                noteTextareaRef={noteTextareaRef} submitting={submittingCloseout}
+                notesLoading={notesLoading} addingNote={addingNote}
+                customCloseButtons={customCloseButtons}
+                onAddCustomCloseButton={onAddCustomCloseButton}
+                onDeleteCustomCloseButton={onDeleteCustomCloseButton}
+                onRefreshNotes={onRefreshNotes} onAddNoteOnly={onAddNoteOnly}
+                onRunAiTriage={onRunAiTriage} onRefineNote={onRefineNote} onApproveAndClose={onApproveAndClose}
+                onEscalateToCopilot={() => {
+                  if (onEscalateOpenCopilot) onEscalateOpenCopilot();
+                  else onOpenCopilot();
+                }}
+                onSelectSimilarAlert={onSelectSimilarAlert}
+              />
+              <TrioEscalationBar
+                alert={alert}
+                closeoutNote={closeoutNote}
+                onAppendNote={(line) =>
+                  onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
+                }
+              />
+            </div>
             <SourceEvidenceCard alert={alert} provider={provider} mode="summary" onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot} />
           </div>
         </TabsContent>

@@ -10,26 +10,57 @@ use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::CustomProviderConfig;
 use std::collections::HashMap;
 
-const RESERVED_PROVIDER_SLUGS: &[&str] = &[
-    "splunk_es",
+const RESERVED_PROVIDER_ALIASES: &[&str] = &[
     "splunk",
     "es",
-    "sentinel_one",
     "sentinelone",
     "s1",
-    "recorded_future",
     "recordedfuture",
     "rf",
-    "checkpoint_harmony_email",
+    "checkpoint",
     "checkpoint_email",
     "harmony_email",
     "avanan",
-    "knowbe4_phisher",
     "knowbe4",
     "phisher",
     "kb4",
     "demo",
+    "snow",
+    "service_now",
+    "xm",
+    "x_matters",
+    "slack_web_api",
+    "elastic",
+    "opensearch",
+    "iris",
+    "jira",
+    "gh",
+    "github",
+    "cf",
+    "cs",
+    "falcon",
+    "defender",
+    "mde",
+    "ms_defender",
+    "microsoft_defender_xdr",
+    "sentinel",
+    "microsoft_sentinel",
+    "cortex",
+    "tenable",
+    "proofpoint",
+    "tap",
+    "email",
+    "eml",
+    "generic",
+    "custom",
 ];
+
+fn is_reserved_provider_slug(raw: &str) -> bool {
+    RESERVED_PROVIDER_ALIASES.contains(&raw)
+        || builtin_provider_descriptors()
+            .iter()
+            .any(|desc| desc.id.eq_ignore_ascii_case(raw))
+}
 
 pub(crate) fn validate_custom_provider_slug(raw: &str) -> Result<String, String> {
     if raw.len() < 2 || raw.len() > 48 {
@@ -54,7 +85,7 @@ pub(crate) fn validate_custom_provider_slug(raw: &str) -> Result<String, String>
                 .into(),
         );
     }
-    if RESERVED_PROVIDER_SLUGS.contains(&raw) {
+    if is_reserved_provider_slug(raw) {
         return Err(format!(
             "Validation error: provider id '{raw}' is reserved for a built-in connector."
         ));

@@ -1,13 +1,28 @@
+mod declarations;
+mod handlers_comm7;
+mod handlers_core_extra;
 mod handlers_external;
+mod handlers_free10;
 mod handlers_local;
+mod handlers_trio;
+mod helpers;
+mod tenant_filter;
 
+pub use declarations::build_native_tool_declarations;
 pub use handlers_external::filter_threats_for_tenant;
+pub use tenant_filter::{
+    check_iris_case_tenant, check_snow_incident_tenant, filter_crowdstrike_alerts_for_tenant,
+    filter_defender_incidents_for_tenant, filter_iris_cases_for_tenant,
+    filter_rf_alerts_for_tenant, filter_snow_incidents_for_tenant, filter_wiz_issues_for_tenant,
+    guard_snow_incident_detail,
+};
 
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
 use crate::prompt_safety::wrap_untrusted_tool_json;
 use chrono::Utc;
 use serde_json::{json, Value};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::tools::is_known_readonly_tool;
 use soclens_core::{ChatToolConfig, ForensicAuditLog, SigmaEmbedCard};
 use soclens_storage::{audit_repo, StorageEngine};
 use uuid::Uuid;
@@ -34,154 +49,6 @@ pub fn tenant_matches_scope(item_tenant: &str, active_tenant: &str) -> bool {
         return item_is_global;
     }
     item_t.eq_ignore_ascii_case(active) || item_is_global
-}
-
-fn str_prop(desc: &str) -> Value {
-    json!({ "type": "STRING", "description": desc })
-}
-
-fn int_prop(desc: &str) -> Value {
-    json!({ "type": "INTEGER", "description": desc })
-}
-
-fn decl(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "parameters": {
-            "type": "OBJECT",
-            "properties": properties,
-            "required": required,
-        }
-    })
-}
-
-/// Build Gemini-compatible `functionDeclarations` for enabled, executable read-only SOC tools.
-pub fn build_native_tool_declarations(
-    params: &ChatTurnParams,
-    effective_cfg: &ChatToolConfig,
-) -> Vec<Value> {
-    if !params.enable_tools || !effective_cfg.tools_enabled || params.policy.kill_switch_engaged {
-        return Vec::new();
-    }
-
-    let candidates = vec![
-        decl(
-            "osint_lookup_ioc",
-            "Look up an IP, domain, URL, or hash across 16 passive OSINT feeds.",
-            json!({ "indicator": str_prop("IP address, domain, URL, or file hash to investigate") }),
-            &["indicator"],
-        ),
-        decl(
-            "osint_enrich_target",
-            "Enrich an indicator across passive OSINT feeds and Recorded Future risk intelligence.",
-            json!({ "indicator": str_prop("IP address, domain, URL, or file hash") }),
-            &["indicator"],
-        ),
-        decl(
-            "unified_research_target",
-            "Correlate an indicator across local alert history, tenant SOC knowledge, 16 OSINT feeds, Recorded Future, and Splunk.",
-            json!({ "indicator": str_prop("IP address, domain, URL, hash, or host/user") }),
-            &["indicator"],
-        ),
-        decl(
-            "rf_lookup_ioc_or_cve",
-            "Query Recorded Future risk score, criticality, and evidence for an IP, domain, hash, or CVE.",
-            json!({
-                "indicator": str_prop("Indicator value (IP, domain, hash, or CVE ID)"),
-                "entity_type": str_prop("Optional RF entity type: ip, domain, hash, url, or vulnerability")
-            }),
-            &["indicator"],
-        ),
-        decl(
-            "rf_search_alerts",
-            "Fetch recent Recorded Future alerts.",
-            json!({ "limit": int_prop("Maximum alerts to return (default 15, max 50)") }),
-            &[],
-        ),
-        decl(
-            "rf_search_playbook_alerts",
-            "Fetch recent Recorded Future playbook alerts.",
-            json!({ "limit": int_prop("Maximum playbook alerts to return (default 15, max 50)") }),
-            &[],
-        ),
-        decl(
-            "splunk_search",
-            "Run a read-only Splunk SPL search query.",
-            json!({
-                "spl": str_prop("Read-only Splunk SPL query"),
-                "earliest": str_prop("Optional earliest time modifier such as -24h or -7d")
-            }),
-            &["spl"],
-        ),
-        decl(
-            "splunk_list_indexes",
-            "List available Splunk indexes and event counts.",
-            json!({}),
-            &[],
-        ),
-        decl(
-            "spl_readonly_guard",
-            "Validate and normalize a Splunk SPL query against read-only safety rules.",
-            json!({ "spl": str_prop("SPL query to validate") }),
-            &["spl"],
-        ),
-        decl(
-            "s1_get_threat_timeline",
-            "Fetch recent SentinelOne threats and detection metadata.",
-            json!({ "limit": int_prop("Maximum threats to return (default 15, max 50)") }),
-            &[],
-        ),
-        decl(
-            "local_search_alerts_history",
-            "Search alerts currently synced in the local/shared SOCLens queue.",
-            json!({ "query": str_prop("Optional keyword, IP, host, or user filter") }),
-            &[],
-        ),
-        decl(
-            "local_search_soc_knowledge",
-            "Search tenant-isolated SOC knowledge entries and baselined false positives.",
-            json!({ "query": str_prop("Keyword or indicator to search in approved SOC knowledge") }),
-            &["query"],
-        ),
-        decl(
-            "local_lookup_ioc_sightings",
-            "Search local queue alerts and tenant SOC knowledge for sightings of an indicator.",
-            json!({ "indicator": str_prop("IOC or entity to search") }),
-            &["indicator"],
-        ),
-        decl(
-            "sigma_convert_rule",
-            "Compile a Sigma YAML rule to Splunk SPL, CIM tstats, savedsearches.conf, and S1QL.",
-            json!({ "yaml": str_prop("Sigma YAML rule text") }),
-            &["yaml"],
-        ),
-    ];
-
-    candidates
-        .into_iter()
-        .filter(|d| {
-            d.get("name")
-                .and_then(|v| v.as_str())
-                .map(|name| check_tool_allowed(name, params, effective_cfg).is_ok())
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
-pub(crate) fn arg_str(args: &Value, key: &str) -> String {
-    args.get(key)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string()
-}
-
-pub(crate) fn arg_limit(args: &Value, default: usize) -> usize {
-    args.get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, 50))
-        .unwrap_or(default)
 }
 
 async fn record_tool_audit(
@@ -257,6 +124,24 @@ pub async fn execute_native_tool(
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
     }
+    if !is_known_readonly_tool(tool_name) {
+        let clean = redact_secrets(&format!(
+            "Tool `{tool_name}` is not in the read-only SOC tool allowlist."
+        ));
+        let out = ToolExecutionOutput {
+            summary: clean.clone(),
+            result_json: wrap_untrusted_tool_json(
+                tool_name,
+                json!({ "error": clean }),
+                MAX_TOOL_JSON_BYTES,
+            ),
+            status: "blocked".into(),
+            matched_findings: vec![],
+            sigma_card: None,
+        };
+        record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
+        return out;
+    }
 
     let raw_out = match tool_name {
         "unified_research_target"
@@ -264,6 +149,67 @@ pub async fn execute_native_tool(
         | "local_search_soc_knowledge"
         | "local_lookup_ioc_sightings" => {
             handlers_local::execute_local_or_unified_tool(storage, params, tool_name, args).await
+        }
+        "snow_search_incidents"
+        | "snow_get_incident"
+        | "snow_lookup_ci"
+        | "snow_lookup_user"
+        | "xm_list_on_call"
+        | "xm_list_incidents"
+        | "xm_list_events"
+        | "xm_search_groups"
+        | "xm_search_people"
+        | "slack_list_channels"
+        | "slack_read_channel_history"
+        | "slack_read_thread"
+        | "slack_lookup_user" => handlers_trio::execute_trio_tool(params, tool_name, args).await,
+        "wazuh_list_agents"
+        | "wazuh_search_alerts"
+        | "wazuh_search_vulns"
+        | "elastic_search_alerts"
+        | "opensearch_list_findings"
+        | "misp_search_attributes"
+        | "opencti_search_observables"
+        | "iris_search_cases"
+        | "jira_search_issues"
+        | "github_list_security_alerts"
+        | "okta_search_logs"
+        | "okta_get_user"
+        | "cloudflare_list_security_events" => {
+            handlers_free10::execute_free10_tool(params, tool_name, args).await
+        }
+        "tenable_list_vulns"
+        | "crowdstrike_search_alerts"
+        | "crowdstrike_get_device"
+        | "defender_list_incidents"
+        | "sentinel_query_kql"
+        | "cortex_list_incidents"
+        | "wiz_search_issues"
+        | "proofpoint_get_siem_events" => {
+            handlers_comm7::execute_comm7_tool(params, tool_name, args).await
+        }
+        "splunk_list_saved_searches"
+        | "splunk_es_list_notables"
+        | "splunk_es_get_finding"
+        | "splunk_es_list_investigations"
+        | "splunk_es_list_risk_events"
+        | "splunk_es_lookup_asset"
+        | "splunk_es_lookup_identity"
+        | "splunk_es_query_threat_intel"
+        | "rf_get_alert"
+        | "rf_get_playbook_alert"
+        | "rf_links_search"
+        | "rf_soar_enrich"
+        | "rf_search_analyst_notes"
+        | "rf_get_watchlists"
+        | "rf_get_watchlist_entities"
+        | "s1_list_threats"
+        | "s1_list_cloud_alerts"
+        | "s1_get_agent"
+        | "s1_dv_query"
+        | "s1_list_agents"
+        | "s1_list_activities" => {
+            handlers_core_extra::execute_core_extra_tool(params, tool_name, args).await
         }
         _ => handlers_external::execute_external_tool(params, tool_name, args).await,
     };

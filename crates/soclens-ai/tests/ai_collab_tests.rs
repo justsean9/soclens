@@ -499,7 +499,7 @@ async fn per_chat_tool_enforcement_isolation_and_precedence() {
     let req_custom = resolve_effective_llm_request_with_tools(&p, &custom_cfg);
     assert!(req_custom
         .system_prompt
-        .contains("Active Per-Chat Tools (2/35)"));
+        .contains("Active Per-Chat Tools (2/69)"));
     assert!(req_custom.system_prompt.contains("osint_lookup_ioc"));
     assert!(!req_custom.system_prompt.contains("sigma_convert_rule"));
 

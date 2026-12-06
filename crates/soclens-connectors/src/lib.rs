@@ -14,6 +14,7 @@ pub mod github_security;
 pub mod http_client;
 pub mod jira;
 pub mod knowbe4;
+pub mod kql_guard;
 pub mod misp;
 pub mod ms_defender_xdr;
 pub mod ms_sentinel;

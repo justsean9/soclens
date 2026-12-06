@@ -1,0 +1,639 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildTrioDevPreviewHandlers,
+  DEV_PREVIEW_SETTINGS_CATEGORIES,
+} from "../ipc/devPreviewTrio";
+import {
+  DEFAULT_BUILT_IN_PROVIDERS,
+  inferCategoryAndCard,
+  isStatusClosed,
+} from "../lib/alertProviders";
+import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
+import type { AlertQueueItem, BootstrapState, StructuredSettingsPayload } from "../types";
+import { AiPolicyPanel, READONLY_TOOL_GROUPS } from "../views/admin/AiPolicyPanel";
+import { QueueCloseoutModal } from "../views/queue/QueueCloseoutModal";
+import { TrioEscalationBar } from "../views/queue/TrioEscalationBar";
+import { SettingsView } from "../views/SettingsView";
+import { cardCategory } from "../views/settings/SettingsHealthStrip";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => mockInvoke(cmd, args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+const NOW_ISO = "2026-12-06T21:00:00Z";
+
+function makeSampleAlert(): AlertQueueItem {
+  return {
+    id: "alert_es_4821",
+    workspace_id: "ws_default",
+    source: "splunk_es",
+    external_id: "ES-NOTABLE-4821",
+    title: "Encoded PowerShell Cradle Connecting to 203.0.113.42",
+    severity: "critical",
+    status: "in_progress",
+    disposition: "undetermined",
+    assignee: "alice",
+    tenant_id: "acme-corp",
+    entities: ["WS-FIN-042.example", "203.0.113.42"],
+    summary: "winword.exe spawned encoded PowerShell contacting external C2.",
+    raw_json: { rule_name: "Encoded PowerShell Cradle" },
+    occurred_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    unread: true,
+    notes: [],
+  };
+}
+
+function makeSampleBootstrap(): BootstrapState {
+  const ws = {
+    id: "ws_default",
+    name: "Default SOC",
+    slug: "default",
+    backend: "sqlite" as const,
+    description: "",
+  };
+  return {
+    workspaces: [ws],
+    active_workspace: ws,
+    channels: [],
+    queue_items: [makeSampleAlert()],
+    identity: { analyst_id: "alice", display_name: "Alice", source: "os_auto" },
+    policy: {
+      kill_switch_engaged: false,
+      max_tool_steps: 12,
+      learning_mode: "manual",
+      env_tenant_fields: ["tenant", "customer_code"],
+      auto_splunk_learning_enabled: true,
+      auto_s1_learning_enabled: false,
+      auto_rf_learning_enabled: false,
+      auto_servicenow_learning_enabled: false,
+      auto_xmatters_learning_enabled: false,
+      auto_slack_learning_enabled: false,
+      disabled_tools: [],
+      max_identical_tool_calls: 2,
+      max_same_tool_failures: 10,
+    },
+    preferences: {
+      minimize_to_tray: true,
+      quit_on_close: false,
+      desktop_notifications: true,
+      timezone: "UTC",
+      show_thinking: true,
+      show_tools: true,
+      show_matched_findings: true,
+    },
+    branding: {
+      app_title: "SOCLens",
+      subtitle: "Native",
+      logo_text: "SL",
+      accent_color: "#38bdf8",
+      banner_text: "",
+      banner_tone: "info",
+    },
+    settings: {
+      splunk_base_url: "splunk.example.com:8089",
+      splunk_verify_ssl: true,
+      splunk_ca_bundle: "",
+      s1_base_url: "s1.example.com",
+      s1_verify_ssl: true,
+      rf_base_url: "rf.example.com",
+      llm_provider: "openai",
+      llm_base_url: "openai.example.com/v1",
+      llm_model: "gpt-4.1",
+      copilot_transport: "graph",
+      copilot_tenant_id: "",
+      copilot_client_id: "",
+      pam_provider: "none",
+      pam_url: "",
+      pam_mount: "",
+      custom_fields: {},
+    },
+    active_runs: [],
+  };
+}
+
+describe("Top-25 Integrations & Company Trio UI Suite", () => {
+  beforeEach(() => {
+    mockInvoke.mockReset();
+  });
+
+  it("includes all 26 built-in alert providers matching Rust descriptors with confirmation gates and accurate category inference", () => {
+    const expectedIds = [
+      "splunk_es",
+      "sentinel_one",
+      "recorded_future",
+      "checkpoint_harmony_email",
+      "knowbe4_phisher",
+      "servicenow",
+      "xmatters",
+      "slack",
+      "wazuh",
+      "elastic_security",
+      "opensearch_siem",
+      "misp",
+      "opencti",
+      "dfir_iris",
+      "jira_cloud",
+      "okta",
+      "cloudflare",
+      "github_security",
+      "crowdstrike",
+      "ms_defender_xdr",
+      "ms_sentinel",
+      "cortex_xdr",
+      "wiz",
+      "tenable_vm",
+      "proofpoint_tap",
+      "demo",
+    ];
+    expect(DEFAULT_BUILT_IN_PROVIDERS).toHaveLength(26);
+    const actualIds = DEFAULT_BUILT_IN_PROVIDERS.map((p) => p.id);
+    expect(new Set(actualIds).size).toBe(26);
+    for (const id of expectedIds) {
+      expect(actualIds).toContain(id);
+    }
+
+    // Confirmation gates on destructive / remediation actions
+    const requireConfirmPairs: Array<[string, string]> = [
+      ["servicenow", "escalate_sir"],
+      ["xmatters", "trigger_escalation"],
+      ["xmatters", "terminate_event"],
+      ["slack", "create_war_room"],
+      ["wazuh", "active_response_block"],
+      ["misp", "add_false_positive_sighting"],
+      ["dfir_iris", "escalate_to_case"],
+      ["okta", "revoke_sessions"],
+      ["okta", "suspend_user"],
+      ["cloudflare", "block_ip"],
+      ["github_security", "dismiss_tolerable_risk"],
+      ["crowdstrike", "contain_host"],
+      ["ms_defender_xdr", "isolate_machine"],
+      ["cortex_xdr", "isolate_endpoint"],
+      ["wiz", "reject_issue"],
+    ];
+    for (const [provId, actionId] of requireConfirmPairs) {
+      const prov = DEFAULT_BUILT_IN_PROVIDERS.find((p) => p.id === provId)!;
+      const action = prov.actions.find((a) => a.id === actionId);
+      expect(action, `${provId}:${actionId} missing`).toBeTruthy();
+      expect(action?.requires_confirmation, `${provId}:${actionId} must require confirmation`).toBe(true);
+    }
+
+    // Closed status recognition across Top-25 platforms
+    expect(isStatusClosed("resolved_threat_handled")).toBe(true);
+    expect(isStatusClosed("terminated")).toBe(true);
+    expect(isStatusClosed("fixed")).toBe(true);
+    expect(isStatusClosed("under_investigation")).toBe(false);
+
+    // Category/card inference accuracy
+    expect(inferCategoryAndCard("ms_sentinel")).toEqual({ category: "siem", card: "siem_notable" });
+    expect(inferCategoryAndCard("wazuh_custom")).toEqual({ category: "siem", card: "siem_notable" });
+    expect(inferCategoryAndCard("crowdstrike_custom")).toEqual({ category: "edr", card: "endpoint_process" });
+    expect(inferCategoryAndCard("okta_sso")).toEqual({ category: "identity", card: "generic_kv" });
+    expect(inferCategoryAndCard("cloudflare_waf")).toEqual({ category: "network_edge", card: "siem_notable" });
+    expect(inferCategoryAndCard("servicenow_sir")).toEqual({ category: "itsm", card: "generic_kv" });
+    expect(inferCategoryAndCard("xmatters_oncall")).toEqual({ category: "incident_response", card: "generic_kv" });
+    expect(inferCategoryAndCard("slack_alerts")).toEqual({ category: "collaboration", card: "generic_kv" });
+    expect(inferCategoryAndCard("wiz_cnapp")).toEqual({ category: "cloud", card: "generic_kv" });
+    expect(inferCategoryAndCard("tenable_sc")).toEqual({ category: "vuln_mgmt", card: "generic_kv" });
+  });
+
+  it("exposes all 69 allowlisted read-only tools across 14 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_available_tools") return [];
+      if (cmd === "save_settings") return makeSampleBootstrap();
+      return null;
+    });
+
+    expect(READONLY_TOOL_GROUPS).toHaveLength(14);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(69);
+    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(69);
+
+    const expectedNewGroups = [
+      "servicenow",
+      "xmatters",
+      "slack",
+      "siem_open",
+      "cti_ir",
+      "identity_edge",
+      "enterprise_xdr_cnapp",
+    ];
+    for (const gid of expectedNewGroups) {
+      expect(READONLY_TOOL_GROUPS.some((g) => g.id === gid)).toBe(true);
+    }
+
+    const onUpdated = vi.fn();
+    const onStatus = vi.fn();
+    render(
+      <AiPolicyPanel
+        bootstrap={makeSampleBootstrap()}
+        onBootstrapUpdated={onUpdated}
+        onStatus={onStatus}
+      />,
+    );
+
+    expect(screen.getByText(/69 \/ 69 Enabled/i)).toBeInTheDocument();
+    expect(screen.getByText("snow_search_incidents")).toBeInTheDocument();
+    expect(screen.getByText("xm_list_on_call")).toBeInTheDocument();
+    expect(screen.getByText("slack_read_thread")).toBeInTheDocument();
+    expect(screen.getByText("sentinel_query_kql")).toBeInTheDocument();
+
+    // Filter down to xMatters tools
+    const filterInput = screen.getByLabelText("Filter allowlisted tools");
+    await user.type(filterInput, "xm_list");
+    expect(screen.getByText("xm_list_on_call")).toBeInTheDocument();
+    expect(screen.queryByText("snow_search_incidents")).toBeNull();
+
+    // Toggle Company Trio background learning switch and save
+    await user.click(screen.getByText("Background Learning: ServiceNow"));
+    await user.click(screen.getByRole("button", { name: /Push AI Policy to DB/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_settings",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            policy: expect.objectContaining({
+              auto_servicenow_learning_enabled: true,
+            }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("enforces ServiceNow ticket escalation, xMatters live on-call + confirmation gate, and Slack alert/war-room confirmation gate in TrioEscalationBar", async () => {
+    const user = userEvent.setup();
+    const alert = makeSampleAlert();
+    const appendedNotes: string[] = [];
+
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "escalate_alert_to_servicenow") {
+        return {
+          ok: true,
+          sys_id: "sys_sir_9901",
+          number: "SIR009901",
+          url: "instance.service-now.example/sn_si_incident.do?sys_id=sys_sir_9901",
+          message: `Created ${String(args?.table)} ticket SIR009901`,
+        };
+      }
+      if (cmd === "get_xmatters_on_call") {
+        return {
+          ok: true,
+          group: String(args?.group || "SOC Tier-2 On-Call"),
+          responders: [
+            { name: "Elena Vance", target_name: "evance", shift: "Primary 24x7", escalation_order: 1 },
+            { name: "Marcus Chen", target_name: "mchen", shift: "Backup", escalation_order: 2 },
+          ],
+          message: "Loaded 2 responders",
+        };
+      }
+      if (cmd === "page_on_call_xmatters") {
+        return {
+          ok: true,
+          id: "XM-INC-771",
+          status: "ACTIVE",
+          message: "Paged SOC Tier-2 On-Call",
+          on_call_summary: "Elena Vance (Primary)",
+        };
+      }
+      if (cmd === "list_slack_channels") {
+        return {
+          ok: true,
+          channels: [
+            { id: "C01SOCALERT", name: "soc-alerts", is_private: false },
+            { id: "C02IRESC", name: "ir-escalations", is_private: true },
+          ],
+          message: "Loaded 2 channels",
+        };
+      }
+      if (cmd === "slack_escalate_or_war_room") {
+        const isWarRoom = args?.mode === "create_war_room";
+        return {
+          ok: true,
+          channel_id: isWarRoom ? "C99WAR01" : "C02IRESC",
+          channel_name: isWarRoom ? String(args?.warRoomSlug || "inc-es-notable-4821") : "ir-escalations",
+          ts: "1733520000.000100",
+          message: isWarRoom ? "War room created" : "Alert posted",
+        };
+      }
+      return null;
+    });
+
+    render(
+      <TrioEscalationBar
+        alert={alert}
+        closeoutNote="Confirmed macro download cradle."
+        onAppendNote={(line) => appendedNotes.push(line)}
+      />,
+    );
+
+    // 1. ServiceNow Escalation (SIR requires explicit confirmation gate and forwards confirmed: true)
+    await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
+    const snowDialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(snowDialog).getByLabelText("ServiceNow Target Table"), "sn_si_incident");
+    await user.selectOptions(within(snowDialog).getByLabelText("ServiceNow Urgency"), "1");
+    const createSirBtn = within(snowDialog).getByRole("button", { name: /Create SIR/i });
+    expect(createSirBtn).toBeDisabled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("escalate_alert_to_servicenow", expect.anything());
+    await user.click(
+      within(snowDialog).getByRole("checkbox", { name: /I confirm escalating this alert to a ServiceNow SecOps SIR/i }),
+    );
+    expect(createSirBtn).toBeEnabled();
+    await user.click(createSirBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "escalate_alert_to_servicenow",
+        expect.objectContaining({
+          alertId: "alert_es_4821",
+          table: "sn_si_incident",
+          urgency: "1",
+          confirmed: true,
+        }),
+      );
+      expect(within(snowDialog).getByText("SIR009901")).toBeInTheDocument();
+    });
+    await user.click(within(snowDialog).getByRole("button", { name: /Append to Closeout Note/i }));
+    expect(appendedNotes[0]).toContain("SIR009901");
+    await user.click(within(snowDialog).getByRole("button", { name: /^Cancel$/i }));
+
+    // 2. xMatters Page On-Call (fetches live roster first + enforces confirmation gate!)
+    await user.click(screen.getByRole("button", { name: /Page On-Call \(xMatters\)/i }));
+    const xmDialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("get_xmatters_on_call", {});
+      expect(within(xmDialog).getByText(/Elena Vance/i)).toBeInTheDocument();
+      expect(within(xmDialog).getByText(/Marcus Chen/i)).toBeInTheDocument();
+    });
+
+    const pageBtn = within(xmDialog).getByRole("button", { name: /Confirm & Page On-Call/i });
+    expect(pageBtn).toBeDisabled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("page_on_call_xmatters", expect.anything());
+    await user.click(within(xmDialog).getByRole("checkbox", { name: /I have reviewed the on-call roster/i }));
+    expect(pageBtn).toBeEnabled();
+    await user.click(pageBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "page_on_call_xmatters",
+        expect.objectContaining({
+          alertId: "alert_es_4821",
+          createIncident: true,
+          confirmed: true,
+        }),
+      );
+      expect(within(xmDialog).getByText("XM-INC-771")).toBeInTheDocument();
+    });
+    await user.click(within(xmDialog).getByRole("button", { name: /^Cancel$/i }));
+
+    // 3. Slack Escalate + War Room Confirmation Gate
+    await user.click(screen.getByRole("button", { name: /Slack Escalate \/ War Room/i }));
+    const slackDialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_slack_channels", {});
+      expect(within(slackDialog).getByRole("option", { name: /#ir-escalations \(private\)/i })).toBeInTheDocument();
+    });
+
+    await user.selectOptions(within(slackDialog).getByLabelText("Slack Target Channel"), "C02IRESC");
+    await user.click(within(slackDialog).getByRole("button", { name: /Post Block Kit Alert/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "slack_escalate_or_war_room",
+        expect.objectContaining({
+          alertId: "alert_es_4821",
+          mode: "post_alert",
+          channelId: "C02IRESC",
+        }),
+      );
+    });
+
+    // Switch to Create War Room -> confirmation gate MUST disable button until checked
+    await user.click(within(slackDialog).getByRole("button", { name: /^Create War Room$/i }));
+    const createWrBtn = within(slackDialog).getByRole("button", { name: /Confirm & Create War Room/i });
+    expect(createWrBtn).toBeDisabled();
+    await user.click(within(slackDialog).getByRole("checkbox", { name: /I confirm creating a new private Slack war room/i }));
+    expect(createWrBtn).toBeEnabled();
+    await user.click(createWrBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "slack_escalate_or_war_room",
+        expect.objectContaining({
+          alertId: "alert_es_4821",
+          mode: "create_war_room",
+          warRoomSlug: "inc-es-notable-4821",
+          confirmed: true,
+        }),
+      );
+      expect(within(slackDialog).getByText("#inc-es-notable-4821")).toBeInTheDocument();
+    });
+  });
+
+  it("renders TrioEscalationBar inside QueueCloseoutModal for single-alert closeout", () => {
+    render(
+      <QueueCloseoutModal
+        open
+        targets={[makeSampleAlert()]}
+        providers={DEFAULT_BUILT_IN_PROVIDERS}
+        messages={[]}
+        onOpenChange={() => {}}
+        onConfirmCloseout={async () => {}}
+      />,
+    );
+    expect(screen.getByTestId("trio-escalation-bar")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Escalate to ServiceNow/i })).toBeInTheDocument();
+  });
+
+  it("renders all 31 settings categories in grouped sidebar with category search and maps all Top-25 health cards", async () => {
+    const user = userEvent.setup();
+    const bootstrap = makeSampleBootstrap();
+    const payload: StructuredSettingsPayload = {
+      categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
+      settings: [
+        {
+          key: "servicenow_instance_url",
+          category: "servicenow",
+          label: "ServiceNow Instance URL",
+          secret: false,
+          value_type: "url",
+          value: "instance.service-now.example",
+          configured: true,
+          source: "settings_file",
+          description: "ServiceNow instance hostname.",
+          choices: [],
+        },
+        {
+          key: "wazuh_manager_url",
+          category: "wazuh",
+          label: "Wazuh Manager URL",
+          secret: false,
+          value_type: "url",
+          value: "",
+          configured: false,
+          source: "unset",
+          description: "Wazuh Manager API endpoint.",
+          choices: [],
+        },
+      ],
+      active_profile: "default",
+      target_profile: "default",
+      profiles: ["default"],
+      settings_path: "local-vault://default",
+      encryption_summary: "Argon2id + AES-256-GCM-SIV",
+      migrated_from_legacy: false,
+      db_backend: "sqlite",
+    };
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_structured_settings") return payload;
+      if (cmd === "test_connector_health") {
+        return [
+          { id: "servicenow", label: "ServiceNow", status: "healthy", ok: true, detail: "Connected" },
+          { id: "wazuh", label: "Wazuh", status: "unconfigured", ok: false, detail: "Not configured" },
+        ];
+      }
+      return null;
+    });
+
+    expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(31);
+    expect(cardCategory("servicenow")).toBe("servicenow");
+    expect(cardCategory("xmatters")).toBe("xmatters");
+    expect(cardCategory("slack")).toBe("slack");
+    expect(cardCategory("crowdstrike")).toBe("crowdstrike");
+    expect(cardCategory("ms_defender_xdr")).toBe("ms_defender_xdr");
+    expect(cardCategory("proofpoint_tap")).toBe("proofpoint_tap");
+
+    render(
+      <SettingsView
+        activeThemeId="default"
+        preferences={bootstrap.preferences}
+        policy={bootstrap.policy}
+        branding={bootstrap.branding}
+        settings={bootstrap.settings}
+        onSelectTheme={() => {}}
+        onSaveDesktopPrefs={async () => {}}
+        onSettingsUpdated={async () => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "ServiceNow ITSM / SecOps SIR" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Everbridge xMatters" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Slack (Outbound Web API)" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Wazuh SIEM / XDR" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Wiz CNAPP" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Proofpoint TAP" })).toBeInTheDocument();
+    });
+
+    // Sidebar category filter narrows down cleanly
+    const filterInput = screen.getByLabelText("Filter settings categories");
+    await user.type(filterInput, "wazuh");
+    expect(screen.getByRole("button", { name: "Wazuh SIEM / XDR" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Wiz CNAPP" })).toBeNull();
+
+    // Selecting Wazuh shows its setting item and Test Connection button
+    await user.click(screen.getByRole("button", { name: "Wazuh SIEM / XDR" }));
+    expect(await screen.findByText("Wazuh Manager URL")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Test Connection/i })).toBeInTheDocument();
+  });
+
+  it("surfaces fail-closed errors cleanly when ServiceNow or Slack IPC returns ok: false", async () => {
+    const user = userEvent.setup();
+    const alert = makeSampleAlert();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "escalate_alert_to_servicenow") {
+        return { ok: false, sys_id: "", number: "", url: "", message: "ServiceNow auth failed (401)" };
+      }
+      if (cmd === "list_slack_channels") {
+        return { ok: false, channels: [], message: "Slack invalid_auth" };
+      }
+      return null;
+    });
+
+    render(<TrioEscalationBar alert={alert} />);
+
+    await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
+    const snowDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(snowDialog).getByRole("checkbox", { name: /I confirm escalating this alert to a ServiceNow SecOps SIR/i }),
+    );
+    await user.click(within(snowDialog).getByRole("button", { name: /Create SIR/i }));
+    expect(await within(snowDialog).findByRole("alert")).toHaveTextContent("ServiceNow auth failed (401)");
+    await user.click(within(snowDialog).getByRole("button", { name: /^Cancel$/i }));
+
+    await user.click(screen.getByRole("button", { name: /Slack Escalate \/ War Room/i }));
+    const slackDialog = await screen.findByRole("dialog");
+    expect(await within(slackDialog).findByRole("alert")).toHaveTextContent("Slack invalid_auth");
+  });
+
+  it("enforces fail-closed confirmation gates in devPreviewTrio handlers for SIR, xMatters page, and Slack war room", () => {
+    const handlers = buildTrioDevPreviewHandlers();
+
+    // Unconfirmed high-impact calls MUST fail closed
+    const deniedSir = handlers.escalate_alert_to_servicenow({
+      alertId: "a1",
+      table: "sn_si_incident",
+      shortDescription: "Test SIR",
+      description: "Notes",
+    }) as { ok: boolean; message: string };
+    expect(deniedSir.ok).toBe(false);
+    expect(deniedSir.message).toMatch(/confirmation/i);
+
+    const deniedPage = handlers.page_on_call_xmatters({
+      alertId: "a1",
+      summary: "Page now",
+      priority: "high",
+      createIncident: true,
+    }) as { ok: boolean; status: string };
+    expect(deniedPage.ok).toBe(false);
+    expect(deniedPage.status).toBe("DENIED");
+
+    const deniedWarRoom = handlers.slack_escalate_or_war_room({
+      alertId: "a1",
+      mode: "create_war_room",
+      warRoomSlug: "inc-test",
+      summary: "War room",
+    }) as { ok: boolean; message: string };
+    expect(deniedWarRoom.ok).toBe(false);
+    expect(deniedWarRoom.message).toMatch(/confirmation/i);
+
+    // Confirmed calls succeed cleanly
+    const okSir = handlers.escalate_alert_to_servicenow({
+      alertId: "a1",
+      table: "sn_si_incident",
+      shortDescription: "Test SIR",
+      description: "Notes",
+      confirmed: true,
+    }) as { ok: boolean; number: string };
+    expect(okSir.ok).toBe(true);
+    expect(okSir.number).toMatch(/^SIR/);
+
+    const okPage = handlers.page_on_call_xmatters({
+      alertId: "a1",
+      summary: "Page now",
+      priority: "high",
+      createIncident: true,
+      confirmed: true,
+    }) as { ok: boolean; status: string };
+    expect(okPage.ok).toBe(true);
+    expect(okPage.status).toBe("ACTIVE");
+
+    const okWarRoom = handlers.slack_escalate_or_war_room({
+      alertId: "a1",
+      mode: "create_war_room",
+      warRoomSlug: "inc-test",
+      summary: "War room",
+      confirmed: true,
+    }) as { ok: boolean; channel_name: string };
+    expect(okWarRoom.ok).toBe(true);
+    expect(okWarRoom.channel_name).toBe("inc-test");
+  });
+});

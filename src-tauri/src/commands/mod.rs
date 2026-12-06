@@ -1,8 +1,13 @@
 pub mod admin_settings;
 pub mod chat_collab;
 pub mod chat_core;
+pub(crate) mod closeout_top25;
+pub(crate) mod closeout_top25_ext;
 pub mod connectors;
 pub(crate) mod connectors_extra;
+pub mod connectors_top25;
+pub(crate) mod connectors_top25_health;
+pub(crate) mod connectors_top25_sync;
 pub mod fs_guard;
 pub mod queue_v2;
 pub(crate) mod queue_v2_ops;
@@ -12,6 +17,9 @@ pub mod settings_db;
 pub mod settings_store;
 pub mod studios;
 pub mod studios_knowledge;
+pub mod trio_actions;
+pub(crate) mod trio_actions_slack;
+pub(crate) mod trio_actions_xm;
 pub mod ui_prefs;
 
 #[cfg(test)]
@@ -28,6 +36,10 @@ mod queue_v2_tests;
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
+#[cfg(test)]
+mod top25_contract_tests;
+#[cfg(test)]
+mod top25_trio_tests;
 
 pub use chat_core::*;
 pub use settings_db::*;

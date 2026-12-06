@@ -10,6 +10,10 @@
 #   - Never commit `labs/e2e-free-soc/.env` or generated certificates/volumes.
 # ==============================================================================
 
+x-lab-labels: &lab_labels
+  wud.watch: "false"
+  com.centurylinklabs.watchtower.enable: "false"
+
 services:
   # ----------------------------------------------------------------------------
   # Profile: openbao (Vault-compatible KV v2 PAM — ~128 MB RAM)
@@ -18,6 +22,7 @@ services:
   openbao:
     image: ghcr.io/openbao/openbao:2.2.2
     profiles: ["openbao"]
+    labels: *lab_labels
     restart: unless-stopped
     cap_add:
       - IPC_LOCK
@@ -42,6 +47,7 @@ services:
   mailpit:
     image: axllent/mailpit:latest
     profiles: ["mailpit"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "1"
@@ -60,6 +66,7 @@ services:
   rspamd:
     image: rspamd/rspamd:latest
     profiles: ["mailpit"]
+    labels: *lab_labels
     restart: unless-stopped
     ports:
       - "127.0.0.1:11333:11333"
@@ -75,6 +82,7 @@ services:
   opensearch:
     image: opensearchproject/opensearch:2.19.8
     profiles: ["opensearch"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       cluster.name: "soclens-opensearch-lab"
@@ -116,6 +124,7 @@ services:
   elastic-es:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
     profiles: ["elastic"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       node.name: "es01"
@@ -148,6 +157,7 @@ services:
   elastic-init:
     image: curlimages/curl:8.11.1
     profiles: ["elastic"]
+    labels: *lab_labels
     depends_on:
       elastic-es:
         condition: service_healthy
@@ -169,6 +179,7 @@ services:
   elastic-kibana:
     image: docker.elastic.co/kibana/kibana:8.17.0
     profiles: ["elastic"]
+    labels: *lab_labels
     restart: unless-stopped
     depends_on:
       elastic-init:
@@ -200,6 +211,7 @@ services:
   wazuh-certs-gen:
     image: wazuh/wazuh-certs-generator:0.0.2
     profiles: ["wazuh"]
+    labels: *lab_labels
     volumes:
       - ./config/wazuh/certs.yml:/config/certs.yml:ro
       - wazuh_certs:/certificates
@@ -209,6 +221,7 @@ services:
   wazuh-certs-prep:
     image: alpine:3.21
     profiles: ["wazuh"]
+    labels: *lab_labels
     depends_on:
       wazuh-certs-gen:
         condition: service_completed_successfully
@@ -230,6 +243,7 @@ services:
   wazuh-indexer:
     image: wazuh/wazuh-indexer:4.11.2
     profiles: ["wazuh"]
+    labels: *lab_labels
     hostname: wazuh.indexer
     restart: unless-stopped
     depends_on:
@@ -249,10 +263,14 @@ services:
       - "127.0.0.1:19202:9200"
     volumes:
       - wazuh_indexer_data:/var/lib/wazuh-indexer
-      - ./config/wazuh/wazuh.indexer.yml:/usr/share/wazuh-indexer/config/opensearch.yml:ro
-      - wazuh_certs:/usr/share/wazuh-indexer/config/certs:ro
+      - ./config/wazuh/wazuh.indexer.yml:/usr/share/wazuh-indexer/opensearch.yml:ro
+      - wazuh_certs:/usr/share/wazuh-indexer/certs:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -sk https://127.0.0.1:9200 >/dev/null || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS --cacert /usr/share/wazuh-indexer/certs/root-ca.pem --cert /usr/share/wazuh-indexer/certs/admin.pem --key /usr/share/wazuh-indexer/certs/admin-key.pem https://wazuh.indexer:9200/_cluster/health >/dev/null || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -262,14 +280,50 @@ services:
         aliases:
           - wazuh.indexer
 
-  wazuh-manager:
-    image: wazuh/wazuh-manager:4.11.2
+  wazuh-indexer-init:
+    image: curlimages/curl:8.11.1
     profiles: ["wazuh"]
-    hostname: wazuh.manager
-    restart: unless-stopped
+    labels: *lab_labels
+    user: "1000:1000"
     depends_on:
       wazuh-indexer:
         condition: service_healthy
+    environment:
+      WAZUH_INDEXER_USERNAME: "${WAZUH_INDEXER_USERNAME:-admin}"
+      WAZUH_INDEXER_PASSWORD: "${WAZUH_INDEXER_PASSWORD:?set WAZUH_INDEXER_PASSWORD in local .env}"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for _ in $$(seq 1 30); do
+          if curl -fsS \
+            --cacert /certificates/root-ca.pem \
+            --cert /certificates/admin.pem \
+            --key /certificates/admin-key.pem \
+            -X PUT \
+            -H "Content-Type: application/json" \
+            -d "{\"password\":\"$${WAZUH_INDEXER_PASSWORD}\",\"backend_roles\":[\"admin\"],\"opendistro_security_roles\":[\"all_access\"]}" \
+            "https://wazuh.indexer:9200/_plugins/_security/api/internalusers/$${WAZUH_INDEXER_USERNAME}" >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "wazuh-indexer-init: failed to configure internal user" >&2
+        exit 1
+    volumes:
+      - wazuh_certs:/certificates:ro
+    networks:
+      - e2e_lab
+
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.11.2
+    profiles: ["wazuh"]
+    labels: *lab_labels
+    hostname: wazuh.manager
+    restart: unless-stopped
+    depends_on:
+      wazuh-indexer-init:
+        condition: service_completed_successfully
     environment:
       INDEXER_URL: "https://wazuh.indexer:9200"
       INDEXER_USERNAME: "${WAZUH_INDEXER_USERNAME:-admin}"
@@ -313,21 +367,46 @@ services:
           - wazuh.manager
 
   # ----------------------------------------------------------------------------
-  # Profile: dfir-iris (DFIR-IRIS v2.4 Web/API + Postgres + RabbitMQ + Worker — ~2 GB RAM)
+  # Profile: dfir-iris (DFIR-IRIS v2.4.25 Web/API + Postgres + RabbitMQ + Worker — ~2 GB RAM)
   # HTTPS API/UI: https://127.0.0.1:18443  (Swagger: /api-docs, REST: /api/v2/...)
   # ----------------------------------------------------------------------------
-  iris-db:
-    image: ghcr.io/dfir-iris/iriswebapp_db:v2.4
+  iris-certs-gen:
+    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4.25
     profiles: ["dfir-iris"]
+    labels: *lab_labels
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /www/certs/iris_dev_cert.pem ] || [ ! -f /www/certs/iris_dev_key.pem ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+            -keyout /www/certs/iris_dev_key.pem \
+            -out /www/certs/iris_dev_cert.pem \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          chmod 0644 /www/certs/iris_dev_cert.pem
+          chmod 0600 /www/certs/iris_dev_key.pem
+        fi
+    volumes:
+      - iris_certs:/www/certs
+    networks:
+      - e2e_lab
+
+  iris-db:
+    image: ghcr.io/dfir-iris/iriswebapp_db:v2.4.25
+    profiles: ["dfir-iris"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
-      POSTGRES_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_USER: "postgres"
       POSTGRES_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
       POSTGRES_DB: "${IRIS_POSTGRES_DB:-iris_db}"
+      POSTGRES_ADMIN_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_ADMIN_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
     volumes:
       - iris_db_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 15
@@ -337,8 +416,9 @@ services:
           - db
 
   iris-rabbitmq:
-    image: rabbitmq:3.13-management-alpine
+    image: mirror.gcr.io/library/rabbitmq:3.13-management-alpine
     profiles: ["dfir-iris"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: "${IRIS_RABBITMQ_USER:-iris_mq}"
@@ -355,9 +435,11 @@ services:
           - iris-rabbitmq.example
 
   iris-app:
-    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4
+    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4.25
     profiles: ["dfir-iris"]
+    labels: *lab_labels
     restart: unless-stopped
+    command: ["./iris-entrypoint.sh", "iriswebapp"]
     depends_on:
       iris-db:
         condition: service_healthy
@@ -367,13 +449,18 @@ services:
       POSTGRES_SERVER: "iris-db"
       POSTGRES_PORT: "5432"
       POSTGRES_DB: "${IRIS_POSTGRES_DB:-iris_db}"
-      POSTGRES_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_USER: "postgres"
       POSTGRES_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
-      CELERY_BROKER_URL: "amqp://${IRIS_RABBITMQ_USER:-iris_mq}:${IRIS_RABBITMQ_PASSWORD:?set IRIS_RABBITMQ_PASSWORD in local .env}@iris-rabbitmq.example:5672//"
-      CELERY_RESULT_BACKEND: "rpc://"
+      POSTGRES_ADMIN_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_ADMIN_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
+      CELERY_BROKER: "amqp://${IRIS_RABBITMQ_USER:-iris_mq}:${IRIS_RABBITMQ_PASSWORD:?set IRIS_RABBITMQ_PASSWORD in local .env}@iris-rabbitmq.example:5672//"
       IRIS_SECRET_KEY: "${IRIS_SECRET_KEY:?set IRIS_SECRET_KEY in local .env}"
       IRIS_SECURITY_PASSWORD_SALT: "${IRIS_SECURITY_PASSWORD_SALT:?set IRIS_SECURITY_PASSWORD_SALT in local .env}"
+      IRIS_ADM_USERNAME: "administrator"
+      IRIS_ADM_EMAIL: "admin@example.com"
       IRIS_ADM_PASSWORD: "${IRIS_ADM_PASSWORD:?set IRIS_ADM_PASSWORD in local .env}"
+      IRIS_UPSTREAM_SERVER: "iris-app"
+      IRIS_UPSTREAM_PORT: "8000"
     volumes:
       - iris_uploads:/iriswebapp/uploads
       - iris_logs:/iriswebapp/logs
@@ -383,10 +470,11 @@ services:
           - app
 
   iris-worker:
-    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4
+    image: ghcr.io/dfir-iris/iriswebapp_app:v2.4.25
     profiles: ["dfir-iris"]
+    labels: *lab_labels
     restart: unless-stopped
-    command: ["celery", "-A", "source.celery_app:celery", "worker", "--loglevel=info"]
+    command: ["./wait-for-iriswebapp.sh", "iris-app:8000", "./iris-entrypoint.sh", "iris-worker"]
     depends_on:
       iris-db:
         condition: service_healthy
@@ -395,39 +483,78 @@ services:
       iris-app:
         condition: service_started
     environment:
+      IRIS_WORKER: "1"
       POSTGRES_SERVER: "iris-db"
       POSTGRES_PORT: "5432"
       POSTGRES_DB: "${IRIS_POSTGRES_DB:-iris_db}"
-      POSTGRES_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_USER: "postgres"
       POSTGRES_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
-      CELERY_BROKER_URL: "amqp://${IRIS_RABBITMQ_USER:-iris_mq}:${IRIS_RABBITMQ_PASSWORD:?set IRIS_RABBITMQ_PASSWORD in local .env}@iris-rabbitmq.example:5672//"
-      CELERY_RESULT_BACKEND: "rpc://"
+      POSTGRES_ADMIN_USER: "${IRIS_POSTGRES_USER:-iris_lab}"
+      POSTGRES_ADMIN_PASSWORD: "${IRIS_POSTGRES_PASSWORD:?set IRIS_POSTGRES_PASSWORD in local .env}"
+      CELERY_BROKER: "amqp://${IRIS_RABBITMQ_USER:-iris_mq}:${IRIS_RABBITMQ_PASSWORD:?set IRIS_RABBITMQ_PASSWORD in local .env}@iris-rabbitmq.example:5672//"
       IRIS_SECRET_KEY: "${IRIS_SECRET_KEY:?set IRIS_SECRET_KEY in local .env}"
       IRIS_SECURITY_PASSWORD_SALT: "${IRIS_SECURITY_PASSWORD_SALT:?set IRIS_SECURITY_PASSWORD_SALT in local .env}"
+      IRIS_UPSTREAM_SERVER: "iris-app"
+      IRIS_UPSTREAM_PORT: "8000"
     networks:
       - e2e_lab
 
   iris-nginx:
-    image: ghcr.io/dfir-iris/iriswebapp_nginx:v2.4
+    image: ghcr.io/dfir-iris/iriswebapp_nginx:v2.4.25
     profiles: ["dfir-iris"]
+    labels: *lab_labels
     restart: unless-stopped
     depends_on:
+      iris-certs-gen:
+        condition: service_completed_successfully
       iris-app:
         condition: service_started
+    environment:
+      INTERFACE_HTTPS_PORT: "443"
+      IRIS_UPSTREAM_SERVER: "iris-app"
+      IRIS_UPSTREAM_PORT: "8000"
+      SERVER_NAME: "localhost"
+      CERT_FILENAME: "iris_dev_cert.pem"
+      KEY_FILENAME: "iris_dev_key.pem"
     ports:
-      - "127.0.0.1:18443:443"
+      - "127.0.0.1:${IRIS_HOST_PORT:-18443}:443"
     volumes:
-      - iris_certs:/etc/nginx/certs
+      - iris_certs:/www/certs:ro
     networks:
       - e2e_lab
 
   # ----------------------------------------------------------------------------
-  # Profile: misp (MISP Core + MariaDB + Valkey/Redis — ~2–3 GB RAM)
+  # Profile: misp (MISP Core 2.5 PHP-FPM + MISP Nginx + MariaDB + Valkey — ~2–3 GB RAM)
   # HTTPS API/UI: https://127.0.0.1:18444  (Header: `Authorization: <MISP_ADMIN_KEY>`)
   # ----------------------------------------------------------------------------
-  misp-db:
-    image: mariadb:10.11
+  misp-certs-gen:
+    image: ghcr.io/misp/misp-docker/misp-nginx:latest
     profiles: ["misp"]
+    labels: *lab_labels
+    user: "0:0"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /etc/nginx/certs/cert.pem ] || [ ! -f /etc/nginx/certs/key.pem ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+            -keyout /etc/nginx/certs/key.pem \
+            -out /etc/nginx/certs/cert.pem \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          chown 101:101 /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem
+          chmod 0644 /etc/nginx/certs/cert.pem
+          chmod 0600 /etc/nginx/certs/key.pem
+        fi
+    volumes:
+      - misp_certs:/etc/nginx/certs
+    networks:
+      - e2e_lab
+
+  misp-db:
+    image: mirror.gcr.io/library/mariadb:10.11
+    profiles: ["misp"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       MYSQL_USER: "${MISP_MYSQL_USER:-misp_lab}"
@@ -447,8 +574,9 @@ services:
       - e2e_lab
 
   misp-redis:
-    image: valkey/valkey:7.2-alpine
+    image: ghcr.io/valkey-io/valkey:7.2-alpine
     profiles: ["misp"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: "${MISP_REDIS_PASSWORD:?set MISP_REDIS_PASSWORD in local .env}"
@@ -466,6 +594,7 @@ services:
   misp-core:
     image: ghcr.io/misp/misp-docker/misp-core:latest
     profiles: ["misp"]
+    labels: *lab_labels
     restart: unless-stopped
     depends_on:
       misp-db:
@@ -473,7 +602,7 @@ services:
       misp-redis:
         condition: service_healthy
     environment:
-      BASE_URL: "https://127.0.0.1:18444"
+      BASE_URL: "https://127.0.0.1:${MISP_HOST_PORT:-18444}"
       MYSQL_HOST: "misp-db"
       MYSQL_DATABASE: "${MISP_MYSQL_DATABASE:-misp}"
       MYSQL_USER: "${MISP_MYSQL_USER:-misp_lab}"
@@ -487,13 +616,38 @@ services:
       ADMIN_KEY: "${MISP_ADMIN_KEY:?set 40-char MISP_ADMIN_KEY in local .env}"
       AUTOGEN_ADMIN_KEY: "false"
       TZ: "UTC"
-    ports:
-      - "127.0.0.1:18444:443"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9002' >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
     volumes:
       - misp_configs:/var/www/MISP/app/Config
       - misp_logs:/var/www/MISP/app/tmp/logs
       - misp_files:/var/www/MISP/app/files
       - misp_gnupg:/var/www/MISP/.gnupg
+    networks:
+      - e2e_lab
+
+  misp-nginx:
+    image: ghcr.io/misp/misp-docker/misp-nginx:latest
+    profiles: ["misp"]
+    labels: *lab_labels
+    restart: unless-stopped
+    depends_on:
+      misp-certs-gen:
+        condition: service_completed_successfully
+      misp-core:
+        condition: service_healthy
+    environment:
+      BASE_URL: "https://127.0.0.1:${MISP_HOST_PORT:-18444}"
+      FASTCGI_LISTEN: "misp-core:9002"
+      TZ: "UTC"
+    ports:
+      - "127.0.0.1:${MISP_HOST_PORT:-18444}:8443"
+    volumes:
+      - misp_certs:/etc/nginx/certs:ro
     networks:
       - e2e_lab
 
@@ -503,8 +657,9 @@ services:
   # (Requires host `vm.max_map_count=1048575`)
   # ----------------------------------------------------------------------------
   opencti-redis:
-    image: redis:7.4-alpine
+    image: mirror.gcr.io/library/redis:7.4-alpine
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
     volumes:
       - opencti_redis_data:/data
@@ -519,6 +674,7 @@ services:
   opencti-es:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       discovery.type: "single-node"
@@ -543,26 +699,24 @@ services:
       - e2e_lab
 
   opencti-minio:
-    image: minio/minio:RELEASE.2024-08-31T01-35-16Z
+    image: cgr.dev/chainguard/minio:latest
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
+    user: "0:0"
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: "${OPENCTI_MINIO_ROOT_USER:-opencti_minio_lab}"
       MINIO_ROOT_PASSWORD: "${OPENCTI_MINIO_ROOT_PASSWORD:?set OPENCTI_MINIO_ROOT_PASSWORD in local .env}"
     volumes:
       - opencti_minio_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 15
     networks:
       - e2e_lab
 
   opencti-rabbitmq:
-    image: rabbitmq:3.13-management-alpine
+    image: mirror.gcr.io/library/rabbitmq:3.13-management-alpine
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: "${OPENCTI_RABBITMQ_USER:-opencti_mq}"
@@ -578,8 +732,9 @@ services:
       - e2e_lab
 
   opencti-platform:
-    image: opencti/platform:6.4.12
+    image: ghcr.io/opencti-platform/opencti/platform:6.5.10
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
     depends_on:
       opencti-redis:
@@ -587,13 +742,13 @@ services:
       opencti-es:
         condition: service_healthy
       opencti-minio:
-        condition: service_healthy
+        condition: service_started
       opencti-rabbitmq:
         condition: service_healthy
     environment:
       NODE_OPTIONS: "--max-old-space-size=4096"
       APP__PORT: "8080"
-      APP__BASE_URL: "http://127.0.0.1:18080"
+      APP__BASE_URL: "http://127.0.0.1:${OPENCTI_HOST_PORT:-18080}"
       APP__ADMIN__EMAIL: "${OPENCTI_ADMIN_EMAIL:-admin@example.com}"
       APP__ADMIN__PASSWORD: "${OPENCTI_ADMIN_PASSWORD:?set OPENCTI_ADMIN_PASSWORD in local .env}"
       APP__ADMIN__TOKEN: "${OPENCTI_ADMIN_TOKEN:?set UUIDv4 OPENCTI_ADMIN_TOKEN in local .env}"
@@ -613,13 +768,14 @@ services:
       RABBITMQ__PASSWORD: "${OPENCTI_RABBITMQ_PASSWORD:?set OPENCTI_RABBITMQ_PASSWORD in local .env}"
       PROVIDERS__LOCAL__STRATEGY: "LocalStrategy"
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${OPENCTI_HOST_PORT:-18080}:8080"
     networks:
       - e2e_lab
 
   opencti-worker:
-    image: opencti/worker:6.4.12
+    image: ghcr.io/opencti-platform/opencti/worker:6.5.10
     profiles: ["opencti"]
+    labels: *lab_labels
     restart: unless-stopped
     depends_on:
       opencti-platform:
@@ -636,8 +792,9 @@ services:
   # Web UI: http://127.0.0.1:18000 | Management REST API: https://127.0.0.1:18089
   # ----------------------------------------------------------------------------
   splunk-core:
-    image: splunk/splunk:latest
+    image: splunk/splunk:10.6.2
     profiles: ["splunk-core"]
+    labels: *lab_labels
     restart: unless-stopped
     shm_size: "2gb"
     ulimits:
@@ -648,6 +805,7 @@ services:
         soft: 16384
         hard: 16384
     environment:
+      SPLUNK_GENERAL_TERMS: "--accept-sgt-current-at-splunk-com"
       SPLUNK_START_ARGS: "--accept-license"
       SPLUNK_PASSWORD: "${SPLUNK_ADMIN_PASSWORD:?set SPLUNK_ADMIN_PASSWORD in local .env}"
     ports:
@@ -689,6 +847,7 @@ volumes:
   iris_uploads:
   iris_logs:
   iris_certs:
+  misp_certs:
   misp_mysql_data:
   misp_redis_data:
   misp_configs:

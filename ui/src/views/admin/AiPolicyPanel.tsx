@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Search, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -11,9 +12,15 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
-import { FALLBACK_TOOL_CATALOG } from "../../components/chat/ChatToolPickerModal";
 import { soclensApi } from "../../ipc/client";
+import {
+  FALLBACK_TOOL_CATALOG,
+  READONLY_TOOL_GROUPS,
+  TOOL_GROUP_LABELS,
+} from "../../lib/toolCatalog";
 import type { AIPolicyConfig, BootstrapState, ToolDefinition } from "../../types";
+
+export { READONLY_TOOL_GROUPS };
 
 interface AiPolicyPanelProps {
   bootstrap: BootstrapState;
@@ -36,6 +43,7 @@ export function AiPolicyPanel({
     (bootstrap.policy.env_tenant_fields ?? []).join(", "),
   );
   const [toolCatalog, setToolCatalog] = useState<ToolDefinition[]>(FALLBACK_TOOL_CATALOG);
+  const [toolSearch, setToolSearch] = useState("");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -65,13 +73,60 @@ export function AiPolicyPanel({
     setDirty(false);
   }, [bootstrap.policy]);
 
-  const disabledSet = new Set(draft.disabled_tools ?? []);
-  const enabledCount = toolCatalog.filter((t) => !disabledSet.has(t.name)).length;
+  const disabledSet = useMemo(
+    () => new Set((draft.disabled_tools ?? []).map((t) => t.toLowerCase())),
+    [draft.disabled_tools],
+  );
+  const enabledCount = toolCatalog.filter((t) => !disabledSet.has(t.name.toLowerCase())).length;
+
+  const groupedTools = useMemo(() => {
+    const q = toolSearch.trim().toLowerCase();
+    const filtered = q
+      ? toolCatalog.filter(
+          (t) =>
+            t.name.toLowerCase().includes(q) ||
+            t.label.toLowerCase().includes(q) ||
+            t.group.toLowerCase().includes(q) ||
+            (TOOL_GROUP_LABELS[t.group] ?? "").toLowerCase().includes(q) ||
+            t.description.toLowerCase().includes(q),
+        )
+      : toolCatalog;
+
+    const byGroup = new Map<string, ToolDefinition[]>();
+    for (const tool of filtered) {
+      const list = byGroup.get(tool.group) ?? [];
+      list.push(tool);
+      byGroup.set(tool.group, list);
+    }
+
+    const ordered: Array<{ id: string; label: string; tools: ToolDefinition[] }> = [];
+    for (const group of READONLY_TOOL_GROUPS) {
+      const items = byGroup.get(group.id);
+      if (items && items.length > 0) {
+        ordered.push({ id: group.id, label: group.label, tools: items });
+        byGroup.delete(group.id);
+      }
+    }
+    for (const [id, items] of byGroup.entries()) {
+      ordered.push({ id, label: TOOL_GROUP_LABELS[id] ?? id, tools: items });
+    }
+    return ordered;
+  }, [toolCatalog, toolSearch]);
 
   function toggleTool(toolName: string, enabled: boolean) {
     const nextDisabled = new Set(draft.disabled_tools ?? []);
     if (enabled) nextDisabled.delete(toolName);
     else nextDisabled.add(toolName);
+    setDraft((prev) => ({ ...prev, disabled_tools: Array.from(nextDisabled) }));
+    setDirty(true);
+  }
+
+  function toggleGroupTools(tools: ToolDefinition[], enableAll: boolean) {
+    const nextDisabled = new Set(draft.disabled_tools ?? []);
+    for (const t of tools) {
+      if (enableAll) nextDisabled.delete(t.name);
+      else nextDisabled.add(t.name);
+    }
     setDraft((prev) => ({ ...prev, disabled_tools: Array.from(nextDisabled) }));
     setDirty(true);
   }
@@ -250,7 +305,37 @@ export function AiPolicyPanel({
               }}
             />
           </label>
-          <label className="flex cursor-pointer items-center justify-between rounded border border-destructive/50 bg-destructive-bg/40 px-3 py-2 text-xs">
+          <label className="flex cursor-pointer items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs">
+            <span>Background Learning: ServiceNow</span>
+            <Switch
+              checked={Boolean(draft.auto_servicenow_learning_enabled)}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, auto_servicenow_learning_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs">
+            <span>Background Learning: xMatters</span>
+            <Switch
+              checked={Boolean(draft.auto_xmatters_learning_enabled)}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, auto_xmatters_learning_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs">
+            <span>Background Learning: Slack</span>
+            <Switch
+              checked={Boolean(draft.auto_slack_learning_enabled)}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, auto_slack_learning_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded border border-destructive/50 bg-destructive-bg/40 px-3 py-2 text-xs sm:col-span-2">
             <span className="text-destructive-bright">AI Kill Switch Engaged</span>
             <Switch
               checked={draft.kill_switch_engaged}
@@ -265,10 +350,23 @@ export function AiPolicyPanel({
 
       <Card className="sl-card space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-xs text-bright">
-            Allowlisted Read-Only Agent Tools
-          </strong>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <strong className="text-xs text-bright">
+              Allowlisted Read-Only Agent Tools ({groupedTools.length} Groups)
+            </strong>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative min-w-[200px]">
+              <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" />
+              <Input
+                type="search"
+                aria-label="Filter allowlisted tools"
+                value={toolSearch}
+                onChange={(e) => setToolSearch(e.target.value)}
+                placeholder={`Filter ${toolCatalog.length} tools or groups...`}
+                className="h-7 pl-7 text-[11px]"
+              />
+            </div>
             <Button
               type="button"
               variant="outline"
@@ -297,25 +395,66 @@ export function AiPolicyPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {toolCatalog.map((tool) => {
-            const enabled = !disabledSet.has(tool.name);
+        <div className="space-y-3">
+          {groupedTools.map((group) => {
+            const activeInGroup = group.tools.filter(
+              (t) => !disabledSet.has(t.name.toLowerCase()),
+            ).length;
             return (
-              <label
-                key={tool.name}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded border border-border bg-deep px-2.5 py-2 text-xs hover:bg-hover"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-mono text-[11px] font-semibold text-bright">
-                    {tool.name}
+              <div key={group.id} className="rounded-md border border-border bg-deep/60 p-2.5">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
+                    <span className="text-[11px] font-bold text-bright">{group.label}</span>
+                    <span className="font-mono text-[10px] text-dim">({group.id})</span>
+                    <Badge variant="secondary" className="font-mono text-[9.5px]">
+                      {activeInGroup}/{group.tools.length}
+                    </Badge>
                   </div>
-                  <div className="text-[10px] text-dim">{tool.group}</div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => toggleGroupTools(group.tools, true)}
+                    >
+                      All
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => toggleGroupTools(group.tools, false)}
+                    >
+                      None
+                    </Button>
+                  </div>
                 </div>
-                <Switch
-                  checked={enabled}
-                  onCheckedChange={(checked) => toggleTool(tool.name, checked)}
-                />
-              </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {group.tools.map((tool) => {
+                    const enabled = !disabledSet.has(tool.name.toLowerCase());
+                    return (
+                      <label
+                        key={tool.name}
+                        title={tool.description}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-2 text-xs hover:bg-hover"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
+                            {tool.name}
+                          </div>
+                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
+                        </div>
+                        <Switch
+                          aria-label={`Allow tool ${tool.name}`}
+                          checked={enabled}
+                          onCheckedChange={(checked) => toggleTool(tool.name, checked)}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </div>

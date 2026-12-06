@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Search, ShieldCheck, Wrench } from "lucide-react";
 import { soclensApi } from "../../ipc/client";
+import {
+  FALLBACK_TOOL_CATALOG,
+  READONLY_TOOL_GROUPS,
+  TOOL_GROUP_LABELS,
+} from "../../lib/toolCatalog";
 import type { ChatToolConfig, ToolDefinition } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -15,43 +20,7 @@ import {
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 
-export const FALLBACK_TOOL_CATALOG: ToolDefinition[] = [
-  { name: "local_lookup_ioc_sightings", group: "local_db", label: "Lookup Local IOC Sightings", description: "Search local workspace alert history and entity records." },
-  { name: "local_search_alerts_history", group: "local_db", label: "Search Local Alerts History", description: "Query historical alerts and dispositions in the local queue." },
-  { name: "local_search_soc_knowledge", group: "local_db", label: "Search SOC Knowledge", description: "Retrieve tenant-isolated SOC knowledge entries and runbooks." },
-  { name: "osint_enrich_target", group: "watchlists_osint", label: "OSINT Enrich Target", description: "Enrich an indicator across configured passive OSINT feeds." },
-  { name: "osint_lookup_ioc", group: "watchlists_osint", label: "OSINT Lookup IOC", description: "Look up an indicator across 16 passive OSINT feeds." },
-  { name: "rf_get_watchlist_entities", group: "watchlists_osint", label: "RF Watchlist Entities", description: "List monitored entities inside a Recorded Future watchlist." },
-  { name: "rf_get_watchlists", group: "watchlists_osint", label: "RF Get Watchlists", description: "List configured Recorded Future watchlists." },
-  { name: "unified_research_target", group: "watchlists_osint", label: "Unified Target Research", description: "Correlate a target indicator across local DB, OSINT, and intel." },
-  { name: "sigma_convert_rule", group: "sigma_native", label: "Sigma Convert Rule", description: "Compile Sigma YAML detections to SPL, CIM tstats, and S1QL." },
-  { name: "spl_readonly_guard", group: "splunk_search", label: "SPL Read-Only Guard", description: "Validate a Splunk SPL query against read-only rules." },
-  { name: "splunk_list_indexes", group: "splunk_search", label: "Splunk List Indexes", description: "Enumerate Splunk indexes and event counts." },
-  { name: "splunk_list_saved_searches", group: "splunk_search", label: "Splunk Saved Searches", description: "List Splunk saved and correlation searches." },
-  { name: "splunk_search", group: "splunk_search", label: "Splunk Search", description: "Execute a validated read-only Splunk SPL search." },
-  { name: "rf_get_alert", group: "recorded_future", label: "RF Get Alert", description: "Fetch context for a Recorded Future alert." },
-  { name: "rf_get_playbook_alert", group: "recorded_future", label: "RF Get Playbook Alert", description: "Retrieve details for a Recorded Future playbook alert." },
-  { name: "rf_links_search", group: "recorded_future", label: "RF Links Search", description: "Explore entity links in Recorded Future." },
-  { name: "rf_lookup_ioc_or_cve", group: "recorded_future", label: "RF Lookup IOC or CVE", description: "Query Recorded Future risk score and sightings." },
-  { name: "rf_search_alerts", group: "recorded_future", label: "RF Search Alerts", description: "Search Recorded Future alerts." },
-  { name: "rf_search_analyst_notes", group: "recorded_future", label: "RF Search Analyst Notes", description: "Search Insikt Group analyst notes." },
-  { name: "rf_search_playbook_alerts", group: "recorded_future", label: "RF Search Playbook Alerts", description: "Search Recorded Future playbook alerts." },
-  { name: "rf_soar_enrich", group: "recorded_future", label: "RF SOAR Enrich", description: "Run batch enrichment via Recorded Future SOAR." },
-  { name: "s1_dv_query", group: "sentinelone", label: "S1 Deep Visibility Query", description: "Run a read-only SentinelOne S1QL telemetry query." },
-  { name: "s1_get_agent", group: "sentinelone", label: "S1 Get Agent", description: "Retrieve SentinelOne endpoint agent metadata." },
-  { name: "s1_get_threat_timeline", group: "sentinelone", label: "S1 Threat Timeline", description: "Fetch chronological detection timeline for a threat." },
-  { name: "s1_list_activities", group: "sentinelone", label: "S1 List Activities", description: "Query SentinelOne management and threat activities." },
-  { name: "s1_list_agents", group: "sentinelone", label: "S1 List Agents", description: "Search SentinelOne endpoint agents." },
-  { name: "s1_list_cloud_alerts", group: "sentinelone", label: "S1 Cloud Alerts", description: "List SentinelOne Cloud Detection alerts." },
-  { name: "s1_list_threats", group: "sentinelone", label: "S1 List Threats", description: "List SentinelOne endpoint threats." },
-  { name: "splunk_es_get_finding", group: "splunk_es", label: "Splunk ES Get Finding", description: "Fetch finding details from Splunk ES / Mission Control." },
-  { name: "splunk_es_list_investigations", group: "splunk_es", label: "Splunk ES Investigations", description: "List Splunk ES Mission Control investigations." },
-  { name: "splunk_es_list_notables", group: "splunk_es", label: "Splunk ES List Notables", description: "Query Splunk ES notable events." },
-  { name: "splunk_es_list_risk_events", group: "splunk_es", label: "Splunk ES Risk Events", description: "Retrieve RBA risk events for a host or user." },
-  { name: "splunk_es_lookup_asset", group: "splunk_es", label: "Splunk ES Lookup Asset", description: "Look up asset criticality in Splunk ES." },
-  { name: "splunk_es_lookup_identity", group: "splunk_es", label: "Splunk ES Lookup Identity", description: "Look up user identity attributes in Splunk ES." },
-  { name: "splunk_es_query_threat_intel", group: "splunk_es", label: "Splunk ES Threat Intel", description: "Query Splunk ES threat intelligence collections." },
-];
+export { FALLBACK_TOOL_CATALOG, READONLY_TOOL_GROUPS };
 
 export const DEFAULT_CHAT_TOOL_CONFIG: ChatToolConfig = {
   tools_enabled: true,
@@ -60,7 +29,10 @@ export const DEFAULT_CHAT_TOOL_CONFIG: ChatToolConfig = {
   disabled_tools: [],
 };
 
-export function countEnabledTools(config: ChatToolConfig | undefined, total = 35): number {
+export function countEnabledTools(
+  config: ChatToolConfig | undefined,
+  total = FALLBACK_TOOL_CATALOG.length,
+): number {
   const cfg = config ?? DEFAULT_CHAT_TOOL_CONFIG;
   if (!cfg.tools_enabled) return 0;
   if (cfg.mode === "custom") {
@@ -290,7 +262,7 @@ export function ChatToolPickerModal({
                   <div className="flex items-center gap-1.5">
                     <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
                     <span className="font-mono text-[11px] font-bold uppercase text-bright">
-                      {groupName}
+                      {TOOL_GROUP_LABELS[groupName] ?? groupName}
                     </span>
                     <Badge variant="secondary" className="text-[9.5px]">
                       {groupTools.filter((t) => isToolActive(t.name)).length}/{groupTools.length}

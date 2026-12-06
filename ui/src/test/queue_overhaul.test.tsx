@@ -402,7 +402,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
     // Clicking Escalate unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
-    const escalateBtn = within(dialog).getByRole("button", { name: /Escalate/i });
+    const escalateBtn = within(dialog).getByRole("button", { name: /^Escalate$/i });
     expect(escalateBtn).toHaveAttribute("title", "Open AI Chat for this alert");
     await user.click(escalateBtn);
 
@@ -468,9 +468,9 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
     expect(screen.getByText("Splunk ES")).toBeInTheDocument();
 
-    // Expand minimal custom source form, save Proofpoint TAP, then delete it
+    // Expand minimal custom source form, save Custom SIEM Feed, then delete it
     await user.click(screen.getByRole("button", { name: /Add Custom Source/i }));
-    await user.type(screen.getByPlaceholderText("e.g. Proofpoint TAP"), "Proofpoint TAP");
+    await user.type(screen.getByPlaceholderText("e.g. Custom SIEM Feed"), "Custom SIEM Feed");
     await user.type(screen.getByPlaceholderText("e.g. messagesBlocked"), "messagesBlocked");
     await user.click(screen.getByRole("button", { name: /Save Custom Source/i }));
 
@@ -478,15 +478,15 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_custom_provider",
         expect.objectContaining({
-          config: expect.objectContaining({ id: "proofpoint_tap", display_name: "Proofpoint TAP", items_path: "messagesBlocked" }),
+          config: expect.objectContaining({ id: "custom_siem_feed", display_name: "Custom SIEM Feed", items_path: "messagesBlocked" }),
         }),
       );
     });
-    expect(await screen.findByText("Proofpoint TAP")).toBeInTheDocument();
+    expect(await screen.findByText("Custom SIEM Feed")).toBeInTheDocument();
 
-    await user.click(screen.getByLabelText("Delete custom source Proofpoint TAP"));
+    await user.click(screen.getByLabelText("Delete custom source Custom SIEM Feed"));
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("delete_custom_provider", { providerId: "proofpoint_tap" });
+      expect(mockInvoke).toHaveBeenCalledWith("delete_custom_provider", { providerId: "custom_siem_feed" });
     });
   });
 

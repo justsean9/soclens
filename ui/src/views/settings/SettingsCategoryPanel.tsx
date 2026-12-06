@@ -24,6 +24,7 @@ import type {
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
+import { INTEGRATION_CATEGORY_IDS } from "./SettingsCategorySidebar";
 import { UserProfileSection } from "./UserProfileSection";
 
 const UNSET_CHOICE = "__unset__";
@@ -59,15 +60,16 @@ interface SettingsCategoryPanelProps {
 
 function matchingHealthCards(categoryId: string, cards: ConnectorHealthCard[]): ConnectorHealthCard[] {
   if (categoryId === "splunk") return cards.filter((c) => c.id === "splunk" || c.id === "splunk_es");
-  if (categoryId === "recorded_future") return cards.filter((c) => c.id === "recorded_future");
-  if (categoryId === "sentinelone") return cards.filter((c) => c.id === "sentinelone");
+  if (categoryId === "sentinelone") {
+    return cards.filter((c) => c.id === "sentinelone" || c.id === "sentinel_one");
+  }
   if (categoryId === "checkpoint_email") {
     return cards.filter((c) => c.id === "checkpoint_email" || c.id === "checkpoint_harmony_email");
   }
   if (categoryId === "knowbe4") {
     return cards.filter((c) => c.id === "knowbe4" || c.id === "knowbe4_phisher");
   }
-  return [];
+  return cards.filter((c) => c.id === categoryId);
 }
 
 export function SettingsCategoryPanel({
@@ -196,13 +198,7 @@ export function SettingsCategoryPanel({
             : data.categories.find((c) => c.id === selectedCat)?.label ?? selectedCat}
         </strong>
         <div className="flex items-center gap-2">
-          {!q &&
-            onTestHealth &&
-            (selectedCat === "splunk" ||
-              selectedCat === "recorded_future" ||
-              selectedCat === "sentinelone" ||
-              selectedCat === "checkpoint_email" ||
-              selectedCat === "knowbe4") && (
+          {!q && onTestHealth && INTEGRATION_CATEGORY_IDS.has(selectedCat) && (
             <Button
               type="button"
               variant="outline"

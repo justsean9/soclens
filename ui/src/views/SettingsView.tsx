@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { ShieldAlert } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -18,7 +17,6 @@ import {
   isSettingDbControlled,
   isSettingLocked,
 } from "../lib/settingsUtils";
-import { cn } from "../lib/utils";
 import type {
   BootstrapState,
   ConnectorHealthCard,
@@ -28,6 +26,7 @@ import type {
 import { PamHydrationModal } from "./settings/PamHydrationModal";
 import { AppearanceSection } from "./settings/AppearanceSection";
 import { SettingsCategoryPanel } from "./settings/SettingsCategoryPanel";
+import { SettingsCategorySidebar } from "./settings/SettingsCategorySidebar";
 import { SettingsHealthStrip } from "./settings/SettingsHealthStrip";
 
 export function SettingsView({
@@ -419,77 +418,17 @@ export function SettingsView({
 
       {/* Main Split Area */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="w-64 shrink-0 space-y-1 overflow-y-auto border-r border-border bg-header p-3">
-          <button
-            type="button"
-            onClick={() => {
-              setSearchQuery("");
-              setSelectedCat("_user_profile");
-            }}
-            className={cn(
-              "w-full rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors",
-              selectedCat === "_user_profile" && !searchQuery
-                ? "border-accent-brand bg-accent-active text-bright"
-                : "border-transparent text-muted-foreground hover:bg-accent hover:text-bright",
-            )}
-          >
-            0. User Profile &amp; API Keys
-          </button>
-
-          <div className="pt-1 text-[10px] font-bold uppercase tracking-wider text-dim">
-            Connector &amp; Engine Categories
-          </div>
-
-          {data.categories.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => {
-                setSearchQuery("");
-                setSelectedCat(c.id);
-              }}
-              className={cn(
-                "w-full rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors",
-                selectedCat === c.id && !searchQuery
-                  ? "border-accent-brand bg-accent-active text-bright"
-                  : "border-transparent text-muted-foreground hover:bg-accent hover:text-bright",
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={() => {
-              setSearchQuery("");
-              setSelectedCat("_appearance");
-            }}
-            className={cn(
-              "mt-2 w-full rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors",
-              selectedCat === "_appearance" && !searchQuery
-                ? "border-accent-brand bg-accent-active text-bright"
-                : "border-transparent text-muted-foreground hover:bg-accent hover:text-bright",
-            )}
-          >
-            Appearance &amp; Theme
-          </button>
-
-          {onNavigateAdmin && (
-            <div className="pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="w-full"
-                onClick={onNavigateAdmin}
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                Open Admin Workbench →
-              </Button>
-            </div>
-          )}
-        </aside>
+        <SettingsCategorySidebar
+          categories={data.categories}
+          settings={data.settings}
+          selectedCat={selectedCat}
+          searchQuery={searchQuery}
+          onSelectCategory={(catId) => {
+            setSearchQuery("");
+            setSelectedCat(catId);
+          }}
+          onNavigateAdmin={onNavigateAdmin}
+        />
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
           <Card className="sl-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">

@@ -23,15 +23,45 @@ const DEFAULT_CARDS: ConnectorHealthCard[] = [
   { id: "ai", label: "LLM Provider", status: "unconfigured", ok: false, detail: "Not tested" },
 ];
 
-function cardCategory(id: string): string {
-  if (id === "splunk_es" || id === "splunk") return "splunk";
-  if (id === "recorded_future") return "recorded_future";
-  if (id === "sentinelone") return "sentinelone";
-  if (id === "checkpoint_email" || id === "checkpoint_harmony_email") return "checkpoint_email";
-  if (id === "knowbe4" || id === "knowbe4_phisher") return "knowbe4";
-  if (id === "database") return "database";
-  if (id === "ai") return "ai";
-  return "recorded_future";
+const HEALTH_CARD_TO_CATEGORY: Record<string, string> = {
+  splunk: "splunk",
+  splunk_es: "splunk",
+  recorded_future: "recorded_future",
+  sentinelone: "sentinelone",
+  sentinel_one: "sentinelone",
+  checkpoint_email: "checkpoint_email",
+  checkpoint_harmony_email: "checkpoint_email",
+  knowbe4: "knowbe4",
+  knowbe4_phisher: "knowbe4",
+  servicenow: "servicenow",
+  xmatters: "xmatters",
+  slack: "slack",
+  wazuh: "wazuh",
+  elastic_security: "elastic_security",
+  opensearch_siem: "opensearch_siem",
+  misp: "misp",
+  opencti: "opencti",
+  dfir_iris: "dfir_iris",
+  jira_cloud: "jira_cloud",
+  okta: "okta",
+  cloudflare: "cloudflare",
+  github_security: "github_security",
+  crowdstrike: "crowdstrike",
+  ms_defender_xdr: "ms_defender_xdr",
+  ms_sentinel: "ms_sentinel",
+  cortex_xdr: "cortex_xdr",
+  wiz: "wiz",
+  tenable_vm: "tenable_vm",
+  proofpoint_tap: "proofpoint_tap",
+  osint: "osint",
+  secret_manager: "secret_manager",
+  database: "database",
+  ai: "ai",
+};
+
+export function cardCategory(id: string): string {
+  const key = id.trim().toLowerCase();
+  return HEALTH_CARD_TO_CATEGORY[key] ?? "recorded_future";
 }
 
 function badgeLabel(card: ConnectorHealthCard): { text: string; variant: "ok" | "warn" | "destructive" | "secondary" } {
@@ -76,9 +106,11 @@ export function SettingsHealthStrip({
       <div
         className={cn(
           "grid gap-2",
-          list.length > 6
-            ? "grid-cols-2 md:grid-cols-4 2xl:grid-cols-8"
-            : "grid-cols-2 md:grid-cols-3 xl:grid-cols-6",
+          list.length > 8
+            ? "sl-scroll-thin max-h-36 overflow-y-auto pr-1 grid-cols-2 md:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8"
+            : list.length > 6
+              ? "grid-cols-2 md:grid-cols-4 2xl:grid-cols-8"
+              : "grid-cols-2 md:grid-cols-3 xl:grid-cols-6",
         )}
       >
         {list.map((card) => {

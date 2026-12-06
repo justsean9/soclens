@@ -139,6 +139,9 @@ pub(crate) fn configured_builtin_provider_ids(
     {
         configured.insert("knowbe4_phisher".to_string());
     }
+    configured.extend(
+        crate::commands::connectors_top25::configured_top25_provider_ids(settings, secrets),
+    );
     configured
 }
 
@@ -223,6 +226,15 @@ pub(crate) async fn append_extended_health_cards(
             src_of("knowbe4_phisher_api_token"),
         ));
     }
+
+    crate::commands::connectors_top25::append_top25_health_cards(
+        settings,
+        secrets,
+        secret_sources,
+        live,
+        cards,
+    )
+    .await;
 
     let probe_http = build_http_client_config(settings, 8);
     for cfg in load_custom_providers(pool).await {
