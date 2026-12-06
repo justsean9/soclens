@@ -1,0 +1,668 @@
+//! Core workspace bootstrap, dual-chat execution, presence, and queue triage commands.
+
+use crate::commands::queue_v2;
+use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::hydration::summarize_configured_secrets;
+use crate::state::AppState;
+use chrono::Utc;
+use soclens_ai::naming::{is_generic_placeholder_title, slugify_title};
+use soclens_ai::orchestrator::{execute_dual_chat_turn_with_tools, ActiveRunInfo, ChatTurnParams};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::{
+    AlertQueueItem, AlertTriageThread, BootstrapState, Channel, ChannelKind, ChatMessage,
+    ChatToolConfig, LiveChatState, ShareScope,
+};
+use soclens_sigma::SigmaConversionProfile;
+use soclens_storage::{
+    audit_repo, channels_repo, groups_repo, knowledge_repo, presence_repo, queue_repo,
+};
+use std::collections::HashSet;
+use tauri::State;
+use uuid::Uuid;
+
+pub(crate) async fn ensure_scope_access(
+    state: &AppState,
+    scope_type: &str,
+    scope_id: &str,
+    analyst_id: &str,
+) -> Result<(), String> {
+    if scope_type.trim().eq_ignore_ascii_case("channel") {
+        let allowed = channels_repo::can_access_channel(&state.storage.pool, scope_id, analyst_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !allowed {
+            return Err(format!(
+                "Permission denied: cannot access channel `{scope_id}`."
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapState, String> {
+    let mut workspaces = state
+        .storage
+        .list_workspaces()
+        .await
+        .map_err(|e| e.to_string())?;
+    // Strip any credential-bearing postgres_url before returning over IPC.
+    for ws in &mut workspaces {
+        ws.postgres_url = None;
+    }
+    let mut active_workspace = workspaces
+        .first()
+        .cloned()
+        .ok_or_else(|| "No workspace configured".to_string())?;
+    active_workspace.postgres_url = None;
+
+    let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    let identity = resolve_verified_identity(state)?;
+    let channels = channels_repo::list_channels(
+        &state.storage.pool,
+        &active_workspace.id,
+        &identity.analyst_id,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let chat_groups = groups_repo::list_chat_groups(
+        &state.storage.pool,
+        &active_workspace.id,
+        &identity.analyst_id,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let queue_items = queue_repo::list_queue_items(&state.storage.pool, &active_workspace.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+    let branding = state.branding.lock().map_err(|e| e.to_string())?.clone();
+    let mut settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    settings.custom_fields.remove("db_dsn");
+    settings.custom_fields.remove("postgres_url");
+
+    let active_runs: Vec<ActiveRunInfo> = state.kill_switch.list_active_runs();
+    let (configured_secrets, secret_sources) = {
+        let sec = state.effective_secrets_snapshot()?;
+        let src = state.effective_secret_sources_snapshot()?;
+        summarize_configured_secrets(&sec, &src)
+    };
+    let db_controlled_count = state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0);
+    let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
+        .await
+        .unwrap_or_default();
+
+    Ok(BootstrapState {
+        workspaces,
+        active_workspace,
+        channels,
+        chat_groups,
+        queue_items,
+        identity,
+        policy,
+        preferences: prefs,
+        branding,
+        settings,
+        active_runs: active_runs
+            .into_iter()
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
+            .collect(),
+        configured_secrets,
+        secret_sources,
+        db_controlled_count,
+        discovered_tenants,
+    })
+}
+
+#[tauri::command]
+pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
+    get_bootstrap_state_inner(&state).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_channel_inner(
+    state: &AppState,
+    name: String,
+    kind: String,
+    topic: String,
+    is_shared: bool,
+    share_scope: Option<ShareScope>,
+    shared_with: Option<Vec<String>>,
+    group_id: Option<String>,
+) -> Result<Channel, String> {
+    let identity = resolve_verified_identity(state)?;
+    let eff_scope = share_scope.unwrap_or(if is_shared {
+        ShareScope::Team
+    } else {
+        ShareScope::Private
+    });
+
+    let eff_shared_with = if eff_scope == ShareScope::Users {
+        let owner_lower = identity.analyst_id.trim().to_ascii_lowercase();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for u in shared_with.unwrap_or_default() {
+            let trimmed = u.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if lower == owner_lower || !seen.insert(lower) {
+                continue;
+            }
+            out.push(trimmed.to_string());
+        }
+        if out.is_empty() {
+            return Err(
+                "Validation error: Select at least one recipient user when sharing with specific users."
+                    .into(),
+            );
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
+    let clean_group_id = group_id
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty());
+    if let Some(ref gid) = clean_group_id {
+        let group = groups_repo::get_chat_group(&state.storage.pool, gid)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Not found: Chat group `{gid}` not found."))?;
+        if !group.is_shared {
+            let valid_private = group
+                .owner
+                .trim()
+                .eq_ignore_ascii_case(identity.analyst_id.trim())
+                && eff_scope == ShareScope::Private;
+            if !valid_private {
+                return Err(
+                    "Permission denied: Private groups may only contain private channels owned by you."
+                        .into(),
+                );
+            }
+        }
+    }
+
+    let trimmed_name = name.trim();
+    let title_locked = !is_generic_placeholder_title(trimmed_name);
+    let display_name = if trimmed_name.is_empty() {
+        "New Chat".to_string()
+    } else {
+        trimmed_name.to_string()
+    };
+    let now = Utc::now();
+    let ch = Channel {
+        id: format!("ch_{}", Uuid::new_v4().simple()),
+        workspace_id: "ws_default".into(),
+        slug: slugify_title(&display_name),
+        name: display_name,
+        kind: match kind.as_str() {
+            "incident_channel" => ChannelKind::IncidentChannel,
+            "persona_dm" => ChannelKind::PersonaDm,
+            _ => ChannelKind::HuntChannel,
+        },
+        is_shared: eff_scope == ShareScope::Team,
+        share_scope: eff_scope,
+        shared_with: eff_shared_with,
+        group_id: clean_group_id,
+        sort_order: 0,
+        is_pinned: false,
+        auto_named: false,
+        title_locked,
+        tool_config: ChatToolConfig::default(),
+        owner: identity.analyst_id,
+        topic,
+        persona_id: None,
+        unread_count: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    channels_repo::upsert_channel(&state.storage.pool, &ch)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .storage
+        .emit_sync("channels_updated", "channel", &ch.id, "default");
+    Ok(ch)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn create_channel(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    topic: String,
+    is_shared: bool,
+    share_scope: Option<ShareScope>,
+    shared_with: Option<Vec<String>>,
+    group_id: Option<String>,
+) -> Result<Channel, String> {
+    create_channel_inner(
+        &state,
+        name,
+        kind,
+        topic,
+        is_shared,
+        share_scope,
+        shared_with,
+        group_id,
+    )
+    .await
+}
+
+pub async fn get_chat_messages_inner(
+    state: &AppState,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+) -> Result<Vec<ChatMessage>, String> {
+    let identity = resolve_verified_identity(state)?;
+    ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    channels_repo::list_chat_messages(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_chat_messages(
+    state: State<'_, AppState>,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+) -> Result<Vec<ChatMessage>, String> {
+    get_chat_messages_inner(&state, scope_type, scope_id, sub_id).await
+}
+
+pub async fn get_live_chat_states_inner(
+    state: &AppState,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+) -> Result<Vec<LiveChatState>, String> {
+    let identity = resolve_verified_identity(state)?;
+    ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    presence_repo::list_live_chat_states(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_live_chat_states(
+    state: State<'_, AppState>,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+) -> Result<Vec<LiveChatState>, String> {
+    get_live_chat_states_inner(&state, scope_type, scope_id, sub_id).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_message_inner(
+    state: &AppState,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+    prompt: String,
+    tenant_id: String,
+    persona_prompt: String,
+    provider_override: Option<String>,
+    model_override: Option<String>,
+    reasoning_effort: Option<String>,
+    enable_tools: Option<bool>,
+) -> Result<ChatMessage, String> {
+    send_chat_message_with_tools_inner(
+        state,
+        scope_type,
+        scope_id,
+        sub_id,
+        prompt,
+        tenant_id,
+        persona_prompt,
+        provider_override,
+        model_override,
+        reasoning_effort,
+        enable_tools,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_message_with_tools_inner(
+    state: &AppState,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+    prompt: String,
+    tenant_id: String,
+    persona_prompt: String,
+    provider_override: Option<String>,
+    model_override: Option<String>,
+    reasoning_effort: Option<String>,
+    enable_tools: Option<bool>,
+    tool_config: Option<ChatToolConfig>,
+) -> Result<ChatMessage, String> {
+    let identity = resolve_verified_identity(state)?;
+    ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    let eff_tenant_id = if scope_type.trim().eq_ignore_ascii_case("queue") {
+        let alert = queue_repo::get_queue_item(&state.storage.pool, scope_id.trim())
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Not found: Queue alert `{}` not found.", scope_id.trim()))?;
+        let t = alert.tenant_id.trim();
+        if t.is_empty() {
+            "global".to_string()
+        } else {
+            t.to_string()
+        }
+    } else {
+        tenant_id
+    };
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+
+    execute_dual_chat_turn_with_tools(
+        &state.storage,
+        &state.kill_switch,
+        ChatTurnParams {
+            scope_type,
+            scope_id,
+            sub_id,
+            analyst: identity.analyst_id,
+            tenant_id: eff_tenant_id,
+            prompt,
+            persona_system_prompt: persona_prompt,
+            settings,
+            secrets,
+            policy,
+            sigma_profile: SigmaConversionProfile::default(),
+            provider_override,
+            model_override,
+            reasoning_effort,
+            enable_tools: enable_tools.unwrap_or(true),
+        },
+        tool_config,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_message(
+    state: State<'_, AppState>,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+    prompt: String,
+    tenant_id: String,
+    persona_prompt: String,
+    provider_override: Option<String>,
+    model_override: Option<String>,
+    reasoning_effort: Option<String>,
+    enable_tools: Option<bool>,
+    tool_config: Option<ChatToolConfig>,
+) -> Result<ChatMessage, String> {
+    send_chat_message_with_tools_inner(
+        &state,
+        scope_type,
+        scope_id,
+        sub_id,
+        prompt,
+        tenant_id,
+        persona_prompt,
+        provider_override,
+        model_override,
+        reasoning_effort,
+        enable_tools,
+        tool_config,
+    )
+    .await
+}
+
+pub async fn update_typing_presence_inner(
+    state: &AppState,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+    active: bool,
+) -> Result<(), String> {
+    let identity = resolve_verified_identity(state)?;
+    ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    if active {
+        let live = LiveChatState {
+            scope_type: scope_type.clone(),
+            scope_id: scope_id.clone(),
+            sub_id: sub_id.clone(),
+            kind: "typing".into(),
+            status: "typing".into(),
+            analyst: identity.analyst_id,
+            question: String::new(),
+            thinking: vec![],
+            content: String::new(),
+            tool_events: vec![],
+            run_id: None,
+            updated_at: Utc::now(),
+        };
+        presence_repo::upsert_live_chat_state(&state.storage.pool, &live)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        presence_repo::clear_live_chat_state(
+            &state.storage.pool,
+            &scope_type,
+            &scope_id,
+            &sub_id,
+            &identity.analyst_id,
+            "typing",
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    state
+        .storage
+        .emit_sync("chat_live_state", &scope_type, &scope_id, &sub_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_typing_presence(
+    state: State<'_, AppState>,
+    scope_type: String,
+    scope_id: String,
+    sub_id: String,
+    active: bool,
+) -> Result<(), String> {
+    update_typing_presence_inner(&state, scope_type, scope_id, sub_id, active).await
+}
+
+#[tauri::command]
+pub async fn stop_ai_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    Ok(state.kill_switch.cancel_run(&run_id))
+}
+
+#[tauri::command]
+pub async fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<ActiveRunInfo>, String> {
+    Ok(state.kill_switch.list_active_runs())
+}
+
+#[tauri::command]
+pub async fn list_queue_items(state: State<'_, AppState>) -> Result<Vec<AlertQueueItem>, String> {
+    queue_repo::list_queue_items(&state.storage.pool, "ws_default")
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_alert_threads(
+    state: State<'_, AppState>,
+    alert_id: String,
+) -> Result<Vec<AlertTriageThread>, String> {
+    let identity = resolve_verified_identity(&state)?;
+    queue_repo::ensure_default_triage_thread(&state.storage.pool, &alert_id, &identity.analyst_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn create_alert_thread_inner(
+    state: &AppState,
+    alert_id: String,
+    title: String,
+) -> Result<AlertTriageThread, String> {
+    let identity = resolve_verified_identity(state)?;
+    let trimmed_title = title.trim();
+    let title_locked = !is_generic_placeholder_title(trimmed_title);
+    let display_title = if trimmed_title.is_empty() {
+        "Triage Thread".to_string()
+    } else {
+        trimmed_title.to_string()
+    };
+    let thread = AlertTriageThread {
+        id: format!("thr_{}", Uuid::new_v4().simple()),
+        alert_id,
+        title: display_title,
+        created_by: identity.analyst_id,
+        created_at: Utc::now(),
+        auto_named: false,
+        title_locked,
+        tool_config: ChatToolConfig::default(),
+    };
+    queue_repo::create_triage_thread(&state.storage.pool, &thread)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .storage
+        .emit_sync("thread_updated", "queue", &thread.alert_id, &thread.id);
+    Ok(thread)
+}
+
+#[tauri::command]
+pub async fn create_alert_thread(
+    state: State<'_, AppState>,
+    alert_id: String,
+    title: String,
+) -> Result<AlertTriageThread, String> {
+    create_alert_thread_inner(&state, alert_id, title).await
+}
+
+pub async fn closeout_alert_inner(
+    state: &AppState,
+    alert_id: String,
+    status: String,
+    disposition: String,
+    comment: String,
+) -> Result<(), String> {
+    let actor = queue_v2::resolve_actor(state)?;
+    let clean_comment = redact_secrets(comment.trim());
+    let upstream = if let Some(alert) = queue_repo::get_queue_item(&state.storage.pool, &alert_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        queue_v2::dispatch_upstream_writeback(
+            state,
+            &alert,
+            "closeout",
+            &status,
+            &disposition,
+            &clean_comment,
+            None,
+        )
+        .await
+    } else {
+        (false, String::new())
+    };
+
+    queue_repo::update_alert_closeout_with_note(
+        &state.storage.pool,
+        &alert_id,
+        &status,
+        &disposition,
+        &actor,
+        &clean_comment,
+        Some(&actor),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let detail = if upstream.1.is_empty() {
+        clean_comment
+    } else {
+        format!(
+            "{clean_comment} [upstream_synced={}: {}]",
+            upstream.0, upstream.1
+        )
+    };
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "alert_closeout",
+            &alert_id,
+            &format!("{status}/{disposition}"),
+            &detail,
+        ),
+    )
+    .await;
+    state
+        .storage
+        .emit_sync("queue_updated", "queue", &alert_id, "default");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn closeout_alert(
+    state: State<'_, AppState>,
+    alert_id: String,
+    status: String,
+    disposition: String,
+    comment: String,
+) -> Result<(), String> {
+    closeout_alert_inner(&state, alert_id, status, disposition, comment).await
+}
+
+pub async fn assign_alert_to_self_inner(
+    state: &AppState,
+    alert_id: String,
+) -> Result<AlertQueueItem, String> {
+    let identity = resolve_verified_identity(state)?;
+    let items = queue_repo::list_queue_items(&state.storage.pool, "ws_default")
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut item = items
+        .into_iter()
+        .find(|i| i.id == alert_id)
+        .ok_or_else(|| format!("Alert '{alert_id}' not found."))?;
+    item.assignee = identity.analyst_id.clone();
+    item.updated_at = Utc::now();
+    item.unread = false;
+    queue_repo::upsert_queue_item(&state.storage.pool, &item)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .storage
+        .emit_sync("queue_updated", "queue", &alert_id, "default");
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &identity.analyst_id,
+            "alert_assign",
+            &alert_id,
+            "ok",
+            &format!("Assigned alert to {}", item.assignee),
+        ),
+    )
+    .await;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn assign_alert_to_self(
+    state: State<'_, AppState>,
+    alert_id: String,
+) -> Result<AlertQueueItem, String> {
+    assign_alert_to_self_inner(&state, alert_id).await
+}

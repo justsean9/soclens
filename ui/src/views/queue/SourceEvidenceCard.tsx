@@ -1,0 +1,432 @@
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Cpu, FileText,
+  Globe, Link2, Mail, MessageSquare, Network, Paperclip, Search, Shield, ShieldAlert, ShieldCheck,
+} from "lucide-react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card } from "../../components/ui/card";
+import { cn } from "../../lib/utils";
+import type {
+  AlertQueueItem, EmailEvidence, EndpointEvidence, NetworkEvidence, NormalizedObservable, ProviderDescriptor,
+} from "../../types";
+
+export interface SourceEvidenceCardProps {
+  alert: AlertQueueItem;
+  provider: ProviderDescriptor;
+  mode?: "summary" | "full";
+  onPivotToHunt: (query: string) => void;
+  onAskCopilot: (prompt: string) => void;
+}
+
+const defangIndicator = (v: string) => v.replace(/@/g, "[@]").replace(/\./g, "[.]");
+
+function inferKind(val: string): string {
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) return "email";
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(val)) return "ip";
+  if (/^[a-f0-9]{32,64}$/i.test(val)) return "hash";
+  if (/^CVE-\d{4}-\d{4,}$/i.test(val)) return "cve";
+  if (val.includes(".") && !val.includes(" ")) return /^(srv-|win-|ws-)/i.test(val) ? "host" : "domain";
+  return "entity";
+}
+
+function extractDomain(val?: string | null): string {
+  if (!val) return "";
+  const clean = val.replace(/[<>]/g, "").trim().toLowerCase();
+  const at = clean.lastIndexOf("@");
+  return at >= 0 ? clean.slice(at + 1) : clean;
+}
+
+function authVariant(r?: string | null): "ok" | "destructive" | "warn" | "secondary" {
+  const l = (r || "none").toLowerCase();
+  if (l === "pass" || l === "aligned") return "ok";
+  if (l === "fail") return "destructive";
+  if (l === "softfail" || l === "temperror" || l === "neutral") return "warn";
+  return "secondary";
+}
+
+function verdictTone(v?: string | null): "destructive" | "warn" | "ok" | "secondary" {
+  const l = (v || "").toLowerCase();
+  if (l === "malicious" || l === "phishing" || l === "threat") return "destructive";
+  if (l === "suspicious" || l === "warn") return "warn";
+  if (l === "benign" || l === "clean" || l === "internal") return "ok";
+  return "secondary";
+}
+
+function formatBytes(b?: number | null): string {
+  if (!b || b <= 0) return "";
+  if (b < 1024) return `${b} B`;
+  return b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+}
+
+function copyText(text: string) {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+  }
+}
+
+function EmailSecurityPanel({
+  email, mode, onPivotToHunt, onAskCopilot,
+}: {
+  email: EmailEvidence; mode: "summary" | "full";
+  onPivotToHunt: (q: string) => void; onAskCopilot: (p: string) => void;
+}) {
+  const [showBody, setShowBody] = useState(mode === "full");
+  const [showHeaders, setShowHeaders] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const senderDom = email.sender_domain?.toLowerCase() || extractDomain(email.sender_email);
+  const rpDom = extractDomain(email.return_path);
+  const rtDom = extractDomain(email.reply_to);
+  const rpMismatch = Boolean(rpDom && senderDom && rpDom !== senderDom);
+  const rtMismatch = Boolean(email.reply_to && email.reply_to.toLowerCase() !== email.sender_email.toLowerCase() && rtDom !== senderDom);
+
+  const copyWithFlash = (k: string, val: string) => {
+    copyText(val); setCopiedKey(k); setTimeout(() => setCopiedKey((c) => (c === k ? null : c)), 1200);
+  };
+
+  return (
+    <Card className="sl-card overflow-hidden border-border bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright">
+          <Mail className="h-3.5 w-3.5 text-cyan-bright" />Email Security Inspection
+        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {email.quarantine_status && <Badge variant={email.quarantine_status.toLowerCase().includes("quarant") ? "ok" : "warn"} className="text-[10px]">{email.quarantine_status}</Badge>}
+          {email.pab_reported && <Badge variant="cyan" className="text-[10px]">PAB Reported</Badge>}
+          {email.is_simulated_phish && <Badge variant="purple" className="text-[10px]">Simulated Phish</Badge>}
+          {email.threat_type && <Badge variant="destructive" className="text-[10px]">{email.threat_type}</Badge>}
+        </div>
+      </div>
+
+      <div className="divide-y divide-border/60 text-xs">
+        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Subject</span><span className="font-semibold text-bright">{email.subject || "(no subject)"}</span></div>
+        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">From</span><span className="break-all font-mono text-[11px] text-foreground">{email.sender_display_name ? `${email.sender_display_name} ` : ""}&lt;{email.sender_email}&gt;</span></div>
+        {email.return_path && (
+          <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-1.5">
+            <span className="text-muted-foreground">Return-Path</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="break-all font-mono text-[11px] text-foreground">{email.return_path}</span>
+              {rpMismatch && <Badge variant="warn" className="px-1.5 py-0 text-[9.5px]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />Mismatch</Badge>}
+            </div>
+          </div>
+        )}
+        {email.reply_to && (
+          <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-1.5">
+            <span className="text-muted-foreground">Reply-To</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="break-all font-mono text-[11px] text-foreground">{email.reply_to}</span>
+              {rtMismatch && <Badge variant="destructive" className="px-1.5 py-0 text-[9.5px]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />External Reply-To</Badge>}
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Recipients</span><span className="break-all font-mono text-[11px] text-foreground">{email.recipients.join(", ") || "—"}</span></div>
+        {email.detecting_engine && <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Engine</span><span className="text-foreground">{email.detecting_engine}</span></div>}
+        <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-2">
+          <span className="text-muted-foreground">Auth Checks</span>
+          <div className="flex flex-wrap gap-1.5">
+            {(["spf", "dkim", "dmarc"] as const).map((k) => (
+              <Badge key={k} variant={authVariant(email.auth[k])} className="font-mono text-[10px]">{k.toUpperCase()}: {(email.auth[k] || "none").toUpperCase()}</Badge>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {email.links.length > 0 && (
+        <div className="border-t border-border bg-deep/40 p-3">
+          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
+            <Link2 className="h-3 w-3" />Extracted Links ({email.links.length})
+          </div>
+          <div className="space-y-1.5">
+            {email.links.map((lnk, idx) => (
+              <div key={`${lnk.final_domain}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="break-all font-mono text-foreground">{lnk.display_url}</div>
+                  <div className="flex flex-wrap gap-1.5 text-[10px] text-dim">
+                    <span>Domain: {lnk.final_domain}</span>
+                    {lnk.domain_age_days != null && <span>· Age: {lnk.domain_age_days}d</span>}
+                    {lnk.detections && <span>· Detections: {lnk.detections}</span>}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Badge variant={verdictTone(lnk.verdict)} className="px-1.5 py-0 text-[9.5px]">{lnk.verdict || "unknown"}</Badge>
+                  <Button type="button" size="xs" variant="ghost" title="Copy defanged link" onClick={() => copyWithFlash(`l-${idx}`, defangIndicator(lnk.display_url))}>
+                    {copiedKey === `l-${idx}` ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+                  </Button>
+                  <Button type="button" size="xs" variant="ghost" title="Hunt domain in 7d Threat Hunt" onClick={() => onPivotToHunt(`Sweep domain ${lnk.final_domain} across the last 7 days`)}>
+                    <Search className="h-3 w-3" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {email.attachments.length > 0 && (
+        <div className="border-t border-border bg-deep/30 p-3">
+          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
+            <Paperclip className="h-3 w-3" />Attachments ({email.attachments.length})
+          </div>
+          <div className="space-y-1.5">
+            {email.attachments.map((att, idx) => (
+              <div key={`${att.filename}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-bright">
+                    <span>{att.filename}</span>
+                    {att.size_bytes ? <span className="text-[10px] text-dim">({formatBytes(att.size_bytes)})</span> : null}
+                    <span className="font-mono text-[10px] text-dim">{att.content_type}</span>
+                  </div>
+                  {att.sha256 && <div className="truncate font-mono text-[10px] text-muted-foreground">SHA-256: {att.sha256}</div>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Badge variant={verdictTone(att.verdict)} className="px-1.5 py-0 text-[9.5px]">{att.verdict || "unknown"}</Badge>
+                  {att.sha256 && (
+                    <Button type="button" size="xs" variant="ghost" title="Copy SHA-256" onClick={() => copyWithFlash(`a-${idx}`, att.sha256)}>
+                      {copiedKey === `a-${idx}` ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+                    </Button>
+                  )}
+                  <Button type="button" size="xs" variant="ghost" title="Ask AI Copilot about attachment" onClick={() => onAskCopilot(`Analyze attachment ${att.filename} (SHA-256 ${att.sha256 || "n/a"})`)}>
+                    <MessageSquare className="h-3 w-3" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(email.body_preview || email.headers.length > 0) && (
+        <div className="space-y-2 border-t border-border px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {email.body_preview && <Button type="button" size="xs" variant="outline" onClick={() => setShowBody((v) => !v)}><FileText className="h-3 w-3" />{showBody ? "Hide Safe Text Snippet" : "View Safe Text Snippet"}</Button>}
+            {email.headers.length > 0 && <Button type="button" size="xs" variant="outline" onClick={() => setShowHeaders((v) => !v)}>{showHeaders ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}Raw Headers ({email.headers.length})</Button>}
+          </div>
+          {showBody && email.body_preview && <pre className="sl-prose-cap max-h-44 overflow-auto whitespace-pre-wrap rounded border border-border bg-deep p-2.5 font-mono text-[11px] leading-relaxed text-foreground">{email.body_preview}</pre>}
+          {showHeaders && email.headers.length > 0 && (
+            <div className="max-h-48 overflow-auto rounded border border-border bg-deep p-2 font-mono text-[10.5px]">
+              {email.headers.map(([k, v], i) => (
+                <div key={`${k}-${i}`} className="grid grid-cols-[140px_1fr] gap-2 border-b border-border/40 py-0.5 last:border-b-0">
+                  <span className="truncate font-semibold text-accent-soft">{k}</span>
+                  <span className="break-all text-muted-foreground">{v}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
+  const [copied, setCopied] = useState(false);
+  const rows: Array<[string, string]> = [
+    ["Host", endpoint.hostname || ""],
+    ["User", endpoint.username || endpoint.user || ""],
+    ["OS / Agent", [endpoint.os_name || endpoint.os, endpoint.agent_version].filter(Boolean).join(" · ")],
+    ["Site", endpoint.site_name || ""],
+    ["Process", endpoint.parent_process ? `${endpoint.parent_process} → ${endpoint.process_name || "?"}` : endpoint.process_name || ""],
+    ["File Path", endpoint.file_path || ""],
+    ["SHA-256", endpoint.sha256 || endpoint.sha1 || ""],
+    ["Mitigation", endpoint.mitigation_status || endpoint.classification || ""],
+  ].filter(([, v]) => Boolean(v)) as Array<[string, string]>;
+
+  return (
+    <Card className="sl-card overflow-hidden border-border bg-card">
+      <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright">
+          <Cpu className="h-3.5 w-3.5 text-purple" />Endpoint &amp; Process Telemetry
+        </span>
+        <div className="flex items-center gap-1.5">
+          {endpoint.is_isolated && <Badge variant="warn">Host Isolated</Badge>}
+          {endpoint.network_status && <Badge variant="secondary">{endpoint.network_status}</Badge>}
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-px bg-border/50 text-xs sm:grid-cols-2">
+        {rows.map(([k, v]) => (
+          <div key={k} className="bg-card px-3 py-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">{k}</div>
+            <div className="mt-0.5 break-all font-mono text-[11px] text-bright">{v}</div>
+          </div>
+        ))}
+      </div>
+      {endpoint.command_line && (
+        <div className="border-t border-border bg-deep/60 p-3">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">Command Line</span>
+            <Button type="button" size="xs" variant="ghost" onClick={() => { copyText(endpoint.command_line || ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>
+              {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}{copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+          <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+            {endpoint.command_line}
+          </pre>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
+  return (
+    <Card className="sl-card overflow-hidden border-border bg-card">
+      <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright"><Network className="h-3.5 w-3.5 text-cyan-bright" />Network &amp; SIEM Flow</span>
+        <div className="flex items-center gap-1.5">
+          {network.action && <Badge variant={/block|deny/i.test(network.action) ? "warn" : "secondary"}>{network.action}</Badge>}
+          {network.protocol && <Badge variant="outline" className="font-mono text-[10px]">{network.protocol}</Badge>}
+        </div>
+      </div>
+      {(network.src_ip || network.dest_ip) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-deep/50 px-3 py-2 font-mono text-[11.5px]">
+          <span className="rounded border border-border bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
+          <ArrowRight className="h-3.5 w-3.5 text-dim" />
+          <span className="rounded border border-border bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
+          {network.event_count != null && <Badge variant="secondary" className="ml-auto font-mono text-[10px]">{network.event_count} events</Badge>}
+        </div>
+      )}
+      {network.mitre_techniques && network.mitre_techniques.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
+          <span className="text-[10.5px] font-semibold text-dim">MITRE:</span>
+          {network.mitre_techniques.map((t) => <Badge key={t} variant="purple" className="font-mono text-[10px]">{t}</Badge>)}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotToHunt, onAskCopilot }: SourceEvidenceCardProps) {
+  const [activeObsKey, setActiveObsKey] = useState<string | null>(null);
+  const [copiedObs, setCopiedObs] = useState<string | null>(null);
+
+  const evidence = alert.evidence ?? null;
+  const cardType = evidence?.ui_card_type || provider.ui_card_type || "generic_kv";
+
+  const observables = useMemo<NormalizedObservable[]>(() => {
+    const out: NormalizedObservable[] = [...(evidence?.observables ?? [])];
+    const seen = new Set(out.map((o) => o.value.toLowerCase()));
+    for (const ent of alert.entities) {
+      if (!ent || seen.has(ent.toLowerCase())) continue;
+      seen.add(ent.toLowerCase());
+      out.push({ kind: inferKind(ent), value: ent, role: "entity", reputation: null, detail: null });
+    }
+    return out;
+  }, [evidence?.observables, alert.entities]);
+
+  const overviewFacts = useMemo(() => {
+    const base = [
+      { label: "Event ID", value: alert.external_id },
+      { label: "Tenant / Site", value: alert.tenant_id || "—" },
+      { label: "Source", value: alert.source_label || provider.display_name },
+      { label: "Owner", value: alert.assignee || "unassigned" },
+    ];
+    for (const f of evidence?.facts ?? []) {
+      if (!base.some((b) => b.label.toLowerCase() === f.label.toLowerCase())) base.push({ label: f.label, value: f.value });
+    }
+    return base;
+  }, [alert.external_id, alert.tenant_id, alert.source_label, alert.assignee, provider.display_name, evidence?.facts]);
+
+  const rfRiskScore = useMemo(() => {
+    const raw = alert.raw_json as Record<string, unknown> | undefined;
+    const score = raw?.risk_score ?? raw?.riskScore ?? raw?.score;
+    return typeof score === "number" ? Math.max(0, Math.min(100, score)) : null;
+  }, [alert.raw_json]);
+
+  return (
+    <div className="space-y-3">
+      {cardType === "email_security" && evidence?.email && (
+        <EmailSecurityPanel email={evidence.email} mode={mode} onPivotToHunt={onPivotToHunt} onAskCopilot={onAskCopilot} />
+      )}
+      {evidence?.endpoint && <EndpointProcessPanel endpoint={evidence.endpoint} />}
+      {evidence?.network && <NetworkFlowPanel network={evidence.network} />}
+      {cardType === "threat_intel" && rfRiskScore !== null && (
+        <Card className="sl-card space-y-2 border-border bg-card p-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold text-bright">
+              <Globe className="h-3.5 w-3.5 text-cyan-bright" />Threat Intelligence Risk Score
+            </span>
+            <Badge variant={rfRiskScore >= 75 ? "destructive" : rfRiskScore >= 40 ? "warn" : "ok"}>{rfRiskScore} / 100</Badge>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-deep">
+            <div className={cn("h-full rounded-full", rfRiskScore >= 75 ? "bg-destructive" : rfRiskScore >= 40 ? "bg-warn" : "bg-ok")} style={{ width: `${rfRiskScore}%` }} />
+          </div>
+        </Card>
+      )}
+
+      <Card className="sl-card overflow-hidden border-border bg-card">
+        <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2 text-xs font-bold text-bright">
+          <span className="inline-flex items-center gap-1.5">
+            <Shield className="h-3.5 w-3.5 text-accent-soft" />{provider.display_name} Finding Overview
+          </span>
+          <span className="font-mono text-[10.5px] font-normal text-dim">{alert.external_id}</span>
+        </div>
+        <div className="grid grid-cols-1 gap-px bg-border/50 text-xs sm:grid-cols-2">
+          {overviewFacts.slice(0, mode === "full" ? 24 : 8).map((f) => (
+            <div key={f.label} className="bg-card px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">{f.label}</div>
+              <div className="mt-0.5 break-all font-mono text-[11px] text-bright">{f.value}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {observables.length > 0 && (
+        <Card className="sl-card space-y-2 border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-dim">Enriched IOCs &amp; Entities ({observables.length})</span>
+            <span className="text-[10px] text-dim">Click chip to copy, hunt, or ask AI</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {observables.map((obs) => {
+              const key = `${obs.kind}:${obs.value}`;
+              const open = activeObsKey === key;
+              const rep = (obs.reputation || "").toLowerCase();
+              const dotClass = rep === "malicious" ? "bg-destructive" : rep === "suspicious" ? "bg-warn" : /benign|internal|clean/.test(rep) ? "bg-ok" : "bg-cyan";
+              return (
+                <div key={key} className="relative">
+                  <button
+                    type="button" onClick={() => setActiveObsKey((c) => (c === key ? null : key))}
+                    title={obs.detail || `${obs.kind}: ${obs.value}`}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition-colors",
+                      open ? "border-primary-border bg-accent-active text-bright" : "border-border bg-deep text-foreground hover:border-border-strong hover:bg-hover",
+                    )}
+                  >
+                    <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
+                    <span className="text-[9px] font-bold uppercase text-dim">{obs.kind}</span>
+                    <span className="max-w-[200px] truncate">{obs.value}</span>
+                    {obs.reputation && <span className="text-[9.5px] text-muted-foreground">· {obs.reputation}</span>}
+                  </button>
+                  {open && (
+                    <div className="sl-popover absolute left-0 top-full z-30 mt-1 w-64 rounded-md border border-border-strong bg-popover p-2 shadow-xl">
+                      <div className="mb-1.5 flex items-center justify-between gap-1 border-b border-border pb-1">
+                        <span className="truncate font-mono text-[10.5px] font-semibold text-bright">{obs.value}</span>
+                        {rep === "malicious" ? <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive-bright" /> : <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok-bright" />}
+                      </div>
+                      {obs.detail && <div className="mb-1.5 text-[10.5px] text-muted-foreground">{obs.detail}</div>}
+                      <div className="grid grid-cols-1 gap-1">
+                        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(obs.value); setCopiedObs(key); setTimeout(() => setCopiedObs(null), 1000); }}>
+                          {copiedObs === key ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}Copy Indicator
+                        </Button>
+                        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(defangIndicator(obs.value)); setActiveObsKey(null); }}>
+                          <Copy className="h-3 w-3" />Copy Defanged
+                        </Button>
+                        <Button type="button" size="xs" variant="ghost" className="justify-start text-accent-soft" onClick={() => { setActiveObsKey(null); onPivotToHunt(`Sweep IOC ${obs.value} across the last 7 days for tenant ${alert.tenant_id || "all"}`); }}>
+                          <Search className="h-3 w-3" />Search in 7d AI Threat Hunt
+                        </Button>
+                        <Button type="button" size="xs" variant="ghost" className="justify-start text-cyan-bright" onClick={() => { setActiveObsKey(null); onAskCopilot(`Investigate observable ${obs.value} (${obs.kind}) in context of ${alert.external_id} for tenant ${alert.tenant_id || "default"}.`); }}>
+                          <MessageSquare className="h-3 w-3" />Ask AI Copilot
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,179 @@
+pub mod commands;
+pub mod hydration;
+pub mod state;
+pub mod state_persistence;
+pub mod tray;
+
+use state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+pub fn run() {
+    let app_state = tauri::async_runtime::block_on(AppState::init())
+        .expect("Failed to initialize SOCLens storage");
+    let mut rx = app_state.storage.events_tx.subscribe();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .manage(app_state)
+        .manage(AtomicBool::new(false))
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap_state,
+            commands::create_channel,
+            commands::get_chat_messages,
+            commands::get_live_chat_states,
+            commands::send_chat_message,
+            commands::update_typing_presence,
+            commands::set_kill_switch,
+            commands::stop_ai_run,
+            commands::list_active_runs,
+            commands::list_queue_items,
+            commands::get_alert_threads,
+            commands::create_alert_thread,
+            commands::closeout_alert,
+            commands::assign_alert_to_self,
+            commands::queue_v2::list_alert_providers,
+            commands::queue_v2::save_custom_provider,
+            commands::queue_v2::delete_custom_provider,
+            commands::queue_v2::import_alert_payload,
+            commands::queue_v2::run_alert_ai_triage,
+            commands::queue_v2::refine_closeout_note,
+            commands::queue_v2::execute_provider_action,
+            commands::queue_v2::bulk_closeout_alerts,
+            commands::queue_v2::find_similar_alerts,
+            commands::queue_v2::fetch_alert_notes,
+            commands::queue_v2::add_alert_note,
+            commands::chat_collab::update_channel_sharing,
+            commands::chat_collab::list_known_analysts,
+            commands::chat_collab::list_chat_groups,
+            commands::chat_collab::create_chat_group,
+            commands::chat_collab::update_chat_group,
+            commands::chat_collab::delete_chat_group,
+            commands::chat_collab::assign_channel_group,
+            commands::chat_collab::rename_channel,
+            commands::chat_collab::rename_alert_thread,
+            commands::chat_collab::auto_name_chat,
+            commands::chat_collab::list_available_tools,
+            commands::chat_collab::get_chat_tool_config,
+            commands::chat_collab::set_chat_tool_config,
+            commands::chat_collab::delete_channel,
+            commands::chat_collab::clear_channel_messages,
+            commands::chat_collab::duplicate_channel,
+            commands::chat_collab::set_channel_pinned,
+            commands::chat_collab::delete_alert_thread,
+            commands::chat_collab::list_chat_skills,
+            commands::chat_collab::mark_channel_read,
+            commands::studios::convert_sigma,
+            commands::studios::list_sigma_library,
+            commands::studios::scan_sigma_folder,
+            commands::studios::export_sigma_bulk,
+            commands::studios::dry_run_splunk_query,
+            commands::studios::lookup_ioc_intel,
+            commands::studios::sync_connectors_now,
+            commands::connectors::sync_connectors_detailed,
+            commands::connectors::list_discovered_tenants,
+            commands::connectors::run_knowledge_discovery,
+            commands::studios::hydrate_pam_secrets,
+            commands::studios::start_copilot_oauth,
+            commands::studios::list_knowledge,
+            commands::studios::review_knowledge_item,
+            commands::studios::add_knowledge_entry,
+            commands::studios::commit_learning_proposals,
+            commands::studios::dismiss_learning_proposal,
+            commands::studios::list_audit_logs,
+            commands::studios::list_ai_models,
+            commands::studios::list_personas,
+            commands::studios::upsert_persona,
+            commands::studios::test_connector_health,
+            commands::admin_settings::list_admin_controlled_settings,
+            commands::admin_settings::upsert_admin_controlled_setting,
+            commands::admin_settings::delete_admin_controlled_setting,
+            commands::admin_settings::rehydrate_settings,
+            commands::save_settings,
+            commands::test_database_connection,
+            commands::configure_database_backend,
+            commands::settings_store::get_structured_settings,
+            commands::settings_store::save_structured_settings,
+            commands::settings_store::switch_or_create_profile,
+            commands::settings_store::import_settings_from_path,
+            commands::settings_store::save_ui_prefs,
+            commands::settings_store::get_ui_prefs,
+            commands::settings_store::save_queue_ui_prefs,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            {
+                let menu = tauri::menu::Menu::default(&handle)?;
+                app.set_menu(menu)?;
+            }
+            tray::build_tray(&handle)?;
+
+            let sync_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(evt) = rx.recv().await {
+                    let _ = sync_handle.emit("workspace:sync_event", evt);
+                }
+            });
+
+            if let Some(win) = handle.get_webview_window("main") {
+                let close_app = handle.clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        let is_quitting = close_app
+                            .try_state::<AtomicBool>()
+                            .map(|f| f.load(Ordering::SeqCst))
+                            .unwrap_or(false);
+                        let min_to_tray = close_app
+                            .try_state::<AppState>()
+                            .and_then(|s| {
+                                s.preferences
+                                    .lock()
+                                    .ok()
+                                    .map(|p| p.minimize_to_tray && !p.quit_on_close)
+                            })
+                            .unwrap_or(true);
+                        if !is_quitting && min_to_tray {
+                            api.prevent_close();
+                            if let Some(w) = close_app.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        }
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error building SOCLens desktop application");
+
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                tray::show_main_window(app_handle);
+            }
+        }
+        RunEvent::ExitRequested { .. } => {
+            if let Some(q) = app_handle.try_state::<AtomicBool>() {
+                q.store(true, Ordering::SeqCst);
+            }
+            if let Some(st) = app_handle.try_state::<AppState>() {
+                st.clear_pam_secrets();
+            }
+        }
+        RunEvent::Exit => {
+            if let Some(st) = app_handle.try_state::<AppState>() {
+                st.clear_pam_secrets();
+            }
+        }
+        _ => {}
+    });
+}

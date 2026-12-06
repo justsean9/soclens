@@ -1,0 +1,17 @@
+# Require owner review for CI/CD, hooks, AI context files, supply-chain manifests,
+# security-critical crates, fitness tests, and Tauri capability boundaries.
+
+/.github/ @justsean9
+/.githooks/ @justsean9
+/AGENTS.md @justsean9
+/.agents/ @justsean9
+/SECURITY.md @justsean9
+/deny.toml @justsean9
+/Cargo.toml @justsean9
+/Cargo.lock @justsean9
+/ui/package.json @justsean9
+/ui/package-lock.json @justsean9
+/crates/soclens-secrets/ @justsean9
+/crates/soclens-arch-tests/ @justsean9
+/src-tauri/capabilities/ @justsean9
+/src-tauri/tauri.conf.json @justsean9

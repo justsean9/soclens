@@ -1,5 +1,72 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-exec python3 "$REPO_ROOT/scripts/check_leaks.py" --staged
+
+# 1. Native Rust staged anti-leak check
+if [ -x "$REPO_ROOT/target/release/soclens" ]; then
+  "$REPO_ROOT/target/release/soclens" leak-check --staged --repo "$REPO_ROOT"
+else
+  cargo run --quiet -p soclens-cli -- leak-check --staged --repo "$REPO_ROOT"
+fi
+
+# 2. Gitleaks staged secret scan (if installed)
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --no-banner
+fi
+
+# 3. Fast staged invisible-Unicode / BiDi override & hardcoded host-path check
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$REPO_ROOT" <<'PY'
+import pathlib, re, subprocess, sys
+
+repo = pathlib.Path(sys.argv[1])
+out = subprocess.check_output(
+    ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
+    cwd=repo,
+)
+staged = [p.decode("utf-8", "replace") for p in out.split(b"\x00") if p]
+
+home_re = re.compile(r"(?:/home/|/Users/)([A-Za-z0-9._-]+)/")
+allowed_users = {"user", "username", "example", "runner", "analyst", "ci", "soclens"}
+
+def is_forbidden_unicode(cp: int) -> bool:
+    return (
+        (0x202A <= cp <= 0x202E)
+        or (0x2066 <= cp <= 0x2069)
+        or (0xE0000 <= cp <= 0xE007F)
+        or cp in (0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF)
+    )
+
+errors = []
+for rel in staged:
+    path = repo / rel
+    if not path.is_file():
+        continue
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        continue
+    text = raw.decode("utf-8", "replace")
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for ch in line:
+            cp = ord(ch)
+            if is_forbidden_unicode(cp):
+                errors.append(f"{rel}:{lineno}: forbidden invisible/BiDi Unicode U+{cp:04X}")
+                break
+        for m in home_re.finditer(line):
+            user = m.group(1).lower()
+            if user not in allowed_users:
+                errors.append(f"{rel}:{lineno}: hardcoded host home path '{m.group(0)}'")
+
+if errors:
+    print("pre-commit blocked due to Unicode/BiDi or host-path hygiene violations:", file=sys.stderr)
+    for err in errors[:30]:
+        print(f"  - {err}", file=sys.stderr)
+    sys.exit(1)
+PY
+fi
+
+# 4. Enforce rustfmt when Rust source files are staged
+if git diff --cached --name-only --diff-filter=ACMR | grep -q '\.rs$'; then
+  cargo fmt --all -- --check
+fi

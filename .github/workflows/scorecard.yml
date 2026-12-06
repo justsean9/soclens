@@ -18,7 +18,6 @@ concurrency:
   cancel-in-progress: true
 
 permissions: {}
-cache-mode: none
 
 jobs:
   analysis:
@@ -27,6 +26,7 @@ jobs:
     # Scorecard only supports running on the default branch.
     if: ${{ github.event.repository.default_branch == github.ref_name }}
     permissions:
+      contents: read
       id-token: write         # Sign results published to api.scorecard.dev.
 
     steps:

@@ -1,0 +1,87 @@
+# cargo-deny v2 configuration for SOCLens (AGPL-3.0-only workspace)
+# Run locally with: cargo deny check
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+# Strictly zero-CVE unmaintained-crate notices only (review by 2027-06-01).
+# Real vulnerabilities are NEVER ignored here.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "Unmaintained notice (0 CVEs) for chrono; review by 2027-06-01 pending coordinated workspace datetime migration (sqlx 0.9 supports chrono/time, not jiff)." },
+    { id = "RUSTSEC-2026-0555", reason = "Unmaintained notice (0 CVEs) for chrono-tz; review by 2027-06-01 pending coordinated workspace datetime migration." },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "AGPL-3.0-only",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+    "BSL-1.0",
+    "0BSD",
+    "CC0-1.0",
+    "MIT-0",
+    "Unlicense",
+]
+exceptions = []
+
+[licenses.private]
+ignore = false
+registries = []
+
+[bans]
+multiple-versions = "warn"
+# Keep wildcards at "warn" until workspace crate manifests set publish = false (crates.io path-dep rule)
+wildcards = "warn"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+deny = [
+    { crate = "openssl", reason = "Use rustls-tls across all outbound TLS connections" },
+    { crate = "openssl-sys", reason = "Use rustls-tls across all outbound TLS connections" },
+    { crate = "native-tls", reason = "Use rustls-tls across all outbound TLS connections" },
+    { crate = "axum", reason = "SOCLens v4.0 forbids embedded HTTP servers" },
+    { crate = "actix-web", reason = "SOCLens v4.0 forbids embedded HTTP servers" },
+    { crate = "tiny_http", reason = "SOCLens v4.0 forbids embedded HTTP servers" },
+    { crate = "warp", reason = "SOCLens v4.0 forbids embedded HTTP servers" },
+    { crate = "rocket", reason = "SOCLens v4.0 forbids embedded HTTP servers" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

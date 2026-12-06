@@ -1,0 +1,364 @@
+import { useState } from "react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card } from "../../components/ui/card";
+import { Input } from "../../components/ui/input";
+import { soclensApi } from "../../ipc/client";
+import { describeSettingSource } from "../../lib/settingsUtils";
+import type {
+  AIPolicyConfig,
+  AppPreferences,
+  BootstrapState,
+  ConnectorSettings,
+  SanitizedSettingItem,
+  UiBranding,
+  UserCredentialSummary,
+} from "../../types";
+
+interface UserProfileSectionProps {
+  preferences: AppPreferences;
+  settings: ConnectorSettings;
+  policy: AIPolicyConfig;
+  branding: UiBranding;
+  draft: Record<string, string>;
+  settingItems?: SanitizedSettingItem[];
+  userCredentials?: UserCredentialSummary[];
+  targetProfile: string;
+  onChangeDraft: (key: string, value: string) => void;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onBootstrapUpdated?: (next: BootstrapState) => void;
+  onSettingsUpdated: () => Promise<void>;
+  onStatus: (msg: string) => void;
+}
+
+export function UserProfileSection({
+  preferences,
+  settings,
+  policy,
+  branding,
+  draft,
+  settingItems = [],
+  userCredentials = [],
+  targetProfile,
+  onChangeDraft,
+  onSaveDesktopPrefs,
+  onBootstrapUpdated,
+  onSettingsUpdated,
+  onStatus,
+}: UserProfileSectionProps) {
+  const itemByKey = new Map(settingItems.map((it) => [it.key, it]));
+  const s1Spec = itemByKey.get("s1_api_token");
+  const splunkSpec = itemByKey.get("splunk_token");
+  const rfSpec = itemByKey.get("rf_api_token");
+  const [analystId, setAnalystId] = useState(
+    preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "",
+  );
+  const [displayName, setDisplayName] = useState(
+    settings.custom_fields?.display_name ?? "",
+  );
+  const [esOwner, setEsOwner] = useState(
+    settings.custom_fields?.splunk_es_user ?? "",
+  );
+  const [rfUser, setRfUser] = useState(
+    settings.custom_fields?.rf_user_account ?? "",
+  );
+  const [expiryDays, setExpiryDays] = useState(
+    settings.custom_fields?.token_expiry_warning_days ?? "14",
+  );
+
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [s1Token, setS1Token] = useState("");
+  const [splunkToken, setSplunkToken] = useState("");
+  const [rfToken, setRfToken] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function handleSaveUserProfile() {
+    setSaving(true);
+    try {
+      const nextPrefs: AppPreferences = {
+        ...preferences,
+        manual_analyst_id: analystId.trim() || null,
+      };
+      await onSaveDesktopPrefs(nextPrefs);
+
+      onChangeDraft("soclens_analyst_id", analystId.trim());
+      const next = await soclensApi.saveStructuredSettings(
+        targetProfile,
+        { soclens_analyst_id: analystId.trim() },
+        analystId.trim() ? [] : ["soclens_analyst_id"],
+      );
+      if (onBootstrapUpdated) {
+        onBootstrapUpdated(next);
+      } else {
+        await onSettingsUpdated();
+      }
+      onStatus("User profile & assignee defaults saved.");
+    } catch (err) {
+      onStatus(`Failed to save user profile: ${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSavePersonalVault() {
+    setSaving(true);
+    try {
+      const secrets: Record<string, string> = {};
+      if (s1Token.trim()) secrets.s1_token = s1Token.trim();
+      if (splunkToken.trim()) secrets.splunk_token = splunkToken.trim();
+      if (rfToken.trim()) secrets.rf_token = rfToken.trim();
+
+      const nextSettings: ConnectorSettings = {
+        ...settings,
+        custom_fields: {
+          ...settings.custom_fields,
+          display_name: displayName.trim(),
+          splunk_es_user: esOwner.trim(),
+          rf_user_account: rfUser.trim(),
+          token_expiry_warning_days: expiryDays.trim() || "14",
+        },
+      };
+
+      const next = await soclensApi.saveSettings({
+        settings: nextSettings,
+        policy,
+        preferences: {
+          ...preferences,
+          manual_analyst_id: analystId.trim() || null,
+        },
+        branding,
+        secrets: Object.keys(secrets).length > 0 ? secrets : undefined,
+        vaultPassphrase: vaultPassphrase.trim() || undefined,
+      });
+
+      setS1Token("");
+      setSplunkToken("");
+      setRfToken("");
+      if (onBootstrapUpdated) {
+        onBootstrapUpdated(next);
+      } else {
+        await onSettingsUpdated();
+      }
+      onStatus("Personal API credentials encrypted in local vault.");
+    } catch (err) {
+      onStatus(`Vault update failed: ${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <Card className="sl-card space-y-2.5 border-warn/40 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong className="text-xs text-bright">
+              Individual User Password &amp; Credential Vault
+            </strong>
+            <div className="text-[11px] text-muted-foreground">
+              Personal SentinelOne, Splunk, and Recorded Future tokens are encrypted with Argon2id + AES-256-GCM-SIV and OS keyring integration.
+            </div>
+          </div>
+          <Badge variant={vaultPassphrase.length >= 12 ? "ok" : "warn"}>
+            {vaultPassphrase.length >= 12 ? "PASSPHRASE READY" : "KEYRING DEFAULT"}
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Input
+            type="password"
+            value={vaultPassphrase}
+            onChange={(e) => setVaultPassphrase(e.target.value)}
+            placeholder="Optional vault passphrase (min 12 chars)..."
+          />
+          <div className="flex items-center justify-end">
+            <Button
+              type="button"
+              variant="cyan"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleSavePersonalVault()}
+            >
+              Encrypt &amp; Save Personal Vault
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      <Card className="sl-card space-y-3 p-4">
+        <strong className="text-xs text-bright">
+          User Profile, Splunk ES &amp; Recorded Future Assignee
+        </strong>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">Analyst ID</label>
+            <Input
+              value={analystId}
+              onChange={(e) => setAnalystId(e.target.value)}
+              placeholder="Blank = OS auto-detect"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">Display Name</label>
+            <Input
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Display Name"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              Splunk ES User Profile (Default Owner)
+            </label>
+            <Input
+              value={esOwner}
+              onChange={(e) => setEsOwner(e.target.value)}
+              placeholder="Splunk ES username (e.g. jdoe)"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              Recorded Future User Account (Global Fallback)
+            </label>
+            <Input
+              value={rfUser}
+              onChange={(e) => setRfUser(e.target.value)}
+              placeholder="RF user ID (uhash:...) or email"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              Token Expiration Warning (Days)
+            </label>
+            <Input
+              type="number"
+              min={1}
+              max={365}
+              value={expiryDays}
+              onChange={(e) => setExpiryDays(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="ok"
+            size="sm"
+            disabled={saving}
+            onClick={() => void handleSaveUserProfile()}
+          >
+            {saving ? "Saving..." : "Save User Profile"}
+          </Button>
+        </div>
+      </Card>
+
+      <Card className="sl-card space-y-3 p-4">
+        <strong className="text-xs text-bright">Personal API Token Overrides</strong>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-[11px] font-semibold text-bright">SentinelOne Personal Token</label>
+              {s1Spec && (
+                <Badge variant={describeSettingSource(s1Spec).variant} className="text-[9.5px]">
+                  {describeSettingSource(s1Spec).label}
+                </Badge>
+              )}
+            </div>
+            <Input
+              type="password"
+              value={s1Token}
+              onChange={(e) => setS1Token(e.target.value)}
+              placeholder={
+                s1Spec?.configured
+                  ? "Hydrated (enter new token to override)..."
+                  : "Personal S1 API token..."
+              }
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-[11px] font-semibold text-bright">Splunk / ES Personal Token</label>
+              {splunkSpec && (
+                <Badge variant={describeSettingSource(splunkSpec).variant} className="text-[9.5px]">
+                  {describeSettingSource(splunkSpec).label}
+                </Badge>
+              )}
+            </div>
+            <Input
+              type="password"
+              value={splunkToken}
+              onChange={(e) => setSplunkToken(e.target.value)}
+              placeholder={
+                splunkSpec?.configured
+                  ? "Hydrated (enter new token to override)..."
+                  : "Personal Splunk Bearer token..."
+              }
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-[11px] font-semibold text-bright">Recorded Future Token</label>
+              {rfSpec && (
+                <Badge variant={describeSettingSource(rfSpec).variant} className="text-[9.5px]">
+                  {describeSettingSource(rfSpec).label}
+                </Badge>
+              )}
+            </div>
+            <Input
+              type="password"
+              value={rfToken}
+              onChange={(e) => setRfToken(e.target.value)}
+              placeholder={
+                rfSpec?.configured
+                  ? "Hydrated (enter new token to override)..."
+                  : "Personal RF X-RFToken..."
+              }
+              className="font-mono"
+            />
+          </div>
+        </div>
+      </Card>
+
+      {userCredentials.length > 0 && (
+        <Card className="sl-card space-y-2 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <strong className="text-xs text-bright">
+              Hydrated Database User Credentials ({userCredentials.length})
+            </strong>
+            <Badge variant="cyan">PostgreSQL user_credentials</Badge>
+          </div>
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+            {userCredentials.map((cred) => (
+              <div
+                key={`${cred.service}-${cred.instance_id}-${cred.username}`}
+                className="rounded border border-border bg-deep p-2.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <strong className="font-mono text-bright">{cred.service}</strong>
+                  <Badge variant={cred.has_secret ? "ok" : "secondary"} className="text-[9.5px]">
+                    {cred.has_secret ? "TOKEN STORED" : "NO SECRET"}
+                  </Badge>
+                </div>
+                <div className="mt-0.5 truncate text-muted-foreground">
+                  User: <span className="font-mono text-foreground">{cred.username || "—"}</span>
+                </div>
+                {cred.instance_id && (
+                  <div className="truncate font-mono text-[10px] text-dim">
+                    Instance: {cred.instance_id}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

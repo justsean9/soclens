@@ -1,0 +1,486 @@
+mod turn_runner;
+
+use crate::providers::{resolve_llm_api_key, LlmStreamRequest};
+use crate::tool_exec::build_native_tool_declarations;
+use crate::AiError;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::tools::READONLY_TOOL_CATALOG;
+use soclens_core::{AIPolicyConfig, ChatMessage, ChatToolConfig, ConnectorSettings, LiveChatState};
+use soclens_sigma::SigmaConversionProfile;
+use soclens_storage::{channels_repo, presence_repo, queue_repo, StorageEngine, StorageError};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveRunInfo {
+    pub run_id: String,
+    pub scope_type: String,
+    pub scope_id: String,
+    pub sub_id: String,
+    pub analyst: String,
+}
+
+#[derive(Clone, Default)]
+pub struct KillSwitchController {
+    engaged: Arc<AtomicBool>,
+    runs: Arc<Mutex<HashMap<String, (ActiveRunInfo, CancellationToken)>>>,
+}
+
+impl KillSwitchController {
+    pub fn is_engaged(&self) -> bool {
+        self.engaged.load(Ordering::SeqCst)
+    }
+
+    pub fn set_engaged(&self, val: bool) {
+        self.engaged.store(val, Ordering::SeqCst);
+        if val {
+            if let Ok(guard) = self.runs.lock() {
+                for (_, tok) in guard.values() {
+                    tok.cancel();
+                }
+            }
+        }
+    }
+
+    pub fn register_run(&self, info: ActiveRunInfo) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Ok(mut guard) = self.runs.lock() {
+            guard.insert(info.run_id.clone(), (info, token.clone()));
+        }
+        token
+    }
+
+    pub fn unregister_run(&self, run_id: &str) {
+        if let Ok(mut guard) = self.runs.lock() {
+            guard.remove(run_id);
+        }
+    }
+
+    pub fn cancel_run(&self, run_id: &str) -> bool {
+        if let Ok(guard) = self.runs.lock() {
+            if let Some((_, tok)) = guard.get(run_id) {
+                tok.cancel();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn list_active_runs(&self) -> Vec<ActiveRunInfo> {
+        self.runs
+            .lock()
+            .map(|g| g.values().map(|(i, _)| i.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone)]
+pub struct ChatTurnParams {
+    pub scope_type: String,
+    pub scope_id: String,
+    pub sub_id: String,
+    pub analyst: String,
+    pub tenant_id: String,
+    pub prompt: String,
+    pub persona_system_prompt: String,
+    pub settings: ConnectorSettings,
+    pub secrets: HashMap<String, String>,
+    pub policy: AIPolicyConfig,
+    pub sigma_profile: SigmaConversionProfile,
+    pub provider_override: Option<String>,
+    pub model_override: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub enable_tools: bool,
+}
+
+/// Fail-closed tenant scope binding for queue alert triage threads:
+/// when `scope_type == "queue"`, loads the alert from storage, fails closed if missing,
+/// and unconditionally overrides `tenant_id` with the alert's authoritative `tenant_id`
+/// (falling back only to `"global"` if the alert's tenant is empty).
+pub async fn bind_queue_tenant_scope(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+) -> Result<ChatTurnParams, AiError> {
+    let mut bound = params.clone();
+    if bound.scope_type.eq_ignore_ascii_case("queue") {
+        let alert = queue_repo::get_queue_item(&storage.pool, &bound.scope_id)
+            .await?
+            .ok_or_else(|| {
+                StorageError::NotFound(format!("Queue alert `{}` not found.", bound.scope_id))
+            })?;
+        bound.tenant_id = if alert.tenant_id.trim().is_empty() {
+            "global".to_string()
+        } else {
+            alert.tenant_id.trim().to_string()
+        };
+    }
+    Ok(bound)
+}
+
+/// Build the effective redacted params and `LlmStreamRequest` for a normal dual-chat turn
+/// (no `/` fast-path skill), enforcing queue alert tenant binding and untrusted-data framing.
+pub async fn prepare_normal_turn_llm_request(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    base_persona_prompt: &str,
+    clean_prompt: &str,
+) -> Result<(ChatTurnParams, LlmStreamRequest), AiError> {
+    let mut effective_params = bind_queue_tenant_scope(storage, params).await?;
+    effective_params.prompt = redact_secrets(clean_prompt);
+    effective_params.persona_system_prompt = redact_secrets(base_persona_prompt);
+
+    if effective_params.scope_type.eq_ignore_ascii_case("queue") {
+        if let Some(alert_ctx_block) = crate::triage::build_queue_alert_context_block(
+            storage,
+            &effective_params.scope_id,
+            &effective_params.tenant_id,
+        )
+        .await
+        {
+            effective_params.persona_system_prompt =
+                if effective_params.persona_system_prompt.trim().is_empty() {
+                    alert_ctx_block
+                } else {
+                    format!(
+                        "{}\n\n{alert_ctx_block}",
+                        effective_params.persona_system_prompt.trim()
+                    )
+                };
+        }
+    }
+    let req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
+    Ok((effective_params, req))
+}
+
+/// Unified Dual-Chat execution engine used identically by both Hunt Channels/DMs
+/// (`scope_type = "channel"`) and Queue Alert Triage Threads (`scope_type = "queue"`).
+pub async fn execute_dual_chat_turn(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: ChatTurnParams,
+) -> Result<ChatMessage, AiError> {
+    execute_dual_chat_turn_with_tools(storage, kill_switch, params, None).await
+}
+
+pub async fn execute_dual_chat_turn_with_tools(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: ChatTurnParams,
+    tool_config_override: Option<ChatToolConfig>,
+) -> Result<ChatMessage, AiError> {
+    if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    let params = bind_queue_tenant_scope(storage, &params).await?;
+
+    let effective_cfg = match tool_config_override {
+        Some(cfg) => cfg,
+        None => channels_repo::get_chat_tool_config(
+            &storage.pool,
+            &params.scope_type,
+            &params.scope_id,
+            &params.sub_id,
+        )
+        .await
+        .unwrap_or_default(),
+    };
+
+    let is_first_user_message = channels_repo::list_chat_messages(
+        &storage.pool,
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+    )
+    .await?
+    .is_empty();
+
+    let redacted_prompt = redact_secrets(&params.prompt);
+    let user_msg = ChatMessage {
+        id: format!("msg_{}", Uuid::new_v4().simple()),
+        scope_type: params.scope_type.clone(),
+        scope_id: params.scope_id.clone(),
+        sub_id: params.sub_id.clone(),
+        role: "user".into(),
+        author: params.analyst.clone(),
+        content: redacted_prompt.clone(),
+        thinking_steps: vec![],
+        tool_calls: vec![],
+        matched_findings: vec![],
+        sigma_card: None,
+        learning_proposal: None,
+        created_at: Utc::now(),
+    };
+    channels_repo::append_chat_message(&storage.pool, &user_msg).await?;
+    storage.emit_sync(
+        "chat_message_created",
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+    );
+
+    if is_first_user_message {
+        turn_runner::maybe_auto_name_chat(storage, &params, &user_msg.content).await;
+    }
+
+    let run_id = format!("run_{}", Uuid::new_v4().simple());
+    let cancel_token = kill_switch.register_run(ActiveRunInfo {
+        run_id: run_id.clone(),
+        scope_type: params.scope_type.clone(),
+        scope_id: params.scope_id.clone(),
+        sub_id: params.sub_id.clone(),
+        analyst: params.analyst.clone(),
+    });
+
+    let _ = presence_repo::clear_live_chat_state(
+        &storage.pool,
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+        &params.analyst,
+        "typing",
+    )
+    .await;
+
+    let mut live = LiveChatState {
+        scope_type: params.scope_type.clone(),
+        scope_id: params.scope_id.clone(),
+        sub_id: params.sub_id.clone(),
+        kind: "stream".into(),
+        status: "running".into(),
+        analyst: params.analyst.clone(),
+        question: user_msg.content.clone(),
+        thinking: vec![],
+        content: String::new(),
+        tool_events: vec![],
+        run_id: Some(run_id.clone()),
+        updated_at: Utc::now(),
+    };
+    let _ = presence_repo::upsert_live_chat_state(&storage.pool, &live).await;
+    storage.emit_sync(
+        "chat_live_state",
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+    );
+
+    let result = turn_runner::run_inner_turn(
+        storage,
+        &params,
+        &effective_cfg,
+        &redacted_prompt,
+        &mut live,
+        &cancel_token,
+        kill_switch,
+    )
+    .await;
+    kill_switch.unregister_run(&run_id);
+
+    // Always clear live state in cleanup AFTER final message persistence.
+    let _ = presence_repo::clear_live_chat_state(
+        &storage.pool,
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+        &params.analyst,
+        "stream",
+    )
+    .await;
+    storage.emit_sync(
+        "chat_live_state",
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+    );
+
+    result
+}
+
+pub fn check_tool_allowed(
+    tool_name: &str,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+) -> Result<(), String> {
+    if params.policy.kill_switch_engaged {
+        return Err("AI Kill Switch is engaged: tool execution halted.".into());
+    }
+    if !params.enable_tools || !effective_cfg.tools_enabled {
+        return Err(format!(
+            "Ask-Only mode is enabled: tool `{tool_name}` execution was skipped."
+        ));
+    }
+    if params
+        .policy
+        .disabled_tools
+        .iter()
+        .any(|t| t.trim().eq_ignore_ascii_case(tool_name))
+    {
+        return Err(format!(
+            "Tool `{tool_name}` is disabled by the current AI Policy."
+        ));
+    }
+    match effective_cfg.mode.trim().to_ascii_lowercase().as_str() {
+        "custom" => {
+            if !effective_cfg
+                .enabled_tools
+                .iter()
+                .any(|t| t.trim().eq_ignore_ascii_case(tool_name))
+            {
+                return Err(format!(
+                    "Tool `{tool_name}` is not enabled in this chat's custom tool configuration."
+                ));
+            }
+        }
+        "all" => {
+            if effective_cfg
+                .disabled_tools
+                .iter()
+                .any(|t| t.trim().eq_ignore_ascii_case(tool_name))
+            {
+                return Err(format!(
+                    "Tool `{tool_name}` is disabled in this chat's tool configuration."
+                ));
+            }
+        }
+        _ => {
+            return Err(format!(
+                "Tool `{tool_name}` blocked: unrecognized per-chat tool mode."
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn resolve_effective_llm_request(params: &ChatTurnParams) -> LlmStreamRequest {
+    resolve_effective_llm_request_with_tools(params, &ChatToolConfig::default())
+}
+
+pub fn resolve_effective_llm_request_with_tools(
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+) -> LlmStreamRequest {
+    let configured_provider = params.settings.llm_provider.trim();
+    let eff_provider = params
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(configured_provider)
+        .to_string();
+    let same_provider = eff_provider.eq_ignore_ascii_case(configured_provider);
+    let eff_model = params
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if same_provider {
+                params.settings.llm_model.clone()
+            } else {
+                String::new()
+            }
+        });
+    let eff_base_url = if same_provider {
+        params.settings.llm_base_url.clone()
+    } else {
+        String::new()
+    };
+    let eff_reasoning = params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            params
+                .settings
+                .custom_fields
+                .get("rf_llm_reasoning_effort")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    let llm_key = resolve_llm_api_key(&eff_provider, &params.secrets);
+
+    let verify_ssl = params
+        .settings
+        .custom_fields
+        .get("rf_llm_verify_ssl")
+        .or_else(|| params.settings.custom_fields.get("verify_ssl"))
+        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+        .unwrap_or(true);
+    let ca_bundle = params
+        .settings
+        .custom_fields
+        .get("ca_bundle")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            (!params.settings.splunk_ca_bundle.trim().is_empty())
+                .then(|| params.settings.splunk_ca_bundle.clone())
+        });
+    let https_proxy = params
+        .settings
+        .custom_fields
+        .get("https_proxy")
+        .cloned()
+        .filter(|s| !s.trim().is_empty());
+
+    let tools = if eff_provider.eq_ignore_ascii_case("gemini") {
+        build_native_tool_declarations(params, effective_cfg)
+    } else {
+        Vec::new()
+    };
+
+    let tool_suffix = if !params.enable_tools || !effective_cfg.tools_enabled {
+        "[Per-Chat Tool Mode: Ask-Only — tool execution is disabled for this turn. Do not emit function calls; respond in plain Markdown text.]".to_string()
+    } else {
+        let active_tools: Vec<&str> = READONLY_TOOL_CATALOG
+            .iter()
+            .filter(|t| check_tool_allowed(t.name, params, effective_cfg).is_ok())
+            .map(|t| t.name)
+            .collect();
+        if active_tools.is_empty() {
+            "[Per-Chat Tool Mode: 0 tools enabled for this chat. Do not emit function calls; respond in plain Markdown text.]".to_string()
+        } else if tools.is_empty() {
+            format!(
+                "[Active Per-Chat Tools ({}/{}): {} — No native function declarations are attached; respond in plain Markdown text without emitting function calls.]",
+                active_tools.len(),
+                READONLY_TOOL_CATALOG.len(),
+                active_tools.join(", ")
+            )
+        } else {
+            format!(
+                "[Active Per-Chat Tools ({}/{}): {} — Use ONLY the attached function declarations when live tool data is needed.]",
+                active_tools.len(),
+                READONLY_TOOL_CATALOG.len(),
+                active_tools.join(", ")
+            )
+        }
+    };
+    let clean_persona = redact_secrets(params.persona_system_prompt.trim());
+    let system_prompt = if clean_persona.is_empty() {
+        tool_suffix
+    } else {
+        format!("{clean_persona}\n\n{tool_suffix}")
+    };
+
+    LlmStreamRequest {
+        provider: eff_provider,
+        base_url: eff_base_url,
+        api_key: llm_key,
+        model: eff_model,
+        system_prompt: redact_secrets(&system_prompt),
+        user_prompt: redact_secrets(&params.prompt),
+        reasoning_effort: eff_reasoning,
+        verify_ssl,
+        ca_bundle,
+        https_proxy,
+        tools,
+    }
+}

@@ -1,0 +1,309 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  BookOpen, Check, Copy, ExternalLink, Maximize2, MessageSquare,
+  Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
+} from "lucide-react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import type { AlertQueueItem, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId } from "../../types";
+import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
+import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
+import { SourceEvidenceCard } from "./SourceEvidenceCard";
+
+export type InspectorTab = "details" | "evidence" | "chat" | "raw";
+export type CopilotBaseProps = Omit<QueueCopilotShellProps, "mode" | "open" | "onChangeMode" | "onClose">;
+
+export interface QueueInspectorSheetProps {
+  alert: AlertQueueItem;
+  provider: ProviderDescriptor;
+  similarAlerts: AlertQueueItem[];
+  dockTab: InspectorTab;
+  expanded: boolean;
+  triaging: boolean;
+  submittingCloseout: boolean;
+  closeoutNote: string;
+  selectedActionId: string;
+  selectedDisposition: string;
+  selectedStatus: string;
+  teachKnowledge: boolean;
+  safetyConfirmed: boolean;
+  noteTextareaRef: RefObject<HTMLTextAreaElement | null>;
+  copilotOpen: boolean;
+  copilotBaseProps: CopilotBaseProps;
+  embeddedCopilotProps?: CopilotBaseProps;
+  notesLoading?: boolean;
+  addingNote?: boolean;
+  customCloseButtons?: CustomCloseButton[];
+  onAddCustomCloseButton?: (btn: CustomCloseButton) => void;
+  onDeleteCustomCloseButton?: (id: string) => void;
+  onRefreshNotes?: () => Promise<void> | void;
+  onAddNoteOnly?: (note: string) => Promise<void>;
+  onDockTabChange: (tab: InspectorTab) => void;
+  onToggleExpanded: () => void;
+  onCloseDrawer: () => void;
+  onCloseoutNoteChange: (note: string) => void;
+  onSelectActionId: (actionId: string) => void;
+  onSelectDisposition: (disposition: string) => void;
+  onSelectStatus: (status: string) => void;
+  onToggleTeachKnowledge: (next: boolean) => void;
+  onSafetyConfirmedChange: (confirmed: boolean) => void;
+  onRunAiTriage: (force: boolean) => Promise<void>;
+  onRefineNote: (style: RefineStyle) => Promise<void>;
+  onApproveAndClose: (confirmedDestructive: boolean) => Promise<void>;
+  onAssignToSelf: (alertId: string) => Promise<void>;
+  onPivotToHunt: (query: string) => Promise<void>;
+  onTeachFromAlert: (entry: { tenantId: string; title: string; lesson: string }) => Promise<void>;
+  onOpenView: (v: ViewId) => void;
+  onSelectSimilarAlert: (alert: AlertQueueItem) => void;
+  onAskCopilot: (prompt: string) => void;
+  onSwitchCopilotMode: (mode: QueueCopilotMode) => void;
+  onCloseCopilot: () => void;
+  onOpenCopilot: () => void;
+  onEscalateOpenCopilot?: () => void;
+}
+
+function severityVariant(sev: string): "destructive" | "warn" | "default" | "secondary" {
+  const s = sev.toLowerCase();
+  if (s === "critical") return "destructive";
+  if (s === "high") return "warn";
+  if (s === "medium") return "default";
+  return "secondary";
+}
+
+function formatAge(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
+}
+
+export function QueueInspectorSheet({
+  alert, provider, similarAlerts, dockTab, expanded, triaging, submittingCloseout,
+  closeoutNote, selectedActionId, selectedDisposition, selectedStatus, teachKnowledge,
+  safetyConfirmed, noteTextareaRef, copilotOpen, copilotBaseProps, embeddedCopilotProps,
+  notesLoading, addingNote, customCloseButtons, onAddCustomCloseButton, onDeleteCustomCloseButton,
+  onRefreshNotes, onAddNoteOnly,
+  onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
+  onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
+  onRunAiTriage, onRefineNote, onApproveAndClose,
+  onAssignToSelf, onPivotToHunt, onTeachFromAlert, onOpenView, onSelectSimilarAlert,
+  onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
+}: QueueInspectorSheetProps) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const detailsScrollRef = useRef<HTMLDivElement | null>(null);
+  const evidenceScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (detailsScrollRef.current) detailsScrollRef.current.scrollTop = 0;
+    if (evidenceScrollRef.current) evidenceScrollRef.current.scrollTop = 0;
+  }, [alert.id]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [moreOpen]);
+
+  const evidenceCount =
+    (alert.evidence?.observables?.length ?? 0) +
+    (alert.evidence?.email?.links?.length ?? 0) +
+    (alert.evidence?.email?.attachments?.length ?? 0) +
+    alert.entities.length;
+
+  function copyWithState(val: string, kind: "json" | "id") {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(val).catch(() => {});
+    }
+    if (kind === "json") { setCopiedJson(true); setTimeout(() => setCopiedJson(false), 1400); }
+    else { setCopiedId(true); setTimeout(() => setCopiedId(false), 1400); }
+  }
+
+  return (
+    <div className="sl-inspector-shell flex h-full min-h-0 flex-col bg-background">
+      {/* Row 1: Provider Badge + 2-line Wrapping Title + Calm Utility Controls */}
+      <div className="shrink-0 border-b border-border bg-header px-3.5 py-2.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <Badge variant="default" className="mt-0.5 shrink-0 font-mono text-[10px]">
+              {provider.short_badge}
+            </Badge>
+            <h2 className="line-clamp-2 min-w-0 text-[13px] font-bold leading-snug text-bright">
+              {alert.title}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button" variant={alert.assignee ? "outline" : "secondary"} size="xs"
+              onClick={() => void onAssignToSelf(alert.id)}
+              aria-label={alert.assignee ? `Assign to Self (Owner: ${alert.assignee})` : "Assign to Self"}
+              title={alert.assignee ? `Assigned to ${alert.assignee} — click to assign to self (a)` : "Assign to Self (a)"}
+            >
+              <UserCheck className="h-3 w-3 text-ok-bright" />
+              <span className="max-w-[96px] truncate">{alert.assignee || "Assign to Self"}</span>
+            </Button>
+
+            <div className="relative" ref={moreRef}>
+              <Button
+                type="button" variant="ghost" size="icon" className="h-6 w-6"
+                aria-label="More alert actions" title="More actions"
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </Button>
+              {moreOpen && (
+                <div className="sl-popover absolute right-0 top-full z-40 mt-1 w-52 rounded-md border border-border-strong bg-popover p-1.5 shadow-2xl">
+                  <button type="button" onClick={() => { setMoreOpen(false); void onRunAiTriage(true); }}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
+                    <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />Re-Triage with AI
+                  </button>
+                  <button type="button" onClick={() => { setMoreOpen(false); onOpenView("free-chat"); }}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
+                    <ExternalLink className="h-3.5 w-3.5 text-accent-soft" />Open in AI Threat Hunt
+                  </button>
+                  <button type="button" onClick={() => {
+                    setMoreOpen(false);
+                    void onTeachFromAlert({
+                      tenantId: alert.tenant_id || "global",
+                      title: `Triage Pattern: ${alert.title}`,
+                      lesson: `${alert.ai_triage?.executive_summary || alert.summary || alert.title} (Source: ${provider.display_name}).`,
+                    });
+                  }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
+                    <BookOpen className="h-3.5 w-3.5 text-ok-bright" />Teach SOC Knowledge
+                  </button>
+                  <button type="button" onClick={() => { setMoreOpen(false); copyWithState(alert.external_id, "id"); }}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
+                    {copiedId ? <Check className="h-3.5 w-3.5 text-ok-bright" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy Event ID ({alert.external_id})
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <Button type="button" variant="ghost" size="icon" className="h-6 w-6"
+              aria-label={expanded ? "Restore split view" : "Expand Inspector Focus"}
+              title={expanded ? "Restore split view" : "Expand Inspector Focus"}
+              onClick={onToggleExpanded}>
+              {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </Button>
+
+            <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground hover:text-bright"
+              aria-label="Close Inspector" title="Hide panel (Esc)" onClick={onCloseDrawer}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Metadata Strip + Clean Tabs + Copilot Pill */}
+      <Tabs value={dockTab} onValueChange={(v) => onDockTabChange(v as InspectorTab)} className="flex min-h-0 flex-1 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
+            <Badge variant="secondary">{resolveStatusDisplayLabel(alert, provider)}</Badge>
+            {alert.disposition && alert.disposition !== "undetermined" && (
+              <Badge variant="outline" className="text-[10px]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
+            )}
+            {alert.tenant_id && (
+              <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                {alert.tenant_id}
+              </span>
+            )}
+            <span className="text-[10.5px] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <TabsList>
+              <TabsTrigger value="details">Details</TabsTrigger>
+              <TabsTrigger value="evidence">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="chat">AI Chat</TabsTrigger>
+              <TabsTrigger value="raw">Raw JSON</TabsTrigger>
+            </TabsList>
+
+            {dockTab !== "chat" && (
+              <Button
+                type="button" size="xs" variant={copilotOpen ? "cyan" : "outline"}
+                onClick={() => (copilotOpen ? onCloseCopilot() : onOpenCopilot())}
+                title="Open or hide floating/docked AI Copilot (i)" className="hidden sm:inline-flex"
+              >
+                <MessageSquare className="h-3 w-3" />{copilotOpen ? "AI Active" : "Copilot"}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Details: @container 2-Column Bento >= 960px, 1-Col on 1080p */}
+        <TabsContent ref={detailsScrollRef} value="details" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
+          <div className="sl-inspector-bento">
+            <AiTriageCloseoutCard
+              alert={alert} provider={provider} similarAlerts={similarAlerts} triaging={triaging}
+              closeoutNote={closeoutNote} onCloseoutNoteChange={onCloseoutNoteChange}
+              selectedActionId={selectedActionId} onSelectActionId={onSelectActionId}
+              selectedDisposition={selectedDisposition} onSelectDisposition={onSelectDisposition}
+              selectedStatus={selectedStatus} onSelectStatus={onSelectStatus}
+              teachKnowledge={teachKnowledge} onToggleTeachKnowledge={onToggleTeachKnowledge}
+              safetyConfirmed={safetyConfirmed} onSafetyConfirmedChange={onSafetyConfirmedChange}
+              noteTextareaRef={noteTextareaRef} submitting={submittingCloseout}
+              notesLoading={notesLoading} addingNote={addingNote}
+              customCloseButtons={customCloseButtons}
+              onAddCustomCloseButton={onAddCustomCloseButton}
+              onDeleteCustomCloseButton={onDeleteCustomCloseButton}
+              onRefreshNotes={onRefreshNotes} onAddNoteOnly={onAddNoteOnly}
+              onRunAiTriage={onRunAiTriage} onRefineNote={onRefineNote} onApproveAndClose={onApproveAndClose}
+              onEscalateToCopilot={() => {
+                if (onEscalateOpenCopilot) onEscalateOpenCopilot();
+                else onOpenCopilot();
+              }}
+              onSelectSimilarAlert={onSelectSimilarAlert}
+            />
+            <SourceEvidenceCard alert={alert} provider={provider} mode="summary" onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot} />
+          </div>
+        </TabsContent>
+
+        <TabsContent ref={evidenceScrollRef} value="evidence" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
+          <SourceEvidenceCard alert={alert} provider={provider} mode="full" onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot} />
+        </TabsContent>
+
+        <TabsContent value="chat" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
+          <QueueCopilotShell
+            {...(embeddedCopilotProps ?? copilotBaseProps)}
+            alert={alert}
+            selectedAlert={alert}
+            provider={provider}
+            mode="embedded"
+            open
+            onChangeMode={(nextMode) => {
+              onSwitchCopilotMode(nextMode);
+              if (nextMode !== "embedded") { onDockTabChange("details"); onOpenCopilot(); }
+            }}
+            onClose={() => onDockTabChange("details")}
+          />
+        </TabsContent>
+
+        <TabsContent value="raw" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-mono text-xs text-muted-foreground">{alert.source} / {alert.external_id}</span>
+            <Button type="button" size="xs" variant="outline" onClick={() => copyWithState(JSON.stringify(alert.raw_json, null, 2), "json")}>
+              {copiedJson ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+              {copiedJson ? "Copied JSON" : "Copy Raw JSON"}
+            </Button>
+          </div>
+          <pre className="overflow-x-auto rounded-md border border-border bg-deep p-3 font-mono text-[11px] leading-relaxed text-foreground">
+            {JSON.stringify(alert.raw_json, null, 2)}
+          </pre>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

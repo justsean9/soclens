@@ -1,0 +1,109 @@
+//! Dual-chat message persistence for Hunt Channels and Queue Triage Threads.
+
+use super::parse_dt;
+use crate::{DbPool, StorageError};
+use soclens_core::ChatMessage;
+use sqlx::Row;
+
+pub async fn append_chat_message(pool: &DbPool, msg: &ChatMessage) -> Result<(), StorageError> {
+    let thinking_json = serde_json::to_string(&msg.thinking_steps)?;
+    let tools_json = serde_json::to_string(&msg.tool_calls)?;
+    let findings_json = serde_json::to_string(&msg.matched_findings)?;
+    let sigma_json = msg
+        .sigma_card
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let proposal_json = msg
+        .learning_proposal
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let created = msg.created_at.to_rfc3339();
+    match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query(
+                "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )
+            .bind(&msg.id).bind(&msg.scope_type).bind(&msg.scope_id).bind(&msg.sub_id)
+            .bind(&msg.role).bind(&msg.author).bind(&msg.content).bind(&thinking_json)
+            .bind(&tools_json).bind(&findings_json).bind(&sigma_json).bind(&proposal_json).bind(&created)
+            .execute(sq).await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query(
+                "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            )
+            .bind(&msg.id).bind(&msg.scope_type).bind(&msg.scope_id).bind(&msg.sub_id)
+            .bind(&msg.role).bind(&msg.author).bind(&msg.content).bind(&thinking_json)
+            .bind(&tools_json).bind(&findings_json).bind(&sigma_json).bind(&proposal_json).bind(&created)
+            .execute(pg).await?;
+        }
+    }
+    Ok(())
+}
+
+fn map_message_row<R: Row>(r: &R) -> Result<ChatMessage, StorageError>
+where
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+{
+    let t_json: String = r.try_get("thinking_steps_json")?;
+    let tc_json: String = r.try_get("tool_calls_json")?;
+    let f_json: String = r.try_get("matched_findings_json")?;
+    let s_json: Option<String> = r.try_get("sigma_card_json")?;
+    let p_json: Option<String> = r.try_get("learning_proposal_json")?;
+    let created_s: String = r.try_get("created_at")?;
+    Ok(ChatMessage {
+        id: r.try_get("id")?,
+        scope_type: r.try_get("scope_type")?,
+        scope_id: r.try_get("scope_id")?,
+        sub_id: r.try_get("sub_id")?,
+        role: r.try_get("role")?,
+        author: r.try_get("author")?,
+        content: r.try_get("content")?,
+        thinking_steps: serde_json::from_str(&t_json).unwrap_or_default(),
+        tool_calls: serde_json::from_str(&tc_json).unwrap_or_default(),
+        matched_findings: serde_json::from_str(&f_json).unwrap_or_default(),
+        sigma_card: s_json.as_deref().and_then(|s| serde_json::from_str(s).ok()),
+        learning_proposal: p_json.as_deref().and_then(|s| serde_json::from_str(s).ok()),
+        created_at: parse_dt(&created_s),
+    })
+}
+
+pub async fn list_chat_messages(
+    pool: &DbPool,
+    scope_type: &str,
+    scope_id: &str,
+    sub_id: &str,
+) -> Result<Vec<ChatMessage>, StorageError> {
+    match pool {
+        DbPool::Sqlite(sq) => sqlx::query(
+            "SELECT id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
+             FROM chat_messages WHERE scope_type = ?1 AND scope_id = ?2 AND sub_id = ?3 ORDER BY created_at ASC",
+        )
+        .bind(scope_type)
+        .bind(scope_id)
+        .bind(sub_id)
+        .fetch_all(sq)
+        .await?
+        .iter()
+        .map(map_message_row)
+        .collect(),
+        DbPool::Postgres(pg) => sqlx::query(
+            "SELECT id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
+             FROM chat_messages WHERE scope_type = $1 AND scope_id = $2 AND sub_id = $3 ORDER BY created_at ASC",
+        )
+        .bind(scope_type)
+        .bind(scope_id)
+        .bind(sub_id)
+        .fetch_all(pg)
+        .await?
+        .iter()
+        .map(map_message_row)
+        .collect(),
+    }
+}

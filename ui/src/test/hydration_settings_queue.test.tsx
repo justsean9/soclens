@@ -1,0 +1,505 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => mockInvoke(cmd, args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+const NOW_ISO = new Date().toISOString();
+
+describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live Sync & Dual-Chat Probing", () => {
+  let configuredSecrets: string[];
+  let adminRows: Array<{
+    key: string;
+    category: string;
+    value_display: string;
+    is_sensitive: boolean;
+    locked_for_analysts: boolean;
+    configured: boolean;
+    updated_by: string;
+    updated_at: string;
+  }>;
+  let syncCalls = 0;
+
+  function makeBootstrap() {
+    const ws = {
+      id: "ws_default",
+      name: "Shared SOC",
+      slug: "default",
+      backend: "postgres",
+      description: "",
+    };
+    return {
+      workspaces: [ws],
+      active_workspace: ws,
+      channels: [
+        {
+          id: "ch_general_hunt",
+          workspace_id: "ws_default",
+          slug: "general-hunt",
+          name: "general-hunt",
+          kind: "hunt_channel",
+          is_shared: true,
+          owner: "system",
+          topic: "Ad-hoc threat hunting",
+          unread_count: 0,
+        },
+      ],
+      queue_items: [
+        {
+          id: "alert_es_1",
+          workspace_id: "ws_default",
+          source: "splunk_es",
+          external_id: "ES-NOTABLE-7701",
+          title: "Suspicious Kerberoasting Burst",
+          severity: "high",
+          status: "new",
+          disposition: "undetermined",
+          assignee: "",
+          tenant_id: "FI-ALPHA",
+          entities: ["srv-dc-01.example"],
+          summary: "Multiple TGS-REQ anomalies detected",
+          raw_json: { tenant_code: "FI-ALPHA" },
+          occurred_at: NOW_ISO,
+          updated_at: NOW_ISO,
+          unread: true,
+        },
+      ],
+      identity: { analyst_id: "alice", display_name: "alice", source: "os_auto" },
+      policy: {
+        kill_switch_engaged: false,
+        max_tool_steps: 10,
+        learning_mode: "manual",
+        env_tenant_fields: ["tenant_code", "tenant"],
+        auto_splunk_learning_enabled: true,
+        auto_s1_learning_enabled: true,
+        auto_rf_learning_enabled: true,
+      },
+      preferences: {
+        minimize_to_tray: true,
+        quit_on_close: false,
+        desktop_notifications: true,
+        timezone: "America/New_York",
+        show_thinking: true,
+        show_tools: true,
+        show_matched_findings: true,
+      },
+      branding: {
+        app_title: "SOCLens",
+        subtitle: "Native",
+        logo_text: "SL",
+        accent_color: "#5865f2",
+        banner_text: "",
+        banner_tone: "info",
+      },
+      settings: {
+        splunk_base_url: "https://splunk.example.com:8089",
+        splunk_verify_ssl: false,
+        splunk_ca_bundle: "",
+        s1_base_url: "https://s1.example.com",
+        s1_verify_ssl: false,
+        rf_base_url: "https://rf.example.com",
+        llm_provider: "gemini",
+        llm_base_url: "",
+        llm_model: "gemini-2.5-flash",
+        copilot_transport: "entra_device_code",
+        copilot_tenant_id: "",
+        copilot_client_id: "",
+        pam_provider: "none",
+        pam_url: "",
+        pam_mount: "secret",
+        custom_fields: {},
+      },
+      active_runs: [],
+      configured_secrets: configuredSecrets,
+      secret_sources: {
+        splunk_token: "db_admin",
+        s1_api_token: "db_admin",
+        rf_api_token: "db_admin",
+        gemini_api_key: "db_admin",
+      },
+      db_controlled_count: 14,
+      discovered_tenants: [
+        { tenant_id: "FI-ALPHA", tenant_field: "tenant_code", source: "splunk_es", last_seen_at: NOW_ISO },
+        { tenant_id: "FI-BETA", tenant_field: "tenant_code", source: "sentinel_one", last_seen_at: NOW_ISO },
+        { tenant_id: "FI-GAMMA", tenant_field: "tenant_code", source: "recorded_future", last_seen_at: NOW_ISO },
+      ],
+    };
+  }
+
+  beforeEach(() => {
+    configuredSecrets = ["splunk_token", "s1_api_token", "rf_api_token", "gemini_api_key"];
+    syncCalls = 0;
+    adminRows = [
+      {
+        key: "splunk_host",
+        category: "splunk",
+        value_display: "https://splunk.example.com:8089",
+        is_sensitive: false,
+        locked_for_analysts: true,
+        configured: true,
+        updated_by: "soc-admin",
+        updated_at: NOW_ISO,
+      },
+      {
+        key: "splunk_token",
+        category: "splunk",
+        value_display: "********",
+        is_sensitive: true,
+        locked_for_analysts: true,
+        configured: true,
+        updated_by: "soc-admin",
+        updated_at: NOW_ISO,
+      },
+    ];
+
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return makeBootstrap();
+      if (cmd === "rehydrate_settings") return makeBootstrap();
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "list_personas") return [];
+      if (cmd === "list_active_runs") return [];
+      if (cmd === "list_sigma_library") return [];
+      if (cmd === "get_chat_messages") return [];
+      if (cmd === "get_live_chat_states") return [];
+      if (cmd === "get_chat_tool_config") {
+        return { tools_enabled: true, mode: "all", enabled_tools: [], disabled_tools: [] };
+      }
+      if (cmd === "list_knowledge") return [];
+      if (cmd === "list_discovered_tenants") return makeBootstrap().discovered_tenants;
+      if (cmd === "run_knowledge_discovery") {
+        return {
+          tenants_discovered: 3,
+          learnings_staged: 2,
+          sources: [{ source: "splunk_es", ok: true, synced: 2, error: null }],
+        };
+      }
+      if (cmd === "sync_connectors_detailed") {
+        syncCalls += 1;
+        return {
+          total_synced: 12,
+          tenants_discovered: 3,
+          sources: [
+            { source: "splunk_es", ok: true, synced: 5, error: null },
+            { source: "sentinel_one", ok: true, synced: 4, error: null },
+            { source: "recorded_future", ok: false, synced: 3, error: "RF playbook rate-limited" },
+          ],
+        };
+      }
+      if (cmd === "test_connector_health") {
+        return [
+          { id: "recorded_future", label: "Recorded Future", status: "healthy", ok: true, configured: true, detail: "Live RF API OK", error: "" },
+          { id: "splunk", label: "Splunk Core", status: "healthy", ok: true, configured: true, detail: "Splunk 10.6.2", error: "" },
+          { id: "splunk_es", label: "Splunk ES", status: "healthy", ok: true, configured: true, detail: "ES notables reachable", error: "" },
+          { id: "sentinelone", label: "SentinelOne", status: "error", ok: false, configured: true, detail: "Auth check failed", error: "401 Unauthorized" },
+          { id: "database", label: "Database", status: "healthy", ok: true, configured: true, detail: "postgres active pool", error: "" },
+          { id: "ai", label: "LLM Provider", status: "healthy", ok: true, configured: true, detail: "gemini/gemini-2.5-flash", error: "" },
+        ];
+      }
+      if (cmd === "list_ai_models") {
+        const probe = Boolean(args?.probe);
+        return {
+          default_provider: "gemini",
+          default_model: "gemini-2.5-flash",
+          provider_defaults: { gemini: "gemini-2.5-flash" },
+          providers: [
+            {
+              provider: "gemini",
+              ok: !probe,
+              models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+              base_url: "https://generativelanguage.googleapis.com",
+              error: probe ? "Quota check simulated warning" : null,
+            },
+          ],
+        };
+      }
+      if (cmd === "get_alert_threads") {
+        return [
+          { id: "default", alert_id: "alert_es_1", title: "Initial Triage", created_by: "system", created_at: NOW_ISO },
+        ];
+      }
+      if (cmd === "get_structured_settings") {
+        return {
+          categories: [
+            { id: "recorded_future", label: "Recorded Future API" },
+            { id: "splunk", label: "Splunk & Splunk ES" },
+            { id: "ai", label: "AI & LLM Settings" },
+          ],
+          settings: [
+            {
+              key: "rf_api_token",
+              category: "recorded_future",
+              label: "RF Core API Token",
+              secret: true,
+              value_type: "secret",
+              value: "********",
+              configured: true,
+              source: "db_admin",
+              locked: true,
+              db_controlled: true,
+              description: "Primary Recorded Future API token.",
+              choices: [],
+            },
+            {
+              key: "rf_base_url",
+              category: "recorded_future",
+              label: "RF Core Base URL",
+              secret: false,
+              value_type: "url",
+              value: "https://rf.example.com",
+              configured: true,
+              source: "db_admin",
+              locked: false,
+              db_controlled: true,
+              description: "Base URL for Recorded Future.",
+              choices: [],
+            },
+            {
+              key: "splunk_token",
+              category: "splunk",
+              label: "Splunk Bearer Token",
+              secret: true,
+              value_type: "secret",
+              value: "********",
+              configured: true,
+              source: "db_admin",
+              locked: true,
+              db_controlled: true,
+              description: "Splunk REST token.",
+              choices: [],
+            },
+            {
+              key: "splunk_app",
+              category: "splunk",
+              label: "Splunk App Namespace",
+              secret: false,
+              value_type: "str",
+              value: "SplunkEnterpriseSecuritySuite",
+              configured: false,
+              source: "default",
+              locked: false,
+              db_controlled: false,
+              description: "Target Splunk app context.",
+              choices: [],
+            },
+            {
+              key: "gemini_api_key",
+              category: "ai",
+              label: "Google Gemini API Key",
+              secret: true,
+              value_type: "secret",
+              value: "********",
+              configured: true,
+              source: "db_admin",
+              locked: false,
+              db_controlled: true,
+              description: "Gemini API key.",
+              choices: [],
+            },
+          ],
+          active_profile: "default",
+          target_profile: "default",
+          profiles: ["default"],
+          settings_path: "/home/analyst/.config/soclens/settings.json",
+          encryption_summary: "AES-256-GCM-SIV | local_keyfile",
+          migrated_from_legacy: false,
+          db_backend: "postgres",
+          db_controlled_count: 14,
+          user_credentials: [
+            {
+              service: "splunk",
+              instance_id: "prod-es",
+              username: "alice",
+              has_secret: true,
+              expires_at: null,
+              updated_at: 1700000000,
+            },
+          ],
+        };
+      }
+      if (cmd === "save_structured_settings") return makeBootstrap();
+      if (cmd === "list_admin_controlled_settings") return adminRows;
+      if (cmd === "upsert_admin_controlled_setting") {
+        const key = String(args?.key || "");
+        const row = {
+          key,
+          category: String(args?.category || "general"),
+          value_display: args?.isSensitive ? "********" : String(args?.value || ""),
+          is_sensitive: Boolean(args?.isSensitive),
+          locked_for_analysts: Boolean(args?.lockedForAnalysts),
+          configured: true,
+          updated_by: "alice",
+          updated_at: NOW_ISO,
+        };
+        adminRows = [...adminRows.filter((r) => r.key !== key), row];
+        return adminRows;
+      }
+      if (cmd === "delete_admin_controlled_setting") {
+        const key = String(args?.key || "");
+        adminRows = adminRows.filter((r) => r.key !== key);
+        return adminRows;
+      }
+      return null;
+    });
+  });
+
+  it("shows real hydrated key count in Topbar, auto-syncs on startup, and runs full Refresh with diagnostics", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Keys Ready (4)")).toBeTruthy();
+      expect(syncCalls).toBe(1);
+    });
+
+    await user.click(screen.getByRole("button", { name: /^Refresh$/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("rehydrate_settings", { profile: undefined });
+      expect(syncCalls).toBe(2);
+      expect(screen.getByText(/Synced 12 queue item\(s\)/i)).toBeTruthy();
+      expect(screen.getByText(/RF playbook rate-limited/i)).toBeTruthy();
+    });
+  });
+
+  it("shows Keys Setup (0) when configured_secrets is empty even if connector URLs exist", async () => {
+    configuredSecrets = [];
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Keys Setup (0)")).toBeTruthy();
+    });
+    expect(syncCalls).toBe(0);
+  });
+
+  it("displays DB-locked badges, hydrated user credentials, and saves ONLY modified unlocked keys without clobbering secrets", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
+    await user.click(screen.getByText("User Settings"));
+
+    // Verify hydrated badges + health strip error visibility
+    await waitFor(() => {
+      expect(screen.getByText("3 API Keys Ready")).toBeTruthy();
+      expect(screen.getByText("14 DB Admin Managed")).toBeTruthy();
+      expect(screen.getByText("DB ADMIN • LOCKED")).toBeTruthy();
+      expect(screen.getByText("401 Unauthorized")).toBeTruthy();
+    });
+
+    // Switch to Splunk category, edit ONLY splunk_app, and save
+    await user.click(screen.getByRole("button", { name: "Splunk & Splunk ES" }));
+    const appInput = await screen.findByDisplayValue("SplunkEnterpriseSecuritySuite");
+    await user.clear(appInput);
+    await user.type(appInput, "CustomESApp");
+
+    mockInvoke.mockClear();
+    await user.click(screen.getByRole("button", { name: /Save Settings \(1\)/i }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("save_structured_settings", {
+        profile: "default",
+        updates: { splunk_app: "CustomESApp" },
+        clearKeys: [],
+      });
+    });
+
+    // Check User Profile displays Postgres user_credentials summary
+    await user.click(screen.getByRole("button", { name: /0\. User Profile/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Hydrated Database User Credentials \(1\)/i)).toBeTruthy();
+      expect(screen.getByText("TOKEN STORED")).toBeTruthy();
+    });
+  });
+
+  it("loads, pushes, toggles lock, and deletes real PostgreSQL admin_controlled_settings rows in Admin", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText("Admin")).toBeTruthy());
+    await user.click(screen.getByText("Admin"));
+    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/DB-Controlled Organization Settings/i)).toBeTruthy();
+      expect(screen.getByText("splunk_host")).toBeTruthy();
+      expect(screen.getByText("splunk_token")).toBeTruthy();
+    });
+
+    // Push a new DB-controlled setting
+    await user.type(screen.getByLabelText("Admin DB Setting Key"), "rf_verify_ssl");
+    await user.type(screen.getByLabelText("Admin DB Setting Value"), "false");
+    await user.click(screen.getByRole("button", { name: "Push to DB" }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "upsert_admin_controlled_setting",
+        expect.objectContaining({
+          profile: "default",
+          key: "rf_verify_ssl",
+          value: "false",
+          lockedForAnalysts: true,
+        }),
+      );
+      expect(screen.getByText("rf_verify_ssl")).toBeTruthy();
+    });
+
+    // Delete a DB-controlled setting
+    await user.click(screen.getByLabelText("Delete DB setting rf_verify_ssl"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("delete_admin_controlled_setting", {
+        profile: "default",
+        key: "rf_verify_ssl",
+      });
+    });
+  });
+
+  it("supports live Queue sync diagnostics, Queue AI Chat Refresh Models parity, and Knowledge discovered tenants + scan", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
+    await user.click(screen.getByText("Queue & Closeout"));
+
+    await user.click(screen.getByRole("button", { name: /Refresh Queue/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/RF playbook rate-limited/i).length).toBeGreaterThan(0);
+    });
+
+    // Open alert inspector AI Chat and verify Refresh Models parity + probe error surfacing
+    await user.click(screen.getByText("Suspicious Kerberoasting Burst"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
+    await user.click(within(dialog).getByRole("button", { name: "Toggle Queue Chat Controls" }));
+    await user.click(within(dialog).getByRole("button", { name: /Refresh Models/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "list_ai_models",
+        expect.objectContaining({ provider: "gemini", probe: true }),
+      );
+      expect(within(dialog).getByText(/Quota check simulated warning/i)).toBeTruthy();
+    });
+
+    // Knowledge view displays all 3 discovered_tenants even with 0 lessons, and runs platform scan
+    await user.click(screen.getByText("Knowledge"));
+    await waitFor(() => {
+      expect(screen.getAllByText("FI-ALPHA").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("FI-BETA").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("FI-GAMMA").length).toBeGreaterThan(0);
+    });
+
+    await user.click(screen.getByRole("button", { name: /Scan Platforms/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("run_knowledge_discovery", undefined);
+      expect(screen.getByText(/discovered 3 tenant\(s\) and staged 2 learning\(s\)/i)).toBeTruthy();
+    });
+  });
+});

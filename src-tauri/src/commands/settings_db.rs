@@ -1,0 +1,425 @@
+//! Privileged kill-switch, workspace settings persistence, and database backend commands.
+
+use crate::commands::chat_core::get_bootstrap_state_inner;
+use crate::commands::rbac::{enforce_save_settings_rbac, redacted_audit_log, require_admin};
+use crate::state::{
+    format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
+    save_local_preferences, store_db_dsn_in_keyring, validate_postgres_dsn, write_db_backend_kind,
+    AppState,
+};
+use serde::Deserialize;
+use soclens_core::redaction::redact_secrets;
+use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
+use soclens_secrets::legacy_settings::save_original_settings_store;
+use soclens_secrets::local_vault::save_encrypted_secrets;
+use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
+use soclens_storage::audit_repo;
+use std::collections::HashMap;
+use tauri::State;
+
+/// Apply a kill-switch state transition across in-memory controller, `AIPolicyConfig`,
+/// persistent `ai_policy` KV store, `workspace:sync_event`, and redacted `ForensicAuditLog`.
+pub async fn apply_kill_switch_state(
+    state: &AppState,
+    engaged: bool,
+    actor: &str,
+    origin: &str,
+) -> Result<bool, String> {
+    state.kill_switch.set_engaged(engaged);
+    let policy_json = {
+        let mut p = state.policy.lock().map_err(|e| e.to_string())?;
+        p.kill_switch_engaged = engaged;
+        serde_json::to_string(&*p).map_err(|e| e.to_string())?
+    };
+    audit_repo::set_kv_setting(&state.storage.pool, "ai_policy", &policy_json)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .storage
+        .emit_sync("policy_updated", "policy", "kill_switch", "default");
+    let status = if engaged { "engaged" } else { "disengaged" };
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            actor,
+            "kill_switch_updated",
+            "ai_policy",
+            status,
+            &format!("AI Kill Switch {status} via {origin}"),
+        ),
+    )
+    .await;
+    Ok(engaged)
+}
+
+pub async fn set_kill_switch_inner(state: &AppState, engaged: bool) -> Result<bool, String> {
+    let actor = require_admin(state, "set_kill_switch").await?;
+    apply_kill_switch_state(state, engaged, &actor, "ipc").await
+}
+
+#[tauri::command]
+pub async fn set_kill_switch(state: State<'_, AppState>, engaged: bool) -> Result<bool, String> {
+    set_kill_switch_inner(&state, engaged).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSettingsPayload {
+    pub settings: ConnectorSettings,
+    pub policy: AIPolicyConfig,
+    pub preferences: AppPreferences,
+    pub branding: UiBranding,
+    pub secrets: Option<HashMap<String, String>>,
+    #[serde(alias = "vault_passphrase")]
+    pub vault_passphrase: Option<String>,
+}
+
+pub async fn save_settings_inner(
+    state: &AppState,
+    payload: SaveSettingsPayload,
+) -> Result<BootstrapState, String> {
+    let active_profile = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        store.active_profile.clone()
+    };
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_rows_with_key(
+        &state.storage.pool,
+        Some(&active_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap_or_default();
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.clone();
+    }
+
+    let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
+
+    let mut clean_settings = payload.settings.clone();
+    clean_settings.custom_fields.remove("db_dsn");
+    clean_settings.custom_fields.remove("postgres_url");
+
+    // Persist encrypted vault secrets BEFORE mutating runtime state so a missing keyring/passphrase
+    // fails closed cleanly without leaving partial state.
+    if let Some(new_secrets) = payload.secrets {
+        let mut candidate = {
+            let guard = state.secrets.lock().map_err(|e| e.to_string())?;
+            let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
+            guard
+                .iter()
+                .filter(|(k, _)| src_guard.get(*k).map(String::as_str) != Some("pam"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<HashMap<String, String>>()
+        };
+        let mut updated_keys = Vec::new();
+        for (k, v) in new_secrets {
+            let key = k.trim().to_string();
+            let val = v.trim().to_string();
+            if !key.is_empty() && !val.is_empty() && val != "********" {
+                updated_keys.push(key.clone());
+                candidate.insert(key, val);
+            }
+        }
+        if !updated_keys.is_empty() {
+            let pass =
+                state.resolve_vault_master_key_for_write(payload.vault_passphrase.as_deref())?;
+            save_encrypted_secrets(
+                &state.workspace_dir.join("vault.enc.json"),
+                &pass,
+                "ws_default",
+                &candidate,
+            )
+            .map_err(|e| redact_secrets(&e.to_string()))?;
+
+            let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
+            let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
+            for k in updated_keys {
+                if let Some(v) = candidate.get(&k) {
+                    guard.insert(k.clone(), v.clone());
+                    src_guard.insert(k, "vault".to_string());
+                }
+            }
+        }
+    }
+
+    if let Ok(mut s) = state.settings.lock() {
+        *s = clean_settings.clone();
+    }
+    if is_admin {
+        if let Ok(mut p) = state.policy.lock() {
+            *p = payload.policy.clone();
+        }
+        if let Ok(mut b) = state.branding.lock() {
+            *b = payload.branding.clone();
+        }
+        state
+            .kill_switch
+            .set_engaged(payload.policy.kill_switch_engaged);
+    }
+    if let Ok(mut pr) = state.preferences.lock() {
+        *pr = payload.preferences.clone();
+    }
+
+    // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
+    save_local_preferences(&state.workspace_dir, &payload.preferences)?;
+
+    let is_shared = state.is_shared_db_mode();
+    if !is_shared {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "connector_settings",
+            &serde_json::to_string(&clean_settings).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "app_preferences",
+            &serde_json::to_string(&payload.preferences).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    } else if is_admin {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "connector_settings",
+            &serde_json::to_string(&clean_settings).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    if is_admin {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "ai_policy",
+            &serde_json::to_string(&payload.policy).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "ui_branding",
+            &serde_json::to_string(&payload.branding).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "settings_saved",
+            "workspace_settings",
+            "ok",
+            &format!(
+                "Saved settings (admin={is_admin}, shared_db={is_shared}, kill_switch={})",
+                state.kill_switch.is_engaged()
+            ),
+        ),
+    )
+    .await;
+
+    get_bootstrap_state_inner(state).await
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    payload: SaveSettingsPayload,
+) -> Result<BootstrapState, String> {
+    save_settings_inner(&state, payload).await
+}
+
+pub async fn test_database_connection_impl(
+    postgres_url: Option<String>,
+    db_backend: Option<String>,
+) -> serde_json::Value {
+    let backend = db_backend
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let cleaned = postgres_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "********");
+
+    if backend == "sqlite" || (cleaned.is_none() && backend != "postgres") {
+        return serde_json::json!({
+            "ok": true,
+            "dialect": "sqlite",
+            "detail": "Local-first SQLite backend ready.",
+        });
+    }
+    let Some(raw_url) = cleaned else {
+        return serde_json::json!({
+            "ok": false,
+            "dialect": "postgres",
+            "detail": "PostgreSQL DSN is required when db_backend is postgres.",
+        });
+    };
+    let valid_url = match validate_postgres_dsn(raw_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return serde_json::json!({
+                "ok": false,
+                "dialect": "postgres",
+                "detail": msg,
+            });
+        }
+    };
+    match soclens_storage::test_postgres_connection(&valid_url).await {
+        Ok(()) => serde_json::json!({
+            "ok": true,
+            "dialect": "postgres",
+            "detail": "PostgreSQL connection verified (TLS & query probe ready).",
+        }),
+        Err(e) => serde_json::json!({
+            "ok": false,
+            "dialect": "postgres",
+            "detail": format_postgres_connection_error(&format!("PostgreSQL connection failed: {e}")),
+        }),
+    }
+}
+
+pub async fn test_database_connection_with_state(
+    state: &AppState,
+    postgres_url: Option<String>,
+    db_backend: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let active_map = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        store
+            .profiles
+            .get(&store.active_profile)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let eff_backend = db_backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .or_else(|| {
+            active_map
+                .get("db_backend")
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+
+    let provided_url = postgres_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "********")
+        .map(str::to_string);
+
+    let eff_url = if provided_url.is_some() {
+        provided_url
+    } else if eff_backend == "postgres" {
+        active_map
+            .get("db_dsn")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "********")
+            .map(str::to_string)
+            .or_else(|| load_db_dsn_from_keyring().map(|z| z.as_str().to_string()))
+    } else {
+        None
+    };
+
+    Ok(test_database_connection_impl(eff_url, Some(eff_backend)).await)
+}
+
+#[tauri::command]
+pub async fn test_database_connection(
+    state: State<'_, AppState>,
+    postgres_url: Option<String>,
+    db_backend: Option<String>,
+) -> Result<serde_json::Value, String> {
+    test_database_connection_with_state(&state, postgres_url, db_backend).await
+}
+
+pub async fn configure_database_backend_inner(
+    state: &AppState,
+    postgres_url: Option<String>,
+    persist_settings_file: bool,
+) -> Result<String, String> {
+    let actor = require_admin(state, "configure_database_backend").await?;
+    let cleaned = postgres_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "********");
+    if let Some(url) = &cleaned {
+        let valid_url = validate_postgres_dsn(url)?;
+        soclens_storage::test_postgres_connection(&valid_url)
+            .await
+            .map_err(|e| {
+                format_postgres_connection_error(&format!("PostgreSQL connection test failed: {e}"))
+            })?;
+        store_db_dsn_in_keyring(&valid_url);
+    }
+
+    let backend_val = if cleaned.is_some() {
+        "postgres"
+    } else {
+        "sqlite"
+    };
+    // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
+    write_db_backend_kind(&state.workspace_dir, backend_val)?;
+
+    let summary = {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let active = store.active_profile.clone();
+        let entry = store.profiles.entry(active).or_default();
+        entry.insert("db_backend".into(), backend_val.into());
+        if let Some(url) = &cleaned {
+            entry.insert("db_dsn".into(), url.clone());
+        } else {
+            entry.remove("db_dsn");
+        }
+        if persist_settings_file {
+            Some(save_original_settings_store(&store).map_err(|e| e.to_string())?)
+        } else {
+            None
+        }
+    };
+    if let Some(new_summary) = summary {
+        if let Ok(mut es) = state.encryption_summary.lock() {
+            *es = new_summary;
+        }
+    }
+    if let Ok(mut s) = state.settings.lock() {
+        s.custom_fields
+            .insert("db_backend".into(), backend_val.into());
+        s.custom_fields.remove("db_dsn");
+        s.custom_fields.remove("postgres_url");
+    }
+    let _ = persist_runtime_settings_kv(state).await;
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "database_backend_configured",
+            backend_val,
+            "ok",
+            &format!("Configured database backend selector to `{backend_val}`"),
+        ),
+    )
+    .await;
+
+    Ok(if cleaned.is_some() {
+        "PostgreSQL verified & saved (restart SOCLens to switch active pool).".into()
+    } else {
+        "Reverted to local-first SQLite backend.".into()
+    })
+}
+
+#[tauri::command]
+pub async fn configure_database_backend(
+    state: State<'_, AppState>,
+    postgres_url: Option<String>,
+) -> Result<String, String> {
+    configure_database_backend_inner(&state, postgres_url, true).await
+}

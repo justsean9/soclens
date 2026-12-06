@@ -1,0 +1,23 @@
+/// <reference types="vite/client" />
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import App from "./App";
+import "./index.css";
+
+async function bootstrap() {
+  if (
+    import.meta.env.DEV &&
+    !("__TAURI_INTERNALS__" in window) &&
+    new URLSearchParams(window.location.search).has("preview")
+  ) {
+    await import("./ipc/devPreview");
+  }
+
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}
+
+void bootstrap();

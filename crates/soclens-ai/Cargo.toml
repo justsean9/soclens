@@ -1,0 +1,24 @@
+[package]
+name = "soclens-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+futures = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+soclens-connectors = { path = "../soclens-connectors" }
+soclens-core = { path = "../soclens-core" }
+soclens-sigma = { path = "../soclens-sigma" }
+soclens-storage = { path = "../soclens-storage" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

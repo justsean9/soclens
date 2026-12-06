@@ -1,0 +1,534 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
+import type { AlertNote, AlertQueueItem, CustomProviderConfig, ProviderDescriptor } from "../types";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => mockInvoke(cmd, args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+const NOW_ISO = new Date().toISOString();
+
+function makeAlert(overrides: Partial<AlertQueueItem> & Pick<AlertQueueItem, "id" | "source" | "external_id" | "title">): AlertQueueItem {
+  return {
+    workspace_id: "ws_default", severity: "high", status: "new", disposition: "undetermined",
+    assignee: "", tenant_id: "acme-corp", entities: [], summary: "", raw_json: {},
+    occurred_at: NOW_ISO, updated_at: NOW_ISO, unread: true, ai_triage: null, notes: [], ...overrides,
+  };
+}
+
+function createHydratedProviders(): ProviderDescriptor[] {
+  return structuredClone(DEFAULT_BUILT_IN_PROVIDERS).map((p) => {
+    if (p.id === "splunk_es") {
+      return {
+        ...p,
+        configured: true,
+        statuses: [
+          ...p.statuses,
+          { value: "6", label: "CUSTOM - Escalated to Client (Malicious)", is_closed: false, is_custom: true },
+          { value: "9", label: "CUSTOM - Closed (SOC Verified)", is_closed: true, is_custom: true },
+        ],
+        dispositions: [
+          { value: "disposition:1", label: "True Positive - Suspicious Activity", tone: "danger" },
+          { value: "disposition:3", label: "False Positive - Incorrect Analytic Logic", tone: "ok" },
+          { value: "disposition:6", label: "Undetermined", tone: "neutral" },
+          { value: "disposition:7", label: "CUSTOM - True Positive (Confirmed Malicious)", tone: "danger" },
+          { value: "disposition:10", label: "CUSTOM - Known Noise / Tuning Needed", tone: "warn" },
+        ],
+      };
+    }
+    if (p.id === "recorded_future" || p.id === "sentinel_one") {
+      return { ...p, configured: false };
+    }
+    return p;
+  });
+}
+
+function createQueueFixtures(): AlertQueueItem[] {
+  return [
+    makeAlert({
+      id: "alert_es_1", source: "splunk_es", source_label: "Splunk ES", source_category: "siem",
+      external_id: "ES-NOTABLE-4821", title: "Encoded PowerShell Staging", assignee: "bob-tier2",
+      tenant_id: "contoso-prod", entities: ["win-wks-042.contoso.example", "203.0.113.88"],
+      summary: "winword.exe spawned powershell.exe with encoded payload.",
+      raw_json: { host: "win-wks-042.contoso.example", rule: "Encoded PowerShell Staging" },
+    }),
+    makeAlert({
+      id: "alert_es_closed", source: "splunk_es", source_label: "Splunk ES", source_category: "siem",
+      external_id: "ES-NOTABLE-4999", title: "Already Closed Lateral Scan Notable",
+      severity: "medium", status: "9", status_label: "CUSTOM - Closed (SOC Verified)",
+      disposition: "disposition:7", disposition_label: "CUSTOM - True Positive (Confirmed Malicious)",
+      assignee: "alice", tenant_id: "contoso-prod", entities: ["198.51.100.14"],
+      summary: "Previously verified and closed upstream in Splunk ES.",
+      raw_json: { status_end: "true", status_group: "Closed" },
+      ai_triage: {
+        status: "ready", verdict: "true_positive", confidence: 88,
+        executive_summary: "Confirmed true positive; already closed upstream.",
+        reasoning_steps: [], recommended_disposition: "disposition:7", recommended_status: "9",
+        recommended_action_id: "mark_in_progress", recommended_actions: ["mark_in_progress"],
+        draft_closeout_note: "Confirmed true positive.", matched_memory_ids: [], similar_alert_ids: [], triaged_at: NOW_ISO,
+      },
+    }),
+    makeAlert({
+      id: "alert_cp_1", source: "checkpoint_harmony_email", source_label: "Check Point Harmony Email",
+      source_category: "email_security", external_id: "CP-EVT-88412",
+      title: "URGENT: Q4 Vendor Wire Instructions", assignee: "carol-soc", tenant_id: "acme-corp",
+      entities: ["cfo-desk@lookalike-acme.example", "login-acme-verify.example"],
+      summary: "Quarantined BEC wire-fraud email.", raw_json: { eventId: "CP-EVT-88412", state: "Quarantined" },
+      ai_triage: {
+        status: "ready", verdict: "true_positive", confidence: 94,
+        executive_summary: "Spoofed billing wire phish failed SPF and DMARC.",
+        reasoning_steps: [{ label: "SPF/DKIM/DMARC Check", outcome: "fail", detail: "SPF fail, DMARC fail" }],
+        recommended_disposition: "true_positive", recommended_status: "closed",
+        recommended_action_id: "close_malicious_keep_quarantined", recommended_actions: ["close_malicious_keep_quarantined"],
+        draft_closeout_note: "Confirmed credential phishing email from lookalike-acme.example; kept quarantined.",
+        matched_memory_ids: [], similar_alert_ids: [], triaged_at: NOW_ISO,
+      },
+      evidence: {
+        ui_card_type: "email_security", facts: [], observables: [],
+        email: {
+          message_id: "<wire-88412@lookalike-acme.example>",
+          sender_email: "cfo-desk@lookalike-acme.example", sender_display_name: "Acme CFO Office",
+          sender_domain: "lookalike-acme.example", return_path: "bounce@bulk-relay.example",
+          reply_to: "paydesk@external-mail.example", recipients: ["ap-team@acme.example"], cc: [],
+          subject: "URGENT: Q4 Vendor Wire Instructions", auth: { spf: "fail", dkim: "none", dmarc: "fail" },
+          threat_type: "Phishing", detecting_engine: "Harmony Anti-Phishing ML", quarantine_status: "quarantined",
+          pab_reported: false, is_simulated_phish: false,
+          attachments: [{ filename: "Wire_Q4.html", content_type: "text/html", size_bytes: 38420, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", verdict: "malicious" }],
+          links: [{ display_url: "hxxps://login-acme-verify.example/auth", final_domain: "login-acme-verify.example", domain_age_days: 2, verdict: "malicious", detections: "14/90" }],
+          headers: [["Return-Path", "bounce@bulk-relay.example"]], body_preview: "Process Q4 wire transfer via verification portal.",
+        },
+      },
+    }),
+    makeAlert({
+      id: "alert_kb4_1", source: "knowbe4_phisher", source_label: "KnowBe4 PhishER",
+      source_category: "email_security", external_id: "KB4-MSG-99204", title: "M365 Mailbox Quota Phish",
+      assignee: "dave-soc", tenant_id: "contoso-prod", entities: ["it-helpdesk@m365-notice.example"],
+      summary: "PAB-reported credential phish targeting contoso.example.", raw_json: { id: "KB4-MSG-99204", pabReported: true },
+      ai_triage: {
+        status: "ready", verdict: "threat", confidence: 92,
+        executive_summary: "PAB-reported credential phish targeting contoso.example.",
+        reasoning_steps: [], recommended_disposition: "threat", recommended_status: "closed",
+        recommended_action_id: "close_threat", recommended_actions: ["close_threat"],
+        draft_closeout_note: "Confirmed PhishER threat targeting m.patel@contoso.example.",
+        matched_memory_ids: [], similar_alert_ids: [], triaged_at: NOW_ISO,
+      },
+      evidence: { ui_card_type: "email_security", email: null, facts: [], observables: [] },
+    }),
+    makeAlert({
+      id: "alert_custom_1", source: "acme_mail_gw", source_label: "Acme Mail Gw",
+      source_category: "email_security", external_id: "ACME-GW-301", title: "Custom Gateway Spoofed Invoice",
+      severity: "medium", assignee: "erin-soc", tenant_id: "fabrikam-eu", unread: false,
+      entities: ["billing@spoofed-vendor.example"], summary: "Custom declarative email gateway alert.",
+      raw_json: { guid: "ACME-GW-301" },
+    }),
+  ];
+}
+
+function makeBootstrap(queueItems: AlertQueueItem[]) {
+  const ws = { id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "" };
+  return {
+    workspaces: [ws], active_workspace: ws,
+    channels: [{ id: "ch_general_hunt", workspace_id: "ws_default", slug: "general-hunt", name: "general-hunt", kind: "hunt_channel", is_shared: true, owner: "system", topic: "Ad-hoc threat hunting", unread_count: 0 }],
+    queue_items: structuredClone(queueItems),
+    identity: { analyst_id: "alice", display_name: "alice", source: "os_auto" },
+    policy: { kill_switch_engaged: false, max_tool_steps: 6, learning_mode: "manual", env_tenant_fields: ["tenant"], auto_splunk_learning_enabled: false, auto_s1_learning_enabled: false, auto_rf_learning_enabled: false, disabled_tools: [], max_identical_tool_calls: 2, max_same_tool_failures: 10 },
+    preferences: { minimize_to_tray: true, quit_on_close: false, desktop_notifications: true, timezone: "UTC", show_thinking: true, show_tools: true, show_matched_findings: true },
+    branding: { app_title: "SOCLens", subtitle: "Native", logo_text: "SL", accent_color: "#5865f2", banner_text: "", banner_tone: "info" },
+    settings: { splunk_base_url: "https://splunk.example.com:8089", splunk_verify_ssl: true, splunk_ca_bundle: "", s1_base_url: "https://s1.example.com", s1_verify_ssl: true, rf_base_url: "https://rf.example.com", llm_provider: "openai", llm_base_url: "https://openai.example.com/v1", llm_model: "gpt-4.1", copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "", pam_provider: "none", pam_url: "", pam_mount: "secret", custom_fields: {} },
+    active_runs: [],
+  };
+}
+
+describe("Queue & Closeout Overhaul UI Suite", () => {
+  let queueItems: AlertQueueItem[] = [];
+  let providers: ProviderDescriptor[] = [];
+  let chatMessages: Record<string, unknown[]> = {};
+  let notesByAlert: Record<string, AlertNote[]> = {};
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    queueItems = createQueueFixtures();
+    providers = createHydratedProviders();
+    chatMessages = {};
+    notesByAlert = {
+      alert_cp_1: [
+        { id: "n_cp_1", title: "Harmony Analyst Review", text: "Verified domain lookalike-acme.example was registered 48h ago.", author: "carol-soc", created_at: NOW_ISO, source: "checkpoint_harmony_email", kind: "note" },
+      ],
+    };
+    mockInvoke.mockReset();
+
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "get_bootstrap_state": return makeBootstrap(queueItems);
+        case "get_ui_prefs": return { analyst_theme: "default", nav_layout: "horizontal" };
+        case "save_queue_ui_prefs": return args?.prefs ?? {};
+        case "list_alert_providers": return structuredClone(providers);
+        case "list_personas": case "list_active_runs": case "list_knowledge":
+        case "list_chat_skills": case "list_chat_groups": case "list_available_tools":
+        case "find_similar_alerts": case "get_live_chat_states":
+        case "list_admin_controlled_settings": return [];
+        case "get_chat_tool_config": return null;
+        case "get_structured_settings":
+          return {
+            categories: [{ id: "ai", label: "AI & LLM" }], settings: [], active_profile: "default",
+            target_profile: "default", profiles: ["default"], settings_path: "/tmp/settings.json",
+            encryption_summary: "AES-256-GCM-SIV", migrated_from_legacy: false, db_backend: "sqlite",
+          };
+        case "list_ai_models":
+          return { default_provider: "openai", default_model: "gpt-4.1", provider_defaults: { openai: "gpt-4.1" }, providers: [{ provider: "openai", ok: true, models: ["gpt-4.1"], base_url: "https://openai.example.com/v1" }] };
+        case "get_alert_threads":
+          return [{ id: "default", alert_id: String(args?.alertId || ""), title: "Initial Triage", created_by: "system", created_at: NOW_ISO }];
+        case "get_chat_messages":
+          return chatMessages[`${args?.scopeType}:${args?.scopeId}:${args?.subId}`] ?? [];
+        case "send_chat_message":
+          return { id: "msg_sent", scope_type: String(args?.scopeType || "queue"), scope_id: String(args?.scopeId || ""), sub_id: String(args?.subId || "default"), role: "user", author: "alice", content: String(args?.prompt || ""), thinking_steps: [], tool_calls: [], matched_findings: [], created_at: NOW_ISO };
+        case "fetch_alert_notes": {
+          const id = String(args?.alertId);
+          queueItems = queueItems.map((q) => (q.id === id ? { ...q, notes: structuredClone(notesByAlert[id] ?? q.notes ?? []) } : q));
+          const found = queueItems.find((q) => q.id === id);
+          return found ? structuredClone(found) : null;
+        }
+        case "add_alert_note": {
+          const id = String(args?.alertId);
+          const noteText = String(args?.note ?? "");
+          const entry: AlertNote = { id: `note_${Date.now()}`, text: noteText, author: "alice", created_at: NOW_ISO, source: "upstream", kind: "note" };
+          notesByAlert[id] = [entry, ...(notesByAlert[id] ?? [])];
+          queueItems = queueItems.map((q) => (q.id === id ? { ...q, notes: structuredClone(notesByAlert[id]) } : q));
+          const updated = queueItems.find((q) => q.id === id)!;
+          return { alert: structuredClone(updated), upstream_synced: true, upstream_message: `Added note to ${updated.external_id}`, learning_created: false };
+        }
+        case "execute_provider_action": {
+          const id = String(args?.alertId);
+          queueItems = queueItems.map((q) => q.id === id
+            ? { ...q, status: String(args?.status || "closed"), disposition: String(args?.disposition || "false_positive"), closeout_note: String(args?.comment || ""), updated_at: NOW_ISO } : q);
+          const updated = queueItems.find((q) => q.id === id)!;
+          return { alert: structuredClone(updated), upstream_synced: true, upstream_message: `Synced ${args?.actionId}`, learning_created: Boolean(args?.teachKnowledge) };
+        }
+        case "bulk_closeout_alerts": {
+          const ids = (args?.alertIds as string[]) || [];
+          queueItems = queueItems.map((q) => ids.includes(q.id)
+            ? { ...q, status: String(args?.status || "closed"), disposition: String(args?.disposition || "true_positive"), updated_at: NOW_ISO } : q);
+          return ids.map((id) => ({ alert: structuredClone(queueItems.find((q) => q.id === id)!), upstream_synced: true, upstream_message: "Bulk closed", learning_created: false }));
+        }
+        case "save_custom_provider": {
+          const cfg = args?.config as CustomProviderConfig;
+          const created: ProviderDescriptor = {
+            id: cfg.id, display_name: cfg.display_name, short_badge: cfg.short_badge,
+            category: cfg.category, ui_card_type: cfg.ui_card_type, accent_color: cfg.accent_color,
+            builtin: false, configured: true, supports_polling: false, supports_writeback: false,
+            statuses: [{ value: "new", label: "New" }, { value: "closed", label: "Closed", is_closed: true }],
+            dispositions: [{ value: "true_positive", label: "True Positive", tone: "danger" }],
+            actions: [{ id: "close_true_positive", label: "Close as True Positive", kind: "closeout", risk_level: "safe", default_status: "closed", default_disposition: "true_positive", requires_note: true, requires_confirmation: false, confirmation_hint: "" }],
+          };
+          providers = [...providers.filter((p) => p.id !== created.id), created];
+          return structuredClone(created);
+        }
+        case "delete_custom_provider": {
+          const pid = String(args?.providerId ?? "");
+          providers = providers.filter((p) => p.id !== pid);
+          return null;
+        }
+        default: return null;
+      }
+    });
+  });
+
+  async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
+    render(<App />);
+    await user.click(await screen.findByText("Queue & Closeout"));
+    await screen.findByText("Unified Security Queue");
+    await screen.findByText("Encoded PowerShell Staging");
+  }
+
+  it("hides unconfigured 0-count providers from SOURCES bar, removes Quick Ingest from Queue, and supports presets", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    // Quick Ingest button removed from Queue header
+    expect(screen.queryByRole("button", { name: /\+ Ingest \/ Sources/i })).toBeNull();
+
+    // Unconfigured 0-count providers (SentinelOne, Recorded Future) MUST NOT clutter SOURCES bar
+    expect(screen.queryByRole("button", { name: /SentinelOne/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Recorded Future/i })).toBeNull();
+
+    // Configured / non-zero providers render cleanly
+    expect(screen.getByRole("button", { name: /SPLUNK\s*Splunk ES\s*\(2\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /CP-EMAIL\s*Check Point Harmony Email\s*\(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /KB4\s*KnowBe4 PhishER\s*\(1\)/i })).toBeInTheDocument();
+    expect(screen.getAllByText("ACM-MAI").length).toBeGreaterThan(0);
+
+    // AI Verdict & Draft column renders verdict + summary (never assignee)
+    const cpRow = screen.getByText("URGENT: Q4 Vendor Wire Instructions").closest("tr")!;
+    const verdictCell = within(cpRow).getAllByRole("cell")[5];
+    expect(verdictCell).toHaveTextContent("TP 94%");
+    expect(verdictCell).not.toHaveTextContent("carol-soc");
+
+    // Preset: Email Security filters out SIEM alerts
+    const presets = screen.getByRole("group", { name: "Saved Filter Presets" });
+    await user.click(within(presets).getByRole("button", { name: /Email Security/i }));
+    expect(screen.queryByText("Encoded PowerShell Staging")).toBeNull();
+    expect(screen.getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
+  });
+
+  it("never shows AI Pick on Mark In Progress for already-closed alerts and hydrates live custom Splunk ES statuses/dispositions", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+
+    // Closed alert badges show hydrated custom status & disposition labels
+    expect(within(dialog).getByTestId("closed-status-badge")).toHaveTextContent("CUSTOM - Closed (SOC Verified)");
+    expect(within(dialog).getByTestId("closed-disposition-badge")).toHaveTextContent("CUSTOM - True Positive (Confirmed Malicious)");
+
+    // Mark In Progress MUST NEVER carry AI Pick on an already-closed alert
+    const mipBtn = within(dialog).getByRole("button", { name: /Mark In Progress/i });
+    expect(mipBtn).not.toHaveTextContent("AI Pick");
+
+    // Primary CTA says Update Closeout (not Approve & Close)
+    expect(within(dialog).getByRole("button", { name: /Update Closeout in Splunk ES/i })).toBeInTheDocument();
+
+    // Live custom ES statuses & dispositions populate dropdowns
+    await user.click(within(dialog).getByRole("button", { name: /Customize status \/ disposition/i }));
+    const statusSel = within(dialog).getByLabelText("Inline Closeout Status") as HTMLSelectElement;
+    const dispSel = within(dialog).getByLabelText("Inline Closeout Disposition") as HTMLSelectElement;
+    expect(statusSel.value).toBe("9");
+    expect(dispSel.value).toBe("disposition:7");
+    expect(within(statusSel).getByRole("option", { name: "CUSTOM - Escalated to Client (Malicious)" })).toBeInTheDocument();
+    expect(within(dispSel).getByRole("option", { name: "CUSTOM - Known Noise / Tuning Needed" })).toBeInTheDocument();
+  });
+
+  it("lets analysts create, persist, apply, and delete per-analyst custom closure buttons", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    await user.click(screen.getByText("Encoded PowerShell Staging"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+
+    await user.click(within(dialog).getByRole("button", { name: /Custom Button/i }));
+    fireEvent.change(within(dialog).getByLabelText("Custom Button Label"), { target: { value: "Closed - Tune Needed" } });
+    await user.selectOptions(within(dialog).getByLabelText("Custom Button Status"), "9");
+    await user.selectOptions(within(dialog).getByLabelText("Custom Button Disposition"), "disposition:10");
+    fireEvent.change(within(dialog).getByLabelText("Custom Button Default Note"), {
+      target: { value: "Known scanner noise; filed detection tune ticket." },
+    });
+    await user.click(within(dialog).getByRole("button", { name: /Save Custom Button/i }));
+
+    // Custom button rendered and persisted via save_queue_ui_prefs
+    const customBtn = await within(dialog).findByRole("button", { name: "Closed - Tune Needed" });
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_queue_ui_prefs",
+        expect.objectContaining({
+          prefs: expect.objectContaining({
+            customCloseButtons: expect.arrayContaining([
+              expect.objectContaining({ label: "Closed - Tune Needed", status: "9", disposition: "disposition:10", providerId: "splunk_es" }),
+            ]),
+          }),
+        }),
+      );
+    });
+
+    // Clicking custom button fills defaultNote and updates status/disposition
+    await user.click(customBtn);
+    const noteBox = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i) as HTMLTextAreaElement;
+    expect(noteBox.value).toBe("Known scanner noise; filed detection tune ticket.");
+
+    // Delete custom button removes it cleanly
+    await user.click(within(dialog).getByLabelText("Delete custom button Closed - Tune Needed"));
+    expect(within(dialog).queryByRole("button", { name: "Closed - Tune Needed" })).toBeNull();
+  });
+
+  it("auto-fetches synced notes on selection and allows Add Note Only without changing status or destructive confirmation", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("fetch_alert_notes", { alertId: "alert_cp_1" });
+    });
+    expect(await within(dialog).findByText(/Synced Notes & Comments \(1\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByText("Harmony Analyst Review")).toBeInTheDocument();
+    expect(within(dialog).getByText(/registered 48h ago/i)).toBeInTheDocument();
+
+    // Select destructive Restore action (which locks Approve & Close) — Add Note Only MUST stay enabled & bypass destructive gate
+    await user.click(within(dialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
+    expect(within(dialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i })).toBeDisabled();
+
+    const noteBox = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i);
+    await user.clear(noteBox);
+    await user.type(noteBox, "Waiting for AP lead callback before releasing.");
+    const addNoteBtn = within(dialog).getByRole("button", { name: /Add Note Only/i });
+    expect(addNoteBtn).toBeEnabled();
+    await user.click(addNoteBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("add_alert_note", {
+        alertId: "alert_cp_1",
+        note: "Waiting for AP lead callback before releasing.",
+      });
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("execute_provider_action", expect.anything());
+    const notesSection = within(dialog).getByTestId("synced-notes-section");
+    expect(await within(notesSection).findByText(/Synced Notes & Comments \(2\)/i)).toBeInTheDocument();
+    expect(within(notesSection).getByText("Waiting for AP lead callback before releasing.")).toBeInTheDocument();
+  });
+
+  it("rewires Escalate to open Queue AI Copilot for selected alert without switching to AI Threat Hunt", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    await screen.findByRole("dialog", { name: "Alert Details" });
+
+    // Open & pin Copilot to Check Point alert, then switch to Splunk ES alert
+    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    const floating = await screen.findByTestId("copilot-floating-window");
+    await user.click(within(floating).getByRole("button", { name: /^Pin$/i }));
+
+    await user.click(screen.getByText("Encoded PowerShell Staging"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
+
+    // Clicking Escalate unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
+    const escalateBtn = within(dialog).getByRole("button", { name: /Escalate/i });
+    expect(escalateBtn).toHaveAttribute("title", "Open AI Chat for this alert");
+    await user.click(escalateBtn);
+
+    await waitFor(() => {
+      expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Unified Security Queue")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("send_chat_message", expect.objectContaining({ scopeType: "channel" }));
+  });
+
+  it("supports movable/reorderable columns via Columns popover buttons and drag-and-drop headers with persistence", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    const getHeaderKeys = () =>
+      Array.from(document.querySelectorAll("thead th[data-col-key]")).map((el) => el.getAttribute("data-col-key"));
+
+    expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
+
+    // Move SEV up via Columns & View popover
+    await user.click(screen.getByRole("button", { name: /Columns & View/i }));
+    await user.click(screen.getByLabelText("Move SEV up"));
+
+    expect(getHeaderKeys().slice(0, 3)).toEqual(["severity", "source", "tenant"]);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_queue_ui_prefs",
+        expect.objectContaining({
+          prefs: expect.objectContaining({
+            columnOrder: expect.arrayContaining(["severity", "source"]),
+          }),
+        }),
+      );
+    });
+
+    // HTML5 drag-and-drop TENANT onto first header (SEV)
+    const tenantTh = document.querySelector('thead th[data-col-key="tenant"]')!;
+    const sevTh = document.querySelector('thead th[data-col-key="severity"]')!;
+    fireEvent.dragStart(tenantTh, { dataTransfer: { setData: vi.fn(), getData: () => "tenant" } });
+    fireEvent.dragOver(sevTh);
+    fireEvent.drop(sevTh, { dataTransfer: { getData: () => "tenant" } });
+    fireEvent.dragEnd(tenantTh);
+
+    expect(getHeaderKeys().slice(0, 3)).toEqual(["tenant", "severity", "source"]);
+
+    // Reset restores default order
+    await user.click(screen.getByRole("button", { name: /^Reset$/i }));
+    expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
+  });
+
+  it("exposes minimal Pluggable Alert Sources under Admin Tab 5 and verifies SentinelOne has zero Isolate action", async () => {
+    const user = userEvent.setup();
+
+    // SentinelOne provider MUST NOT expose resolve_and_isolate or Isolate
+    const s1 = DEFAULT_BUILT_IN_PROVIDERS.find((p) => p.id === "sentinel_one")!;
+    expect(s1.actions.map((a) => a.id)).toEqual(["resolve_fp", "resolve_tp"]);
+    expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
+
+    render(<App />);
+    await user.click(await screen.findByText("Admin"));
+    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
+
+    expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
+    expect(screen.getByText("Splunk ES")).toBeInTheDocument();
+
+    // Expand minimal custom source form, save Proofpoint TAP, then delete it
+    await user.click(screen.getByRole("button", { name: /Add Custom Source/i }));
+    await user.type(screen.getByPlaceholderText("e.g. Proofpoint TAP"), "Proofpoint TAP");
+    await user.type(screen.getByPlaceholderText("e.g. messagesBlocked"), "messagesBlocked");
+    await user.click(screen.getByRole("button", { name: /Save Custom Source/i }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_custom_provider",
+        expect.objectContaining({
+          config: expect.objectContaining({ id: "proofpoint_tap", display_name: "Proofpoint TAP", items_path: "messagesBlocked" }),
+        }),
+      );
+    });
+    expect(await screen.findByText("Proofpoint TAP")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Delete custom source Proofpoint TAP"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("delete_custom_provider", { providerId: "proofpoint_tap" });
+    });
+  });
+
+  it("enforces destructive safety gate, blocks cross-tenant correlation, and preserves AI Threat Hunt non-regression", async () => {
+    const user = userEvent.setup();
+    await openQueueView(user);
+
+    // Destructive safety gate on Check Point Restore
+    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const approveBtn = within(dialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i });
+    await user.click(within(dialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
+    expect(approveBtn).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+    expect(mockInvoke).not.toHaveBeenCalledWith("execute_provider_action", expect.anything());
+    await user.click(within(dialog).getByLabelText(/I have verified the evidence and confirm executing this action/i));
+    expect(approveBtn).toBeEnabled();
+    await user.click(approveBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "execute_provider_action",
+        expect.objectContaining({ alertId: "alert_cp_1", actionId: "restore", extraParams: { confirm_destructive: true } }),
+      );
+    });
+
+    // Cross-tenant correlation block + bulk closeout
+    await user.click(screen.getByLabelText("Select CP-EVT-88412"));
+    await user.click(screen.getByLabelText("Select KB4-MSG-99204"));
+    await user.click(screen.getByRole("button", { name: /AI Correlate in Copilot/i }));
+    expect(await screen.findByText(/Blocked cross-tenant correlation/i)).toBeInTheDocument();
+
+    // AI Threat Hunt non-regression via Open in Tile Workspace and Back to Queue
+    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    const floating = await screen.findByTestId("copilot-floating-window");
+    await user.click(within(floating).getByRole("button", { name: /Open in Tile Workspace/i }));
+    const topbarBackBtn = await within(screen.getByRole("banner")).findByRole("button", { name: /Back to Queue/i });
+    expect(screen.getAllByText("general-hunt").length).toBeGreaterThan(0);
+
+    await user.click(topbarBackBtn);
+    await screen.findByText("Unified Security Queue");
+    const restoredDialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    expect(within(restoredDialog).getByRole("heading", { name: "URGENT: Q4 Vendor Wire Instructions" })).toBeInTheDocument();
+  });
+});

@@ -1,0 +1,767 @@
+use crate::ConnectorError;
+use reqwest::{redirect, tls, Certificate, Client, Response};
+use soclens_core::redaction::redact_secrets;
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+use url::{Host, Url};
+
+pub const MAX_PAYLOAD_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+const MAX_URL_LEN: usize = 2048;
+
+#[derive(Debug, Clone)]
+pub struct HttpClientConfig {
+    pub verify_ssl: bool,
+    pub ca_bundle: Option<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for HttpClientConfig {
+    fn default() -> Self {
+        Self {
+            verify_ssl: true,
+            ca_bundle: None,
+            timeout_secs: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpClientOptions<'a> {
+    pub verify_ssl: bool,
+    pub ca_bundle_path: Option<&'a str>,
+    pub https_proxy: Option<&'a str>,
+    pub timeout_secs: u64,
+    pub connect_timeout_secs: u64,
+}
+
+impl Default for HttpClientOptions<'_> {
+    fn default() -> Self {
+        Self {
+            verify_ssl: true,
+            ca_bundle_path: None,
+            https_proxy: None,
+            timeout_secs: 30,
+            connect_timeout_secs: 10,
+        }
+    }
+}
+
+pub fn build_http_client(
+    verify_ssl: bool,
+    ca_bundle_path: Option<&str>,
+) -> Result<Client, ConnectorError> {
+    build_http_client_with_timeout(verify_ssl, ca_bundle_path, 30)
+}
+
+fn configure_client_builder(
+    verify_ssl: bool,
+    ca_bundle_path: Option<&str>,
+    https_proxy: Option<&str>,
+    timeout_secs: u64,
+    connect_timeout_secs: u64,
+) -> Result<reqwest::ClientBuilder, ConnectorError> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(timeout_secs.max(1)))
+        .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
+        .redirect(redirect::Policy::none())
+        .min_tls_version(tls::Version::TLS_1_2)
+        .user_agent("SOCLens-Desktop/4.0");
+
+    if !verify_ssl {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let pem = fs::read(path).map_err(|e| {
+            ConnectorError::Http(redact_secrets(&format!(
+                "Failed to read CA bundle '{path}': {e}"
+            )))
+        })?;
+        match Certificate::from_pem_bundle(&pem) {
+            Ok(certs) if !certs.is_empty() => {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+            }
+            _ => {
+                let cert = Certificate::from_pem(&pem).map_err(|e| {
+                    ConnectorError::Http(redact_secrets(&format!("Invalid CA bundle PEM: {e}")))
+                })?;
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+    }
+
+    if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = Url::parse(proxy_raw).map_err(|e| {
+            ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid proxy URL: {e}")))
+        })?;
+        match parsed.scheme() {
+            "https" | "http" | "socks5" | "socks5h" => {}
+            other => {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Unsupported proxy scheme '{other}'."
+                )));
+            }
+        }
+        let proxy = reqwest::Proxy::all(proxy_raw).map_err(|e| {
+            ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}")))
+        })?;
+        builder = builder.proxy(proxy);
+    }
+
+    Ok(builder)
+}
+
+pub fn build_http_client_with_options(
+    opts: &HttpClientOptions<'_>,
+) -> Result<Client, ConnectorError> {
+    configure_client_builder(
+        opts.verify_ssl,
+        opts.ca_bundle_path,
+        opts.https_proxy,
+        opts.timeout_secs,
+        opts.connect_timeout_secs,
+    )?
+    .build()
+    .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
+}
+
+pub fn build_http_client_with_timeout(
+    verify_ssl: bool,
+    ca_bundle_path: Option<&str>,
+    timeout_secs: u64,
+) -> Result<Client, ConnectorError> {
+    configure_client_builder(verify_ssl, ca_bundle_path, None, timeout_secs, 10)?
+        .build()
+        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
+}
+
+/// Returns `true` for localhost / IPv4 loopback / IPv6 loopback host strings.
+pub fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let bare = lower
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Validate that an outbound connector URL uses `https://` for remote endpoints.
+/// Explicit loopback targets (`localhost`, `127.0.0.1`, `::1`) may use `http://` when permitted.
+pub fn validate_outbound_url(raw: &str) -> Result<Url, ConnectorError> {
+    validate_outbound_url_with_loopback(raw, true)
+}
+
+pub fn validate_outbound_url_with_loopback(
+    raw: &str,
+    allow_loopback_http: bool,
+) -> Result<Url, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConnectorError::NotConfigured(
+            "Outbound connector URL cannot be empty.".into(),
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| {
+        ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid outbound URL: {e}")))
+    })?;
+    let host = parsed.host_str().ok_or_else(|| {
+        ConnectorError::GuardBlocked("Outbound URL must include a valid host.".into())
+    })?;
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if allow_loopback_http && is_loopback_host(host) => Ok(parsed),
+        "http" => Err(ConnectorError::GuardBlocked(
+            "Plaintext http:// is blocked for remote endpoints; use https://.".into(),
+        )),
+        other => Err(ConnectorError::GuardBlocked(format!(
+            "Unsupported outbound URL scheme '{other}'; only https is allowed."
+        ))),
+    }
+}
+
+fn is_public_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let non_public = v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || o[0] == 0
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        || o[0] >= 240;
+    !non_public
+}
+
+fn is_public_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    if v6.to_ipv4().is_some() {
+        return false;
+    }
+    let seg = v6.segments();
+    let is_ula = (seg[0] & 0xfe00) == 0xfc00;
+    let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
+    let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
+    let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+    let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
+    let is_nat64_well_known = seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0;
+    let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+    let is_non_public_6to4 = seg[0] == 0x2002 && {
+        let embedded = Ipv4Addr::from((u32::from(seg[1]) << 16) | u32::from(seg[2]));
+        !is_public_ipv4(embedded)
+    };
+
+    !(v6.is_unspecified()
+        || v6.is_loopback()
+        || v6.is_multicast()
+        || is_ula
+        || is_link_local
+        || is_site_local
+        || is_doc
+        || is_teredo
+        || is_discard
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_non_public_6to4)
+}
+
+/// Returns `true` strictly for globally routable public IPv4/IPv6 addresses.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn has_leading_zero_numeric_label(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.is_empty() || labels.len() > 4 {
+        return false;
+    }
+    let all_numeric_style = labels.iter().all(|lbl| {
+        !lbl.is_empty()
+            && (lbl.chars().all(|c| c.is_ascii_digit())
+                || lbl
+                    .strip_prefix("0x")
+                    .or_else(|| lbl.strip_prefix("0X"))
+                    .is_some_and(|hex| {
+                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+                    }))
+    });
+    if !all_numeric_style {
+        return false;
+    }
+    labels.iter().any(|lbl| {
+        lbl.len() > 1 && lbl.starts_with('0') || lbl.starts_with("0x") || lbl.starts_with("0X")
+    }) || labels.len() < 4
+}
+
+fn extract_raw_url_authority_host(raw_url: &str) -> Option<&str> {
+    let (_, after_scheme) = raw_url.split_once("://")?;
+    let authority = after_scheme
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.starts_with('[') {
+        host_port.find(']').map(|end| &host_port[1..end])
+    } else {
+        Some(host_port.split(':').next().unwrap_or(host_port))
+    }
+}
+
+fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
+    let lower = raw_host.trim().to_ascii_lowercase();
+    let bare = lower
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if bare.is_empty() {
+        return Err(ConnectorError::GuardBlocked(
+            "External indicator host cannot be empty.".into(),
+        ));
+    }
+    if bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+        || bare.ends_with(".internal")
+        || bare.ends_with(".home.arpa")
+        || bare == "metadata"
+        || bare == "metadata.google.internal"
+        || bare == "instance-data"
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for local or metadata host.".into(),
+        ));
+    }
+    if has_leading_zero_numeric_label(bare) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for obfuscated/non-canonical numeric IP.".into(),
+        ));
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked outbound enrichment for non-public IP address.".into(),
+            ));
+        }
+        return Ok(());
+    }
+    match Host::parse(bare) {
+        Ok(Host::Ipv4(v4)) => {
+            if !is_public_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for non-public IPv4 address.".into(),
+                ));
+            }
+        }
+        Ok(Host::Ipv6(v6)) => {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for non-public IPv6 address.".into(),
+                ));
+            }
+        }
+        Ok(Host::Domain(_)) => {}
+        Err(_) => {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked outbound enrichment for malformed host/IP indicator.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed validation preventing non-public IPs, obfuscated IPv4 notations
+/// (`010.0.0.1`, `127.00.00.01`, `0x7f000001`, `2130706433`, `127.1`), or URLs targeting
+/// internal/private/metadata hosts from leaving SOCLens to external OSINT or threat-intel feeds.
+pub fn validate_external_ioc_target(
+    indicator: &str,
+    expected_kind: Option<&str>,
+) -> Result<(), ConnectorError> {
+    let trimmed = indicator.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(ConnectorError::GuardBlocked(
+            "External indicator cannot be empty or contain control characters.".into(),
+        ));
+    }
+    let kind_lower = expected_kind.map(|k| k.trim().to_ascii_lowercase());
+    match kind_lower.as_deref() {
+        Some("hash" | "sha256" | "sha1" | "md5" | "cve" | "vulnerability") => Ok(()),
+        Some("ip" | "ipv4" | "ipv6") => {
+            if has_leading_zero_numeric_label(trimmed) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical/obfuscated IP indicator.".into(),
+                ));
+            }
+            let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+            let ip = bare.parse::<IpAddr>().map_err(|_| {
+                ConnectorError::GuardBlocked(
+                    "Blocked malformed or non-canonical IP indicator.".into(),
+                )
+            })?;
+            if !is_public_ip(ip) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for non-public IP address.".into(),
+                ));
+            }
+            Ok(())
+        }
+        Some("email") => {
+            let (_, domain) = trimmed.rsplit_once('@').ok_or_else(|| {
+                ConnectorError::GuardBlocked("Blocked malformed email indicator.".into())
+            })?;
+            validate_external_host_target(domain)
+        }
+        Some("url") => {
+            if let Some(raw_host) = extract_raw_url_authority_host(trimmed) {
+                validate_external_host_target(raw_host)?;
+            }
+            let parsed = Url::parse(trimmed).map_err(|_| {
+                ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
+            })?;
+            let host = parsed.host_str().ok_or_else(|| {
+                ConnectorError::GuardBlocked("URL indicator missing host.".into())
+            })?;
+            validate_external_host_target(host)
+        }
+        _ => {
+            if trimmed.contains("://") {
+                if let Some(raw_host) = extract_raw_url_authority_host(trimmed) {
+                    validate_external_host_target(raw_host)?;
+                }
+                if let Ok(parsed) = Url::parse(trimmed) {
+                    if let Some(host) = parsed.host_str() {
+                        validate_external_host_target(host)?;
+                    }
+                    return Ok(());
+                }
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked malformed URL indicator.".into(),
+                ));
+            }
+            if let Some((_, domain)) = trimmed.rsplit_once('@') {
+                return validate_external_host_target(domain);
+            }
+            validate_external_host_target(trimmed)
+        }
+    }
+}
+
+/// Read an HTTP response body with a strict byte cap and parse as JSON.
+pub async fn read_bounded_json(
+    res: Response,
+    max_bytes: usize,
+) -> Result<serde_json::Value, ConnectorError> {
+    let body = read_bounded_text(res, max_bytes).await?;
+    serde_json::from_str(&body)
+        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Invalid JSON response: {e}"))))
+}
+
+/// Strictly validate a user-supplied public HTTPS URL against SSRF vectors.
+pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConnectorError::GuardBlocked(
+            "Public HTTPS URL cannot be empty.".into(),
+        ));
+    }
+    if trimmed.len() > MAX_URL_LEN {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Public HTTPS URL exceeds {MAX_URL_LEN} characters."
+        )));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ConnectorError::GuardBlocked(format!("Invalid URL: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(ConnectorError::GuardBlocked(
+            "URL must use https://.".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "URL must not contain embedded credentials.".into(),
+        ));
+    }
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => {
+            if !is_public_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL cannot target loopback, private, link-local, documentation, or reserved IP addresses.".into(),
+                ));
+            }
+        }
+        Some(Host::Ipv6(v6)) => {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL cannot target loopback, private, link-local, NAT64, or reserved IPv6 addresses.".into(),
+                ));
+            }
+        }
+        Some(Host::Domain(dom)) => {
+            let lower = dom.trim().to_ascii_lowercase();
+            let bare = lower.trim_end_matches('.');
+            if bare.is_empty()
+                || bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare.ends_with(".local")
+                || bare.ends_with(".internal")
+                || bare.ends_with(".home.arpa")
+                || bare == "metadata"
+                || bare == "metadata.google.internal"
+                || bare == "instance-data"
+            {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL targets a disallowed local or metadata host.".into(),
+                ));
+            }
+            if let Ok(ip) = bare.parse::<IpAddr>() {
+                if !is_public_ip(ip) {
+                    return Err(ConnectorError::GuardBlocked(
+                        "URL targets a non-public IP address.".into(),
+                    ));
+                }
+            } else if !bare.contains('.') {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL must use a fully qualified public domain name.".into(),
+                ));
+            }
+        }
+        None => {
+            return Err(ConnectorError::GuardBlocked(
+                "URL is missing a host.".into(),
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Verify that every DNS-resolved socket address targets a public IP (fail closed on any violation).
+pub fn validate_resolved_addrs(
+    host: &str,
+    addrs: &[SocketAddr],
+) -> Result<Vec<SocketAddr>, ConnectorError> {
+    if addrs.is_empty() {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "DNS resolution returned no addresses for '{host}'."
+        )));
+    }
+    for addr in addrs {
+        if !is_public_ip(addr.ip()) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Host '{host}' resolved to a disallowed non-public IP address."
+            )));
+        }
+    }
+    Ok(addrs.to_vec())
+}
+
+/// Validate a public HTTPS URL, resolve DNS upfront, fail closed if any resolved IP is non-public,
+/// and return a TLS 1.2+ `reqwest::Client` pinned to those verified socket addresses.
+pub async fn build_ssrf_pinned_client(
+    raw_url: &str,
+    cfg: &HttpClientConfig,
+) -> Result<(Client, Url), ConnectorError> {
+    let parsed = validate_public_https_url(raw_url)?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let mut builder = configure_client_builder(
+        cfg.verify_ssl,
+        cfg.ca_bundle.as_deref(),
+        None,
+        cfg.timeout_secs,
+        10,
+    )?;
+
+    match parsed.host() {
+        Some(Host::Domain(dom)) => {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((dom, port))
+                .await
+                .map_err(|e| {
+                    ConnectorError::Http(redact_secrets(&format!(
+                        "DNS resolution failed for '{dom}': {e}"
+                    )))
+                })?
+                .collect();
+            let verified = validate_resolved_addrs(dom, &resolved)?;
+            builder = builder.resolve_to_addrs(dom, &verified);
+        }
+        Some(Host::Ipv4(v4)) => {
+            if !is_public_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL targets a disallowed non-public IPv4 address.".into(),
+                ));
+            }
+        }
+        Some(Host::Ipv6(v6)) => {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL targets a disallowed non-public IPv6 address.".into(),
+                ));
+            }
+        }
+        None => {
+            return Err(ConnectorError::GuardBlocked(
+                "URL is missing a host.".into(),
+            ));
+        }
+    }
+
+    let client = builder
+        .build()
+        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))?;
+    Ok((client, parsed))
+}
+
+/// Stream an HTTP response body incrementally and abort immediately if total bytes exceed `max_bytes`.
+pub async fn read_bounded_text(
+    mut res: Response,
+    max_bytes: usize,
+) -> Result<String, ConnectorError> {
+    if let Some(len) = res.content_length() {
+        if len > max_bytes as u64 {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "HTTP response exceeds maximum allowed size ({max_bytes} bytes)."
+            )));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "HTTP response exceeds maximum allowed size ({max_bytes} bytes)."
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Validate that a single URL path segment contains no traversal/query/fragment characters,
+/// then percent-encode it per RFC 3986.
+pub fn validate_and_encode_path_segment(segment: &str) -> Result<String, ConnectorError> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return Err(ConnectorError::GuardBlocked(
+            "URL path segment cannot be empty.".into(),
+        ));
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('%')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "URL path segment contains forbidden traversal or delimiter characters.".into(),
+        ));
+    }
+    Ok(encode_path_segment(trimmed))
+}
+
+/// Percent-encode a single URL path segment per RFC 3986 unreserved characters.
+pub fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_https_for_remote_and_allows_loopback_http() {
+        assert!(validate_outbound_url("https://api.example.com/v1").is_ok());
+        assert!(validate_outbound_url("http://127.0.0.1:11434").is_ok());
+        assert!(validate_outbound_url("http://localhost:8089").is_ok());
+        assert!(validate_outbound_url("http://[::1]:8089").is_ok());
+        assert!(validate_outbound_url("http://api.example.com/v1").is_err());
+        assert!(validate_outbound_url("file:///etc/passwd").is_err());
+        assert!(validate_outbound_url_with_loopback("http://127.0.0.1:8080", false).is_err());
+    }
+
+    #[test]
+    fn rejects_non_public_ips_and_path_traversal_segments() {
+        for non_public in [
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "2001:db8::1",
+            "::ffff:10.0.0.5",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = non_public.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected non-public: {non_public}");
+        }
+        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+        assert!(validate_and_encode_path_segment("../admin").is_err());
+        assert!(validate_and_encode_path_segment("foo/bar").is_err());
+        assert!(validate_and_encode_path_segment("foo?bar=1").is_err());
+        assert!(validate_and_encode_path_segment("foo#frag").is_err());
+        assert_eq!(
+            validate_and_encode_path_segment("gemini-2.5-flash").unwrap(),
+            "gemini-2.5-flash"
+        );
+    }
+
+    #[test]
+    fn validate_external_ioc_target_blocks_obfuscated_ips_and_local_urls() {
+        for blocked in [
+            ("010.0.0.1", Some("ipv4")),
+            ("127.00.00.01", Some("ip")),
+            ("0x7f000001", None),
+            ("2130706433", None),
+            ("127.1", None),
+            ("0177.0.0.1", Some("domain")),
+            ("10.0.0.1", Some("ip")),
+            ("fd00::1", None),
+            ("http://10.0.0.1/admin", Some("url")),
+            ("http://010.0.0.1/admin", Some("url")),
+            ("http://127.0.0.1:8080/secret", None),
+            ("http://[::1]/meta", Some("url")),
+            (
+                "https://metadata.google.internal/computeMetadata/v1",
+                Some("url"),
+            ),
+            ("localhost", Some("domain")),
+            ("alice@10.0.0.1", Some("email")),
+        ] {
+            assert!(
+                validate_external_ioc_target(blocked.0, blocked.1).is_err(),
+                "expected blocked target: {:?}",
+                blocked
+            );
+        }
+        for allowed in [
+            ("1.1.1.1", Some("ip")),
+            ("8.8.8.8", None),
+            ("2001:4860:4860::8888", Some("ip")),
+            ("evil.example", Some("domain")),
+            ("https://evil.example/c2", Some("url")),
+            ("alice@evil.example", Some("email")),
+            ("CVE-2024-12345", Some("cve")),
+        ] {
+            assert!(
+                validate_external_ioc_target(allowed.0, allowed.1).is_ok(),
+                "expected allowed target: {:?}",
+                allowed
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_proxy_schemes_and_accepts_https_proxy() {
+        let bad = HttpClientOptions {
+            https_proxy: Some("file:///etc/passwd"),
+            ..Default::default()
+        };
+        assert!(build_http_client_with_options(&bad).is_err());
+
+        let good = HttpClientOptions {
+            https_proxy: Some("https://proxy.example:8443"),
+            ..Default::default()
+        };
+        assert!(build_http_client_with_options(&good).is_ok());
+    }
+}

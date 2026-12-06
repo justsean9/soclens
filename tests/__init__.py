@@ -1,3 +1,0 @@
-"""
-SOCLens test suite.
-"""

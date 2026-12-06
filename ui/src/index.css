@@ -1,0 +1,552 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-canvas: #090d14;
+    --bg-deep: #06090f;
+    --bg-header: #0f1523;
+    --bg-bar: #121a2b;
+    --bg-surface: #151e31;
+    --bg-panel: #19243a;
+    --bg-hover: #1f2d48;
+    --bg-active: #1c3159;
+    --bg-btn: #202e49;
+    --bg-table: #121a2b;
+    --bg-table-head: #151e31;
+    --bg-table-head-hover: #1f2d48;
+    --border: #273655;
+    --border-strong: #3b527f;
+    --accent: #549cff;
+    --accent-bright: #6eb0ff;
+    --accent-soft: #8ac4ff;
+    --btn-primary-bg: #1f6feb;
+    --btn-primary-hover: #185ecc;
+    --btn-primary-fg: #ffffff;
+    --btn-primary-border: #58a6ff;
+    --text: #e6edf7;
+    --text-muted: #9fb2d6;
+    --text-dim: #8296ba;
+    --text-bright: #ffffff;
+    --ok: #3fb950;
+    --ok-bright: #56d364;
+    --ok-bg: rgba(63, 185, 80, 0.14);
+    --warn: #d29922;
+    --warn-bright: #f0b72f;
+    --warn-bg: rgba(210, 153, 34, 0.15);
+    --danger: #ff7068;
+    --danger-bright: #ff918a;
+    --danger-bg: rgba(255, 112, 104, 0.15);
+    --sev-high: #ff7b3a;
+    --purple: #b589ff;
+    --purple-bg: rgba(181, 137, 255, 0.15);
+    --cyan: #39c5cf;
+    --cyan-bright: #7ee7ef;
+    --cyan-bg: rgba(57, 197, 207, 0.15);
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    --radius: 6px;
+    --radius-sm: 4px;
+    --ui-zoom: 1;
+    --text-scale: 1;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: var(--bg-canvas);
+    color: var(--text);
+    font-family: var(--font-ui);
+    line-height: 1.42;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body,
+  #root {
+    font-size: 12.5px;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-deep);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* Appearance Theme Preview Grid (Settings -> Appearance) */
+.theme-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.theme-preview-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.theme-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-bright);
+}
+
+.theme-preview-body {
+  display: grid;
+  grid-template-columns: 115px 1fr;
+  min-height: 158px;
+}
+
+.theme-preview-sidebar {
+  background: var(--bg-deep);
+  border-right: 1px solid var(--border);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.theme-preview-item {
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-preview-item.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
+.theme-preview-main {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.theme-preview-bubble {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.theme-preview-bubble.user {
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+  align-self: flex-end;
+  max-width: 85%;
+}
+
+.theme-preview-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.theme-preview-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.theme-preview-composer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.theme-preview-btn {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-border);
+  color: var(--btn-primary-fg);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* Windows 98 Classic Retro Theme */
+[data-theme="retro-win98"] .sl-topbar,
+[data-theme="retro-win98"] .theme-preview-head {
+  background: linear-gradient(90deg, #000080, #1084d0);
+  color: #ffffff;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-brand-title {
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-win98-btn,
+[data-theme="retro-win98"] .sl-topbar .sl-pill,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab {
+  background: #d4d0c8;
+  color: #000000;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover {
+  background: #000080;
+  color: #ffffff;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active kbd,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover kbd,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active .sl-tab-badge,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover .sl-tab-badge {
+  background: #d4d0c8;
+  color: #000000;
+  border-color: #808080;
+}
+
+[data-theme="retro-win98"] .theme-preview-head .theme-preview-pill {
+  background: #d4d0c8;
+  color: #000000;
+  border: 1px solid #404040;
+}
+
+[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]),
+[data-theme="retro-win98"] .sl-card,
+[data-theme="retro-win98"] .theme-preview-frame {
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] .sl-btn-primary,
+[data-theme="retro-win98"] .theme-preview-btn {
+  background: #000080;
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-btn-danger {
+  background: #a80000;
+  color: #ffffff;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] input:not([type="checkbox"]),
+[data-theme="retro-win98"] textarea,
+[data-theme="retro-win98"] select,
+[data-theme="retro-win98"] [role="combobox"] {
+  background: #ffffff;
+  color: #000000;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] table th {
+  background: #d4d0c8;
+  color: #000000;
+  border-top: 1px solid #ffffff;
+  border-left: 1px solid #ffffff;
+  border-right: 1px solid #808080;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] table th:hover {
+  background: #e4e1da;
+  color: #000000;
+}
+
+[data-theme="retro-win98"] [role="tablist"] {
+  background: #d4d0c8;
+  border-radius: 0;
+  border: 1px solid #808080;
+}
+
+[data-theme="retro-win98"] [role="tab"] {
+  background: #d4d0c8;
+  color: #000000;
+  border-radius: 0;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] [role="tab"][data-state="active"] {
+  background: #f7f7f5;
+  color: #000080;
+  font-weight: 700;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+/* CRT & Retro Compact Topbar + Phosphor Glow */
+[data-theme="retro-green-crt"] .sl-brand-title,
+[data-theme="retro-green-crt"] .sl-nav-tab.active {
+  text-shadow: 0 0 6px rgba(0, 255, 65, 0.55);
+}
+
+[data-theme="retro-amber-crt"] .sl-brand-title,
+[data-theme="retro-amber-crt"] .sl-nav-tab.active {
+  text-shadow: 0 0 6px rgba(255, 176, 0, 0.55);
+}
+
+[data-theme="retro-pipboy"] .sl-brand-title,
+[data-theme="retro-pipboy"] .sl-nav-tab.active,
+[data-theme="retro-pipboy"] h1,
+[data-theme="retro-pipboy"] h2,
+[data-theme="retro-pipboy"] h3 {
+  text-shadow: 0 0 8px rgba(27, 255, 128, 0.55);
+}
+
+[data-theme="retro-pipboy"] {
+  background-color: #071109;
+  color: #38ff91;
+}
+
+[data-theme="retro-pipboy"] .sl-topbar {
+  border-bottom-color: #1bff80;
+  box-shadow: 0 1px 10px rgba(27, 255, 128, 0.16);
+}
+
+[data-theme="retro-pipboy"] .sl-nav-tab.active {
+  border-color: #1bff80;
+  box-shadow: 0 0 8px rgba(27, 255, 128, 0.25);
+}
+
+[data-theme="retro-green-crt"] .sl-topbar,
+[data-theme="retro-amber-crt"] .sl-topbar,
+[data-theme="retro-dos-blue"] .sl-topbar,
+[data-theme="retro-c64"] .sl-topbar,
+[data-theme="retro-pipboy"] .sl-topbar {
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+[data-theme="retro-green-crt"] .sl-nav-tab,
+[data-theme="retro-amber-crt"] .sl-nav-tab,
+[data-theme="retro-dos-blue"] .sl-nav-tab,
+[data-theme="retro-c64"] .sl-nav-tab,
+[data-theme="retro-pipboy"] .sl-nav-tab {
+  padding: 3.5px 6px;
+  font-size: 10.6px;
+  gap: 4px;
+}
+
+[data-theme="retro-green-crt"] .sl-topbar kbd,
+[data-theme="retro-amber-crt"] .sl-topbar kbd,
+[data-theme="retro-dos-blue"] .sl-topbar kbd,
+[data-theme="retro-c64"] .sl-topbar kbd,
+[data-theme="retro-pipboy"] .sl-topbar kbd {
+  font-size: 8.8px;
+  padding: 0.5px 3.5px;
+}
+
+/* Light-Mode Contrast & Surface Polish */
+[data-theme-mode="light"] input:not([type="checkbox"]),
+[data-theme-mode="light"] textarea,
+[data-theme-mode="light"] select,
+[data-theme-mode="light"] [role="combobox"] {
+  background: var(--bg-surface);
+}
+
+[data-theme-mode="light"] table th {
+  color: var(--text);
+}
+
+[data-theme-mode="light"] [role="dialog"],
+[data-theme-mode="light"] .sl-popover {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+}
+
+/* Multi-Chat Tile Containment & Clean Scrollbars */
+[data-testid="chat-tile-pane"] {
+  contain: layout style;
+}
+
+[data-testid="tile-timeline"] pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Queue & Inspector Responsive Container Queries + Floating/Docked Copilot */
+.sl-cq-inline {
+  container-type: inline-size;
+}
+
+.sl-queue-shell {
+  container-type: inline-size;
+  container-name: queue-shell;
+}
+
+.sl-inspector-shell {
+  container-type: inline-size;
+  container-name: queue-inspector;
+}
+
+.sl-prose-cap {
+  max-width: 74ch;
+}
+
+.sl-inspector-bento {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@container queue-inspector (min-width: 960px) {
+  .sl-inspector-bento {
+    display: grid;
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+    gap: 14px;
+    align-items: start;
+  }
+}
+
+.sl-floating-copilot {
+  background: color-mix(in srgb, var(--bg-panel) 95%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  border-radius: calc(var(--radius) + 4px);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.52),
+    0 0 0 1px rgba(84, 156, 255, 0.14);
+  contain: layout style;
+}
+
+.sl-floating-pill {
+  background: color-mix(in srgb, var(--bg-panel) 96%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.sl-floating-pill:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
+}
+
+.sl-resize-gutter {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.sl-resize-gutter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: var(--border);
+  transition: background-color 120ms ease;
+}
+
+.sl-resize-gutter:hover::after,
+.sl-resize-gutter[data-dragging="true"]::after {
+  background: var(--accent);
+}
+
+.sl-scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.sl-scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sl-scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+[data-theme-mode="light"] .sl-floating-copilot,
+[data-theme-mode="light"] .sl-floating-pill {
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme="retro-win98"] .sl-floating-copilot,
+[data-theme="retro-win98"] .sl-floating-pill {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 0;
+  box-shadow: 2px 2px 0 #000000;
+}

@@ -1,0 +1,364 @@
+use super::resolve_llm_api_key;
+use reqwest::Url;
+use soclens_connectors::http_client::{
+    build_http_client_with_options, is_loopback_host, read_bounded_json, validate_outbound_url,
+    HttpClientOptions,
+};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::ConnectorSettings;
+use std::collections::HashMap;
+
+const MAX_DISCOVERY_RESPONSE_BYTES: usize = 512 * 1024;
+
+pub fn curated_models_for_provider(provider: &str) -> Vec<&'static str> {
+    match provider {
+        "ollama" => vec![
+            "llama3.2",
+            "llama3.1",
+            "qwen2.5-coder",
+            "mistral",
+            "deepseek-r1",
+        ],
+        "openai" => vec![
+            "gpt-4o-mini",
+            "gpt-4o",
+            "o3-mini",
+            "o4-mini",
+            "gpt-4.1-mini",
+        ],
+        "anthropic" => vec![
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-haiku-latest",
+        ],
+        "gemini" => vec!["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        "m365_copilot" => vec!["m365-copilot-chat"],
+        "copilot_studio" => vec!["copilot-studio-d2e"],
+        "copilot_directline" => vec!["copilot-directline-agent"],
+        "security_copilot" => vec!["security-copilot-default"],
+        _ => vec![],
+    }
+}
+
+fn default_base_url_for_provider(provider: &str) -> &'static str {
+    match provider {
+        "ollama" => "http://127.0.0.1:11434",
+        "openai" => "https://api.openai.com/v1",
+        "anthropic" => "https://api.anthropic.com/v1",
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta",
+        "m365_copilot" => "https://graph.microsoft.com/beta",
+        "copilot_directline" => "https://directline.botframework.com/v3/directline",
+        _ => "",
+    }
+}
+
+fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+/// Verify that `target_base_url` matches either the built-in official HTTPS origin
+/// for `provider` or the explicitly saved `settings.llm_base_url` origin for that provider.
+/// Never attach stored API keys to an arbitrary caller-supplied `base_url`.
+pub fn can_attach_provider_key(
+    provider: &str,
+    target_base_url: &str,
+    settings: &ConnectorSettings,
+) -> bool {
+    let Some(target_origin) = normalized_origin(target_base_url) else {
+        return false;
+    };
+    let (ref scheme, ref host, _) = target_origin;
+    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+        return false;
+    }
+
+    let official = default_base_url_for_provider(provider);
+    if !official.is_empty() {
+        if let Some(official_origin) = normalized_origin(official) {
+            if official_origin.0 == "https" && target_origin == official_origin {
+                return true;
+            }
+        }
+    }
+
+    let saved_provider = settings.llm_provider.trim();
+    let saved_base = settings.llm_base_url.trim();
+    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
+        if let Some(saved_origin) = normalized_origin(saved_base) {
+            if target_origin == saved_origin {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+pub async fn discover_ai_models(
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    provider: Option<&str>,
+    base_url: Option<&str>,
+    probe: bool,
+) -> serde_json::Value {
+    const ALL_PROVIDERS: &[&str] = &[
+        "ollama",
+        "openai",
+        "anthropic",
+        "gemini",
+        "m365_copilot",
+        "copilot_studio",
+        "copilot_directline",
+        "security_copilot",
+    ];
+
+    let selected = provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let custom_base = base_url.map(str::trim).filter(|s| !s.is_empty());
+
+    let default_provider = if settings.llm_provider.trim().is_empty() {
+        "ollama".to_string()
+    } else {
+        settings.llm_provider.trim().to_lowercase()
+    };
+    let default_model = if settings.llm_model.trim().is_empty() {
+        if default_provider == "gemini" {
+            "gemini-2.5-flash".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        settings.llm_model.trim().to_string()
+    };
+
+    let mut provider_defaults = serde_json::Map::new();
+    for prov in ALL_PROVIDERS {
+        let def_m = if *prov == default_provider && !default_model.is_empty() {
+            default_model.clone()
+        } else if *prov == "gemini" {
+            "gemini-2.5-flash".to_string()
+        } else {
+            String::new()
+        };
+        provider_defaults.insert((*prov).to_string(), serde_json::Value::String(def_m));
+    }
+
+    let targets: Vec<&str> = match selected.as_deref() {
+        Some(sel) if ALL_PROVIDERS.contains(&sel) => vec![ALL_PROVIDERS
+            .iter()
+            .copied()
+            .find(|p| *p == sel)
+            .unwrap_or("ollama")],
+        _ => ALL_PROVIDERS.to_vec(),
+    };
+
+    let verify_ssl = settings
+        .custom_fields
+        .get("rf_llm_verify_ssl")
+        .or_else(|| settings.custom_fields.get("verify_ssl"))
+        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+        .unwrap_or(true);
+    let ca_bundle = settings
+        .custom_fields
+        .get("ca_bundle")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            (!settings.splunk_ca_bundle.trim().is_empty())
+                .then_some(settings.splunk_ca_bundle.as_str())
+        });
+    let https_proxy = settings
+        .custom_fields
+        .get("https_proxy")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty());
+
+    let client = if probe {
+        build_http_client_with_options(&HttpClientOptions {
+            verify_ssl,
+            ca_bundle_path: ca_bundle,
+            https_proxy,
+            timeout_secs: 6,
+            connect_timeout_secs: 5,
+        })
+        .ok()
+    } else {
+        None
+    };
+
+    let mut providers_out = Vec::new();
+    for prov in targets {
+        let curated: Vec<String> = curated_models_for_provider(prov)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let eff_base = if let Some(b) = custom_base {
+            b.trim_end_matches('/').to_string()
+        } else if prov == default_provider && !settings.llm_base_url.trim().is_empty() {
+            settings
+                .llm_base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string()
+        } else {
+            default_base_url_for_provider(prov).to_string()
+        };
+        let api_key = resolve_llm_api_key(prov, secrets);
+        let configured = !api_key.is_empty() || prov == "ollama";
+        let mut ok = true;
+        let mut error = serde_json::Value::Null;
+        let mut models = curated.clone();
+
+        if probe {
+            if let Some(http) = &client {
+                match prov {
+                    "ollama" => {
+                        if let Err(e) = validate_outbound_url(&eff_base) {
+                            ok = false;
+                            error = serde_json::json!(redact_secrets(&e.to_string()));
+                        } else {
+                            match http.get(format!("{eff_base}/api/tags")).send().await {
+                                Ok(resp) if resp.status().is_success() => {
+                                    if let Ok(json) =
+                                        read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
+                                    {
+                                        let discovered: Vec<String> = json
+                                            .get("models")
+                                            .and_then(|v| v.as_array())
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|m| {
+                                                        m.get("name").and_then(|n| n.as_str())
+                                                    })
+                                                    .map(str::to_string)
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if !discovered.is_empty() {
+                                            models = discovered;
+                                        }
+                                    }
+                                }
+                                Ok(resp) => {
+                                    ok = false;
+                                    error = serde_json::json!(format!("HTTP {}", resp.status()));
+                                }
+                                Err(e) => {
+                                    ok = false;
+                                    error = serde_json::json!(redact_secrets(&e.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    "openai" | "anthropic" | "gemini" if !api_key.is_empty() => {
+                        if !can_attach_provider_key(prov, &eff_base, settings) {
+                            ok = false;
+                            error = serde_json::json!(
+                                "Refused to attach stored API key to untrusted base_url origin; save the provider endpoint in Settings first."
+                            );
+                        } else {
+                            let req_builder = match prov {
+                                "openai" => {
+                                    http.get(format!("{eff_base}/models")).bearer_auth(&api_key)
+                                }
+                                "anthropic" => http
+                                    .get(format!("{eff_base}/models"))
+                                    .header("x-api-key", &api_key)
+                                    .header("anthropic-version", "2023-06-01"),
+                                _ => http
+                                    .get(format!("{eff_base}/models"))
+                                    .header("x-goog-api-key", &api_key),
+                            };
+                            match req_builder.send().await {
+                                Ok(resp) if resp.status().is_success() => {
+                                    if let Ok(json) =
+                                        read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
+                                    {
+                                        let discovered: Vec<String> = if prov == "gemini" {
+                                            json.get("models")
+                                                .and_then(|v| v.as_array())
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|m| {
+                                                            m.get("name").and_then(|n| n.as_str())
+                                                        })
+                                                        .map(|s| {
+                                                            s.strip_prefix("models/")
+                                                                .unwrap_or(s)
+                                                                .to_string()
+                                                        })
+                                                        .take(40)
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default()
+                                        } else {
+                                            json.get("data")
+                                                .and_then(|v| v.as_array())
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|m| {
+                                                            m.get("id").and_then(|n| n.as_str())
+                                                        })
+                                                        .take(40)
+                                                        .map(str::to_string)
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default()
+                                        };
+                                        if !discovered.is_empty() {
+                                            models = discovered;
+                                        }
+                                    }
+                                }
+                                Ok(resp) => {
+                                    ok = false;
+                                    error = serde_json::json!(format!("HTTP {}", resp.status()));
+                                }
+                                Err(e) => {
+                                    ok = false;
+                                    error = serde_json::json!(redact_secrets(&e.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    "openai" | "anthropic" | "gemini" => {
+                        ok = false;
+                        error = serde_json::json!("API key not configured");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        providers_out.push(serde_json::json!({
+            "provider": prov,
+            "configured": configured,
+            "ok": ok,
+            "models": models,
+            "base_url": eff_base,
+            "error": error,
+        }));
+    }
+
+    serde_json::json!({
+        "ok": true,
+        "probed": probe,
+        "default_provider": default_provider,
+        "default_model": default_model,
+        "provider_defaults": serde_json::Value::Object(provider_defaults),
+        "providers": providers_out,
+    })
+}

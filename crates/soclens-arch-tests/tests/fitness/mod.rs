@@ -1,0 +1,2 @@
+mod tauri;
+mod workspace;

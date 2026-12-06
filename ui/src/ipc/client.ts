@@ -1,0 +1,385 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  ActiveRunInfo,
+  AdminControlledSettingItem,
+  AIPolicyConfig,
+  AiModelsCatalog,
+  AlertQueueItem,
+  AlertTriageThread,
+  AppPreferences,
+  BootstrapState,
+  Channel,
+  ChatGroup,
+  ChatMessage,
+  ChatSendOptions,
+  ChatSkillDefinition,
+  ChatToolConfig,
+  CloseoutActionResult,
+  CommitLearningProposalsResult,
+  ConnectorHealthCard,
+  ConnectorSettings,
+  CustomProviderConfig,
+  DatabaseConnectionTestResult,
+  DiscoveredTenant,
+  ForensicAuditLog,
+  KnowledgeDiscoveryReport,
+  LearningProposalCard,
+  LiveChatState,
+  OsintLookupBundle,
+  Persona,
+  ProposedLearningItem,
+  ProviderDescriptor,
+  QueueUiPrefs,
+  ShareScope,
+  SigmaConversionOutput,
+  SigmaConversionProfile,
+  SigmaLibraryEntry,
+  SocLearningEntry,
+  StructuredSettingsPayload,
+  SyncConnectorsReport,
+  ToolDefinition,
+  UiBranding,
+} from "../types";
+
+export async function ipcInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(cmd, args);
+}
+
+export async function ipcListen<T>(
+  eventName: string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
+  if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
+    return () => {};
+  }
+  return listen<T>(eventName, (evt) => handler(evt.payload));
+}
+
+export const soclensApi = {
+  getBootstrapState: () => ipcInvoke<BootstrapState>("get_bootstrap_state"),
+  createChannel: (
+    name: string,
+    kind: string,
+    topic: string,
+    isShared: boolean,
+    shareScope?: ShareScope,
+    sharedWith?: string[],
+    groupId?: string | null,
+  ) => {
+    const payload: Record<string, unknown> = { name, kind, topic, isShared };
+    if (shareScope !== undefined) payload.shareScope = shareScope;
+    if (sharedWith !== undefined) payload.sharedWith = sharedWith;
+    if (groupId !== undefined) payload.groupId = groupId;
+    return ipcInvoke<Channel>("create_channel", payload);
+  },
+  getChatMessages: (scopeType: string, scopeId: string, subId: string) =>
+    ipcInvoke<ChatMessage[]>("get_chat_messages", { scopeType, scopeId, subId }),
+  getLiveChatStates: (scopeType: string, scopeId: string, subId: string) =>
+    ipcInvoke<LiveChatState[]>("get_live_chat_states", { scopeType, scopeId, subId }),
+  sendChatMessage: (
+    scopeType: string,
+    scopeId: string,
+    subId: string,
+    prompt: string,
+    tenantId: string,
+    personaPrompt: string,
+    options?: ChatSendOptions,
+  ) => {
+    const payload: Record<string, unknown> = {
+      scopeType,
+      scopeId,
+      subId,
+      prompt,
+      tenantId,
+      personaPrompt: options?.personaPrompt ?? personaPrompt,
+      providerOverride: options?.providerOverride,
+      modelOverride: options?.modelOverride,
+      reasoningEffort: options?.reasoningEffort,
+      enableTools: options?.enableTools,
+    };
+    if (options?.toolConfig !== undefined) {
+      payload.toolConfig = options.toolConfig;
+    }
+    return ipcInvoke<ChatMessage>("send_chat_message", payload);
+  },
+  updateChannelSharing: (channelId: string, shareScope: ShareScope, sharedWith: string[]) =>
+    ipcInvoke<Channel>("update_channel_sharing", { channelId, shareScope, sharedWith }),
+  listKnownAnalysts: () => ipcInvoke<string[]>("list_known_analysts"),
+  listChatGroups: () => ipcInvoke<ChatGroup[]>("list_chat_groups"),
+  createChatGroup: (name: string, color?: string, isShared?: boolean) => {
+    const payload: Record<string, unknown> = { name };
+    if (color !== undefined) payload.color = color;
+    if (isShared !== undefined) payload.isShared = isShared;
+    return ipcInvoke<ChatGroup>("create_chat_group", payload);
+  },
+  updateChatGroup: (
+    groupId: string,
+    updates: { name?: string; color?: string; isCollapsed?: boolean; sortOrder?: number },
+  ) => {
+    const payload: Record<string, unknown> = { groupId };
+    if (updates.name !== undefined) payload.name = updates.name;
+    if (updates.color !== undefined) payload.color = updates.color;
+    if (updates.isCollapsed !== undefined) payload.isCollapsed = updates.isCollapsed;
+    if (updates.sortOrder !== undefined) payload.sortOrder = updates.sortOrder;
+    return ipcInvoke<ChatGroup>("update_chat_group", payload);
+  },
+  deleteChatGroup: (groupId: string) => ipcInvoke<void>("delete_chat_group", { groupId }),
+  assignChannelGroup: (channelId: string, groupId: string | null) =>
+    ipcInvoke<Channel>("assign_channel_group", { channelId, groupId }),
+  renameChannel: (channelId: string, name: string) =>
+    ipcInvoke<Channel>("rename_channel", { channelId, name }),
+  deleteChannel: (channelId: string) =>
+    ipcInvoke<void>("delete_channel", { channelId }),
+  clearChannelMessages: (channelId: string) =>
+    ipcInvoke<void>("clear_channel_messages", { channelId }),
+  duplicateChannel: (channelId: string) =>
+    ipcInvoke<Channel>("duplicate_channel", { channelId }),
+  setChannelPinned: (channelId: string, pinned: boolean) =>
+    ipcInvoke<Channel>("set_channel_pinned", { channelId, pinned }),
+  markChannelRead: (channelId: string) =>
+    ipcInvoke<Channel>("mark_channel_read", { channelId }),
+  renameAlertThread: (threadId: string, title: string) =>
+    ipcInvoke<AlertTriageThread>("rename_alert_thread", { threadId, title }),
+  deleteAlertThread: (threadId: string) =>
+    ipcInvoke<void>("delete_alert_thread", { threadId }),
+  listChatSkills: () => ipcInvoke<ChatSkillDefinition[]>("list_chat_skills"),
+  autoNameChat: (scopeType: string, scopeId: string, subId: string, force?: boolean) => {
+    const payload: Record<string, unknown> = { scopeType, scopeId, subId };
+    if (force !== undefined) payload.force = force;
+    return ipcInvoke<string>("auto_name_chat", payload);
+  },
+  listAvailableTools: () => ipcInvoke<ToolDefinition[]>("list_available_tools"),
+  getChatToolConfig: (scopeType: string, scopeId: string, subId: string) =>
+    ipcInvoke<ChatToolConfig>("get_chat_tool_config", { scopeType, scopeId, subId }),
+  setChatToolConfig: (
+    scopeType: string,
+    scopeId: string,
+    subId: string,
+    config: ChatToolConfig,
+  ) => ipcInvoke<ChatToolConfig>("set_chat_tool_config", { scopeType, scopeId, subId, config }),
+  updateTypingPresence: (scopeType: string, scopeId: string, subId: string, active: boolean) =>
+    ipcInvoke<void>("update_typing_presence", { scopeType, scopeId, subId, active }),
+  setKillSwitch: (engaged: boolean) => ipcInvoke<boolean>("set_kill_switch", { engaged }),
+  stopAiRun: (runId: string) => ipcInvoke<boolean>("stop_ai_run", { runId }),
+  listActiveRuns: () => ipcInvoke<ActiveRunInfo[]>("list_active_runs"),
+  listQueueItems: () => ipcInvoke<AlertQueueItem[]>("list_queue_items"),
+  assignAlertToSelf: (alertId: string) =>
+    ipcInvoke<AlertQueueItem>("assign_alert_to_self", { alertId }),
+  getAlertThreads: (alertId: string) =>
+    ipcInvoke<AlertTriageThread[]>("get_alert_threads", { alertId }),
+  createAlertThread: (alertId: string, title: string) =>
+    ipcInvoke<AlertTriageThread>("create_alert_thread", { alertId, title }),
+  closeoutAlert: (alertId: string, status: string, disposition: string, comment: string) =>
+    ipcInvoke<void>("closeout_alert", { alertId, status, disposition, comment }),
+  listAlertProviders: () => ipcInvoke<ProviderDescriptor[]>("list_alert_providers"),
+  saveCustomProvider: (config: CustomProviderConfig) =>
+    ipcInvoke<ProviderDescriptor>("save_custom_provider", { config }),
+  deleteCustomProvider: (providerId: string) =>
+    ipcInvoke<void>("delete_custom_provider", { providerId }),
+  importAlertPayload: (
+    payload: string,
+    options?: {
+      formatHint?: string;
+      providerId?: string;
+      tenantId?: string;
+      autoTriage?: boolean;
+    },
+  ) => {
+    const args: Record<string, unknown> = { payload };
+    if (options?.formatHint !== undefined) args.formatHint = options.formatHint;
+    if (options?.providerId !== undefined) args.providerId = options.providerId;
+    if (options?.tenantId !== undefined) args.tenantId = options.tenantId;
+    if (options?.autoTriage !== undefined) args.autoTriage = options.autoTriage;
+    return ipcInvoke<AlertQueueItem[]>("import_alert_payload", args);
+  },
+  runAlertAiTriage: (alertId: string, force?: boolean) => {
+    const args: Record<string, unknown> = { alertId };
+    if (force !== undefined) args.force = force;
+    return ipcInvoke<AlertQueueItem>("run_alert_ai_triage", args);
+  },
+  refineCloseoutNote: (
+    alertId: string,
+    currentNote: string,
+    style: string,
+    disposition: string,
+  ) =>
+    ipcInvoke<string>("refine_closeout_note", {
+      alertId,
+      currentNote,
+      style,
+      disposition,
+    }),
+  executeProviderAction: (args: {
+    alertId: string;
+    actionId: string;
+    status: string;
+    disposition: string;
+    comment: string;
+    teachKnowledge?: boolean;
+    extraParams?: Record<string, unknown>;
+  }) => {
+    const payload: Record<string, unknown> = {
+      alertId: args.alertId,
+      actionId: args.actionId,
+      status: args.status,
+      disposition: args.disposition,
+      comment: args.comment,
+    };
+    if (args.teachKnowledge !== undefined) payload.teachKnowledge = args.teachKnowledge;
+    if (args.extraParams !== undefined) payload.extraParams = args.extraParams;
+    return ipcInvoke<CloseoutActionResult>("execute_provider_action", payload);
+  },
+  bulkCloseoutAlerts: (args: {
+    alertIds: string[];
+    status?: string;
+    disposition?: string;
+    comment?: string;
+    useAiDrafts?: boolean;
+  }) => {
+    const payload: Record<string, unknown> = { alertIds: args.alertIds };
+    if (args.status !== undefined) payload.status = args.status;
+    if (args.disposition !== undefined) payload.disposition = args.disposition;
+    if (args.comment !== undefined) payload.comment = args.comment;
+    if (args.useAiDrafts !== undefined) payload.useAiDrafts = args.useAiDrafts;
+    return ipcInvoke<CloseoutActionResult[]>("bulk_closeout_alerts", payload);
+  },
+  findSimilarAlerts: (alertId: string) =>
+    ipcInvoke<AlertQueueItem[]>("find_similar_alerts", { alertId }),
+  fetchAlertNotes: (alertId: string) =>
+    ipcInvoke<AlertQueueItem>("fetch_alert_notes", { alertId }),
+  addAlertNote: (alertId: string, note: string) =>
+    ipcInvoke<CloseoutActionResult>("add_alert_note", { alertId, note }),
+  convertSigma: (yaml: string, profile: SigmaConversionProfile) =>
+    ipcInvoke<SigmaConversionOutput[]>("convert_sigma", { yaml, profile }),
+  listSigmaLibrary: () => ipcInvoke<SigmaLibraryEntry[]>("list_sigma_library"),
+  scanSigmaFolder: (folderPath: string) =>
+    ipcInvoke<SigmaLibraryEntry[]>("scan_sigma_folder", { folderPath }),
+  exportSigmaBulk: (inputDir: string, outputDir: string, profile: SigmaConversionProfile) =>
+    ipcInvoke<{ total_rules: number; exported_rules: number; generated_files: string[] }>(
+      "export_sigma_bulk",
+      { inputDir, outputDir, profile },
+    ),
+  dryRunSplunkQuery: (spl: string) => ipcInvoke<Record<string, unknown>>("dry_run_splunk_query", { spl }),
+  lookupIocIntel: (indicator: string) => ipcInvoke<OsintLookupBundle>("lookup_ioc_intel", { indicator }),
+  syncConnectorsNow: () => ipcInvoke<number>("sync_connectors_now"),
+  syncConnectorsDetailed: () => ipcInvoke<SyncConnectorsReport>("sync_connectors_detailed"),
+  hydratePamSecrets: (
+    provider: string,
+    baseUrl: string,
+    authToken: string,
+    secretPath: string,
+    verifySsl?: boolean,
+  ) =>
+    ipcInvoke<number>("hydrate_pam_secrets", {
+      provider,
+      baseUrl,
+      authToken,
+      secretPath,
+      verifySsl,
+    }),
+  startCopilotOauth: (tenantId: string, clientId: string) =>
+    ipcInvoke<{ user_code: string; verification_uri: string; message: string }>(
+      "start_copilot_oauth",
+      { tenantId, clientId },
+    ),
+  configureDatabaseBackend: (postgresUrl?: string) =>
+    ipcInvoke<string>("configure_database_backend", { postgresUrl }),
+  testDatabaseConnection: (postgresUrl?: string, dbBackend?: string) =>
+    ipcInvoke<DatabaseConnectionTestResult>("test_database_connection", { postgresUrl, dbBackend }),
+  listAiModels: (provider?: string, baseUrl?: string, probe?: boolean) =>
+    ipcInvoke<AiModelsCatalog>("list_ai_models", { provider, baseUrl, probe }),
+  testConnectorHealth: (live?: boolean) =>
+    live === undefined
+      ? ipcInvoke<ConnectorHealthCard[]>("test_connector_health")
+      : ipcInvoke<ConnectorHealthCard[]>("test_connector_health", { live }),
+  listDiscoveredTenants: () => ipcInvoke<DiscoveredTenant[]>("list_discovered_tenants"),
+  runKnowledgeDiscovery: () => ipcInvoke<KnowledgeDiscoveryReport>("run_knowledge_discovery"),
+  listAdminControlledSettings: (profile?: string) =>
+    ipcInvoke<AdminControlledSettingItem[]>("list_admin_controlled_settings", { profile }),
+  upsertAdminControlledSetting: (args: {
+    profile?: string;
+    key: string;
+    value: string;
+    category?: string;
+    isSensitive?: boolean;
+    lockedForAnalysts?: boolean;
+  }) => {
+    const payload: Record<string, unknown> = { key: args.key, value: args.value };
+    if (args.profile !== undefined) payload.profile = args.profile;
+    if (args.category !== undefined) payload.category = args.category;
+    if (args.isSensitive !== undefined) payload.isSensitive = args.isSensitive;
+    if (args.lockedForAnalysts !== undefined) payload.lockedForAnalysts = args.lockedForAnalysts;
+    return ipcInvoke<AdminControlledSettingItem[]>("upsert_admin_controlled_setting", payload);
+  },
+  deleteAdminControlledSetting: (key: string, profile?: string) => {
+    const payload: Record<string, unknown> = { key };
+    if (profile !== undefined) payload.profile = profile;
+    return ipcInvoke<AdminControlledSettingItem[]>("delete_admin_controlled_setting", payload);
+  },
+  rehydrateSettings: (profile?: string) =>
+    ipcInvoke<BootstrapState>("rehydrate_settings", { profile }),
+  listPersonas: () => ipcInvoke<Persona[]>("list_personas"),
+  upsertPersona: (persona: Persona) => ipcInvoke<Persona>("upsert_persona", { persona }),
+  listKnowledge: (tenantId?: string, statusFilter?: string) =>
+    ipcInvoke<SocLearningEntry[]>("list_knowledge", { tenantId, statusFilter }),
+  addKnowledgeEntry: (args: {
+    tenantId: string;
+    tenantField: string;
+    category: string;
+    title: string;
+    lesson: string;
+    tags: string[];
+    status?: string;
+  }) => ipcInvoke<SocLearningEntry>("add_knowledge_entry", args),
+  reviewKnowledgeItem: (id: string, status: string) =>
+    ipcInvoke<void>("review_knowledge_item", { id, status }),
+  commitLearningProposals: (
+    messageId: string,
+    items: ProposedLearningItem[],
+    targetStatus?: "approved" | "pending",
+  ) =>
+    ipcInvoke<CommitLearningProposalsResult>("commit_learning_proposals", {
+      messageId,
+      items,
+      targetStatus,
+    }),
+  dismissLearningProposal: (messageId: string) =>
+    ipcInvoke<LearningProposalCard>("dismiss_learning_proposal", { messageId }),
+  listAuditLogs: () => ipcInvoke<ForensicAuditLog[]>("list_audit_logs"),
+  saveSettings: (payload: {
+    settings: ConnectorSettings;
+    policy: AIPolicyConfig;
+    preferences: AppPreferences;
+    branding: UiBranding;
+    secrets?: Record<string, string>;
+    vaultPassphrase?: string;
+  }) => ipcInvoke<BootstrapState>("save_settings", { payload }),
+  getStructuredSettings: (profile?: string) =>
+    ipcInvoke<StructuredSettingsPayload>("get_structured_settings", { profile }),
+  saveStructuredSettings: (
+    profile: string,
+    updates: Record<string, string>,
+    clearKeys: string[],
+  ) => ipcInvoke<BootstrapState>("save_structured_settings", { profile, updates, clearKeys }),
+  switchOrCreateProfile: (profile: string) =>
+    ipcInvoke<BootstrapState>("switch_or_create_profile", { profile }),
+  importSettingsFromPath: (path: string) =>
+    ipcInvoke<BootstrapState>("import_settings_from_path", { path }),
+  saveUiPrefs: (themeId: string, navLayout: string, uiZoom?: number, textScale?: number) => {
+    const payload: Record<string, unknown> = { themeId, navLayout };
+    if (uiZoom !== undefined) payload.uiZoom = uiZoom;
+    if (textScale !== undefined) payload.textScale = textScale;
+    return ipcInvoke<void>("save_ui_prefs", payload);
+  },
+  getUiPrefs: () =>
+    ipcInvoke<{
+      analyst_theme: string;
+      nav_layout: string;
+      ui_zoom?: number;
+      text_scale?: number;
+      queue_prefs?: Partial<QueueUiPrefs>;
+    }>("get_ui_prefs"),
+  saveQueueUiPrefs: (prefs: Partial<QueueUiPrefs>) =>
+    ipcInvoke<Record<string, unknown>>("save_queue_ui_prefs", { prefs }),
+};

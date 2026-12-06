@@ -7,16 +7,9 @@ on:
       - ".github/workflows/security-badges.yml"
       - ".github/workflows/codeql.yml"
       - ".github/dependabot.yml"
-      - "scripts/update_security_badges.py"
-      - "pyproject.toml"
-      - "uv.lock"
-  workflow_run:
-    workflows:
-      - "CodeQL"
-      - "Leak Guard"
-      - "Scorecard supply-chain security"
-    types: [completed]
-    branches: ["main"]
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "ui/package.json"
   schedule:
     - cron: "15 */6 * * *"
   workflow_dispatch:
@@ -30,12 +23,10 @@ permissions: {}
 jobs:
   update-badges:
     name: Update live security badge endpoints
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       security-events: read
-      vulnerability-alerts: read
       actions: read
 
     steps:
@@ -43,11 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
+          persist-credentials: false
 
       - name: Generate live security badge JSONs
         env:
@@ -55,17 +42,30 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           BADGES_OUT_DIR: ${{ runner.temp }}/badges
         run: |
-          python3 scripts/update_security_badges.py --output-dir "$BADGES_OUT_DIR"
+          mkdir -p "$BADGES_OUT_DIR"
+          CODEQL_OPEN=$(gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&per_page=100" --jq 'length' 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          DEP_OPEN=$(gh api --paginate "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" --jq 'length' 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          CODEQL_COLOR="brightgreen"
+          if [ "$CODEQL_OPEN" -gt 0 ]; then CODEQL_COLOR="red"; fi
+          DEP_COLOR="brightgreen"
+          if [ "$DEP_OPEN" -gt 0 ]; then DEP_COLOR="red"; fi
+          printf '{"schemaVersion":1,"label":"codeql alerts","message":"%s","color":"%s"}\n' "$CODEQL_OPEN" "$CODEQL_COLOR" > "$BADGES_OUT_DIR/codeql-alerts.json"
+          printf '{"schemaVersion":1,"label":"codeql coverage","message":"Rust + TS + Actions","color":"blue"}\n' > "$BADGES_OUT_DIR/codeql-coverage.json"
+          printf '{"schemaVersion":1,"label":"dependabot alerts","message":"%s","color":"%s"}\n' "$DEP_OPEN" "$DEP_COLOR" > "$BADGES_OUT_DIR/dependabot-alerts.json"
+          printf '{"schemaVersion":1,"label":"dependency updates","message":"cargo + npm + actions","color":"blue"}\n' > "$BADGES_OUT_DIR/dependabot-updates.json"
+          printf '# Security Badges\nAuto-generated telemetry endpoints.\n' > "$BADGES_OUT_DIR/README.md"
 
       - name: Publish updated endpoints to badges branch
         env:
+          GH_TOKEN: ${{ github.token }}
           BADGES_OUT_DIR: ${{ runner.temp }}/badges
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
 
-          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
-            git fetch --depth=1 origin badges
+          if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
+            git -c "http.https://github.com/.extraheader=$AUTH_HEADER" fetch --depth=1 origin badges
             git checkout -B badges FETCH_HEAD
           else
             git checkout --orphan badges
@@ -81,4 +81,4 @@ jobs:
           fi
 
           git commit -m "chore(badges): update live security badge endpoints"
-          git push origin HEAD:refs/heads/badges
+          git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push origin HEAD:refs/heads/badges

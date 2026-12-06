@@ -1,0 +1,16 @@
+[package]
+name = "soclens-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+serde_json = { workspace = true }
+soclens-core = { path = "../soclens-core" }
+soclens-secrets = { path = "../soclens-secrets" }
+soclens-sigma = { path = "../soclens-sigma" }
+
+[[bin]]
+name = "soclens-cli"
+path = "src/main.rs"

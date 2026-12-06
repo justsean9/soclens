@@ -13,8 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   analyze-language:
@@ -30,33 +29,44 @@ jobs:
       matrix:
         include:
           - language: actions
-            build-mode: none
             os: ubuntu-latest
           - language: javascript-typescript
-            build-mode: none
             os: ubuntu-latest
-          - language: python
-            build-mode: none
+          - language: rust
             os: ubuntu-latest
-          - language: c-cpp
-            build-mode: manual
-            os: ubuntu-latest
-          # Swift CodeQL (macos-latest) temporarily disabled due to macOS runner queue timeouts.
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Tauri Linux dependencies for Rust CodeQL build
+        if: matrix.language == 'rust'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config libdbus-1-dev libgtk-3-dev
+
+      - name: Set up Node.js for Tauri frontendDist prerequisite
+        if: matrix.language == 'rust'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Build UI dist for Tauri compile context
+        if: matrix.language == 'rust'
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+
+      - name: Set up Rust stable for CodeQL Rust autobuild
+        if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-
-      - name: Build native Linux webview helper (C)
-        if: matrix.language == 'c-cpp'
-        run: |
-          gcc -O2 -Wall -Wextra scripts/native/linux_webview.c -o "$RUNNER_TEMP/soclens-webview" -ldl
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
@@ -76,8 +86,30 @@ jobs:
       - name: Enforce zero CodeQL alerts
         env:
           CODEQL_LANGUAGE: ${{ matrix.language }}
+          SARIF_FILE: ${{ runner.temp }}/post-sarif/upload.sarif
         run: |
-          python3 scripts/check_codeql_sarif.py --label "$CODEQL_LANGUAGE" "$RUNNER_TEMP/post-sarif/upload.sarif"
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+
+          label = os.environ["CODEQL_LANGUAGE"]
+          sarif_path = pathlib.Path(os.environ["SARIF_FILE"])
+          data = json.loads(sarif_path.read_text(encoding="utf-8"))
+          active = []
+          for run in data.get("runs") or []:
+              for res in run.get("results") or []:
+                  sups = res.get("suppressions") or []
+                  if any(isinstance(s, dict) and s.get("status", "accepted") != "rejected" for s in sups):
+                      continue
+                  rule = res.get("ruleId") or "unknown"
+                  msg = ((res.get("message") or {}).get("text") or "").splitlines()[0][:160]
+                  active.append(f"{rule}: {msg}")
+          if active:
+              print(f"CodeQL zero-alert gate FAILED ({label}): {len(active)} active alert(s)", file=sys.stderr)
+              for item in active[:50]:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+          print(f"CodeQL zero-alert gate PASSED ({label}): 0 active alerts.")
+          PY
 
   analyze:
     name: Upload CodeQL SARIF
@@ -90,9 +122,6 @@ jobs:
       security-events: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
       - name: Download SARIF artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -108,9 +137,30 @@ jobs:
       - name: Verify all CodeQL analyses passed with zero alerts
         env:
           MATRIX_RESULT: ${{ needs.analyze-language.result }}
+          SARIF_DIR: ${{ runner.temp }}/sarifs
         run: |
-          python3 scripts/check_codeql_sarif.py --label "combined" "$RUNNER_TEMP/sarifs"
-          if [ "$MATRIX_RESULT" != "success" ]; then
-            echo "[-] One or more CodeQL language analysis jobs failed (result=$MATRIX_RESULT)." >&2
-            exit 1
-          fi
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+
+          sarif_dir = pathlib.Path(os.environ["SARIF_DIR"])
+          sarif_files = sorted(sarif_dir.rglob("*.sarif"))
+          if not sarif_files:
+              print("No SARIF files found in downloaded artifacts.", file=sys.stderr)
+              sys.exit(2)
+          total_active = 0
+          for p in sarif_files:
+              data = json.loads(p.read_text(encoding="utf-8"))
+              for run in data.get("runs") or []:
+                  for res in run.get("results") or []:
+                      sups = res.get("suppressions") or []
+                      if any(isinstance(s, dict) and s.get("status", "accepted") != "rejected" for s in sups):
+                          continue
+                      total_active += 1
+          if total_active > 0:
+              print(f"Combined CodeQL zero-alert gate FAILED: {total_active} active alert(s).", file=sys.stderr)
+              sys.exit(1)
+          if os.environ.get("MATRIX_RESULT") != "success":
+              print(f"One or more CodeQL matrix jobs failed (result={os.environ.get('MATRIX_RESULT')}).", file=sys.stderr)
+              sys.exit(1)
+          print(f"Combined CodeQL zero-alert gate PASSED across {len(sarif_files)} SARIF file(s).")
+          PY

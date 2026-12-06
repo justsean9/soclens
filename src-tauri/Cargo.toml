@@ -1,0 +1,34 @@
+[package]
+name = "soclens-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SOCLens Native Slack/Discord-Style Desktop Application (Zero Webserver Backends)"
+
+[[bin]]
+name = "soclens"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { workspace = true }
+dirs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+soclens-ai = { path = "../crates/soclens-ai" }
+soclens-cli = { path = "../crates/soclens-cli" }
+soclens-connectors = { path = "../crates/soclens-connectors" }
+soclens-core = { path = "../crates/soclens-core" }
+soclens-secrets = { path = "../crates/soclens-secrets" }
+soclens-sigma = { path = "../crates/soclens-sigma" }
+soclens-storage = { path = "../crates/soclens-storage" }
+sqlx = { workspace = true }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tokio = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }

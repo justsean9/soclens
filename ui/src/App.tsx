@@ -1,0 +1,1036 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CommandPaletteModal } from "./components/shell/CommandPaletteModal";
+import { ShortcutsModal } from "./components/shell/ShortcutsModal";
+import { Topbar } from "./components/shell/Topbar";
+import { Button } from "./components/ui/button";
+import { useQueueActions } from "./hooks/useQueueActions";
+import { ipcListen, soclensApi } from "./ipc/client";
+import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
+import {
+  applyUiZoomAndTextScale,
+  clampTextScale,
+  clampUiZoom,
+  DEFAULT_TEXT_SCALE,
+  DEFAULT_UI_ZOOM,
+  stepUiZoom,
+} from "./lib/uiZoom";
+import { applyTheme, SOCLENS_THEMES } from "./themes";
+import type {
+  ActiveRunInfo,
+  AIPolicyConfig,
+  AlertQueueItem,
+  AlertTriageThread,
+  AppPreferences,
+  BootstrapState,
+  ChatMessage,
+  ChatSendOptions,
+  ChatSkillDefinition,
+  FocusedQueueContext,
+  LiveChatState,
+  PendingTileTarget,
+  Persona,
+  QueueUiPrefs,
+  ViewId,
+  WorkspaceSyncEvent,
+} from "./types";
+import { AdminView } from "./views/AdminView";
+import { ForensicLogsView } from "./views/ForensicLogsView";
+import { FreeChatView } from "./views/FreeChatView";
+import { KnowledgeView } from "./views/KnowledgeView";
+import { QueueCloseoutView } from "./views/QueueCloseoutView";
+import { SettingsView } from "./views/SettingsView";
+
+const DEFAULT_THEME_ID = SOCLENS_THEMES[0]?.id ?? "default";
+const VIEW_KEYS: Record<string, ViewId> = {
+  "1": "free-chat",
+  "2": "queue-chat",
+  "3": "settings",
+  "4": "admin",
+  "5": "logs",
+  "6": "knowledge",
+};
+
+export function App() {
+  const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+  const [activeView, setActiveView] = useState<ViewId>("free-chat");
+  const [navLayout, setNavLayout] = useState<"horizontal" | "vertical">("horizontal");
+  const [verticalNavOpen, setVerticalNavOpen] = useState(false);
+  const [activeThemeId, setActiveThemeId] = useState<string>(DEFAULT_THEME_ID);
+  const [uiZoom, setUiZoom] = useState<number>(DEFAULT_UI_ZOOM);
+  const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [statusBanner, setStatusBanner] = useState("");
+  const [bootstrapError, setBootstrapError] = useState("");
+  const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
+  const [pendingKnowledgeCount, setPendingKnowledgeCount] = useState(0);
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [chatSkills, setChatSkills] = useState<ChatSkillDefinition[]>([]);
+  const [activeRuns, setActiveRuns] = useState<ActiveRunInfo[]>([]);
+  const [logsRunFilter, setLogsRunFilter] = useState<string | undefined>(undefined);
+
+  const [activeChannelId, setActiveChannelId] = useState("");
+  const [freeMessages, setFreeMessages] = useState<ChatMessage[]>([]);
+  const [freeLiveStates, setFreeLiveStates] = useState<LiveChatState[]>([]);
+  const [syncRevision, setSyncRevision] = useState(0);
+  const [toolConfigRevision, setToolConfigRevision] = useState(0);
+  const [pendingTileTarget, setPendingTileTarget] = useState<PendingTileTarget | null>(null);
+  const [chatErrors, setChatErrors] = useState<Record<string, string>>({});
+
+  const [selectedAlert, setSelectedAlert] = useState<AlertQueueItem | null>(null);
+  const [alertThreads, setAlertThreads] = useState<AlertTriageThread[]>([]);
+  const [activeQueueThreadId, setActiveQueueThreadId] = useState("default");
+  const [focusedQueueContext, setFocusedQueueContext] = useState<FocusedQueueContext | null>(null);
+  const [queueMessages, setQueueMessages] = useState<ChatMessage[]>([]);
+  const [queueLiveStates, setQueueLiveStates] = useState<LiveChatState[]>([]);
+  const [initialQueuePrefs, setInitialQueuePrefs] = useState<Partial<QueueUiPrefs> | null>(null);
+
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+  const activeChannelRef = useRef(activeChannelId);
+  activeChannelRef.current = activeChannelId;
+  const focusedQueueContextRef = useRef(focusedQueueContext);
+  focusedQueueContextRef.current = focusedQueueContext;
+  const pendingQueueThreadIdRef = useRef<string | null>(null);
+  const selectedAlertIdRef = useRef(selectedAlert?.id ?? "");
+  selectedAlertIdRef.current = selectedAlert?.id ?? "";
+  const activeQueueThreadRef = useRef(activeQueueThreadId);
+  activeQueueThreadRef.current = activeQueueThreadId;
+  const activeThemeRef = useRef(activeThemeId);
+  activeThemeRef.current = activeThemeId;
+  const navLayoutRef = useRef(navLayout);
+  navLayoutRef.current = navLayout;
+  const uiZoomRef = useRef(uiZoom);
+  uiZoomRef.current = uiZoom;
+  const textScaleRef = useRef(textScale);
+  textScaleRef.current = textScale;
+  const startupSyncTriggeredRef = useRef(false);
+
+  const loadPendingKnowledge = useCallback(async () => {
+    try {
+      const pending = await soclensApi.listKnowledge(undefined, "pending");
+      setPendingKnowledgeCount(Array.isArray(pending) ? pending.length : 0);
+    } catch { /* ignore */ }
+  }, []);
+
+  const refreshPersonas = useCallback(async () => {
+    try {
+      const list = await soclensApi.listPersonas();
+      if (Array.isArray(list)) setPersonas(list);
+    } catch { /* ignore */ }
+  }, []);
+
+  const refreshActiveRuns = useCallback(async () => {
+    try {
+      const runs = await soclensApi.listActiveRuns();
+      if (Array.isArray(runs)) setActiveRuns(runs);
+    } catch { /* ignore */ }
+  }, []);
+
+  const applyBootstrap = useCallback((state: BootstrapState) => {
+    setBootstrap(state);
+    if (Array.isArray(state.active_runs)) setActiveRuns(state.active_runs);
+    setActiveChannelId((prev) => (prev && state.channels.some((c) => c.id === prev) ? prev : state.channels[0]?.id ?? ""));
+    setSelectedAlert((prev) => (prev ? state.queue_items.find((q) => q.id === prev.id) ?? null : null));
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      setBootstrapError("");
+      const state = await soclensApi.getBootstrapState();
+      applyBootstrap(state);
+      void loadPendingKnowledge();
+    } catch (err) {
+      setBootstrapError(String(err));
+    }
+  }, [applyBootstrap, loadPendingKnowledge]);
+
+  const queueActions = useQueueActions({
+    initialQueuePrefs,
+    onStatus: setStatusBanner,
+    onRefreshBootstrap: loadBootstrap,
+    onAlertMutated: (alert) => {
+      setSelectedAlert((prev) => (prev?.id === alert.id ? alert : prev));
+      setBootstrap((prev) =>
+        prev ? { ...prev, queue_items: prev.queue_items.map((q) => (q.id === alert.id ? alert : q)) } : prev,
+      );
+    },
+  });
+
+  const runLiveConnectorSync = useCallback(async (silentOnZero = false) => {
+    try {
+      const detailed = await soclensApi.syncConnectorsDetailed();
+      if (detailed && typeof detailed === "object" && "total_synced" in detailed) {
+        const { summary, hasErrors } = formatSyncReportSummary(detailed);
+        if (detailed.total_synced > 0 || !silentOnZero || hasErrors) {
+          setStatusBanner(summary);
+        }
+        return detailed.total_synced;
+      }
+      const count = await soclensApi.syncConnectorsNow();
+      const safeCount = typeof count === "number" ? count : 0;
+      if (safeCount > 0 || !silentOnZero) {
+        setStatusBanner(`Synced ${safeCount} queue item(s).`);
+      }
+      return safeCount;
+    } catch (err) {
+      setStatusBanner(`Connector sync failed: ${String(err)}`);
+      return 0;
+    }
+  }, []);
+
+  const handleWorkspaceRefresh = useCallback(async () => {
+    setRefreshingWorkspace(true);
+    try {
+      const rehydrated = await soclensApi.rehydrateSettings().catch(() => null);
+      if (rehydrated && typeof rehydrated === "object" && "settings" in rehydrated) {
+        applyBootstrap(rehydrated);
+      }
+      await runLiveConnectorSync(false);
+      await loadBootstrap();
+      await Promise.all([refreshActiveRuns(), refreshPersonas(), loadPendingKnowledge()]);
+    } catch (err) {
+      setStatusBanner(`Workspace refresh failed: ${String(err)}`);
+    } finally {
+      setRefreshingWorkspace(false);
+    }
+  }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, runLiveConnectorSync]);
+
+  useEffect(() => {
+    if (!bootstrap || startupSyncTriggeredRef.current) return;
+    if (!Array.isArray(bootstrap.configured_secrets)) return;
+    const readiness = computeKeyReadiness(bootstrap);
+    if (!readiness.hasConnectorKeys) return;
+    startupSyncTriggeredRef.current = true;
+    void runLiveConnectorSync(true).then((synced) => {
+      if (synced > 0) void loadBootstrap();
+    });
+  }, [bootstrap, loadBootstrap, runLiveConnectorSync]);
+
+  useEffect(() => {
+    void loadBootstrap();
+    void refreshPersonas();
+    void refreshActiveRuns();
+    void soclensApi
+      .listChatSkills()
+      .then((skills) => {
+        if (Array.isArray(skills)) setChatSkills(skills);
+      })
+      .catch(() => { /* ignore */ });
+    void soclensApi
+      .getUiPrefs()
+      .then((prefs) => {
+        const themeId = prefs?.analyst_theme || DEFAULT_THEME_ID;
+        const zoom = clampUiZoom(prefs?.ui_zoom);
+        const scale = clampTextScale(prefs?.text_scale);
+        setActiveThemeId(themeId);
+        setNavLayout(prefs?.nav_layout === "vertical" ? "vertical" : "horizontal");
+        setUiZoom(zoom);
+        setTextScale(scale);
+        if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
+        applyTheme(themeId);
+        applyUiZoomAndTextScale(zoom, scale);
+      })
+      .catch(() => {
+        applyTheme(DEFAULT_THEME_ID);
+        applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
+      });
+  }, []);
+
+  const refreshFreeChat = useCallback(async (channelId: string) => {
+    if (!channelId) return;
+    try {
+      const [msgs, live] = await Promise.all([
+        soclensApi.getChatMessages("channel", channelId, "default"),
+        soclensApi.getLiveChatStates("channel", channelId, "default"),
+      ]);
+      setFreeMessages(Array.isArray(msgs) ? msgs : []);
+      setFreeLiveStates(Array.isArray(live) ? live : []);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    if (activeChannelId) void refreshFreeChat(activeChannelId);
+  }, [activeChannelId, refreshFreeChat]);
+
+  const refreshQueueChat = useCallback(async (alertId: string, threadId: string) => {
+    try {
+      const [msgs, live] = await Promise.all([
+        soclensApi.getChatMessages("queue", alertId, threadId),
+        soclensApi.getLiveChatStates("queue", alertId, threadId),
+      ]);
+      setQueueMessages(Array.isArray(msgs) ? msgs : []);
+      setQueueLiveStates(Array.isArray(live) ? live : []);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedAlert) {
+      setAlertThreads([]);
+      setQueueMessages([]);
+      setQueueLiveStates([]);
+      return;
+    }
+    void soclensApi.getAlertThreads(selectedAlert.id).then((threads) => {
+      const safe = Array.isArray(threads) ? threads : [];
+      setAlertThreads(safe);
+      const requested = pendingQueueThreadIdRef.current;
+      pendingQueueThreadIdRef.current = null;
+      const nextThread =
+        requested && safe.some((t) => t.id === requested)
+          ? requested
+          : safe[0]?.id ?? "default";
+      setActiveQueueThreadId(nextThread);
+      void refreshQueueChat(selectedAlert.id, nextThread);
+    });
+  }, [selectedAlert?.id, refreshQueueChat]);
+
+  useEffect(() => {
+    if (selectedAlert && activeQueueThreadId) {
+      void refreshQueueChat(selectedAlert.id, activeQueueThreadId);
+    }
+  }, [selectedAlert?.id, activeQueueThreadId, refreshQueueChat]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+    void ipcListen<WorkspaceSyncEvent>("workspace:sync_event", (evt) => {
+      if (disposed || !evt) return;
+      void refreshActiveRuns();
+
+      if (
+        evt.event_type === "channels_updated" ||
+        evt.event_type === "channel_updated" ||
+        evt.event_type === "group_updated"
+      ) {
+        void loadBootstrap();
+        setSyncRevision((v) => v + 1);
+      } else if (evt.event_type === "thread_updated") {
+        const alertId = selectedAlertIdRef.current;
+        if (alertId && evt.scope_id === alertId) {
+          void soclensApi.getAlertThreads(alertId).then((threads) => {
+            if (!disposed && Array.isArray(threads)) setAlertThreads(threads);
+          });
+        }
+        setSyncRevision((v) => v + 1);
+      } else if (evt.event_type === "tool_config_updated") {
+        setToolConfigRevision((v) => v + 1);
+        void loadBootstrap();
+      } else if (evt.scope_type === "knowledge" || evt.event_type === "knowledge_updated") {
+        void loadPendingKnowledge();
+        setSyncRevision((v) => v + 1);
+      } else if (evt.event_type === "queue_updated" || evt.event_type === "alert_updated") {
+        void loadBootstrap();
+      }
+
+      if (evt.scope_type === "channel") {
+        setSyncRevision((v) => v + 1);
+        const chId = activeChannelRef.current;
+        const isFocusedChannel =
+          activeViewRef.current === "free-chat" &&
+          Boolean(evt.scope_id) &&
+          evt.scope_id === chId &&
+          focusedQueueContextRef.current === null;
+        if (evt.event_type === "chat_message_created" && evt.scope_id) {
+          if (isFocusedChannel) {
+            void soclensApi.markChannelRead(evt.scope_id).catch(() => {});
+            setBootstrap((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    channels: prev.channels.map((c) =>
+                      c.id === evt.scope_id ? { ...c, unread_count: 0 } : c,
+                    ),
+                  }
+                : prev,
+            );
+          } else {
+            setBootstrap((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    channels: prev.channels.map((c) =>
+                      c.id === evt.scope_id
+                        ? { ...c, unread_count: (c.unread_count ?? 0) + 1 }
+                        : c,
+                    ),
+                  }
+                : prev,
+            );
+          }
+        }
+        if (chId && (!evt.scope_id || evt.scope_id === chId)) void refreshFreeChat(chId);
+      } else if (evt.scope_type === "queue") {
+        setSyncRevision((v) => v + 1);
+        const alertId = selectedAlertIdRef.current;
+        if (alertId && evt.scope_id === alertId) {
+          void refreshQueueChat(alertId, evt.sub_id || activeQueueThreadRef.current);
+        }
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenFn = unlisten;
+    });
+    return () => {
+      disposed = true;
+      unlistenFn?.();
+    };
+  }, [loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshFreeChat, refreshQueueChat]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "-") {
+        e.preventDefault();
+        void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "0") {
+        e.preventDefault();
+        void handleChangeUiZoom(DEFAULT_UI_ZOOM);
+        return;
+      }
+      if (e.key === "Escape") {
+        setCommandOpen(false);
+        setShortcutsOpen(false);
+        setVerticalNavOpen(false);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag !== "input" && tag !== "textarea" && tag !== "select" && e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+      if (e.altKey && VIEW_KEYS[e.key]) {
+        e.preventDefault();
+        setActiveView(VIEW_KEYS[e.key]);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (activeView !== "free-chat" || !activeChannelId || focusedQueueContext) return;
+    const target = bootstrap?.channels.find((c) => c.id === activeChannelId);
+    if (!target || (target.unread_count ?? 0) === 0) return;
+    setBootstrap((prev) =>
+      prev
+        ? {
+            ...prev,
+            channels: prev.channels.map((c) =>
+              c.id === activeChannelId ? { ...c, unread_count: 0 } : c,
+            ),
+          }
+        : prev,
+    );
+    void soclensApi.markChannelRead(activeChannelId).catch(() => {});
+  }, [activeView, activeChannelId, focusedQueueContext, bootstrap?.channels]);
+
+  function handleReturnToQueue(ctx?: FocusedQueueContext | null) {
+    const target = ctx ?? focusedQueueContext;
+    if (target && bootstrap) {
+      const alert = bootstrap.queue_items.find((q) => q.id === target.alertId) ?? null;
+      if (alert) {
+        pendingQueueThreadIdRef.current = target.threadId || null;
+        setSelectedAlert(alert);
+        setActiveQueueThreadId(target.threadId || "default");
+      }
+    }
+    setActiveView("queue-chat");
+    setVerticalNavOpen(false);
+  }
+
+  function handleSelectFreeChannel(id: string) {
+    setActiveChannelId(id);
+    if (id) {
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              channels: prev.channels.map((c) =>
+                c.id === id && (c.unread_count ?? 0) > 0 ? { ...c, unread_count: 0 } : c,
+              ),
+            }
+          : prev,
+      );
+      void soclensApi.markChannelRead(id).catch(() => {});
+    }
+  }
+
+  async function handleSelectTheme(themeId: string) {
+    setActiveThemeId(themeId);
+    applyTheme(themeId);
+    try {
+      await soclensApi.saveUiPrefs(themeId, navLayoutRef.current, uiZoomRef.current, textScaleRef.current);
+    } catch { /* non-fatal */ }
+  }
+
+  async function handleToggleNavOrientation() {
+    const next = navLayout === "horizontal" ? "vertical" : "horizontal";
+    setNavLayout(next);
+    setVerticalNavOpen(false);
+    try {
+      await soclensApi.saveUiPrefs(activeThemeRef.current, next, uiZoomRef.current, textScaleRef.current);
+    } catch { /* non-fatal */ }
+  }
+
+  async function handleChangeUiZoom(nextZoom: number) {
+    const z = clampUiZoom(nextZoom);
+    setUiZoom(z);
+    applyUiZoomAndTextScale(z, textScaleRef.current);
+    try {
+      await soclensApi.saveUiPrefs(activeThemeRef.current, navLayoutRef.current, z, textScaleRef.current);
+    } catch { /* non-fatal */ }
+  }
+
+  async function handleChangeTextScale(nextScale: number) {
+    const t = clampTextScale(nextScale);
+    setTextScale(t);
+    applyUiZoomAndTextScale(uiZoomRef.current, t);
+    try {
+      await soclensApi.saveUiPrefs(activeThemeRef.current, navLayoutRef.current, uiZoomRef.current, t);
+    } catch { /* non-fatal */ }
+  }
+
+  async function handleResetDisplayScale() {
+    setUiZoom(DEFAULT_UI_ZOOM);
+    setTextScale(DEFAULT_TEXT_SCALE);
+    applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
+    try {
+      await soclensApi.saveUiPrefs(
+        activeThemeRef.current,
+        navLayoutRef.current,
+        DEFAULT_UI_ZOOM,
+        DEFAULT_TEXT_SCALE,
+      );
+    } catch { /* non-fatal */ }
+  }
+
+  async function handleToggleKillSwitch() {
+    if (!bootstrap) return;
+    try {
+      const next = !bootstrap.policy.kill_switch_engaged;
+      await soclensApi.setKillSwitch(next);
+      await loadBootstrap();
+      await refreshActiveRuns();
+      setStatusBanner(next ? "Global AI Kill Switch ENGAGED." : "Global AI Kill Switch released.");
+    } catch (err) {
+      setStatusBanner(`Kill Switch toggle failed: ${String(err)}`);
+    }
+  }
+
+  async function handleSaveDesktopPrefs(prefs: AppPreferences) {
+    if (!bootstrap) return;
+    try {
+      const next = await soclensApi.saveSettings({
+        settings: bootstrap.settings, policy: bootstrap.policy, preferences: prefs, branding: bootstrap.branding,
+      });
+      applyBootstrap(next);
+    } catch (err) {
+      setStatusBanner(`Failed to save preferences: ${String(err)}`);
+    }
+  }
+
+  async function handleUpdatePolicy(nextPolicy: AIPolicyConfig) {
+    if (!bootstrap) return;
+    try {
+      const next = await soclensApi.saveSettings({
+        settings: bootstrap.settings, policy: nextPolicy, preferences: bootstrap.preferences, branding: bootstrap.branding,
+      });
+      applyBootstrap(next);
+    } catch (err) {
+      setStatusBanner(`Failed to update AI policy: ${String(err)}`);
+    }
+  }
+
+  async function handleToggleChatVisibility(key: "show_thinking" | "show_tools" | "show_matched_findings", val: boolean) {
+    if (!bootstrap) return;
+    await handleSaveDesktopPrefs({ ...bootstrap.preferences, [key]: val });
+  }
+
+  async function handleSendScopedMessage(
+    scopeType: "channel" | "queue",
+    scopeId: string,
+    subId: string,
+    prompt: string,
+    opts?: ChatSendOptions,
+  ) {
+    if (!scopeId) return;
+    const errKey = `${scopeType}:${scopeId}:${subId}`;
+    setChatErrors((prev) => {
+      if (!(errKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[errKey];
+      return next;
+    });
+    const tenantId =
+      scopeType === "queue"
+        ? bootstrap?.queue_items.find((q) => q.id === scopeId)?.tenant_id ?? ""
+        : "";
+    try {
+      await soclensApi.sendChatMessage(
+        scopeType,
+        scopeId,
+        subId,
+        prompt,
+        tenantId,
+        opts?.personaPrompt ?? "",
+        opts,
+      );
+      setSyncRevision((v) => v + 1);
+      if (scopeType === "channel" && scopeId === activeChannelRef.current) {
+        await refreshFreeChat(scopeId);
+      }
+      if (scopeType === "queue" && scopeId === selectedAlertIdRef.current) {
+        await refreshQueueChat(scopeId, subId);
+      }
+      if (scopeType === "channel") {
+        const ch = bootstrap?.channels.find((c) => c.id === scopeId);
+        if (ch && !ch.title_locked && !ch.auto_named) {
+          void loadBootstrap();
+        }
+      }
+      void refreshActiveRuns();
+    } catch (err) {
+      const msg = String(err);
+      setChatErrors((prev) => ({ ...prev, [errKey]: msg }));
+      setStatusBanner(`Chat send failed: ${msg}`);
+    }
+  }
+
+  async function handleSendFreeChat(prompt: string, opts?: ChatSendOptions) {
+    let targetId = activeChannelId;
+    if (!targetId) {
+      const created = await handleNewThread();
+      if (!created?.id) return;
+      targetId = created.id;
+      setActiveChannelId(targetId);
+    }
+    await handleSendScopedMessage("channel", targetId, "default", prompt, opts);
+  }
+
+  async function handleSendQueueChat(prompt: string, opts?: ChatSendOptions) {
+    if (!selectedAlert) return;
+    await handleSendScopedMessage("queue", selectedAlert.id, activeQueueThreadId, prompt, opts);
+  }
+
+  async function handleStopRun(runId: string) {
+    try {
+      await soclensApi.stopAiRun(runId);
+      setStatusBanner(`Stop signal sent for AI run ${runId.slice(0, 12)}.`);
+    } finally {
+      await refreshActiveRuns();
+      setSyncRevision((v) => v + 1);
+      if (activeChannelId) void refreshFreeChat(activeChannelId);
+      if (selectedAlert) void refreshQueueChat(selectedAlert.id, activeQueueThreadId);
+    }
+  }
+
+  function handleJumpToRun(run: ActiveRunInfo) {
+    if (run.scope_type === "queue" && bootstrap) {
+      const targetAlert = bootstrap.queue_items.find((q) => q.id === run.scope_id) ?? null;
+      if (targetAlert) setSelectedAlert(targetAlert);
+      if (run.sub_id) setActiveQueueThreadId(run.sub_id);
+      setActiveView("queue-chat");
+      return;
+    }
+    if (run.scope_id) setActiveChannelId(run.scope_id);
+    setActiveView("free-chat");
+  }
+
+  async function handleNewThread(groupId?: string | null) {
+    const created = await soclensApi.createChannel(
+      "New Chat",
+      "hunt_channel",
+      "",
+      false,
+      "private",
+      undefined,
+      groupId,
+    );
+    await loadBootstrap();
+    if (created?.id) setActiveChannelId(created.id);
+    return created;
+  }
+
+  async function handleDeleteThread(id: string) {
+    await soclensApi.deleteChannel(id);
+    if (activeChannelRef.current === id) {
+      setActiveChannelId("");
+      setFreeMessages([]);
+      setFreeLiveStates([]);
+    }
+    await loadBootstrap();
+    setSyncRevision((v) => v + 1);
+  }
+
+  async function handleClearThread(id: string) {
+    await soclensApi.clearChannelMessages(id);
+    if (activeChannelRef.current === id) {
+      await refreshFreeChat(id);
+    }
+    setSyncRevision((v) => v + 1);
+  }
+
+  async function handleDuplicateThread(id: string) {
+    const created = await soclensApi.duplicateChannel(id);
+    await loadBootstrap();
+    if (created?.id) setActiveChannelId(created.id);
+    setSyncRevision((v) => v + 1);
+  }
+
+  async function handlePinThread(id: string, pinned: boolean) {
+    await soclensApi.setChannelPinned(id, pinned);
+    await loadBootstrap();
+    setSyncRevision((v) => v + 1);
+  }
+
+  async function handleCreateQueueThread() {
+    if (!selectedAlert) return;
+    const created = await soclensApi.createAlertThread(selectedAlert.id, `Triage Thread #${alertThreads.length + 1}`);
+    setAlertThreads((prev) => [...prev, created]);
+    setActiveQueueThreadId(created.id);
+  }
+
+  async function handleDeleteQueueThread(threadId: string) {
+    await soclensApi.deleteAlertThread(threadId);
+    if (selectedAlert) {
+      const threads = await soclensApi.getAlertThreads(selectedAlert.id);
+      const safe = Array.isArray(threads) ? threads : [];
+      setAlertThreads(safe);
+      if (activeQueueThreadRef.current === threadId) {
+        const nextThread = safe[0]?.id ?? "default";
+        setActiveQueueThreadId(nextThread);
+        await refreshQueueChat(selectedAlert.id, nextThread);
+      }
+    }
+    setSyncRevision((v) => v + 1);
+  }
+
+  async function handleAssignToSelf(alertId: string) {
+    const updated = await soclensApi.assignAlertToSelf(alertId);
+    await loadBootstrap();
+    setStatusBanner(`Assigned ${updated?.external_id || alertId} to ${updated?.assignee || "self"}.`);
+  }
+
+  async function handlePivotToHunt(query: string) {
+    let targetId = activeChannelId;
+    if (!targetId && bootstrap) {
+      const created = await soclensApi.createChannel(`IOC Pivot #${bootstrap.channels.length + 1}`, "hunt_channel", "Pivoted Queue Investigation", true);
+      await loadBootstrap();
+      targetId = created.id;
+      setActiveChannelId(created.id);
+    }
+    setActiveView("free-chat");
+    if (targetId) {
+      await soclensApi.sendChatMessage("channel", targetId, "default", query, "", "");
+      await refreshFreeChat(targetId);
+    }
+  }
+
+  async function handleTeachFromAlert(entry: { tenantId: string; title: string; lesson: string }) {
+    const tenantField = bootstrap?.policy.env_tenant_fields[0] ?? "tenant";
+    await soclensApi.addKnowledgeEntry({
+      tenantId: entry.tenantId, tenantField, category: "takeaway", title: entry.title, lesson: entry.lesson,
+      tags: ["queue-triage"], status: "pending",
+    });
+    await loadPendingKnowledge();
+    setStatusBanner(`Staged SOC Knowledge lesson: ${entry.title}`);
+  }
+
+  async function handleUseInThreatHunt(lessonText: string) {
+    setActiveView("free-chat");
+    if (activeChannelId) await handleSendFreeChat(lessonText);
+  }
+
+  if (!bootstrap) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
+        {bootstrapError ? (
+          <div className="max-w-lg space-y-3 rounded-lg border border-destructive/60 bg-card p-4 text-foreground shadow-lg">
+            <div className="font-semibold text-destructive-bright">
+              Failed to initialize SOCLens Desktop
+            </div>
+            <div className="break-words font-mono text-[11px] text-muted-foreground">
+              {bootstrapError}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => void loadBootstrap()}>
+                Retry Bootstrap
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void soclensApi
+                    .configureDatabaseBackend(undefined)
+                    .then(() => loadBootstrap())
+                    .catch((e) => setBootstrapError(String(e)))
+                }
+              >
+                Fallback to Local SQLite
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <span>Loading SOCLens Native Desktop...</span>
+        )}
+      </div>
+    );
+  }
+
+  const keyReadiness = computeKeyReadiness(bootstrap);
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
+      <Topbar
+        activeView={activeView}
+        navLayout={navLayout}
+        verticalNavOpen={verticalNavOpen}
+        branding={bootstrap.branding}
+        workspace={bootstrap.active_workspace}
+        identity={bootstrap.identity}
+        timezone={bootstrap.preferences.timezone}
+        queueCount={bootstrap.queue_items.length}
+        pendingKnowledgeCount={pendingKnowledgeCount}
+        killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+        activeRuns={activeRuns}
+        keysConfigured={keyReadiness.keysReady}
+        configuredSecretsCount={keyReadiness.configuredSecretCount}
+        keysTooltip={keyReadiness.tooltip}
+        refreshing={refreshingWorkspace}
+        uiZoom={uiZoom}
+        textScale={textScale}
+        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+        onChangeTextScale={(s) => void handleChangeTextScale(s)}
+        onResetDisplayScale={() => void handleResetDisplayScale()}
+        focusedQueueContext={focusedQueueContext}
+        onReturnToQueue={() => handleReturnToQueue()}
+        onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
+        onToggleNavOrientation={() => void handleToggleNavOrientation()}
+        onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
+        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onStopRun={handleStopRun}
+        onJumpToRun={handleJumpToRun}
+        onOpenCommandPalette={() => setCommandOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onRefresh={() => void handleWorkspaceRefresh()}
+        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
+        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+      />
+
+      {bootstrap.policy.kill_switch_engaged && (
+        <div id="killSwitchBanner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
+          <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
+          <Button variant="outline" size="xs" onClick={() => void handleToggleKillSwitch()}>Release Kill Switch</Button>
+        </div>
+      )}
+
+      {statusBanner && (
+        <div className="flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground">
+          <span>{statusBanner}</span>
+          <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
+        </div>
+      )}
+
+      <main className="min-h-0 flex-1 overflow-hidden">
+        {activeView === "free-chat" && (
+          <FreeChatView
+            channels={bootstrap.channels ?? []}
+            chatGroups={bootstrap.chat_groups ?? []}
+            currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+            activeThreadId={activeChannelId}
+            messages={freeMessages}
+            liveStates={freeLiveStates}
+            showThinking={bootstrap.preferences.show_thinking}
+            showTools={bootstrap.preferences.show_tools}
+            showMatchedFindings={bootstrap.preferences.show_matched_findings}
+            killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+            pendingKnowledgeCount={pendingKnowledgeCount}
+            discoveredTenants={bootstrap.discovered_tenants}
+            settings={bootstrap.settings}
+            personas={personas}
+            chatSkills={chatSkills}
+            activeRuns={activeRuns}
+            syncRevision={syncRevision}
+            toolConfigRevision={toolConfigRevision}
+            pendingTileTarget={pendingTileTarget}
+            inlineError={chatErrors[`channel:${activeChannelId}:default`] ?? null}
+            chatErrors={chatErrors}
+            onConsumePendingTile={() => setPendingTileTarget(null)}
+            onFocusedQueueContextChange={setFocusedQueueContext}
+            onReturnToQueue={handleReturnToQueue}
+            onSelectThread={handleSelectFreeChannel}
+            onNewThread={(gid) => handleNewThread(gid)}
+            onDeleteThread={handleDeleteThread}
+            onClearThread={handleClearThread}
+            onDuplicateThread={handleDuplicateThread}
+            onPinThread={handlePinThread}
+            onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendFreeChat(prompt, opts)}
+            onSendScopedMessage={handleSendScopedMessage}
+            onStopRun={(runId: string) => handleStopRun(runId)}
+            onTyping={(active) => { if (activeChannelId) void soclensApi.updateTypingPresence("channel", activeChannelId, "default", active); }}
+            onScopedTyping={(st, sid, sub, active) => {
+              if (sid) void soclensApi.updateTypingPresence(st, sid, sub, active);
+            }}
+            onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
+            onBootstrapRefresh={loadBootstrap}
+            onOpenView={setActiveView}
+            onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); setActiveView("logs"); }}
+          />
+        )}
+
+        {activeView === "queue-chat" && (
+          <QueueCloseoutView
+            items={bootstrap.queue_items}
+            selectedAlert={selectedAlert}
+            threads={alertThreads}
+            activeThreadId={activeQueueThreadId}
+            messages={queueMessages}
+            liveStates={queueLiveStates}
+            showThinking={bootstrap.preferences.show_thinking}
+            showTools={bootstrap.preferences.show_tools}
+            showMatchedFindings={bootstrap.preferences.show_matched_findings}
+            killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+            settings={bootstrap.settings}
+            personas={personas}
+            chatSkills={chatSkills}
+            activeRuns={activeRuns}
+            toolConfigRevision={toolConfigRevision}
+            inlineError={
+              selectedAlert
+                ? (chatErrors[`queue:${selectedAlert.id}:${activeQueueThreadId}`] ?? null)
+                : null
+            }
+            onSelectAlert={setSelectedAlert}
+            onCloseDrawer={() => setSelectedAlert(null)}
+            onSelectThread={setActiveQueueThreadId}
+            onCreateThread={() => void handleCreateQueueThread()}
+            onDeleteThread={handleDeleteQueueThread}
+            onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendQueueChat(prompt, opts)}
+            onSendAlertMessage={(alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) =>
+              handleSendScopedMessage("queue", alertId, threadId || "default", prompt, opts)
+            }
+            onStopRun={(runId: string) => handleStopRun(runId)}
+            onTyping={(active) => { if (selectedAlert) void soclensApi.updateTypingPresence("queue", selectedAlert.id, activeQueueThreadId, active); }}
+            onToggleVisibility={(k: "show_thinking" | "show_tools" | "show_matched_findings", v: boolean) => void handleToggleChatVisibility(k, v)}
+            onCloseout={async (alertId, status, disposition, comment) => {
+              await soclensApi.closeoutAlert(alertId, status, disposition, comment);
+              await loadBootstrap();
+              setStatusBanner(`Alert ${alertId} updated (${status} / ${disposition}).`);
+            }}
+            onAssignToSelf={handleAssignToSelf}
+            onPivotToHunt={handlePivotToHunt}
+            onTeachFromAlert={handleTeachFromAlert}
+            onSynced={() => void loadBootstrap()}
+            onStatus={setStatusBanner}
+            onOpenInTileWorkspace={(alertId, threadId, title) => {
+              setPendingTileTarget({ scopeType: "queue", scopeId: alertId, subId: threadId, title });
+              setActiveView("free-chat");
+            }}
+            onOpenView={setActiveView}
+            uiZoom={uiZoom}
+            currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+            providers={queueActions.providers}
+            queueUiPrefs={queueActions.queueUiPrefs}
+            onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs}
+            onRunAiTriage={queueActions.runAiTriage}
+            onRefineCloseoutNote={queueActions.refineCloseoutNote}
+            onExecuteProviderAction={queueActions.executeProviderAction}
+            onBulkCloseout={queueActions.bulkCloseoutAlerts}
+            onFindSimilarAlerts={queueActions.findSimilarAlerts}
+            onRefreshProviders={queueActions.refreshProviders}
+            onFetchAlertNotes={queueActions.fetchAlertNotes}
+            onAddAlertNote={queueActions.addAlertNote}
+          />
+        )}
+
+        {activeView === "settings" && (
+          <SettingsView
+            activeThemeId={activeThemeId}
+            preferences={bootstrap.preferences}
+            policy={bootstrap.policy}
+            branding={bootstrap.branding}
+            settings={bootstrap.settings}
+            uiZoom={uiZoom}
+            textScale={textScale}
+            onSelectTheme={(id) => void handleSelectTheme(id)}
+            onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+            onChangeTextScale={(s) => void handleChangeTextScale(s)}
+            onResetDisplayScale={() => void handleResetDisplayScale()}
+            onSaveDesktopPrefs={handleSaveDesktopPrefs}
+            onSettingsUpdated={async () => { await loadBootstrap(); }}
+            onBootstrapUpdated={applyBootstrap}
+            onStatus={setStatusBanner}
+            onNavigateAdmin={() => setActiveView("admin")}
+          />
+        )}
+
+        {activeView === "admin" && (
+          <AdminView
+            bootstrap={bootstrap}
+            activeThemeId={activeThemeId}
+            personas={personas}
+            providers={queueActions.providers}
+            onSelectTheme={(id: string) => void handleSelectTheme(id)}
+            onRefresh={async () => { await loadBootstrap(); }}
+            onBootstrapUpdated={applyBootstrap}
+            onRefreshPersonas={refreshPersonas}
+            onSaveCustomProvider={queueActions.saveCustomProvider}
+            onDeleteCustomProvider={queueActions.deleteCustomProvider}
+            onStatus={setStatusBanner}
+          />
+        )}
+
+        {activeView === "logs" && (
+          <ForensicLogsView
+            timezone={bootstrap.preferences.timezone}
+            runIdFilter={logsRunFilter}
+            onClearRunFilter={() => setLogsRunFilter(undefined)}
+          />
+        )}
+
+        {activeView === "knowledge" && (
+          <KnowledgeView
+            policy={bootstrap.policy}
+            discoveredTenants={bootstrap.discovered_tenants}
+            onUpdatePolicy={handleUpdatePolicy}
+            onRefreshBootstrap={async () => { await loadBootstrap(); }}
+            onStatus={setStatusBanner}
+            onOpenView={setActiveView}
+            onUseInThreatHunt={handleUseInThreatHunt}
+          />
+        )}
+      </main>
+
+      <CommandPaletteModal
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onSelectView={setActiveView}
+        onSelectTheme={(id) => void handleSelectTheme(id)}
+        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
+        onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
+        onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
+        onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
+        activeRuns={activeRuns}
+        onStopRun={handleStopRun}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </div>
+  );
+}
+
+export default App;

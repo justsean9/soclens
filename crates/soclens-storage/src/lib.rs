@@ -1,0 +1,170 @@
+//! Local-first SQLite and optional shared PostgreSQL (`LISTEN/NOTIFY`)
+//! persistence engine for SOCLens.
+
+pub mod admin_crypto;
+pub mod admin_pg_meta;
+pub mod admin_settings_repo;
+pub mod audit_repo;
+pub mod channels_repo;
+pub mod fs_perms;
+pub mod groups_repo;
+pub mod knowledge_repo;
+pub mod migrations;
+pub mod pg_pubsub;
+pub mod pg_tls;
+pub mod presence_repo;
+pub mod queue_repo;
+pub mod v3_migration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use soclens_core::WorkspaceProfile;
+use sqlx::{postgres::PgPoolOptions, PgPool, SqlitePool};
+use std::path::Path;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::sync::broadcast;
+
+pub use admin_crypto::AdminSettingsKey;
+pub use pg_tls::build_hardened_pg_connect_options;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("Database error: {0}")]
+    Sqlx(#[from] sqlx::Error),
+    #[error("Serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Permission denied: {0}")]
+    Forbidden(String),
+    #[error("Not found: {0}")]
+    NotFound(String),
+    #[error("Validation error: {0}")]
+    Validation(String),
+    #[error("Cryptography error: {0}")]
+    Crypto(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSyncEvent {
+    pub event_type: String,
+    pub scope_type: String,
+    pub scope_id: String,
+    pub sub_id: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Clone)]
+pub enum DbPool {
+    Sqlite(SqlitePool),
+    Postgres(PgPool),
+}
+
+#[derive(Clone)]
+pub struct StorageEngine {
+    pub pool: DbPool,
+    pub events_tx: broadcast::Sender<WorkspaceSyncEvent>,
+}
+
+/// Test PostgreSQL connectivity cleanly without spawning background LISTEN tasks.
+///
+/// Validates TLS policy for non-loopback hosts, executes a lightweight `SELECT 1`,
+/// and closes the temporary connection pool before returning.
+pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageError> {
+    let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_with(connect_opts)
+        .await?;
+    let probe = sqlx::query("SELECT 1").execute(&pool).await;
+    pool.close().await;
+    probe?;
+    Ok(())
+}
+
+impl StorageEngine {
+    pub async fn connect_sqlite(db_path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = db_path.parent() {
+            fs_perms::ensure_private_dir(parent)?;
+        }
+        fs_perms::ensure_private_file(db_path)?;
+        let url = format!("sqlite://{}?mode=rwc", db_path.display());
+        let pool = SqlitePool::connect(&url).await?;
+        sqlx::query("PRAGMA journal_mode=WAL;")
+            .execute(&pool)
+            .await?;
+        fs_perms::restrict_sqlite_sidecars(db_path)?;
+        let (events_tx, _) = broadcast::channel(256);
+        let engine = Self {
+            pool: DbPool::Sqlite(pool),
+            events_tx,
+        };
+        migrations::run_migrations(&engine.pool).await?;
+        migrations::seed_defaults_if_empty(&engine).await?;
+        fs_perms::restrict_sqlite_sidecars(db_path)?;
+        Ok(engine)
+    }
+
+    pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageError> {
+        test_postgres_connection(postgres_url).await
+    }
+
+    pub async fn connect_postgres(postgres_url: &str) -> Result<Self, StorageError> {
+        let bootstrap_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?;
+        let bootstrap_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(6))
+            .connect_with(bootstrap_opts)
+            .await?;
+        let schema_res = sqlx::query("CREATE SCHEMA IF NOT EXISTS soclens_v4")
+            .execute(&bootstrap_pool)
+            .await;
+        bootstrap_pool.close().await;
+        schema_res?;
+
+        let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?
+            .options([("search_path", "soclens_v4")]);
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(Duration::from_secs(6))
+            .connect_with(connect_opts)
+            .await?;
+        let (events_tx, _) = broadcast::channel(256);
+        let engine = Self {
+            pool: DbPool::Postgres(pool.clone()),
+            events_tx: events_tx.clone(),
+        };
+        migrations::run_migrations(&engine.pool).await?;
+        migrations::seed_defaults_if_empty(&engine).await?;
+        drop(pg_pubsub::spawn_pg_listener(pool, events_tx));
+        Ok(engine)
+    }
+
+    pub fn emit_sync(&self, event_type: &str, scope_type: &str, scope_id: &str, sub_id: &str) {
+        let evt = WorkspaceSyncEvent {
+            event_type: event_type.to_string(),
+            scope_type: scope_type.to_string(),
+            scope_id: scope_id.to_string(),
+            sub_id: sub_id.to_string(),
+            timestamp: Utc::now(),
+        };
+        let _ = self.events_tx.send(evt.clone());
+        if let DbPool::Postgres(pg) = &self.pool {
+            let pg_clone = pg.clone();
+            tokio::spawn(async move {
+                if let Ok(payload) = serde_json::to_string(&evt) {
+                    let _ = sqlx::query("SELECT pg_notify('soclens_events', $1)")
+                        .bind(payload)
+                        .execute(&pg_clone)
+                        .await;
+                }
+            });
+        }
+    }
+
+    pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceProfile>, StorageError> {
+        channels_repo::list_workspaces(&self.pool).await
+    }
+}

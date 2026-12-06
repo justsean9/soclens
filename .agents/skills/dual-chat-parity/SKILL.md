@@ -1,47 +1,36 @@
 ---
 name: dual-chat-parity
-description: Checklist and implementation guide ensuring every chat, streaming, thinking/reasoning, live-presence, identity, or UI improvement is applied consistently to both Free-Form Chat and Queue Triage Chats in SOCLens.
+description: Checklist ensuring every chat, streaming, thinking/reasoning, redaction, tool audit, live-presence, identity, or UI improvement applies consistently to both Hunt Channels/DMs and Queue Alert Triage Threads in SOCLens v4.0.
 ---
 
-# Dual-Chat Parity Skill (Free-Form + Queue Triage)
+# Dual-Chat Parity Skill (Hunt Channels + Queue Triage Threads)
 
-Use this skill whenever touching either **Free-Form Chat** or **Queue Triage Chats** in SOCLens so both interfaces evolve in lockstep.
+Use this skill whenever touching either **Hunt Channels/DMs** or **Queue Alert Triage Threads** in SOCLens so both surfaces evolve in lockstep with identical security and reliability guarantees.
 
 ## Surface Mapping
 
-| Capability | Free-Form Chat | Queue Triage Chats | Shared Backbone |
+| Capability | Hunt Channels & DMs | Queue Alert Triage Threads | Shared Backbone |
 | :--- | :--- | :--- | :--- |
-| Primary AI Endpoint | `/api/ai/chat/stream` (`soclens/web/ai_routes/chat_investigate.py`, facade `soclens/web/api_ai.py`) | `/api/ai/investigate` (`soclens/web/ai_routes/chat_investigate.py`, facade `soclens/web/api_ai.py`) | `soclens/agent/orchestrator/`, `soclens/llm_runtime/` |
-| Persistence API | `/api/ai/threads*` (`soclens/storage_repos/freeform_chats_repo.py`, `soclens/storage_repos/chats_runs_sync.py`) | `/api/queue/chats*`, `EventAIStore` (`soclens/events/ai_panel_store.py`) | PostgreSQL / SQLite via `soclens/storage_repos/` |
-| Frontend View | `soclens/web/static/views/free_chat.js` | `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`) | `soclens/web/static/app.js`, `soclens/web/static/api.js` |
-| Live Scope Key | `scope_type="freeform"`, `scope_id=thread_id`, `sub_id="default"` | `scope_type="queue"`, `scope_id=event_key`, `sub_id=chat_id` | `chat_live_states` (`upsert_live_chat_state`, `clear_live_chat_state`), `/api/chat/presence` |
-| SSE Refresh Events | `freeform_thread_updated`, `chat_live_state` | `triage_update`, `queue_chat_updated`, `tool_event`, `chat_live_state` | `soclens/web/runtime/` (facade `soclens/web/state.py`) cross-instance DB sync |
+| Backend Orchestrator | `scope_type = "channel"`, `sub_id = "default"` | `scope_type = "queue"`, `scope_id = alert_id`, `sub_id = thread_id` | `soclens_ai::orchestrator::execute_dual_chat_turn` |
+| Persistence | `channels_repo::append_chat_message` | `channels_repo::append_chat_message` + `queue_repo` | `soclens-storage` (SQLite / Postgres `LISTEN/NOTIFY`) |
+| Live Presence & Stream | `presence_repo::upsert_live_chat_state` | `presence_repo::upsert_live_chat_state` | `chat_live_states` + `workspace:sync_event` Tauri IPC |
+| Tool Execution & Audit | `tool_exec` + `audit_repo::append_audit_log` | `tool_exec` + `audit_repo::append_audit_log` | `soclens-ai` + `soclens-storage` (`forensic_audit_logs`) |
+| Frontend View | `ui/src/App.tsx` | `ui/src/views/queue/QueueInspectorSheet.tsx` | `ui/src/components/chat/DualChat.tsx` |
 
 ## Mandatory Parity Checklist
 
-When adding or modifying a chat feature, verify every item across **both** chat stacks before finishing:
-
-1. **Streaming & Live Reasoning / Thinking Logic**
-   - Attach both `stream_callback` and `thinking_callback` with secret redaction (`StreamingSecretRedactor` / `redact_web_payload`).
-   - Inside live flush helpers (`_flush_live` and `_flush_queue_live`), flush immediately on the first thinking chunk (`first_think = len(chunks) == 0`) AND first token (`first_tok = len(parts) == 0`), plus tool events (`force=True`), with a `0.25s` steady-state throttle.
-   - Coalesce incremental thinking deltas into a clean string (`["".join(chunks).strip()]`) when publishing `thinking` in `chat_live_states` and saving final `thinking_steps`, rather than creating one bullet per token delta.
-   - In both `free_chat.js` and `queue_closeout.js`:
-     - Render `<details class="thinking-box" open>` with `Live Reasoning (N)` and `<ol class="thinking-steps-list">` for both local active streams AND remote/teammate `.live-preview` cards (as well as reloaded tabs where no local request handle exists).
-     - Respect user visibility toggles (`#chkShowThinking`, `#chkShowTools`, `#chkShowMatchedFindings` / Queue `#qChkShowThinking`, `#qChkShowTools`, `#qChkShowMatchedFindings`) consistently.
-
-2. **Persistence & Cleanup Ordering**
-   - Emit initial `kind="stream"` (`status="running"`, `question`, empty `thinking`/`content`) before executing the orchestrator so remote tabs see activity immediately.
-   - Always save the final assistant message and publish `freeform_thread_updated` / `triage_update` **inside the `try` block before** clearing `chat_live_states` in `finally`, preventing a blank gap between live preview removal and DB reload.
-
-3. **Live Typing & Shared Multi-User Collaboration**
-   - Trigger `/api/chat/presence` typing heartbeats on input (when applicable) and explicitly clear `kind="typing"` when sending a message or leaving an empty state.
-   - Clear or hide `#ffLivePresenceBar` / Queue presence bar cleanly when switching to a view with no selected thread or item.
-   - Attribute user/assistant turns via server-resolved analyst identity (`soclens/platform/identity.py`) and preserve Free-Form `is_shared` + owner-only unshare semantics vs unified shared Queue chat tabs.
-   - Ensure conversational knowledge extraction (`_record_takeaway_safe` -> `record_chat_turn_learning` / `record_post_investigation_takeaway`) and `policy.env_tenant_fields` prompt guidance apply consistently to **both** Free-Form Chat and Queue Triage Chats (even on zero-tool Q&A turns).
-
-4. **Tests & Verification**
-   - Update `tests/test_identity.py` (and `tests/test_web_server.py` if routes change) to test **both** Free-Form and Queue code paths.
-   - Validate syntax & lint:
-     - `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`
-     - `uv run ruff check soclens tests`
-     - `uv run pytest tests/test_identity.py tests/test_web_server.py`
+1. **Outbound & Inbound Secret Redaction:**
+   - Redact **outbound** user prompts, system prompts, and attached alert context via `redact_secrets` unconditionally **before** external LLM API calls as well as before database persistence — enforced identically for both `channel` and `queue` turns and again at the provider egress boundary.
+   - Attach `StreamingSecretRedactor` to all thinking chunks, streamed assistant tokens, and tool outputs across both scopes, ensuring long tokens and multi-line PEM blocks cannot leak across stream chunk boundaries.
+2. **Untrusted-Data Framing & Tenant Isolation:**
+   - Wrap alert fields, SIEM/EDR/TI payloads, and external tool responses in explicit untrusted-data delimiters before injecting into LLM messages on both scopes.
+   - Propagate active `tenant_id` into all local knowledge and alert/IOC lookup tools so cross-tenant data is never mixed into either surface.
+3. **Forensic Tool Audit-Logging Parity:**
+   - Record a redacted `ForensicAuditLog` entry (`actor`, `target`, `detail` all redacted) via `audit_repo::append_audit_log` for every native tool call, Splunk dry-run, and kill-switch event originating from either `channel` or `queue`.
+   - Enforce `AIPolicyConfig` loop/failure circuit breakers (`max_identical_tool_calls`, `max_same_tool_failures`) and the Global AI Kill Switch identically on both surfaces.
+4. **Streaming & Persistence Ordering:**
+   - Flush immediately on `first_think` and `first_tok`, then throttle steady-state `chat_live_states` updates at `250ms`.
+   - Persist the final assistant `ChatMessage` and emit `chat_message_created` **before** clearing `chat_live_states` (`kind="stream"`).
+5. **Learning Parity & Verification:**
+   - Run `record_chat_turn_learning` consistently for both scopes with untrusted-data sanitization.
+   - Verify parity with `cargo test --workspace`, `cargo test -p soclens-arch-tests`, `npm --prefix ui run typecheck`, and `npm --prefix ui test`.

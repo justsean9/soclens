@@ -1,0 +1,441 @@
+//! Encrypted settings store (`settings.json`) envelope load/save with OS keystore
+//! protection, bounded Argon2id passphrase derivation, and owner-only atomic writes.
+
+pub(crate) mod crypto;
+pub(crate) mod keystore;
+#[cfg(test)]
+mod tests;
+
+use crate::fs_secure::write_private_atomic;
+use crate::SecretError;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use crypto::{
+    aead_decrypt, aead_encrypt_siv, canonical_json_bytes, derive_argon2id_kek, unwrap_dek,
+    wrap_dek_with_kek, ValidatedArgon2Params, DEFAULT_ARGON2_MEMORY_KIB,
+    DEFAULT_ARGON2_PARALLELISM, DEFAULT_ARGON2_TIME_COST,
+};
+use keystore::{build_os_key_protection, KeystoreProvider, SystemKeystoreProvider};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+pub const ENCRYPTED_SETTINGS_FORMAT: &str = "soclens-encrypted-settings-v1";
+pub const CIPHER_GCM_SIV: &str = "AES-256-GCM-SIV";
+pub const CIPHER_GCM: &str = "AES-256-GCM";
+pub const KEYCHAIN_SERVICE_NAME: &str = "soclens.core_config.settings";
+pub const DEFAULT_KEYCHAIN_ACCOUNT: &str = "master-kek-v1";
+
+/// Controls whether saving settings may fall back to a local `0600` `.settings.key` file
+/// when the OS keystore is unavailable. Defaults to [`KeystoreFallbackPolicy::FailClosed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeystoreFallbackPolicy {
+    /// Refuse to silently create a local keyfile if the OS keystore is unavailable
+    /// (unless explicitly opted in via `SOCLENS_SETTINGS_KEYSTORE=local_keyfile`
+    /// or `SOCLENS_ALLOW_LOCAL_KEYFILE=true`).
+    #[default]
+    FailClosed,
+    /// Explicitly permit falling back to a `0600` local keyfile if the OS keystore fails.
+    AllowLocalKeyfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OriginalSettingsStore {
+    pub schema_version: u32,
+    pub active_profile: String,
+    pub profiles: HashMap<String, HashMap<String, String>>,
+}
+
+impl Default for OriginalSettingsStore {
+    fn default() -> Self {
+        let mut profiles = HashMap::new();
+        profiles.insert("default".to_string(), HashMap::new());
+        Self {
+            schema_version: 2,
+            active_profile: "default".to_string(),
+            profiles,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadedSettingsResult {
+    pub store: OriginalSettingsStore,
+    pub settings_path: String,
+    pub encryption_summary: String,
+    pub migrated_from_legacy: bool,
+}
+
+pub fn default_settings_path() -> PathBuf {
+    if let Ok(env_path) = std::env::var("SOCLENS_SETTINGS_FILE") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Library/Application Support/soclens/settings.json");
+        }
+    }
+    if cfg!(target_os = "windows") {
+        if let Some(cfg_dir) = dirs::config_dir() {
+            return cfg_dir.join("soclens").join("settings.json");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("soclens/settings.json");
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".config/soclens/settings.json")
+}
+
+pub fn legacy_rf_soc_settings_path() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Library/Application Support/recorded-future-soc/settings.json");
+        }
+    }
+    if cfg!(target_os = "windows") {
+        if let Some(cfg_dir) = dirs::config_dir() {
+            return cfg_dir.join("recorded-future-soc").join("settings.json");
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".config/recorded-future-soc/settings.json")
+}
+
+pub fn default_local_keyfile_path() -> PathBuf {
+    if let Ok(env_path) = std::env::var("SOCLENS_SETTINGS_KEY_FILE") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Library/Application Support/soclens/.settings.key");
+        }
+    }
+    if cfg!(target_os = "windows") {
+        if let Some(local_dir) = dirs::data_local_dir() {
+            return local_dir.join("soclens").join(".settings.key");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("soclens/.settings.key");
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".local/share/soclens/.settings.key")
+}
+
+pub fn load_settings_from_path(
+    path: &Path,
+    keyfile_path: &Path,
+    passphrase: Option<&str>,
+) -> Result<(OriginalSettingsStore, String), SecretError> {
+    load_settings_from_path_with_provider(path, keyfile_path, passphrase, &SystemKeystoreProvider)
+}
+
+pub(crate) fn load_settings_from_path_with_provider(
+    path: &Path,
+    keyfile_path: &Path,
+    passphrase: Option<&str>,
+    provider: &dyn KeystoreProvider,
+) -> Result<(OriginalSettingsStore, String), SecretError> {
+    if !path.is_file() {
+        return Ok((
+            OriginalSettingsStore::default(),
+            "Not created yet (AES-256-GCM-SIV on first save)".into(),
+        ));
+    }
+    let raw_text = fs::read_to_string(path)?;
+    let parsed: Value = serde_json::from_str(&raw_text)
+        .map_err(|e| SecretError::Crypto(format!("Invalid settings JSON: {e}")))?;
+
+    if parsed.get("encrypted").and_then(Value::as_bool) == Some(true)
+        && parsed.get("format").and_then(Value::as_str) == Some(ENCRYPTED_SETTINGS_FORMAT)
+    {
+        let kp = parsed
+            .get("key_protection")
+            .and_then(Value::as_object)
+            .ok_or_else(|| SecretError::Crypto("Missing key_protection".into()))?;
+        let kp_type = kp.get("type").and_then(Value::as_str).unwrap_or("unknown");
+        let cipher = parsed
+            .get("cipher")
+            .and_then(Value::as_str)
+            .unwrap_or(CIPHER_GCM_SIV);
+        let mode = parsed
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("os_keystore");
+        let schema_version = parsed
+            .get("schema_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(2);
+
+        let nonce = STANDARD
+            .decode(parsed.get("nonce").and_then(Value::as_str).unwrap_or(""))
+            .map_err(|_| SecretError::LockedOrInvalidKey)?;
+        if nonce.len() != 12 {
+            return Err(SecretError::Crypto("Invalid payload nonce length".into()));
+        }
+        let ciphertext = STANDARD
+            .decode(
+                parsed
+                    .get("ciphertext")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            )
+            .map_err(|_| SecretError::LockedOrInvalidKey)?;
+        if ciphertext.len() < 16 {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
+
+        let dek = unwrap_dek(kp, keyfile_path, passphrase, provider)?;
+
+        let mut aad_obj = Map::new();
+        aad_obj.insert(
+            "format".into(),
+            Value::String(ENCRYPTED_SETTINGS_FORMAT.into()),
+        );
+        aad_obj.insert(
+            "schema_version".into(),
+            Value::Number(schema_version.into()),
+        );
+        aad_obj.insert("mode".into(), Value::String(mode.into()));
+        aad_obj.insert("cipher".into(), Value::String(cipher.into()));
+        aad_obj.insert("key_protection".into(), Value::Object(kp.clone()));
+        let aad = canonical_json_bytes(&Value::Object(aad_obj))?;
+
+        let plaintext = aead_decrypt(cipher, dek.as_slice(), &nonce, &ciphertext, &aad)?;
+        let store = normalize_store_json(
+            &serde_json::from_slice(plaintext.as_slice())
+                .map_err(|e| SecretError::Crypto(e.to_string()))?,
+        );
+        return Ok((store, format!("Encrypted ({cipher} | {kp_type})")));
+    }
+
+    let store = normalize_store_json(&parsed);
+    Ok((store, "Plaintext (Legacy v1 — encrypts on save)".into()))
+}
+
+fn normalize_store_json(val: &Value) -> OriginalSettingsStore {
+    let active_profile = val
+        .get("active_profile")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .trim()
+        .to_string();
+    let mut profiles: HashMap<String, HashMap<String, String>> = HashMap::new();
+    if let Some(map) = val.get("profiles").and_then(Value::as_object) {
+        for (pname, pval) in map {
+            if let Some(inner) = pval.as_object() {
+                let mut entries = HashMap::new();
+                for (k, v) in inner {
+                    if let Some(s) = v.as_str() {
+                        if !s.trim().is_empty() {
+                            entries.insert(k.clone(), s.trim().to_string());
+                        }
+                    } else if !v.is_null() {
+                        entries.insert(k.clone(), v.to_string());
+                    }
+                }
+                profiles.insert(pname.clone(), entries);
+            }
+        }
+    }
+    profiles.entry("default".into()).or_default();
+    OriginalSettingsStore {
+        schema_version: 2,
+        active_profile: if profiles.contains_key(&active_profile) {
+            active_profile
+        } else {
+            "default".into()
+        },
+        profiles,
+    }
+}
+
+pub fn load_original_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
+    let primary = default_settings_path();
+    let keyfile = default_local_keyfile_path();
+    let (mut store, mut summary) = load_settings_from_path(&primary, &keyfile, passphrase)
+        .unwrap_or_else(|e| {
+            (
+                OriginalSettingsStore::default(),
+                format!("Locked/Error: {e}"),
+            )
+        });
+
+    let mut migrated = false;
+    let default_empty = store
+        .profiles
+        .get("default")
+        .map(HashMap::is_empty)
+        .unwrap_or(true);
+    if default_empty {
+        let legacy = legacy_rf_soc_settings_path();
+        if legacy.is_file() {
+            if let Ok((leg_store, _)) = load_settings_from_path(&legacy, &keyfile, passphrase) {
+                if let Some(leg_def) = leg_store.profiles.get(&leg_store.active_profile) {
+                    if !leg_def.is_empty() {
+                        store.profiles.insert("default".into(), leg_def.clone());
+                        migrated = true;
+                        summary = format!("{summary} • Migrated from legacy recorded-future-soc");
+                    }
+                }
+            }
+        }
+    }
+
+    LoadedSettingsResult {
+        store,
+        settings_path: primary.to_string_lossy().to_string(),
+        encryption_summary: summary,
+        migrated_from_legacy: migrated,
+    }
+}
+
+pub fn save_original_settings_store(store: &OriginalSettingsStore) -> Result<String, SecretError> {
+    let path = default_settings_path();
+    let keyfile = default_local_keyfile_path();
+    save_settings_to_path(store, &path, &keyfile, KeystoreFallbackPolicy::FailClosed)
+}
+
+pub fn save_settings_to_path(
+    store: &OriginalSettingsStore,
+    path: &Path,
+    keyfile: &Path,
+    policy: KeystoreFallbackPolicy,
+) -> Result<String, SecretError> {
+    save_settings_to_path_with_provider(store, path, keyfile, policy, &SystemKeystoreProvider)
+}
+
+pub(crate) fn save_settings_to_path_with_provider(
+    store: &OriginalSettingsStore,
+    path: &Path,
+    keyfile: &Path,
+    policy: KeystoreFallbackPolicy,
+    provider: &dyn KeystoreProvider,
+) -> Result<String, SecretError> {
+    let mut dek = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *dek);
+
+    let (kp_obj, label) = build_os_key_protection(dek.as_slice(), keyfile, policy, provider)?;
+    write_encrypted_envelope(store, path, dek.as_slice(), "os_keystore", kp_obj)?;
+    Ok(format!("Encrypted ({CIPHER_GCM_SIV} | {label})"))
+}
+
+pub fn save_settings_with_passphrase(
+    store: &OriginalSettingsStore,
+    path: &Path,
+    passphrase: &str,
+) -> Result<String, SecretError> {
+    if passphrase.is_empty() {
+        return Err(SecretError::LockedOrInvalidKey);
+    }
+    let mut dek = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *dek);
+    let mut salt = [0u8; 32];
+    OsRng.fill_bytes(&mut salt);
+
+    let kdf_params = ValidatedArgon2Params {
+        memory_cost: DEFAULT_ARGON2_MEMORY_KIB,
+        time_cost: DEFAULT_ARGON2_TIME_COST,
+        parallelism: DEFAULT_ARGON2_PARALLELISM,
+        dklen: 32,
+    };
+    let kek = derive_argon2id_kek(passphrase, &salt, kdf_params)?;
+
+    let mut meta = Map::new();
+    meta.insert("type".into(), Value::String("argon2id_passphrase".into()));
+    meta.insert("kdf".into(), Value::String("argon2id".into()));
+    meta.insert("salt".into(), Value::String(STANDARD.encode(salt)));
+    meta.insert(
+        "time_cost".into(),
+        Value::Number(kdf_params.time_cost.into()),
+    );
+    meta.insert(
+        "memory_cost".into(),
+        Value::Number(kdf_params.memory_cost.into()),
+    );
+    meta.insert(
+        "parallelism".into(),
+        Value::Number(kdf_params.parallelism.into()),
+    );
+    meta.insert(
+        "dklen".into(),
+        Value::Number((kdf_params.dklen as u64).into()),
+    );
+    meta.insert("wrap_cipher".into(), Value::String(CIPHER_GCM_SIV.into()));
+
+    let (wrap_nonce, wrapped) = wrap_dek_with_kek(dek.as_slice(), kek.as_slice(), &meta)?;
+    let mut kp = meta;
+    kp.insert(
+        "wrap_nonce".into(),
+        Value::String(STANDARD.encode(wrap_nonce)),
+    );
+    kp.insert(
+        "wrapped_dek".into(),
+        Value::String(STANDARD.encode(wrapped)),
+    );
+
+    write_encrypted_envelope(store, path, dek.as_slice(), "passphrase", kp)?;
+    Ok(format!(
+        "Encrypted ({CIPHER_GCM_SIV} | argon2id_passphrase)"
+    ))
+}
+
+fn write_encrypted_envelope(
+    store: &OriginalSettingsStore,
+    path: &Path,
+    dek: &[u8],
+    mode: &str,
+    kp_obj: Map<String, Value>,
+) -> Result<(), SecretError> {
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let mut aad_obj = Map::new();
+    aad_obj.insert(
+        "format".into(),
+        Value::String(ENCRYPTED_SETTINGS_FORMAT.into()),
+    );
+    aad_obj.insert("schema_version".into(), Value::Number(2.into()));
+    aad_obj.insert("mode".into(), Value::String(mode.into()));
+    aad_obj.insert("cipher".into(), Value::String(CIPHER_GCM_SIV.into()));
+    aad_obj.insert("key_protection".into(), Value::Object(kp_obj.clone()));
+    let aad = canonical_json_bytes(&Value::Object(aad_obj))?;
+
+    let plaintext =
+        Zeroizing::new(serde_json::to_vec(store).map_err(|e| SecretError::Crypto(e.to_string()))?);
+    let ciphertext = aead_encrypt_siv(dek, &nonce, plaintext.as_slice(), &aad)?;
+
+    let envelope = serde_json::json!({
+        "schema_version": 2,
+        "encrypted": true,
+        "format": ENCRYPTED_SETTINGS_FORMAT,
+        "mode": mode,
+        "cipher": CIPHER_GCM_SIV,
+        "key_protection": Value::Object(kp_obj),
+        "nonce": STANDARD.encode(nonce),
+        "ciphertext": STANDARD.encode(ciphertext),
+    });
+    let serialized =
+        serde_json::to_string_pretty(&envelope).map_err(|e| SecretError::Crypto(e.to_string()))?;
+    write_private_atomic(path, serialized.as_bytes())
+}

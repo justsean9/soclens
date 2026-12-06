@@ -1,0 +1,223 @@
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b").unwrap()
+});
+static SHA256_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{64}\b").unwrap());
+static SHA1_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{40}\b").unwrap());
+static MD5_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{32}\b").unwrap());
+static CVE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bCVE-\d{4}-\d{4,7}\b").unwrap());
+static URL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>]+"#).unwrap());
+static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b[a-zA-Z0-9._%+-]+@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}\b",
+    )
+    .unwrap()
+});
+static DOMAIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,24})\b")
+        .unwrap()
+});
+
+const NON_DOMAIN_TLDS: &[&str] = &[
+    "exe", "dll", "ps1", "bat", "cmd", "sh", "py", "rs", "ts", "tsx", "js", "json", "jsonl", "log",
+    "txt", "bin", "png", "jpg", "pdf", "zip", "csv", "yml", "yaml", "conf",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IocKind {
+    Ipv4,
+    Sha256,
+    Sha1,
+    Md5,
+    Domain,
+    Url,
+    Cve,
+    Email,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtractedIoc {
+    pub value: String,
+    pub kind: IocKind,
+}
+
+/// Refang common SOC defang notations (`hxxps://`, `[.]`, `(.)`, `[@]`).
+pub fn refang_text(input: &str) -> String {
+    input
+        .replace("hxxps://", "https://")
+        .replace("hxxp://", "http://")
+        .replace("HXXPS://", "https://")
+        .replace("HXXP://", "http://")
+        .replace("[.]", ".")
+        .replace("(.)", ".")
+        .replace("[:]", ":")
+        .replace("[@]", "@")
+}
+
+/// Defang a domain or URL safely for analyst notes & Slack/Discord sharing.
+pub fn defang_indicator(input: &str) -> String {
+    input
+        .replace("https://", "hxxps://")
+        .replace("http://", "hxxp://")
+        .replace('.', "[.]")
+}
+
+/// Extract unique, classified IOCs from arbitrary text.
+pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
+    let text = refang_text(raw);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut url_spans: Vec<(usize, usize)> = Vec::new();
+    let mut email_spans: Vec<(usize, usize)> = Vec::new();
+
+    for m in URL_RE.find_iter(&text) {
+        url_spans.push((m.start(), m.end()));
+        let v = m
+            .as_str()
+            .trim_end_matches([',', '.', ';', ')'])
+            .to_string();
+        if seen.insert(("url", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Url,
+            });
+        }
+    }
+    for m in EMAIL_RE.find_iter(&text) {
+        if url_spans
+            .iter()
+            .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        {
+            continue;
+        }
+        let v = m.as_str().to_lowercase();
+        if let Some((_, tld)) = v.rsplit_once('.') {
+            if NON_DOMAIN_TLDS.contains(&tld) {
+                continue;
+            }
+        }
+        email_spans.push((m.start(), m.end()));
+        if seen.insert(("email", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Email,
+            });
+        }
+    }
+    for m in SHA256_RE.find_iter(&text) {
+        let v = m.as_str().to_lowercase();
+        if seen.insert(("hash", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Sha256,
+            });
+        }
+    }
+    for m in SHA1_RE.find_iter(&text) {
+        let v = m.as_str().to_lowercase();
+        if seen.insert(("hash", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Sha1,
+            });
+        }
+    }
+    for m in MD5_RE.find_iter(&text) {
+        let v = m.as_str().to_lowercase();
+        if seen.insert(("hash", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Md5,
+            });
+        }
+    }
+    for m in CVE_RE.find_iter(&text) {
+        let v = m.as_str().to_uppercase();
+        if seen.insert(("cve", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Cve,
+            });
+        }
+    }
+    for m in IPV4_RE.find_iter(&text) {
+        let v = m.as_str().to_string();
+        if seen.insert(("ip", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Ipv4,
+            });
+        }
+    }
+    for m in DOMAIN_RE.find_iter(&text) {
+        if email_spans
+            .iter()
+            .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        {
+            continue;
+        }
+        let v = m.as_str().to_lowercase();
+        if let Some((_, tld)) = v.rsplit_once('.') {
+            if NON_DOMAIN_TLDS.contains(&tld) {
+                continue;
+            }
+        }
+        if seen.insert(("domain", v.clone())) {
+            out.push(ExtractedIoc {
+                value: v,
+                kind: IocKind::Domain,
+            });
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_and_refangs_iocs() {
+        let sample =
+            "Beacon to hxxps://bad[.]example/c2 from 203.0.113.42 via cmd.exe (CVE-2024-12345)";
+        let iocs = extract_iocs(sample);
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Url && i.value == "https://bad.example/c2"));
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Ipv4 && i.value == "203.0.113.42"));
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Cve && i.value == "CVE-2024-12345"));
+        assert!(!iocs.iter().any(|i| i.value == "cmd.exe"));
+    }
+
+    #[test]
+    fn extracts_emails_without_double_extracting_email_domain() {
+        let sample = "Reported phish from Billing[@]Lookalike-Acme[.]example to ap-team@acme.example; link visited login-verify.example";
+        let iocs = extract_iocs(sample);
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Email && i.value == "billing@lookalike-acme.example"));
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Email && i.value == "ap-team@acme.example"));
+        assert!(iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Domain && i.value == "login-verify.example"));
+        assert!(!iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Domain && i.value == "lookalike-acme.example"));
+        assert!(!iocs
+            .iter()
+            .any(|i| i.kind == IocKind::Domain && i.value == "acme.example"));
+    }
+}

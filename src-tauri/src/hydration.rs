@@ -1,0 +1,426 @@
+use crate::state::{apply_profile_to_runtime, load_local_preferences, AppState};
+use soclens_core::settings_specs::{
+    sanitize_effective_settings, SanitizedSettingItem, SETTING_SPECS,
+};
+use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+use soclens_secrets::legacy_settings::load_original_settings_store;
+use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_storage::admin_settings_repo::{
+    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+};
+use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
+use std::collections::{HashMap, HashSet};
+
+/// Canonical mapping between internal `secrets` runtime keys and `SETTING_SPECS` keys.
+pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
+    ("splunk_token", "splunk_token"),
+    ("splunk_password", "splunk_password"),
+    ("s1_api_token", "s1_token"),
+    ("rf_api_token", "rf_token"),
+    ("rf_sandbox_token", "rf_sandbox_token"),
+    ("rf_llm_api_key", "rf_llm_api_key"),
+    ("gemini_api_key", "gemini_api_key"),
+    ("anthropic_api_key", "anthropic_api_key"),
+    ("ms_copilot_client_secret", "ms_copilot_client_secret"),
+    ("ms_copilot_bearer_token", "ms_copilot_bearer_token"),
+    (
+        "ms_copilot_directline_secret",
+        "ms_copilot_directline_secret",
+    ),
+    ("ms_copilot_token_endpoint", "ms_copilot_token_endpoint"),
+    ("virustotal_api_key", "virustotal_api_key"),
+    ("abuseipdb_api_key", "abuseipdb_api_key"),
+    ("greynoise_api_key", "greynoise_api_key"),
+    ("urlscan_api_key", "urlscan_api_key"),
+    ("alienvault_otx_api_key", "alienvault_otx_api_key"),
+    ("pulsedive_api_key", "pulsedive_api_key"),
+    ("vault_token", "vault_token"),
+    ("onepassword_token", "onepassword_token"),
+    ("bitwarden_token", "bitwarden_token"),
+    ("tss_access_token", "tss_access_token"),
+    ("akeyless_token", "akeyless_token"),
+    (
+        "checkpoint_email_client_secret",
+        "checkpoint_email_client_secret",
+    ),
+    ("knowbe4_phisher_api_token", "knowbe4_phisher_api_token"),
+    ("knowbe4_kmsat_api_token", "knowbe4_kmsat_api_token"),
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct EffectiveProfileView {
+    pub values: HashMap<String, String>,
+    pub sources: HashMap<String, String>,
+    pub locked_keys: HashSet<String>,
+    pub db_controlled_keys: HashSet<String>,
+    pub updated_by: HashMap<String, String>,
+}
+
+/// Merge local profile settings (`settings.json`), DB-controlled admin settings
+/// (`public.admin_controlled_settings`), and local vault/PAM secrets without clobbering.
+///
+/// Precedence:
+/// 1. `db_admin` with `locked_for_analysts == true` (always wins over local file/vault)
+/// 2. Local `settings_file` non-empty values (override unlocked `db_admin` entries)
+/// 3. Unlocked `db_admin` non-empty values
+/// 4. Local encrypted `vault` / `pam` secrets for secret keys absent from the above
+pub fn build_effective_profile(
+    local_profile: &HashMap<String, String>,
+    db_admin_rows: &[AdminControlledSettingRow],
+    vault_secrets: &HashMap<String, String>,
+    existing_secret_sources: &HashMap<String, String>,
+) -> EffectiveProfileView {
+    let mut view = EffectiveProfileView::default();
+
+    // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
+    for row in db_admin_rows {
+        let key = row.key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        view.db_controlled_keys.insert(key.to_string());
+        if row.locked_for_analysts {
+            view.locked_keys.insert(key.to_string());
+        }
+        if !row.updated_by.trim().is_empty() {
+            view.updated_by
+                .insert(key.to_string(), row.updated_by.trim().to_string());
+        }
+        let val = row.value_text.trim();
+        if !val.is_empty() {
+            view.values.insert(key.to_string(), val.to_string());
+            view.sources.insert(key.to_string(), "db_admin".to_string());
+        }
+    }
+
+    // 2. Overlay local profile values for keys that are NOT locked by db_admin
+    // (including locked rows whose administrator-enforced value is intentionally empty).
+    for (k, v) in local_profile {
+        let key = k.trim();
+        let val = v.trim();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        if view.locked_keys.contains(key) {
+            continue;
+        }
+        view.values.insert(key.to_string(), val.to_string());
+        view.sources
+            .insert(key.to_string(), "settings_file".to_string());
+    }
+
+    // 3. Re-assert locked db_admin values (including locked empty values) so local files
+    // can never clobber or fill administrator-locked org config.
+    for row in db_admin_rows {
+        if !row.locked_for_analysts {
+            continue;
+        }
+        let key = row.key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let val = row.value_text.trim();
+        if val.is_empty() {
+            view.values.remove(key);
+        } else {
+            view.values.insert(key.to_string(), val.to_string());
+        }
+        view.sources.insert(key.to_string(), "db_admin".to_string());
+    }
+
+    // 4. Fill any secret keys present only in local encrypted vault / PAM,
+    // respecting administrator-locked keys (even when locked empty).
+    for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
+        if view.locked_keys.contains(*spec_key) || view.values.contains_key(*spec_key) {
+            continue;
+        }
+        let maybe_val = vault_secrets
+            .get(*runtime_key)
+            .or_else(|| vault_secrets.get(*spec_key))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        if let Some(val) = maybe_val {
+            view.values.insert((*spec_key).to_string(), val.to_string());
+            let src = existing_secret_sources
+                .get(*spec_key)
+                .or_else(|| existing_secret_sources.get(*runtime_key))
+                .cloned()
+                .unwrap_or_else(|| "vault".to_string());
+            view.sources.insert((*spec_key).to_string(), src);
+        }
+    }
+
+    view
+}
+
+/// Produce sanitized setting items combining `SETTING_SPECS`, `db_admin`, local profile, and vault.
+pub fn build_sanitized_settings(
+    local_profile: &HashMap<String, String>,
+    db_admin_rows: &[AdminControlledSettingRow],
+    vault_secrets: &HashMap<String, String>,
+    existing_secret_sources: &HashMap<String, String>,
+) -> Vec<SanitizedSettingItem> {
+    let eff = build_effective_profile(
+        local_profile,
+        db_admin_rows,
+        vault_secrets,
+        existing_secret_sources,
+    );
+    sanitize_effective_settings(
+        &eff.values,
+        &eff.sources,
+        &eff.locked_keys,
+        &eff.db_controlled_keys,
+        &eff.updated_by,
+    )
+}
+
+/// Compute canonical secret key names & their sources for `BootstrapState` (never returns values).
+pub fn summarize_configured_secrets(
+    secrets: &HashMap<String, String>,
+    secret_sources: &HashMap<String, String>,
+) -> (Vec<String>, HashMap<String, String>) {
+    let mut keys = Vec::new();
+    let mut sources = HashMap::new();
+    for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
+        let present = secrets
+            .get(*runtime_key)
+            .or_else(|| secrets.get(*spec_key))
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if present {
+            keys.push((*spec_key).to_string());
+            let src = secret_sources
+                .get(*spec_key)
+                .or_else(|| secret_sources.get(*runtime_key))
+                .cloned()
+                .unwrap_or_else(|| "vault".to_string());
+            sources.insert((*spec_key).to_string(), src);
+        }
+    }
+    // Also surface `db_dsn` if present in secret_sources (masked, never value)
+    if let Some(src) = secret_sources.get("db_dsn") {
+        if !keys.iter().any(|k| k == "db_dsn") {
+            keys.push("db_dsn".to_string());
+            sources.insert("db_dsn".to_string(), src.clone());
+        }
+    }
+    keys.sort();
+    (keys, sources)
+}
+
+/// Extract the `secret_sources` map from an `EffectiveProfileView`.
+pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for spec in SETTING_SPECS {
+        if spec.secret {
+            if let Some(src) = view.sources.get(spec.key) {
+                if view
+                    .values
+                    .get(spec.key)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false)
+                {
+                    out.insert(spec.key.to_string(), src.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Ensure configured Splunk ES tenant fields from `admin_controlled_settings` / profile
+/// are reflected in `AIPolicyConfig::env_tenant_fields`.
+pub fn merge_tenant_fields_into_policy(
+    effective_values: &HashMap<String, String>,
+    policy: &mut AIPolicyConfig,
+) {
+    let mut candidates = Vec::new();
+    if let Some(primary) = effective_values.get("splunk_es_tenant_field") {
+        let p = primary.trim();
+        if !p.is_empty() {
+            candidates.push(p.to_string());
+        }
+    }
+    if let Some(aliases) = effective_values.get("splunk_es_tenant_aliases") {
+        for part in aliases.split(',') {
+            let p = part.trim();
+            if !p.is_empty() {
+                candidates.push(p.to_string());
+            }
+        }
+    }
+    for field in candidates.into_iter().rev() {
+        if !policy
+            .env_tenant_fields
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&field))
+        {
+            policy.env_tenant_fields.insert(0, field);
+        }
+    }
+    if let Some(val) = effective_values.get("auto_checkpoint_email_learning_enabled") {
+        policy.auto_checkpoint_email_learning_enabled =
+            val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
+    }
+    if let Some(val) = effective_values.get("auto_knowbe4_learning_enabled") {
+        policy.auto_knowbe4_learning_enabled =
+            val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
+    }
+}
+
+/// Apply effective merged settings (`db_admin` + local profile + vault) into runtime state
+/// without clobbering hydrated DB values.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effective_to_runtime(
+    local_profile: &HashMap<String, String>,
+    db_admin_rows: &[AdminControlledSettingRow],
+    cleared_keys: &[String],
+    settings: &mut ConnectorSettings,
+    secrets: &mut HashMap<String, String>,
+    secret_sources: &mut HashMap<String, String>,
+    prefs: &mut AppPreferences,
+    policy: &mut AIPolicyConfig,
+) -> EffectiveProfileView {
+    let empty_vault = HashMap::new();
+    let eff = build_effective_profile(local_profile, db_admin_rows, &empty_vault, secret_sources);
+
+    // Never allow local clear_keys to clear keys currently supplied/locked by db_admin!
+    let safe_cleared: Vec<String> = cleared_keys
+        .iter()
+        .filter(|k| {
+            let clean = k.trim();
+            !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
+        })
+        .cloned()
+        .collect();
+
+    if !eff.values.is_empty() || !safe_cleared.is_empty() {
+        apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
+    }
+
+    // Update secret_sources for all secrets currently active in runtime.
+    let view_sources = extract_secret_sources_from_view(&eff);
+    for (k, src) in view_sources {
+        secret_sources.insert(k, src);
+    }
+    for k in &safe_cleared {
+        secret_sources.remove(k.trim());
+    }
+
+    merge_tenant_fields_into_policy(&eff.values, policy);
+    eff
+}
+
+async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
+    let raw = audit_repo::get_kv_setting(&storage.pool, key)
+        .await
+        .ok()??;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Re-hydrate all settings, secrets, policies, branding, and v3 data from storage + local store.
+pub async fn rehydrate_state_from_storage(
+    state: &AppState,
+    storage: &StorageEngine,
+    profile_override: Option<&str>,
+    reload_local_file: bool,
+) -> Result<(), String> {
+    v3_migration::sync_v3_public_tables_into_v4(&storage.pool).await;
+
+    if reload_local_file {
+        let loaded = load_original_settings_store(None);
+        if let Ok(mut guard) = state.settings_store.lock() {
+            *guard = loaded.store;
+        }
+        if let Ok(mut es) = state.encryption_summary.lock() {
+            *es = loaded.encryption_summary;
+        }
+        if let Some(pass) = state.vault_master_key_for_read() {
+            if let Ok(vault_map) = load_encrypted_secrets(
+                &state.workspace_dir.join("vault.enc.json"),
+                &pass,
+                "ws_default",
+            ) {
+                if let Ok(mut sec) = state.secrets.lock() {
+                    for (k, v) in vault_map {
+                        if !v.trim().is_empty() {
+                            sec.entry(k).or_insert(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (active_profile, local_profile) = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let target = profile_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&store.active_profile)
+            .to_string();
+        let map = store.profiles.get(&target).cloned().unwrap_or_default();
+        (target, map)
+    };
+
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_rows_with_key(
+        &storage.pool,
+        Some(&active_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap_or_default();
+
+    let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
+    let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;
+    let is_shared = matches!(storage.pool, DbPool::Postgres(_)) || state.is_shared_db_mode();
+    let kv_prefs: Option<AppPreferences> = if is_shared {
+        load_local_preferences(&state.workspace_dir)
+    } else {
+        load_local_preferences(&state.workspace_dir).or(load_kv(storage, "app_preferences").await)
+    };
+
+    if let Some(b) = kv_branding {
+        if let Ok(mut guard) = state.branding.lock() {
+            *guard = b;
+        }
+    }
+    if let Some(p) = kv_policy {
+        state.kill_switch.set_engaged(p.kill_switch_engaged);
+        if let Ok(mut guard) = state.policy.lock() {
+            *guard = p;
+        }
+    }
+    if let Some(pr) = kv_prefs {
+        if let Ok(mut guard) = state.preferences.lock() {
+            *guard = pr;
+        }
+    }
+
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.clone();
+    }
+
+    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
+        state.settings.lock(),
+        state.secrets.lock(),
+        state.secret_sources.lock(),
+        state.preferences.lock(),
+        state.policy.lock(),
+    ) {
+        apply_effective_to_runtime(
+            &local_profile,
+            &db_rows,
+            &[],
+            &mut s,
+            &mut sec,
+            &mut src,
+            &mut pr,
+            &mut pol,
+        );
+    }
+
+    Ok(())
+}

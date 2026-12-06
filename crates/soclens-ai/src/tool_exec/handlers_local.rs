@@ -1,0 +1,225 @@
+use super::handlers_external::{connector_http_options, infer_rf_entity_type, rf_connector};
+use super::{arg_str, tenant_matches_scope, ToolExecutionOutput};
+use crate::orchestrator::ChatTurnParams;
+use serde_json::{json, Value};
+use soclens_connectors::http_client::validate_external_ioc_target;
+use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_http_options;
+use soclens_core::ioc::refang_text;
+use soclens_storage::{knowledge_repo, queue_repo, StorageEngine};
+
+pub(crate) async fn execute_local_or_unified_tool(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    tool_name: &str,
+    args: &Value,
+) -> ToolExecutionOutput {
+    match tool_name {
+        "unified_research_target" => {
+            let ind = arg_str(args, "indicator");
+            let (ca_bundle, https_proxy) = connector_http_options(params);
+            let bundle = lookup_ioc_across_16_feeds_with_http_options(
+                &ind,
+                &params.secrets,
+                ca_bundle,
+                https_proxy,
+            )
+            .await;
+            let refanged = refang_text(&ind);
+            let rf_type = infer_rf_entity_type(&refanged, "");
+            let rf = if validate_external_ioc_target(&refanged, Some(rf_type)).is_ok() {
+                match rf_connector(params) {
+                    Some(c) => c
+                        .lookup_entity_with_http_options(rf_type, &refanged, ca_bundle, https_proxy)
+                        .await
+                        .ok(),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let q_items = queue_repo::list_queue_items(&storage.pool, "ws_default")
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|q| {
+                    let needle = ind.to_lowercase();
+                    tenant_matches_scope(&q.tenant_id, &params.tenant_id)
+                        && !needle.is_empty()
+                        && (q.title.to_lowercase().contains(&needle)
+                            || q.summary.to_lowercase().contains(&needle)
+                            || q.entities
+                                .iter()
+                                .any(|e| e.to_lowercase().contains(&needle)))
+                })
+                .take(10)
+                .map(|q| {
+                    json!({
+                        "id": q.id,
+                        "source": q.source,
+                        "title": q.title,
+                        "severity": q.severity,
+                        "tenant_id": q.tenant_id
+                    })
+                })
+                .collect::<Vec<_>>();
+            let learnings = knowledge_repo::query_relevant_learnings(
+                &storage.pool,
+                Some(&params.tenant_id),
+                Some("approved"),
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| {
+                let needle = ind.to_lowercase();
+                !needle.is_empty()
+                    && (l.title.to_lowercase().contains(&needle)
+                        || l.lesson.to_lowercase().contains(&needle))
+            })
+            .take(5)
+            .map(|l| {
+                json!({
+                    "id": l.id,
+                    "title": l.title,
+                    "lesson": l.lesson,
+                    "tenant_id": l.tenant_id
+                })
+            })
+            .collect::<Vec<_>>();
+            ToolExecutionOutput {
+                summary: format!(
+                    "Unified research for {} ({} queue matches, {} learnings)",
+                    ind,
+                    q_items.len(),
+                    learnings.len()
+                ),
+                result_json: json!({
+                    "indicator": ind,
+                    "osint": bundle,
+                    "recorded_future": rf,
+                    "local_queue_matches": q_items,
+                    "tenant_knowledge": learnings,
+                }),
+                status: "ok".into(),
+                matched_findings: if ind.is_empty() { vec![] } else { vec![ind] },
+                sigma_card: None,
+            }
+        }
+        "local_search_alerts_history" => {
+            let q = arg_str(args, "query").to_lowercase();
+            let items = queue_repo::list_queue_items(&storage.pool, "ws_default")
+                .await
+                .unwrap_or_default();
+            let filtered: Vec<Value> = items
+                .into_iter()
+                .filter(|item| {
+                    tenant_matches_scope(&item.tenant_id, &params.tenant_id)
+                        && (q.is_empty()
+                            || item.title.to_lowercase().contains(&q)
+                            || item.summary.to_lowercase().contains(&q)
+                            || item.tenant_id.to_lowercase().contains(&q)
+                            || item.entities.iter().any(|e| e.to_lowercase().contains(&q)))
+                })
+                .take(20)
+                .map(|i| {
+                    json!({
+                        "id": i.id,
+                        "source": i.source,
+                        "title": i.title,
+                        "severity": i.severity,
+                        "status": i.status,
+                        "tenant_id": i.tenant_id
+                    })
+                })
+                .collect();
+            ToolExecutionOutput {
+                summary: format!("Found {} matching local queue alert(s)", filtered.len()),
+                result_json: json!({ "count": filtered.len(), "alerts": filtered }),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+            }
+        }
+        "local_search_soc_knowledge" => {
+            let q = arg_str(args, "query").to_lowercase();
+            let items = knowledge_repo::query_relevant_learnings(
+                &storage.pool,
+                Some(&params.tenant_id),
+                Some("approved"),
+            )
+            .await
+            .unwrap_or_default();
+            let filtered: Vec<Value> = items
+                .into_iter()
+                .filter(|l| {
+                    q.is_empty()
+                        || l.title.to_lowercase().contains(&q)
+                        || l.lesson.to_lowercase().contains(&q)
+                })
+                .take(15)
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "tenant_id": l.tenant_id,
+                        "category": l.category,
+                        "title": l.title,
+                        "lesson": l.lesson
+                    })
+                })
+                .collect();
+            ToolExecutionOutput {
+                summary: format!(
+                    "Found {} tenant-isolated knowledge entry(ies)",
+                    filtered.len()
+                ),
+                result_json: json!({ "count": filtered.len(), "entries": filtered }),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+            }
+        }
+        "local_lookup_ioc_sightings" => {
+            let ind = arg_str(args, "indicator").to_lowercase();
+            let items = queue_repo::list_queue_items(&storage.pool, "ws_default")
+                .await
+                .unwrap_or_default();
+            let matches: Vec<Value> = items
+                .into_iter()
+                .filter(|item| {
+                    tenant_matches_scope(&item.tenant_id, &params.tenant_id)
+                        && !ind.is_empty()
+                        && (item.title.to_lowercase().contains(&ind)
+                            || item.summary.to_lowercase().contains(&ind)
+                            || item
+                                .entities
+                                .iter()
+                                .any(|e| e.to_lowercase().contains(&ind)))
+                })
+                .take(15)
+                .map(|i| {
+                    json!({
+                        "id": i.id,
+                        "source": i.source,
+                        "title": i.title,
+                        "severity": i.severity,
+                        "tenant_id": i.tenant_id
+                    })
+                })
+                .collect();
+            ToolExecutionOutput {
+                summary: format!("Found {} local IOC sighting(s) for {}", matches.len(), ind),
+                result_json: json!({ "indicator": ind, "count": matches.len(), "sightings": matches }),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+            }
+        }
+        other => ToolExecutionOutput {
+            summary: format!("Unknown local tool `{other}`"),
+            result_json: json!({ "error": format!("Tool `{other}` is not implemented.") }),
+            status: "error".into(),
+            matched_findings: vec![],
+            sigma_card: None,
+        },
+    }
+}

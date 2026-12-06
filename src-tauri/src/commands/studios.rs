@@ -1,0 +1,592 @@
+//! Sigma studio, Splunk dry-run, OSINT/TI lookup, memory-only PAM hydration,
+//! Copilot OAuth, and AI model discovery commands.
+
+pub use crate::commands::connectors::test_connector_health_inner;
+pub use crate::commands::studios_knowledge::*;
+
+use crate::commands::connectors::{
+    build_rf_connector, build_splunk_connector, resolve_connector_http_options,
+    sync_connectors_detailed, test_connector_health_mode_inner,
+};
+use crate::commands::fs_guard::{validate_existing_dir_contained, validate_output_dir_contained};
+use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::state::AppState;
+use soclens_ai::copilot::{start_device_code_flow_with_http_options, DeviceCodePrompt};
+use soclens_ai::providers::{can_attach_provider_key, discover_ai_models};
+use soclens_connectors::http_client::{
+    is_loopback_host, is_public_ip, validate_external_ioc_target,
+};
+use soclens_connectors::osint::{
+    lookup_ioc_across_16_feeds_with_http_options, OsintFeedHit, OsintLookupBundle,
+};
+use soclens_connectors::splunk::validate_readonly_spl;
+use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::ConnectorSettings;
+use soclens_secrets::pam::{
+    fetch_pam_secrets_with_options, PamFetchRequest, PamHttpOptions, PamProviderKind,
+};
+use soclens_sigma::{
+    convert_sigma_yaml, export_directory_to_splunk, list_starter_rules, scan_sigma_directory,
+    BulkExportReport, SigmaConversionOutput, SigmaConversionProfile, SigmaLibraryEntry,
+};
+use soclens_storage::audit_repo;
+use std::net::IpAddr;
+use std::path::Path;
+use tauri::{AppHandle, State};
+use url::{Host, Url};
+
+#[tauri::command]
+pub async fn convert_sigma(
+    yaml: String,
+    profile: SigmaConversionProfile,
+) -> Result<Vec<SigmaConversionOutput>, String> {
+    convert_sigma_yaml(&yaml, &profile).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_sigma_library() -> Result<Vec<SigmaLibraryEntry>, String> {
+    Ok(list_starter_rules())
+}
+
+pub async fn scan_sigma_folder_inner(
+    state: &AppState,
+    folder_path: String,
+) -> Result<Vec<SigmaLibraryEntry>, String> {
+    let canonical_dir = validate_existing_dir_contained(state, &folder_path)?;
+    Ok(scan_sigma_directory(&canonical_dir, 250))
+}
+
+#[tauri::command]
+pub async fn scan_sigma_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<Vec<SigmaLibraryEntry>, String> {
+    scan_sigma_folder_inner(&state, folder_path).await
+}
+
+pub async fn export_sigma_bulk_inner(
+    state: &AppState,
+    input_dir: String,
+    output_dir: String,
+    profile: SigmaConversionProfile,
+) -> Result<BulkExportReport, String> {
+    let canonical_input = validate_existing_dir_contained(state, &input_dir)?;
+    let canonical_output = validate_output_dir_contained(state, &output_dir)?;
+    let report = export_directory_to_splunk(&canonical_input, &canonical_output, &profile)
+        .map_err(|e| e.to_string())?;
+    for generated in &report.generated_files {
+        let gen_canon = std::fs::canonicalize(Path::new(generated)).map_err(|_| {
+            "Validation error: generated export file could not be verified.".to_string()
+        })?;
+        if !gen_canon.starts_with(&canonical_output) {
+            return Err(
+                "Permission denied: generated export file escaped output directory.".into(),
+            );
+        }
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn export_sigma_bulk(
+    state: State<'_, AppState>,
+    input_dir: String,
+    output_dir: String,
+    profile: SigmaConversionProfile,
+) -> Result<BulkExportReport, String> {
+    export_sigma_bulk_inner(&state, input_dir, output_dir, profile).await
+}
+
+pub async fn dry_run_splunk_query_inner(
+    state: &AppState,
+    spl: String,
+) -> Result<serde_json::Value, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let validated = match validate_readonly_spl(&spl) {
+        Ok(q) => q,
+        Err(e) => {
+            let err_msg = redact_secrets(&e.to_string());
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "splunk_dry_run",
+                    "splunk",
+                    "blocked",
+                    &format!("Blocked SPL dry-run: {err_msg}"),
+                ),
+            )
+            .await;
+            return Err(err_msg);
+        }
+    };
+
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let (_, https_proxy) = resolve_connector_http_options(&settings);
+    let secrets = state.effective_secrets_snapshot()?;
+    let conn = build_splunk_connector(&settings, &secrets);
+    if conn.base_url.trim().is_empty() || !conn.has_auth() {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(&actor, "splunk_dry_run", "splunk", "validated", &validated),
+        )
+        .await;
+        return Ok(serde_json::json!({
+            "validated_readonly_spl": validated,
+            "note": "Read-only SPL guardrail passed. Configure Splunk URL & token in Settings to execute live."
+        }));
+    }
+
+    match conn
+        .oneshot_search_with_http_options(
+            &validated,
+            "-5m",
+            "now",
+            10,
+            None,
+            30,
+            https_proxy.as_deref(),
+        )
+        .await
+    {
+        Ok(res) => {
+            let count = res.results.len();
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "splunk_dry_run",
+                    "splunk",
+                    "ok",
+                    &format!(
+                        "Executed readonly SPL (results={count}): {}",
+                        res.executed_query
+                    ),
+                ),
+            )
+            .await;
+            Ok(serde_json::json!({
+                "executed_query": res.executed_query,
+                "count": count,
+                "sample": res.results.into_iter().take(3).collect::<Vec<_>>(),
+            }))
+        }
+        Err(e) => {
+            let err_msg = redact_secrets(&e.to_string());
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "splunk_dry_run",
+                    "splunk",
+                    "error",
+                    &format!("Dry-run failed: {err_msg}"),
+                ),
+            )
+            .await;
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn dry_run_splunk_query(
+    state: State<'_, AppState>,
+    spl: String,
+) -> Result<serde_json::Value, String> {
+    dry_run_splunk_query_inner(&state, spl).await
+}
+
+fn check_host_public_for_external_lookup(host_raw: &str) -> Result<(), String> {
+    let trimmed = host_raw.trim().trim_matches(['[', ']']);
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return Err("Blocked outbound OSINT/TI lookup for local or internal host.".into());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err("Blocked outbound OSINT/TI lookup for non-public IP address.".into());
+        }
+        return Ok(());
+    }
+    // `url::Host::parse` parses alternate/obfuscated IPv4/IPv6 forms (octal 010.0.0.1,
+    // leading zeros 127.00.00.01, hex 0x7f000001, integer 2130706433, shorthand 127.1).
+    // Any host parsed as an IP here failed Rust's strict canonical `IpAddr` parser above,
+    // so fail closed to eliminate parser differentials across resolvers and feeds.
+    if let Ok(parsed_host) = Host::parse(trimmed) {
+        match parsed_host {
+            Host::Ipv4(_) | Host::Ipv6(_) => {
+                return Err(
+                    "Blocked outbound OSINT/TI lookup for non-canonical or obfuscated IP address."
+                        .into(),
+                );
+            }
+            Host::Domain(_) => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_indicator_for_external_lookup(raw_indicator: &str) -> Result<(), String> {
+    let trimmed = raw_indicator.trim();
+    if trimmed.is_empty() {
+        return Err("Validation error: indicator cannot be empty.".into());
+    }
+    let refanged = refang_text(trimmed);
+    let candidate = refanged.trim();
+    let extracted = extract_iocs(candidate);
+
+    if !candidate.contains(char::is_whitespace) {
+        let single_kind = extracted
+            .first()
+            .filter(|i| i.value.eq_ignore_ascii_case(candidate))
+            .map(|i| format!("{:?}", i.kind).to_lowercase());
+        validate_external_ioc_target(candidate, single_kind.as_deref())
+            .map_err(|e| e.to_string())?;
+        if let Ok(parsed_url) = Url::parse(candidate) {
+            if let Some(host) = parsed_url.host_str() {
+                check_host_public_for_external_lookup(host)?;
+            }
+        } else {
+            check_host_public_for_external_lookup(candidate)?;
+        }
+    }
+
+    for ioc in extracted {
+        let kind_str = format!("{:?}", ioc.kind).to_lowercase();
+        validate_external_ioc_target(&ioc.value, Some(kind_str.as_str()))
+            .map_err(|e| e.to_string())?;
+        match ioc.kind {
+            IocKind::Ipv4 => {
+                // Fail closed if an extracted IPv4 indicator cannot be canonically parsed
+                // (e.g., octal/leading-zero notation) or resolves to a non-public IP.
+                match ioc.value.trim().parse::<IpAddr>() {
+                    Ok(ip) if is_public_ip(ip) => {}
+                    _ => {
+                        return Err(
+                            "Blocked outbound OSINT/TI lookup for non-public or non-canonical IP address."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            IocKind::Url => {
+                let parsed = Url::parse(ioc.value.trim()).map_err(|_| {
+                    "Blocked outbound OSINT/TI lookup for malformed URL indicator.".to_string()
+                })?;
+                let host = parsed.host_str().ok_or_else(|| {
+                    "Blocked outbound OSINT/TI lookup for URL missing host.".to_string()
+                })?;
+                check_host_public_for_external_lookup(host)?;
+            }
+            IocKind::Domain => {
+                check_host_public_for_external_lookup(&ioc.value)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub async fn lookup_ioc_intel_inner(
+    state: &AppState,
+    indicator: String,
+) -> Result<OsintLookupBundle, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    if let Err(reason) = validate_indicator_for_external_lookup(&indicator) {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "osint_lookup_blocked",
+                &indicator,
+                "blocked",
+                &reason,
+            ),
+        )
+        .await;
+        return Ok(OsintLookupBundle {
+            indicator: redact_secrets(indicator.trim()),
+            kind: "blocked".into(),
+            feeds: vec![OsintFeedHit {
+                feed: "security_guard".into(),
+                status: "blocked".into(),
+                verdict: "private_ip".into(),
+                summary: reason,
+            }],
+        });
+    }
+
+    let secrets = state.effective_secrets_snapshot()?;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
+    let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
+        &indicator,
+        &secrets,
+        ca_bundle.as_deref(),
+        https_proxy.as_deref(),
+    )
+    .await;
+
+    let rf = build_rf_connector(&settings, &secrets);
+    if !rf.api_token.trim().is_empty() {
+        let extracted = extract_iocs(&indicator);
+        if let Some(first) = extracted.first() {
+            let (etype, lookup_val) = match first.kind {
+                IocKind::Ipv4 => ("ip", first.value.as_str()),
+                IocKind::Domain => ("domain", first.value.as_str()),
+                IocKind::Url => ("url", first.value.as_str()),
+                IocKind::Cve => ("vulnerability", first.value.as_str()),
+                IocKind::Email => (
+                    "domain",
+                    first
+                        .value
+                        .rsplit_once('@')
+                        .map(|(_, dom)| dom)
+                        .unwrap_or(first.value.as_str()),
+                ),
+                _ => ("hash", first.value.as_str()),
+            };
+            if validate_indicator_for_external_lookup(lookup_val).is_ok() {
+                if let Ok(hit) = rf
+                    .lookup_entity_with_http_options(
+                        etype,
+                        lookup_val,
+                        ca_bundle.as_deref(),
+                        https_proxy.as_deref(),
+                    )
+                    .await
+                {
+                    bundle.feeds.insert(
+                        0,
+                        OsintFeedHit {
+                            feed: "recorded_future".into(),
+                            status: "ok".into(),
+                            verdict: hit.criticality,
+                            summary: format!("Risk Score: {} — {}", hit.risk_score, hit.summary),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(bundle)
+}
+
+#[tauri::command]
+pub async fn lookup_ioc_intel(
+    state: State<'_, AppState>,
+    indicator: String,
+) -> Result<OsintLookupBundle, String> {
+    lookup_ioc_intel_inner(&state, indicator).await
+}
+
+/// Fetch PAM credentials via the hardened PAM HTTP client and overlay them strictly
+/// into process memory (`AppState::pam_secrets`). Never writes PAM secrets to disk.
+pub async fn hydrate_pam_secrets_inner(
+    state: &AppState,
+    provider: PamProviderKind,
+    base_url: String,
+    auth_token: String,
+    secret_path: String,
+    verify_ssl: Option<bool>,
+) -> Result<usize, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let http_opts = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        let (ca_bundle, https_proxy) = resolve_connector_http_options(&s);
+        PamHttpOptions {
+            ca_bundle,
+            https_proxy,
+        }
+    };
+
+    let req = PamFetchRequest {
+        provider: provider.clone(),
+        base_url,
+        auth_token,
+        secret_path,
+        verify_ssl: verify_ssl.unwrap_or(true),
+    };
+    let fetched = fetch_pam_secrets_with_options(&req, &http_opts)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+
+    let count = state.apply_pam_secrets_in_memory(fetched)?;
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "pam_secrets_hydrated",
+            &format!("{provider:?}"),
+            "ok",
+            &format!("Hydrated {count} secret(s) into process memory only (zero disk persistence)"),
+        ),
+    )
+    .await;
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn hydrate_pam_secrets(
+    state: State<'_, AppState>,
+    provider: PamProviderKind,
+    base_url: String,
+    auth_token: String,
+    secret_path: String,
+    verify_ssl: Option<bool>,
+) -> Result<usize, String> {
+    hydrate_pam_secrets_inner(
+        &state,
+        provider,
+        base_url,
+        auth_token,
+        secret_path,
+        verify_ssl,
+    )
+    .await
+}
+
+pub async fn start_copilot_oauth_inner(
+    state: &AppState,
+    tenant_id: String,
+    client_id: String,
+) -> Result<DeviceCodePrompt, String> {
+    let (ca_bundle, https_proxy) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        resolve_connector_http_options(&s)
+    };
+    start_device_code_flow_with_http_options(
+        &tenant_id,
+        &client_id,
+        "https://graph.microsoft.com/.default offline_access",
+        ca_bundle.as_deref(),
+        https_proxy.as_deref(),
+    )
+    .await
+    .map_err(|e| redact_secrets(&e.to_string()))
+}
+
+#[tauri::command]
+pub async fn start_copilot_oauth(
+    state: State<'_, AppState>,
+    tenant_id: String,
+    client_id: String,
+) -> Result<DeviceCodePrompt, String> {
+    start_copilot_oauth_inner(&state, tenant_id, client_id).await
+}
+
+fn validate_model_discovery_base_url(
+    provider: Option<&str>,
+    raw_base_url: &str,
+    settings: &ConnectorSettings,
+) -> Result<(), String> {
+    let trimmed = raw_base_url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| "Validation error: invalid base_url for AI model discovery.".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Validation error: base_url must not include embedded credentials.".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Validation error: base_url must not contain query or fragment.".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Validation error: base_url is missing a valid host.".to_string())?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+        return Err(
+            "Validation error: AI model discovery base_url must use https:// for remote hosts."
+                .into(),
+        );
+    }
+
+    let eff_provider = provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if settings.llm_provider.trim().is_empty() {
+                "ollama"
+            } else {
+                settings.llm_provider.trim()
+            }
+        })
+        .to_ascii_lowercase();
+
+    if eff_provider == "ollama" {
+        if is_loopback_host(host) || can_attach_provider_key("ollama", trimmed, settings) {
+            return Ok(());
+        }
+        return Err(
+            "Validation error: Ollama base_url must be loopback or match the saved HTTPS LLM origin."
+                .into(),
+        );
+    }
+
+    if !can_attach_provider_key(&eff_provider, trimmed, settings) {
+        return Err(
+            "Validation error: base_url origin must match a built-in provider HTTPS origin or the saved LLM base URL."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub async fn list_ai_models_inner(
+    state: &AppState,
+    provider: Option<String>,
+    base_url: Option<String>,
+    probe: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    if let Some(ref custom_url) = base_url {
+        validate_model_discovery_base_url(provider.as_deref(), custom_url, &settings)?;
+    }
+    let secrets = state.effective_secrets_snapshot()?;
+    Ok(discover_ai_models(
+        &settings,
+        &secrets,
+        provider.as_deref(),
+        base_url.as_deref(),
+        probe.unwrap_or(false),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn list_ai_models(
+    state: State<'_, AppState>,
+    provider: Option<String>,
+    base_url: Option<String>,
+    probe: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    list_ai_models_inner(&state, provider, base_url, probe).await
+}
+
+#[tauri::command]
+pub async fn sync_connectors_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let report = sync_connectors_detailed(app, state).await?;
+    Ok(report.total_synced)
+}
+
+#[tauri::command]
+pub async fn test_connector_health(
+    state: State<'_, AppState>,
+    live: Option<bool>,
+) -> Result<Vec<serde_json::Value>, String> {
+    test_connector_health_mode_inner(&state, live.unwrap_or(true)).await
+}

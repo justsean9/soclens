@@ -1,0 +1,14 @@
+[package]
+name = "soclens-arch-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+regex = { workspace = true }
+serde_json = { workspace = true }
+soclens-connectors = { path = "../soclens-connectors" }
+soclens-core = { path = "../soclens-core" }
+soclens-sigma = { path = "../soclens-sigma" }
+tempfile = { workspace = true }
+walkdir = "2.5"

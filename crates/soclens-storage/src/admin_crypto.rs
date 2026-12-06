@@ -1,0 +1,302 @@
+//! AES-256-GCM-SIV envelope encryption with HKDF-SHA256 subkeys and context-bound AAD
+//! for sensitive `admin_controlled_settings` values at rest.
+
+use crate::StorageError;
+use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
+use aes_gcm_siv::{Aes256GcmSiv, Nonce};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use hkdf::Hkdf;
+use rand::rngs::OsRng;
+use rand::RngCore;
+use sha2::Sha256;
+use std::fmt;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+pub const ADMIN_ENC_PREFIX: &str = "enc:v1:";
+pub const PAM_REF_PREFIX: &str = "pam://";
+pub const ADMIN_SETTINGS_KEY_ENV: &str = "SOCLENS_ADMIN_SETTINGS_KEY";
+
+const SALT_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+const KEY_LEN: usize = 32;
+const MIN_CIPHERTEXT_LEN: usize = 16; // AES-256-GCM-SIV authentication tag size
+const HKDF_INFO: &[u8] = b"soclens:admin_controlled_settings:v1:dek";
+
+/// 256-bit symmetric key used to envelope-encrypt sensitive rows in
+/// `admin_controlled_settings`. Scrubbed from memory on drop.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct AdminSettingsKey {
+    bytes: [u8; KEY_LEN],
+}
+
+impl fmt::Debug for AdminSettingsKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AdminSettingsKey([REDACTED])")
+    }
+}
+
+impl AdminSettingsKey {
+    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self { bytes }
+    }
+
+    pub fn from_slice(slice: &[u8]) -> Result<Self, StorageError> {
+        if slice.len() != KEY_LEN {
+            return Err(StorageError::Crypto(format!(
+                "AdminSettingsKey must be exactly {KEY_LEN} bytes (got {}).",
+                slice.len()
+            )));
+        }
+        let mut bytes = [0u8; KEY_LEN];
+        bytes.copy_from_slice(slice);
+        Ok(Self { bytes })
+    }
+
+    pub fn from_base64(encoded: &str) -> Result<Self, StorageError> {
+        let trimmed = encoded.trim();
+        let decoded = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(trimmed)
+                .or_else(|_| STANDARD.decode(trimmed))
+                .map_err(|_| {
+                    StorageError::Crypto("Invalid base64 encoding for AdminSettingsKey.".into())
+                })?,
+        );
+        Self::from_slice(&decoded)
+    }
+
+    pub fn to_base64(&self) -> Zeroizing<String> {
+        Zeroizing::new(URL_SAFE_NO_PAD.encode(self.bytes))
+    }
+
+    /// Generate a fresh 256-bit key using the OS CSPRNG.
+    pub fn generate() -> Self {
+        let mut bytes = [0u8; KEY_LEN];
+        OsRng.fill_bytes(&mut bytes);
+        Self { bytes }
+    }
+
+    /// Load an `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` (base64 32 bytes), if set.
+    /// Fails closed if the environment variable is present but empty or malformed.
+    pub fn from_env() -> Result<Option<Self>, StorageError> {
+        match std::env::var(ADMIN_SETTINGS_KEY_ENV) {
+            Ok(raw) => {
+                let raw_z = Zeroizing::new(raw);
+                if raw_z.trim().is_empty() {
+                    return Err(StorageError::Crypto(format!(
+                        "{ADMIN_SETTINGS_KEY_ENV} is set but empty."
+                    )));
+                }
+                Ok(Some(Self::from_base64(&raw_z)?))
+            }
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => Err(StorageError::Crypto(format!(
+                "{ADMIN_SETTINGS_KEY_ENV} contains invalid UTF-8."
+            ))),
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.bytes
+    }
+}
+
+/// Returns `true` when `value` is a non-secret PAM pointer (`pam://<path>`).
+pub fn is_pam_reference(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(rest) = trimmed.strip_prefix(PAM_REF_PREFIX) else {
+        return false;
+    };
+    !rest.is_empty() && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Returns `true` when a stored `value_text` uses an encrypted envelope prefix.
+pub fn is_encrypted_envelope(value: &str) -> bool {
+    value.trim().starts_with("enc:")
+}
+
+fn build_context_aad(profile_name: &str, setting_key: &str) -> Vec<u8> {
+    format!(
+        "soclens:admin_settings:v1:{}:{profile_name}:{}:{setting_key}",
+        profile_name.len(),
+        setting_key.len()
+    )
+    .into_bytes()
+}
+
+fn derive_record_key(
+    master_key: &AdminSettingsKey,
+    salt: &[u8],
+) -> Result<Zeroizing<[u8; KEY_LEN]>, StorageError> {
+    let hk = Hkdf::<Sha256>::new(Some(salt), master_key.as_bytes());
+    let mut dek = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(HKDF_INFO, &mut *dek)
+        .map_err(|_| StorageError::Crypto("HKDF expansion failed for admin setting key.".into()))?;
+    Ok(dek)
+}
+
+/// Envelope-encrypt `plaintext` using `AES-256-GCM-SIV` with a per-record random
+/// HKDF-SHA256 subkey and context-bound AAD tied to `(profile_name, setting_key)`.
+pub fn encrypt_admin_value(
+    master_key: &AdminSettingsKey,
+    profile_name: &str,
+    setting_key: &str,
+    plaintext: &str,
+) -> Result<String, StorageError> {
+    let mut salt = [0u8; SALT_LEN];
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut nonce_bytes);
+
+    let dek = derive_record_key(master_key, &salt)?;
+    let cipher = Aes256GcmSiv::new_from_slice(&*dek)
+        .map_err(|_| StorageError::Crypto("Failed to initialize AES-256-GCM-SIV cipher.".into()))?;
+    let aad = build_context_aad(profile_name, setting_key);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| StorageError::Crypto("Failed to encrypt admin setting value.".into()))?;
+
+    Ok(format!(
+        "{ADMIN_ENC_PREFIX}{}.{}.{}",
+        URL_SAFE_NO_PAD.encode(salt),
+        URL_SAFE_NO_PAD.encode(nonce_bytes),
+        URL_SAFE_NO_PAD.encode(ciphertext),
+    ))
+}
+
+/// Decrypt an `enc:v1:...` envelope-encrypted admin setting value.
+/// Fails closed on unknown version, malformed framing, wrong key, wrong context AAD,
+/// or any ciphertext/tag/nonce/salt tampering.
+pub fn decrypt_admin_value(
+    master_key: &AdminSettingsKey,
+    profile_name: &str,
+    setting_key: &str,
+    envelope: &str,
+) -> Result<Zeroizing<String>, StorageError> {
+    let trimmed = envelope.trim();
+    let Some(body) = trimmed.strip_prefix(ADMIN_ENC_PREFIX) else {
+        return Err(StorageError::Crypto(
+            "Unsupported or malformed encrypted admin setting envelope prefix.".into(),
+        ));
+    };
+    let mut parts = body.split('.');
+    let (Some(salt_b64), Some(nonce_b64), Some(ct_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(StorageError::Crypto(
+            "Malformed encrypted admin setting envelope structure.".into(),
+        ));
+    };
+
+    let salt = URL_SAFE_NO_PAD
+        .decode(salt_b64)
+        .map_err(|_| StorageError::Crypto("Malformed salt in admin setting envelope.".into()))?;
+    let nonce_bytes = URL_SAFE_NO_PAD
+        .decode(nonce_b64)
+        .map_err(|_| StorageError::Crypto("Malformed nonce in admin setting envelope.".into()))?;
+    let ciphertext = URL_SAFE_NO_PAD.decode(ct_b64).map_err(|_| {
+        StorageError::Crypto("Malformed ciphertext in admin setting envelope.".into())
+    })?;
+
+    if salt.len() != SALT_LEN
+        || nonce_bytes.len() != NONCE_LEN
+        || ciphertext.len() < MIN_CIPHERTEXT_LEN
+    {
+        return Err(StorageError::Crypto(
+            "Invalid cryptographic component lengths in admin setting envelope.".into(),
+        ));
+    }
+
+    let dek = derive_record_key(master_key, &salt)?;
+    let cipher = Aes256GcmSiv::new_from_slice(&*dek)
+        .map_err(|_| StorageError::Crypto("Failed to initialize AES-256-GCM-SIV cipher.".into()))?;
+    let aad = build_context_aad(profile_name, setting_key);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| {
+                StorageError::Crypto(format!(
+                    "Failed to authenticate/decrypt admin setting '{setting_key}' (wrong key, mismatched context, or tampered ciphertext)."
+                ))
+            })?,
+    );
+    let utf8 = String::from_utf8(plaintext.to_vec()).map_err(|_| {
+        StorageError::Crypto("Decrypted admin setting payload is not valid UTF-8.".into())
+    })?;
+    Ok(Zeroizing::new(utf8))
+}
+
+/// Seal a value before persisting to `admin_controlled_settings`.
+///
+/// Sensitive non-empty values MUST either be `pam://...` references or be
+/// envelope-encrypted with `encryption_key` (fail-closed if no key is provided).
+pub fn seal_admin_setting_value(
+    profile_name: &str,
+    setting_key: &str,
+    plaintext: &str,
+    is_sensitive: bool,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<String, StorageError> {
+    let trimmed = plaintext.trim();
+    if !is_sensitive || trimmed.is_empty() || is_pam_reference(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    let key = encryption_key.ok_or_else(|| {
+        StorageError::Crypto(format!(
+            "Sensitive admin setting '{setting_key}' requires an AdminSettingsKey for envelope encryption or a 'pam://' reference; refusing to store plaintext secret."
+        ))
+    })?;
+    encrypt_admin_value(key, profile_name, setting_key, trimmed)
+}
+
+/// Unseal a stored `value_text` read from `admin_controlled_settings`.
+///
+/// - Any value starting with `"enc:"` MUST decrypt cleanly with `encryption_key`
+///   and matching `(profile_name, setting_key)` — always fails closed on error.
+/// - Non-sensitive values, empty strings, and `pam://` references pass through.
+/// - Legacy pre-encryption plaintext rows are returned with a warning to support
+///   backwards-safe migration reads until re-encrypted.
+pub fn unseal_admin_setting_value(
+    profile_name: &str,
+    setting_key: &str,
+    stored_value: &str,
+    is_sensitive: bool,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<String, StorageError> {
+    let trimmed = stored_value.trim();
+    if trimmed.is_empty() || is_pam_reference(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    if is_encrypted_envelope(trimmed) {
+        let key = encryption_key.ok_or_else(|| {
+            StorageError::Crypto(format!(
+                "Encrypted admin setting '{setting_key}' cannot be decrypted without an AdminSettingsKey."
+            ))
+        })?;
+        let plain = decrypt_admin_value(key, profile_name, setting_key, trimmed)?;
+        return Ok((*plain).clone());
+    }
+    if is_sensitive {
+        tracing::warn!(
+            setting_key = %setting_key,
+            profile = %profile_name,
+            "Loaded legacy unencrypted sensitive admin_controlled_settings row; migrate to envelope encryption or pam:// reference"
+        );
+    }
+    Ok(stored_value.to_string())
+}

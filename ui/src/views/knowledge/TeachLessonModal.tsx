@@ -1,0 +1,207 @@
+import { useState } from "react";
+import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
+import { Textarea } from "../../components/ui/textarea";
+import { soclensApi } from "../../ipc/client";
+import type { SocLearningEntry } from "../../types";
+
+const CATEGORIES = [
+  "environment_fact",
+  "false_positive_baseline",
+  "triage_runbook",
+  "playbook",
+  "escalation_rule",
+  "benign_tool",
+  "watchlist",
+  "takeaway",
+];
+
+interface TeachLessonModalProps {
+  open: boolean;
+  defaultTenantFields: string[];
+  onOpenChange: (open: boolean) => void;
+  onCreated: (entry: SocLearningEntry) => Promise<void>;
+  onError: (msg: string) => void;
+}
+
+export function TeachLessonModal({
+  open,
+  defaultTenantFields,
+  onOpenChange,
+  onCreated,
+  onError,
+}: TeachLessonModalProps) {
+  const [scope, setScope] = useState<"tenant" | "global">("tenant");
+  const [tenantId, setTenantId] = useState("");
+  const [tenantField, setTenantField] = useState(defaultTenantFields[0] || "tenant");
+  const [category, setCategory] = useState("environment_fact");
+  const [status, setStatus] = useState<"pending" | "approved">("pending");
+  const [title, setTitle] = useState("");
+  const [tagsRaw, setTagsRaw] = useState("");
+  const [lesson, setLesson] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit() {
+    if (!title.trim() || !lesson.trim()) {
+      onError("Lesson title and factual lesson content are required.");
+      return;
+    }
+    const resolvedTenant = scope === "global" ? "global" : tenantId.trim() || "global";
+    const tags = tagsRaw
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    setSaving(true);
+    try {
+      const created = await soclensApi.addKnowledgeEntry({
+        tenantId: resolvedTenant,
+        tenantField: tenantField.trim() || "tenant",
+        category,
+        title: title.trim(),
+        lesson: lesson.trim(),
+        tags,
+        status,
+      });
+      setTitle("");
+      setTagsRaw("");
+      setLesson("");
+      setTenantId("");
+      onOpenChange(false);
+      await onCreated(created);
+    } catch (err) {
+      onError(`Failed to teach lesson: ${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Teach SOC Institutional Knowledge</DialogTitle>
+          <DialogDescription>
+            Record a factual, tenant-isolated environment rule, benign baseline, or triage playbook.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2.5 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label className="font-semibold text-muted-foreground">Tenant Scope</label>
+              <select
+                aria-label="Lesson Tenant Scope"
+                value={scope}
+                onChange={(e) => setScope(e.target.value as "tenant" | "global")}
+                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+              >
+                <option value="tenant">Specific Tenant / Customer</option>
+                <option value="global">Global / Cross-Tenant Shared</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-muted-foreground">
+                {scope === "global" ? "Scope Binding" : "Tenant / Site ID"}
+              </label>
+              <Input
+                disabled={scope === "global"}
+                value={scope === "global" ? "global" : tenantId}
+                onChange={(e) => setTenantId(e.target.value)}
+                placeholder="e.g. ACME-CORP"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="space-y-1">
+              <label className="font-semibold text-muted-foreground">Tenant Field</label>
+              <Input
+                value={tenantField}
+                onChange={(e) => setTenantField(e.target.value)}
+                placeholder="tenant"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-muted-foreground">Category</label>
+              <select
+                aria-label="Lesson Category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-muted-foreground">Initial Status</label>
+              <select
+                aria-label="Lesson Initial Status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as "pending" | "approved")}
+                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+              >
+                <option value="pending">Pending Review</option>
+                <option value="approved">Approved (Active)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-muted-foreground">Lesson Title</label>
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Approved Qualys Scanner Baseline 10.10.0.50"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-muted-foreground">Tags (comma-separated)</label>
+            <Input
+              value={tagsRaw}
+              onChange={(e) => setTagsRaw(e.target.value)}
+              placeholder="splunk_es, false-positive, scanner"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-muted-foreground">Factual Lesson</label>
+            <Textarea
+              rows={4}
+              value={lesson}
+              onChange={(e) => setLesson(e.target.value)}
+              placeholder="Describe exact host/IP/account/index behavior without speculative recommendations..."
+            />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="ok"
+            size="sm"
+            disabled={saving}
+            onClick={() => void handleSubmit()}
+          >
+            {saving ? "Saving..." : "Save Knowledge Lesson"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

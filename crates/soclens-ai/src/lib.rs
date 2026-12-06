@@ -1,0 +1,29 @@
+//! Multi-provider streaming AI orchestrator, Microsoft Enterprise Copilot
+//! transports, Global AI Kill Switch, Dual-Chat Parity, and SOC Knowledge learning.
+
+pub mod copilot;
+pub mod learn_skill;
+pub mod learning;
+pub mod naming;
+pub mod orchestrator;
+pub mod prompt_safety;
+pub mod provider_helpers;
+pub mod providers;
+pub mod skills;
+pub mod tool_exec;
+pub mod triage;
+pub mod triage_rules;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum AiError {
+    #[error("AI Kill Switch is engaged — autonomous completions and tool calls are halted.")]
+    KillSwitchEngaged,
+    #[error("Run cancelled")]
+    Cancelled,
+    #[error("Provider error: {0}")]
+    Provider(String),
+    #[error("Storage error: {0}")]
+    Storage(#[from] soclens_storage::StorageError),
+}

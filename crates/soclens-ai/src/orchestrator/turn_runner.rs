@@ -1,0 +1,508 @@
+use super::{
+    bind_queue_tenant_scope, resolve_effective_llm_request_with_tools, ChatTurnParams,
+    KillSwitchController,
+};
+use crate::learning::record_chat_turn_learning;
+use crate::naming::{generate_chat_title, slugify_title};
+use crate::providers::{
+    stream_llm_completion_with_policy, NativeToolExecutor, StreamDelta, ToolLoopPolicy,
+};
+use crate::skills::{
+    build_skill_system_augmentation, execute_fast_path_skill, parse_persona_mention,
+    parse_slash_skill,
+};
+use crate::tool_exec::execute_native_tool;
+use crate::AiError;
+use chrono::Utc;
+use soclens_core::ioc::extract_iocs;
+use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
+use soclens_core::{ChatMessage, ChatToolConfig, ForensicAuditLog, LiveChatState, SigmaEmbedCard};
+use soclens_storage::{audit_repo, channels_repo, presence_repo, queue_repo, StorageEngine};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+pub(super) async fn maybe_auto_name_chat(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    prompt: &str,
+) {
+    if params.scope_type == "channel" {
+        if let Ok(Some(ch)) = channels_repo::get_channel(&storage.pool, &params.scope_id).await {
+            if !ch.title_locked && !ch.auto_named && !ch.owner.trim().eq_ignore_ascii_case("system")
+            {
+                let title = generate_chat_title(prompt);
+                let slug = slugify_title(&title);
+                if channels_repo::auto_update_channel_name(
+                    &storage.pool,
+                    &params.scope_id,
+                    &title,
+                    &slug,
+                )
+                .await
+                .unwrap_or(false)
+                {
+                    storage.emit_sync("channel_updated", "channel", &params.scope_id, "default");
+                }
+            }
+        }
+    } else if params.scope_type == "queue" {
+        if let Ok(Some(thr)) = queue_repo::get_triage_thread(&storage.pool, &params.sub_id).await {
+            if !thr.title_locked && !thr.auto_named && !thr.id.ends_with("_primary") {
+                let title = generate_chat_title(prompt);
+                if queue_repo::auto_update_triage_thread_name(&storage.pool, &params.sub_id, &title)
+                    .await
+                    .unwrap_or(false)
+                {
+                    storage.emit_sync("thread_updated", "queue", &params.scope_id, &params.sub_id);
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn run_inner_turn(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    redacted_prompt: &str,
+    live: &mut LiveChatState,
+    cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
+) -> Result<ChatMessage, AiError> {
+    if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    let bound_params = bind_queue_tenant_scope(storage, params).await?;
+    let clean_prompt = redact_secrets(redacted_prompt);
+    let trimmed = clean_prompt.trim();
+    let mut tool_calls = Vec::new();
+    let mut thinking_buf = String::new();
+    let mut content_buf = String::new();
+    let mut sigma_card: Option<SigmaEmbedCard> = None;
+    let mut learning_proposal = None;
+    let mut matched_findings = Vec::new();
+
+    // Resolve @persona mention first so `@persona /skill ...` chains seamlessly.
+    let personas = channels_repo::list_personas(&storage.pool)
+        .await
+        .unwrap_or_else(|_| channels_repo::default_persona_seeds());
+    let (assistant_author, base_persona_prompt, effective_input) =
+        if let Some((persona, rest)) = parse_persona_mention(trimmed, &personas) {
+            (
+                format!("SOCLens AI • {}", persona.name),
+                persona.system_prompt,
+                rest,
+            )
+        } else {
+            (
+                "SOCLens AI".to_string(),
+                bound_params.persona_system_prompt.clone(),
+                trimmed.to_string(),
+            )
+        };
+
+    // Unconditionally bind redacted prompt + authoritative queue tenant on effective_params.
+    let mut base_params = bound_params.clone();
+    base_params.prompt = clean_prompt.clone();
+
+    // Check for /skill on the remaining input.
+    let parsed_skill = parse_slash_skill(&effective_input);
+    let fast_path_outcome = if let Some((ref cmd, ref body)) = parsed_skill {
+        execute_fast_path_skill(
+            cmd,
+            body,
+            storage,
+            &base_params,
+            effective_cfg,
+            live,
+            cancel_token,
+        )
+        .await?
+    } else {
+        None
+    };
+
+    if let Some(outcome) = fast_path_outcome {
+        thinking_buf = outcome.thinking;
+        content_buf = outcome.content;
+        tool_calls = outcome.tool_calls;
+        matched_findings = outcome.matched_findings;
+        sigma_card = outcome.sigma_card;
+        learning_proposal = outcome.learning_proposal;
+    } else {
+        let mut effective_params = base_params;
+        effective_params.prompt = clean_prompt.clone();
+        effective_params.persona_system_prompt = redact_secrets(&base_persona_prompt);
+
+        if effective_params.scope_type.eq_ignore_ascii_case("queue") {
+            if let Some(alert_ctx_block) = crate::triage::build_queue_alert_context_block(
+                storage,
+                &effective_params.scope_id,
+                &effective_params.tenant_id,
+            )
+            .await
+            {
+                effective_params.persona_system_prompt =
+                    if effective_params.persona_system_prompt.trim().is_empty() {
+                        alert_ctx_block
+                    } else {
+                        format!(
+                            "{}\n\n{alert_ctx_block}",
+                            effective_params.persona_system_prompt.trim()
+                        )
+                    };
+            }
+        }
+        if let Some((ref cmd, ref body)) = parsed_skill {
+            if let Some(aug) = build_skill_system_augmentation(cmd, body) {
+                effective_params.persona_system_prompt =
+                    if effective_params.persona_system_prompt.trim().is_empty() {
+                        aug
+                    } else {
+                        format!("{}\n\n{aug}", effective_params.persona_system_prompt.trim())
+                    };
+                effective_params.prompt = if body.trim().is_empty() {
+                    format!("Execute {cmd} for the active investigation context.")
+                } else {
+                    redact_secrets(body)
+                };
+            }
+        } else if effective_input != trimmed {
+            effective_params.prompt = if effective_input.trim().is_empty() {
+                "Respond to the active investigation context.".into()
+            } else {
+                redact_secrets(&effective_input)
+            };
+        }
+
+        let req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
+        let has_external = !req.provider.is_empty()
+            && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
+
+        if has_external {
+            let req_provider = req.provider.clone();
+            let req_model = if req.model.trim().is_empty() {
+                "default".to_string()
+            } else {
+                req.model.clone()
+            };
+            let loop_policy = ToolLoopPolicy {
+                max_tool_steps: (effective_params.policy.max_tool_steps as usize).clamp(1, 8),
+                max_identical_tool_calls: (effective_params.policy.max_identical_tool_calls
+                    as usize)
+                    .max(1),
+                max_same_tool_failures: (effective_params.policy.max_same_tool_failures as usize)
+                    .max(1),
+            };
+            let tool_exec_opt: Option<NativeToolExecutor> = if !req.tools.is_empty() {
+                let st_clone = storage.clone();
+                let ks_clone = kill_switch.clone();
+                let p_clone = effective_params.clone();
+                let cfg_clone = effective_cfg.clone();
+                Some(Box::new(move |tool_name, args| {
+                    let st = st_clone.clone();
+                    let ks = ks_clone.clone();
+                    let p = p_clone.clone();
+                    let cfg = cfg_clone.clone();
+                    Box::pin(async move {
+                        execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args).await
+                    })
+                }))
+            } else {
+                None
+            };
+
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let handle = tokio::spawn(async move {
+                stream_llm_completion_with_policy(&req, tx, tool_exec_opt, loop_policy).await
+            });
+            let mut redactor = StreamingSecretRedactor::default();
+            let mut thinking_redactor = StreamingSecretRedactor::default();
+            let mut last_flush = Instant::now();
+            let mut first_think = true;
+            let mut first_tok = true;
+
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        handle.abort();
+                        return Err(AiError::Cancelled);
+                    }
+                    maybe_delta = rx.recv() => {
+                        let Some(delta) = maybe_delta else { break; };
+                        let mut force_flush = false;
+                        match delta {
+                            StreamDelta::Thinking(t) => {
+                                thinking_buf.push_str(&thinking_redactor.push(&t));
+                                if first_think {
+                                    first_think = false;
+                                    force_flush = true;
+                                }
+                            }
+                            StreamDelta::Token(tok) => {
+                                content_buf.push_str(&redactor.push(&tok));
+                                if first_tok {
+                                    first_tok = false;
+                                    force_flush = true;
+                                }
+                            }
+                            StreamDelta::ToolTrace(trace) => {
+                                live.tool_events.push(trace.clone());
+                                tool_calls.push(trace);
+                                force_flush = true;
+                            }
+                            StreamDelta::MatchedFinding(mf) => {
+                                if !matched_findings.contains(&mf) {
+                                    matched_findings.push(mf);
+                                }
+                            }
+                            StreamDelta::SigmaCard(card) => {
+                                sigma_card = Some(card);
+                            }
+                        }
+                        if force_flush || last_flush.elapsed() >= Duration::from_millis(250) {
+                            let clean_thinking = redact_secrets(thinking_buf.trim());
+                            live.thinking = if clean_thinking.is_empty() { vec![] } else { vec![clean_thinking] };
+                            live.content = content_buf.clone();
+                            live.updated_at = Utc::now();
+                            let _ = presence_repo::upsert_live_chat_state(&storage.pool, live).await;
+                            storage.emit_sync("chat_live_state", &params.scope_type, &params.scope_id, &params.sub_id);
+                            last_flush = Instant::now();
+                        }
+                    }
+                }
+            }
+            thinking_buf.push_str(&thinking_redactor.finish());
+            content_buf.push_str(&redactor.finish());
+            let stream_err = match handle.await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(join_err) => Some(format!("AI worker task failed: {join_err}")),
+            };
+            if let Some(err_msg) = stream_err {
+                let redacted_err = redact_secrets(&err_msg);
+                let error_block =
+                    format!("**AI Error ({req_provider} / {req_model}):** {redacted_err}");
+                if content_buf.trim().is_empty() {
+                    content_buf = error_block;
+                } else {
+                    content_buf = format!("{}\n\n---\n{error_block}", content_buf.trim_end());
+                }
+                let _ = audit_repo::append_audit_log(
+                    &storage.pool,
+                    &ForensicAuditLog {
+                        id: format!("aud_{}", Uuid::new_v4().simple()),
+                        actor: redact_secrets(&params.analyst),
+                        action: "ai_chat_error".into(),
+                        target: redact_secrets(&format!(
+                            "{}:{}:{}",
+                            params.scope_type, params.scope_id, params.sub_id
+                        )),
+                        status: "error".into(),
+                        detail: format!("{req_provider}/{req_model}: {redacted_err}"),
+                        created_at: Utc::now(),
+                    },
+                )
+                .await;
+            }
+            if content_buf.trim().is_empty() {
+                let fallback = format!(
+                    "**AI Error ({req_provider} / {req_model}):** The model returned an empty response with no text output. Check Expanded Logs or try another model."
+                );
+                let _ = audit_repo::append_audit_log(
+                    &storage.pool,
+                    &ForensicAuditLog {
+                        id: format!("aud_{}", Uuid::new_v4().simple()),
+                        actor: redact_secrets(&params.analyst),
+                        action: "ai_chat_empty".into(),
+                        target: redact_secrets(&format!(
+                            "{}:{}:{}",
+                            params.scope_type, params.scope_id, params.sub_id
+                        )),
+                        status: "error".into(),
+                        detail: fallback.clone(),
+                        created_at: Utc::now(),
+                    },
+                )
+                .await;
+                content_buf = fallback;
+            }
+        } else if !params.enable_tools || !effective_cfg.tools_enabled {
+            thinking_buf =
+                "Evaluated prompt in Ask-Only mode (tools disabled; no external LLM configured)."
+                    .into();
+            content_buf =
+                "**[Ask-Only Mode — Tool execution is disabled for this turn; configure OpenAI, Anthropic, Gemini, Ollama, or Microsoft Copilot in Settings for live LLM reasoning]**"
+                    .to_string();
+        } else {
+            let iocs = extract_iocs(&effective_params.prompt);
+            let ioc_note = if iocs.is_empty() {
+                "No IOCs detected in message.".to_string()
+            } else {
+                let list: Vec<String> = iocs.iter().map(|i| format!("`{}`", i.value)).collect();
+                matched_findings = iocs.iter().map(|i| i.value.clone()).collect();
+                format!(
+                    "Detected IOCs: {}. Use `/ioc <ioc>` to query all 16 OSINT feeds.",
+                    list.join(", ")
+                )
+            };
+            let skill_note = parsed_skill
+                .as_ref()
+                .map(|(cmd, _)| format!("\n- Active skill `{cmd}` staged for live LLM reasoning."))
+                .unwrap_or_default();
+            thinking_buf =
+                "Evaluated prompt locally (no external LLM provider configured yet).".into();
+            content_buf = format!(
+                "**[Local Offline Assistant — Configure OpenAI, Anthropic, Gemini, Ollama, or Microsoft Copilot in Settings for live LLM reasoning]**\n\n\
+                 - {ioc_note}\n\
+                 - Try `/sigma <yaml>` to compile Sigma rules to SPL / CIM `tstats` / `savedsearches.conf` / S1QL.\n\
+                 - Try `/spl <query>` to validate read-only Splunk SPL.\n\
+                 - Try `/help` to list all `/` skills and `@` personas.{skill_note}"
+            );
+        }
+    }
+
+    let clean_thinking = redact_secrets(thinking_buf.trim());
+    let thinking_steps = if clean_thinking.is_empty() {
+        vec![]
+    } else {
+        vec![clean_thinking]
+    };
+
+    let assistant_msg = ChatMessage {
+        id: format!("msg_{}", Uuid::new_v4().simple()),
+        scope_type: params.scope_type.clone(),
+        scope_id: params.scope_id.clone(),
+        sub_id: params.sub_id.clone(),
+        role: "assistant".into(),
+        author: assistant_author,
+        content: redact_secrets(&content_buf),
+        thinking_steps,
+        tool_calls,
+        matched_findings,
+        sigma_card,
+        learning_proposal,
+        created_at: Utc::now(),
+    };
+
+    // Persist final message BEFORE clearing live preview in caller.
+    channels_repo::append_chat_message(&storage.pool, &assistant_msg).await?;
+    if params.scope_type == "channel" {
+        let _ = channels_repo::increment_channel_unread(&storage.pool, &params.scope_id).await;
+        storage.emit_sync("channel_updated", "channel", &params.scope_id, "default");
+    }
+    storage.emit_sync(
+        "chat_message_created",
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+    );
+
+    if !parsed_skill
+        .as_ref()
+        .is_some_and(|(cmd, _)| cmd == "/learn")
+    {
+        let _ = record_chat_turn_learning(
+            storage,
+            &bound_params.policy,
+            &bound_params.tenant_id,
+            &clean_prompt,
+            &assistant_msg.content,
+        )
+        .await;
+    }
+
+    Ok(assistant_msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestrator::resolve_effective_llm_request;
+    use soclens_core::{AIPolicyConfig, ConnectorSettings};
+    use soclens_sigma::SigmaConversionProfile;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn run_inner_turn_persists_run_id_on_live_state_and_cross_provider_override() {
+        let dir = std::env::temp_dir().join(format!("soclens_orch_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = StorageEngine::connect_sqlite(&dir.join("orch_unit.db"))
+            .await
+            .unwrap();
+        let params = ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_general_hunt".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+            tenant_id: "global".into(),
+            prompt: "/sigma".into(),
+            persona_system_prompt: String::new(),
+            settings: ConnectorSettings {
+                llm_provider: "openai".into(),
+                llm_model: "gpt-4o".into(),
+                llm_base_url: "https://openai.example.com/v1".into(),
+                ..Default::default()
+            },
+            secrets: HashMap::from([
+                ("rf_llm_api_key".into(), "demo-openai".into()),
+                ("gemini_api_key".into(), "demo-gemini".into()),
+            ]),
+            policy: AIPolicyConfig::default(),
+            sigma_profile: SigmaConversionProfile::default(),
+            provider_override: Some("gemini".into()),
+            model_override: None,
+            reasoning_effort: None,
+            enable_tools: true,
+        };
+        let req = resolve_effective_llm_request(&params);
+        assert_eq!(req.provider, "gemini");
+        assert!(req.model.is_empty());
+        assert!(req.base_url.is_empty());
+        assert_eq!(req.api_key, "demo-gemini");
+
+        let mut live = LiveChatState {
+            scope_type: params.scope_type.clone(),
+            scope_id: params.scope_id.clone(),
+            sub_id: params.sub_id.clone(),
+            kind: "stream".into(),
+            status: "running".into(),
+            analyst: params.analyst.clone(),
+            question: params.prompt.clone(),
+            thinking: vec![],
+            content: String::new(),
+            tool_events: vec![],
+            run_id: Some("run_live_42".into()),
+            updated_at: Utc::now(),
+        };
+        let cancel = CancellationToken::new();
+        let ks = KillSwitchController::default();
+        let default_cfg = ChatToolConfig::default();
+        let msg = run_inner_turn(
+            &engine,
+            &params,
+            &default_cfg,
+            &params.prompt,
+            &mut live,
+            &cancel,
+            &ks,
+        )
+        .await
+        .unwrap();
+        assert!(msg.sigma_card.is_some());
+        let rows = presence_repo::list_live_chat_states(
+            &engine.pool,
+            "channel",
+            "ch_general_hunt",
+            "default",
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].run_id.as_deref(), Some("run_live_42"));
+        let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
+    }
+}

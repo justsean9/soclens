@@ -1,0 +1,80 @@
+use crate::commands::rbac::require_admin;
+use crate::commands::settings_db::apply_kill_switch_state;
+use crate::state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager};
+
+/// Toggle the Global AI Kill Switch from the desktop system tray while keeping
+/// `AppState::kill_switch`, `AppState::policy`, persistent `ai_policy` DB state,
+/// `workspace:sync_event`, and `forensic_audit_logs` strictly synchronized.
+pub async fn toggle_kill_switch_for_tray(state: &AppState) -> Result<bool, String> {
+    let actor = require_admin(state, "tray_toggle_kill_switch").await?;
+    let next = !state.kill_switch.is_engaged();
+    apply_kill_switch_state(state, next, &actor, "tray_menu").await
+}
+
+pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_i = MenuItem::with_id(app, "show", "Open SOCLens", true, None::<&str>)?;
+    let ks_i = MenuItem::with_id(
+        app,
+        "kill_switch",
+        "Toggle AI Kill Switch",
+        true,
+        None::<&str>,
+    )?;
+    let quit_i = MenuItem::with_id(app, "quit", "Quit SOCLens", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_i, &ks_i, &quit_i])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("SOCLens — Native Desktop")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "kill_switch" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = handle.try_state::<AppState>() {
+                        if let Err(err) = toggle_kill_switch_for_tray(&st).await {
+                            eprintln!("[soclens] Tray kill-switch toggle rejected: {err}");
+                        }
+                    }
+                });
+            }
+            "quit" => {
+                if let Some(quitting) = app.try_state::<AtomicBool>() {
+                    quitting.store(true, Ordering::SeqCst);
+                }
+                if let Some(st) = app.try_state::<AppState>() {
+                    st.clear_pam_secrets();
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app)?;
+    Ok(())
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}

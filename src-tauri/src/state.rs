@@ -1,0 +1,554 @@
+use crate::commands::rbac::{is_caller_admin, RbacContext};
+use crate::hydration::{apply_effective_to_runtime, SECRET_KEY_PAIRS};
+pub use crate::state_persistence::{
+    format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
+    local_preferences_path, migrate_legacy_db_backend_file, read_db_backend_kind,
+    resolve_vault_master_key_for_read, resolve_vault_master_key_for_write, save_local_preferences,
+    store_db_dsn_in_keyring, sync_db_backend_file, validate_postgres_dsn, write_db_backend_kind,
+    DbBackendFile,
+};
+use crate::state_persistence::{
+    load_or_provision_admin_settings_key, probe_postgres_session_identity,
+};
+use soclens_ai::orchestrator::KillSwitchController;
+use soclens_connectors::splunk::EsClosingSchema;
+use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+use soclens_secrets::fs_secure::ensure_private_dir;
+use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
+use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_storage::admin_settings_repo::{
+    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+};
+use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+pub const ES_SCHEMA_CACHE_TTL_SECS: u64 = 300;
+type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
+
+pub struct AppState {
+    pub workspace_dir: PathBuf,
+    pub storage: StorageEngine,
+    pub kill_switch: KillSwitchController,
+    pub policy: Arc<Mutex<AIPolicyConfig>>,
+    pub preferences: Arc<Mutex<AppPreferences>>,
+    pub branding: Arc<Mutex<UiBranding>>,
+    pub settings: Arc<Mutex<ConnectorSettings>>,
+    /// Persisted local/profile/db-admin secrets (never holds PAM-hydrated secrets).
+    pub secrets: Arc<Mutex<HashMap<String, String>>>,
+    /// Strictly in-memory PAM-hydrated secrets (never persisted to disk; scrubbed on lock/exit).
+    pub pam_secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
+    pub secret_sources: Arc<Mutex<HashMap<String, String>>>,
+    pub db_admin_rows: Arc<Mutex<Vec<AdminControlledSettingRow>>>,
+    pub settings_store: Arc<Mutex<OriginalSettingsStore>>,
+    pub settings_path: String,
+    pub encryption_summary: Arc<Mutex<String>>,
+    pub migrated_from_legacy: bool,
+    pub vault_master_key: Arc<Mutex<Option<Zeroizing<String>>>>,
+    pub admin_settings_key: Option<AdminSettingsKey>,
+    pub rbac: Arc<Mutex<RbacContext>>,
+    pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
+    pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
+}
+
+impl AppState {
+    pub fn is_shared_db_mode(&self) -> bool {
+        if matches!(self.storage.pool, DbPool::Postgres(_)) {
+            return true;
+        }
+        self.rbac.lock().map(|r| r.shared_db_mode).unwrap_or(true)
+    }
+
+    pub fn admin_key_clone(&self) -> Option<AdminSettingsKey> {
+        self.admin_settings_key.clone()
+    }
+
+    pub fn vault_master_key_for_read(&self) -> Option<Zeroizing<String>> {
+        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
+        resolve_vault_master_key_for_read(cached.as_ref())
+    }
+
+    pub fn resolve_vault_master_key_for_write(
+        &self,
+        explicit_passphrase: Option<&str>,
+    ) -> Result<Zeroizing<String>, String> {
+        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
+        let resolved = resolve_vault_master_key_for_write(explicit_passphrase, cached.as_ref())?;
+        if let Ok(mut guard) = self.vault_master_key.lock() {
+            *guard = Some(resolved.clone());
+        }
+        Ok(resolved)
+    }
+
+    /// Return merged runtime secrets combining local/DB-admin secrets overlaid with
+    /// memory-only PAM secrets. Used strictly for in-memory connector/AI execution.
+    pub fn effective_secrets_snapshot(&self) -> Result<HashMap<String, String>, String> {
+        let mut out = self.secrets.lock().map_err(|e| e.to_string())?.clone();
+        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
+        for (k, v) in pam.iter() {
+            if !v.trim().is_empty() {
+                out.insert(k.clone(), v.as_str().to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Return merged secret source labels including memory-only `"pam"` entries.
+    pub fn effective_secret_sources_snapshot(&self) -> Result<HashMap<String, String>, String> {
+        let mut out = self
+            .secret_sources
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
+        for (k, v) in pam.iter() {
+            if !v.trim().is_empty() {
+                out.insert(k.clone(), "pam".to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Overlay PAM-fetched secrets strictly into process memory (`pam_secrets`).
+    /// Never persists PAM secrets to `vault.enc.json` or `settings.json`.
+    pub fn apply_pam_secrets_in_memory(
+        &self,
+        fetched: HashMap<String, String>,
+    ) -> Result<usize, String> {
+        let mut pam_guard = self.pam_secrets.lock().map_err(|e| e.to_string())?;
+        let mut src_guard = self.secret_sources.lock().map_err(|e| e.to_string())?;
+        let mut count = 0usize;
+        for (k, v) in fetched {
+            let key = k.trim().to_string();
+            let val = v.trim().to_string();
+            if key.is_empty() || val.is_empty() {
+                continue;
+            }
+            count += 1;
+            pam_guard.insert(key.clone(), Zeroizing::new(val.clone()));
+            src_guard.insert(key.clone(), "pam".to_string());
+            for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
+                if key == spec_key && runtime_key != spec_key {
+                    pam_guard.insert(runtime_key.to_string(), Zeroizing::new(val.clone()));
+                    src_guard.insert(runtime_key.to_string(), "pam".to_string());
+                } else if key == runtime_key && spec_key != runtime_key {
+                    pam_guard.insert(spec_key.to_string(), Zeroizing::new(val.clone()));
+                    src_guard.insert(spec_key.to_string(), "pam".to_string());
+                }
+            }
+            if key == "rf_llm_api_key" {
+                pam_guard.insert("llm_api_key".to_string(), Zeroizing::new(val));
+                src_guard.insert("llm_api_key".to_string(), "pam".to_string());
+            }
+        }
+        Ok(count)
+    }
+
+    /// Scrub and clear all memory-only PAM secrets (invoked on lock or shutdown).
+    pub fn clear_pam_secrets(&self) {
+        if let Ok(mut pam) = self.pam_secrets.lock() {
+            pam.clear();
+        }
+        if let Ok(mut src) = self.secret_sources.lock() {
+            src.retain(|_, v| v != "pam");
+        }
+    }
+
+    pub fn get_cached_es_schema(&self, base_url: &str, app: &str) -> Option<EsClosingSchema> {
+        let guard = self.es_schema_cache.lock().ok()?;
+        let (cached_url, cached_app, cached_at, schema) = guard.as_ref()?;
+        if cached_url == base_url
+            && cached_app == app
+            && cached_at.elapsed() < Duration::from_secs(ES_SCHEMA_CACHE_TTL_SECS)
+        {
+            Some(schema.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_es_schema(&self, base_url: &str, app: &str, schema: EsClosingSchema) {
+        if let Ok(mut guard) = self.es_schema_cache.lock() {
+            *guard = Some((
+                base_url.to_string(),
+                app.to_string(),
+                Instant::now(),
+                schema,
+            ));
+        }
+    }
+
+    pub fn invalidate_es_schema_cache(&self) {
+        if let Ok(mut guard) = self.es_schema_cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
+pub fn apply_profile_to_runtime(
+    profile_map: &HashMap<String, String>,
+    cleared_keys: &[String],
+    settings: &mut ConnectorSettings,
+    secrets: &mut HashMap<String, String>,
+    prefs: &mut AppPreferences,
+) {
+    let cleared_set: HashSet<&str> = cleared_keys
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let get = |k: &str| {
+        profile_map
+            .get(k)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    };
+
+    settings.splunk_base_url = get("splunk_host").unwrap_or("").to_string();
+    settings.splunk_verify_ssl = get("splunk_verify_ssl")
+        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+        .unwrap_or(true);
+    settings.splunk_ca_bundle = get("ca_bundle").unwrap_or("").to_string();
+    settings.s1_base_url = get("s1_console_url").unwrap_or("").to_string();
+    settings.s1_verify_ssl = get("s1_verify_ssl")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(true);
+    settings.rf_base_url = get("rf_base_url").unwrap_or("").to_string();
+    settings.llm_provider = get("rf_llm_provider").unwrap_or("").to_string();
+    settings.llm_model = get("rf_llm_model").unwrap_or("").to_string();
+    settings.llm_base_url = get("rf_llm_base_url").unwrap_or("").to_string();
+    settings.copilot_transport = get("ms_copilot_auth_mode").unwrap_or("").to_string();
+    settings.copilot_tenant_id = get("ms_copilot_tenant_id").unwrap_or("").to_string();
+    settings.copilot_client_id = get("ms_copilot_client_id").unwrap_or("").to_string();
+    settings.pam_provider = match get("secret_provider") {
+        Some("none") | None => String::new(),
+        Some(v) => v.to_string(),
+    };
+    settings.pam_url = match settings.pam_provider.as_str() {
+        "hashicorp_vault" => get("vault_url").unwrap_or("").to_string(),
+        "onepassword_connect" | "one_password_connect" => {
+            get("onepassword_url").unwrap_or("").to_string()
+        }
+        "bitwarden" => get("bitwarden_url").unwrap_or("").to_string(),
+        "secret_server" | "delinea_secret_server" => get("tss_url").unwrap_or("").to_string(),
+        "akeyless" => get("akeyless_url").unwrap_or("").to_string(),
+        _ => get("vault_url")
+            .or_else(|| get("onepassword_url"))
+            .or_else(|| get("bitwarden_url"))
+            .or_else(|| get("tss_url"))
+            .or_else(|| get("akeyless_url"))
+            .unwrap_or("")
+            .to_string(),
+    };
+
+    for custom_key in [
+        "vault_secret_map",
+        "rf_llm_reasoning_effort",
+        "rf_llm_verify_ssl",
+        "llm_visible_providers",
+        "db_backend",
+        "splunk_app",
+        "splunk_es_tenant_field",
+        "splunk_es_tenant_aliases",
+        "splunk_username",
+        "rf_verify_ssl",
+        "rf_sandbox_base_url",
+        "rf_asi_base_url",
+        "rf_pfi_base_url",
+        "rf_riskrecon_base_url",
+        "verify_ssl",
+        "https_proxy",
+        "ms_copilot_graph_base_url",
+        "ms_copilot_web_grounding",
+        "ms_copilot_d2e_url",
+        "ms_copilot_environment_id",
+        "ms_copilot_agent_schema",
+        "ms_copilot_directline_url",
+        "ms_security_copilot_workspace",
+        "soclens_default_table_fields",
+        "soclens_default_suppress_fields",
+        "soclens_tenant_field",
+        "checkpoint_email_api_url",
+        "checkpoint_email_client_id",
+        "checkpoint_email_region",
+        "checkpoint_email_enabled",
+        "auto_checkpoint_email_learning_enabled",
+        "knowbe4_phisher_api_url",
+        "knowbe4_kmsat_api_url",
+        "knowbe4_enabled",
+        "auto_knowbe4_learning_enabled",
+    ] {
+        if let Some(val) = get(custom_key) {
+            settings
+                .custom_fields
+                .insert(custom_key.to_string(), val.to_string());
+        } else {
+            settings.custom_fields.remove(custom_key);
+        }
+    }
+    // Never retain credential-bearing DSN keys in connector custom_fields.
+    settings.custom_fields.remove("db_dsn");
+    settings.custom_fields.remove("postgres_url");
+
+    prefs.timezone = get("soclens_timezone")
+        .unwrap_or("America/New_York")
+        .to_string();
+    prefs.manual_analyst_id = get("soclens_analyst_id").map(str::to_string);
+
+    for &(src_key, dst_key) in SECRET_KEY_PAIRS {
+        if let Some(val) = get(src_key) {
+            secrets.insert(dst_key.to_string(), val.to_string());
+        } else if cleared_set.contains(src_key) || cleared_set.contains(dst_key) {
+            secrets.remove(dst_key);
+        }
+    }
+
+    if let Some(val) = get("rf_llm_api_key") {
+        secrets.insert("llm_api_key".to_string(), val.to_string());
+    } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {
+        secrets.remove("llm_api_key");
+    }
+}
+
+/// Persist runtime preferences locally (never overwriting shared PostgreSQL `app_preferences`).
+/// In shared DB mode, only authorized admins persist shared `connector_settings` to DB KV.
+pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String> {
+    state.invalidate_es_schema_cache();
+    let settings_json = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        serde_json::to_string(&*s).map_err(|e| e.to_string())?
+    };
+    let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    save_local_preferences(&state.workspace_dir, &prefs)?;
+
+    if state.is_shared_db_mode() {
+        if is_caller_admin(state).unwrap_or(false) {
+            audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
+    let prefs_json = serde_json::to_string(&prefs).map_err(|e| e.to_string())?;
+    audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+        .await
+        .map_err(|e| e.to_string())?;
+    audit_repo::set_kv_setting(&state.storage.pool, "app_preferences", &prefs_json)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+impl AppState {
+    pub async fn init() -> Result<Self, String> {
+        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        let workspace_dir = base.join("soclens").join("workspace");
+        ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
+
+        let loaded_orig = load_original_settings_store(None);
+        let active_prof_map = loaded_orig
+            .store
+            .profiles
+            .get(&loaded_orig.store.active_profile)
+            .cloned()
+            .unwrap_or_default();
+
+        // Migrate & scrub any legacy plaintext `db_backend.json` before resolving backend kind.
+        let migrated_legacy_dsn = migrate_legacy_db_backend_file(&workspace_dir);
+
+        let prof_backend = active_prof_map
+            .get("db_backend")
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let file_backend = read_db_backend_kind(&workspace_dir);
+        let wants_postgres = prof_backend.as_deref() == Some("postgres")
+            || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
+
+        // Read PostgreSQL DSN exclusively from encrypted settings store, OS keyring,
+        // or a one-time scrubbed legacy db_backend.json migration.
+        let pg_url = if wants_postgres {
+            active_prof_map
+                .get("db_dsn")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "********")
+                .map(Zeroizing::new)
+                .or_else(load_db_dsn_from_keyring)
+                .or(migrated_legacy_dsn)
+        } else {
+            None
+        };
+
+        let storage = match pg_url {
+            Some(url) => match tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                StorageEngine::connect_postgres(&url),
+            )
+            .await
+            {
+                Ok(Ok(pg)) => {
+                    store_db_dsn_in_keyring(&url);
+                    if file_backend.as_deref() != Some("postgres") {
+                        let _ = write_db_backend_kind(&workspace_dir, "postgres");
+                    }
+                    pg
+                }
+                Ok(Err(e)) => {
+                    eprintln!(
+                        "[soclens] PostgreSQL init failed, falling back to SQLite: {}",
+                        format_postgres_connection_error(&e.to_string())
+                    );
+                    StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+                Err(_) => {
+                    eprintln!("[soclens] PostgreSQL init timed out, falling back to SQLite");
+                    StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+            },
+            None => StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
+                .await
+                .map_err(|e| e.to_string())?,
+        };
+
+        let is_postgres = matches!(storage.pool, DbPool::Postgres(_));
+        let (db_session_user, db_role_is_admin) =
+            probe_postgres_session_identity(&storage.pool).await;
+        let rbac = RbacContext::from_runtime(is_postgres, db_session_user, db_role_is_admin);
+
+        let mut policy: AIPolicyConfig = load_kv(&storage, "ai_policy").await.unwrap_or_default();
+        let mut preferences: AppPreferences = if is_postgres {
+            load_local_preferences(&workspace_dir).unwrap_or_default()
+        } else {
+            load_local_preferences(&workspace_dir)
+                .or(load_kv(&storage, "app_preferences").await)
+                .unwrap_or_default()
+        };
+        let branding: UiBranding = load_kv(&storage, "ui_branding").await.unwrap_or_default();
+        let mut settings: ConnectorSettings = load_kv(&storage, "connector_settings")
+            .await
+            .unwrap_or_default();
+
+        let ks = KillSwitchController::default();
+        ks.set_engaged(policy.kill_switch_engaged);
+
+        let vault_key = resolve_vault_master_key_for_read(None);
+        let mut secrets = match vault_key.as_ref() {
+            Some(pass) => {
+                load_encrypted_secrets(&workspace_dir.join("vault.enc.json"), pass, "ws_default")
+                    .unwrap_or_default()
+            }
+            None => HashMap::new(),
+        };
+        let mut secret_sources: HashMap<String, String> = secrets
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, _)| (k.clone(), "vault".to_string()))
+            .collect();
+
+        let admin_settings_key = load_or_provision_admin_settings_key();
+        let db_admin_rows = load_effective_admin_rows_with_key(
+            &storage.pool,
+            Some(&loaded_orig.store.active_profile),
+            admin_settings_key.as_ref(),
+        )
+        .await
+        .unwrap_or_default();
+
+        if !db_admin_rows.is_empty()
+            || !active_prof_map.is_empty()
+            || Path::new(&loaded_orig.settings_path).is_file()
+        {
+            apply_effective_to_runtime(
+                &active_prof_map,
+                &db_admin_rows,
+                &[],
+                &mut settings,
+                &mut secrets,
+                &mut secret_sources,
+                &mut preferences,
+                &mut policy,
+            );
+        }
+
+        if !db_admin_rows.is_empty() && (!is_postgres || db_role_is_admin) {
+            if let Ok(s_json) = serde_json::to_string(&settings) {
+                let _ =
+                    audit_repo::set_kv_setting(&storage.pool, "connector_settings", &s_json).await;
+            }
+            if let Ok(p_json) = serde_json::to_string(&policy) {
+                let _ = audit_repo::set_kv_setting(&storage.pool, "ai_policy", &p_json).await;
+            }
+        }
+
+        Ok(Self {
+            workspace_dir,
+            storage,
+            kill_switch: ks,
+            policy: Arc::new(Mutex::new(policy)),
+            preferences: Arc::new(Mutex::new(preferences)),
+            branding: Arc::new(Mutex::new(branding)),
+            settings: Arc::new(Mutex::new(settings)),
+            secrets: Arc::new(Mutex::new(secrets)),
+            pam_secrets: Arc::new(Mutex::new(HashMap::new())),
+            secret_sources: Arc::new(Mutex::new(secret_sources)),
+            db_admin_rows: Arc::new(Mutex::new(db_admin_rows)),
+            settings_store: Arc::new(Mutex::new(loaded_orig.store)),
+            settings_path: loaded_orig.settings_path,
+            encryption_summary: Arc::new(Mutex::new(loaded_orig.encryption_summary)),
+            migrated_from_legacy: loaded_orig.migrated_from_legacy,
+            vault_master_key: Arc::new(Mutex::new(vault_key)),
+            admin_settings_key,
+            rbac: Arc::new(Mutex::new(rbac)),
+            extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
+            es_schema_cache: Arc::new(Mutex::new(None)),
+        })
+    }
+}
+
+async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
+    let raw = audit_repo::get_kv_setting(&storage.pool, key)
+        .await
+        .ok()??;
+    serde_json::from_str(&raw).ok()
+}
+
+#[cfg(test)]
+impl AppState {
+    pub async fn new_for_test(workspace_dir: PathBuf) -> Self {
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+        let storage = StorageEngine::connect_sqlite(&workspace_dir.join("test.db"))
+            .await
+            .unwrap();
+        let ephemeral_vault_key = AdminSettingsKey::generate().to_base64();
+        let ephemeral_admin_key = AdminSettingsKey::generate();
+        Self {
+            workspace_dir: workspace_dir.clone(),
+            storage,
+            kill_switch: KillSwitchController::default(),
+            policy: Arc::new(Mutex::new(AIPolicyConfig::default())),
+            preferences: Arc::new(Mutex::new(AppPreferences::default())),
+            branding: Arc::new(Mutex::new(UiBranding::default())),
+            settings: Arc::new(Mutex::new(ConnectorSettings::default())),
+            secrets: Arc::new(Mutex::new(HashMap::new())),
+            pam_secrets: Arc::new(Mutex::new(HashMap::new())),
+            secret_sources: Arc::new(Mutex::new(HashMap::new())),
+            db_admin_rows: Arc::new(Mutex::new(Vec::new())),
+            settings_store: Arc::new(Mutex::new(OriginalSettingsStore::default())),
+            settings_path: workspace_dir.join("settings.json").to_string_lossy().into(),
+            encryption_summary: Arc::new(Mutex::new("test".into())),
+            migrated_from_legacy: false,
+            vault_master_key: Arc::new(Mutex::new(Some(ephemeral_vault_key))),
+            admin_settings_key: Some(ephemeral_admin_key),
+            rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
+            extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
+            es_schema_cache: Arc::new(Mutex::new(None)),
+        }
+    }
+}

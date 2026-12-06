@@ -1,0 +1,259 @@
+import { useEffect, useState } from "react";
+import { Check, Loader2, Sparkles } from "lucide-react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/dialog";
+import { Textarea } from "../../components/ui/textarea";
+import {
+  isAlertClosed,
+  matchProviderDispositionValue,
+  matchProviderStatusValue,
+  resolveProviderDescriptor,
+} from "../../lib/alertProviders";
+import type { AlertQueueItem, ChatMessage, ProviderDescriptor } from "../../types";
+
+interface QueueCloseoutModalProps {
+  open: boolean;
+  targets: AlertQueueItem[];
+  providers?: ProviderDescriptor[];
+  messages: ChatMessage[];
+  onOpenChange: (open: boolean) => void;
+  onConfirmCloseout: (
+    alertIds: string[],
+    status: string,
+    disposition: string,
+    comment: string,
+    useAiDrafts?: boolean,
+  ) => Promise<void>;
+}
+
+export function QueueCloseoutModal({
+  open,
+  targets,
+  providers = [],
+  messages,
+  onOpenChange,
+  onConfirmCloseout,
+}: QueueCloseoutModalProps) {
+  const primary = targets[0];
+  const provider = resolveProviderDescriptor(primary?.source ?? "splunk_es", providers);
+  const isBulk = targets.length > 1;
+  const aiReadyCount = targets.filter((t) => t.ai_triage?.status === "ready").length;
+
+  const [useAiDrafts, setUseAiDrafts] = useState(true);
+  const [status, setStatus] = useState("closed");
+  const [disposition, setDisposition] = useState("benign_positive");
+  const [comment, setComment] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open || !primary) return;
+    const alreadyClosed = isAlertClosed(primary, provider);
+    const rawRecStatus = alreadyClosed
+      ? primary.status
+      : primary.ai_triage?.recommended_status || "closed";
+    const recStatus = matchProviderStatusValue(rawRecStatus, provider, "closed");
+    const rawRecDisp = alreadyClosed && primary.disposition && primary.disposition !== "undetermined"
+      ? primary.disposition
+      : primary.ai_triage?.recommended_disposition ||
+        (primary.disposition && primary.disposition !== "undetermined"
+          ? primary.disposition
+          : provider.dispositions[0]?.value || "benign_positive");
+    const recDisp = matchProviderDispositionValue(rawRecDisp, provider, "benign_positive");
+    setStatus(recStatus);
+    setDisposition(recDisp);
+    setComment(primary.ai_triage?.draft_closeout_note || primary.closeout_note || "");
+    setUseAiDrafts(isBulk && aiReadyCount > 0);
+  }, [open, primary?.id, isBulk, aiReadyCount, provider]);
+
+  function handleDraftFromAi() {
+    if (primary?.ai_triage?.draft_closeout_note) {
+      setComment(primary.ai_triage.draft_closeout_note);
+      return;
+    }
+    const latestAssistant = [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.content.trim());
+    if (latestAssistant) {
+      const cleaned = latestAssistant.content
+        .replace(/\*\*/g, "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(" ");
+      setComment(cleaned.slice(0, 520));
+    } else if (primary) {
+      setComment(
+        `Verified ${primary.external_id} (${primary.title}) for tenant ${primary.tenant_id || "default"}; disposition set to ${disposition.replace(/_/g, " ")}.`,
+      );
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xl overflow-hidden">
+        <DialogHeader>
+          <DialogTitle>
+            {isBulk
+              ? `Bulk AI Closeout (${targets.length} Alerts)`
+              : `Close Finding • ${primary?.external_id || ""}`}
+          </DialogTitle>
+          <DialogDescription>
+            {isBulk
+              ? "Review each alert's AI-drafted verdict & closeout note, or apply a shared override across selected alerts."
+              : `${provider.display_name} — ${primary?.title || "Document triage outcome and closeout notes."}`}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-w-0 space-y-3">
+          {isBulk && (
+            <div className="min-w-0 space-y-2">
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-cyan/40 bg-cyan-bg/20 px-3 py-2 text-xs">
+                <span className="flex min-w-0 items-center gap-2 font-semibold text-bright">
+                  <input
+                    type="checkbox"
+                    checked={useAiDrafts}
+                    onChange={(e) => setUseAiDrafts(e.target.checked)}
+                  />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
+                  <span className="truncate">Approve each alert&apos;s pre-drafted AI verdict &amp; note</span>
+                </span>
+                <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[10px]">
+                  {aiReadyCount}/{targets.length} AI Ready
+                </Badge>
+              </label>
+
+              <div className="max-h-48 min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden rounded-md border border-border bg-deep p-2">
+                {targets.map((item) => {
+                  const p = resolveProviderDescriptor(item.source, providers);
+                  const ai = item.ai_triage;
+                  return (
+                    <div
+                      key={item.id}
+                      className="min-w-0 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
+                            {p.short_badge}
+                          </Badge>
+                          <span className="truncate font-semibold text-bright">{item.title}</span>
+                        </div>
+                        <Badge variant={ai?.status === "ready" ? "ok" : "secondary"} className="shrink-0 whitespace-nowrap text-[9.5px]">
+                          {ai?.status === "ready"
+                            ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
+                            : "Manual override"}
+                        </Badge>
+                      </div>
+                      {ai?.draft_closeout_note && (
+                        <div className="mt-1 line-clamp-2 break-words text-[10.5px] text-muted-foreground">
+                          {ai.draft_closeout_note}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {(!isBulk || !useAiDrafts) && (
+            <>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-muted-foreground">Status</label>
+                  <select
+                    aria-label="Closeout Status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                    className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    {provider.statuses.map((st) => (
+                      <option key={st.value} value={st.value}>
+                        {st.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-muted-foreground">Disposition</label>
+                  <select
+                    aria-label="Closeout Disposition"
+                    value={disposition}
+                    onChange={(e) => setDisposition(e.target.value)}
+                    className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    {provider.dispositions.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
+                  <Button type="button" variant="ghost" size="xs" onClick={handleDraftFromAi}>
+                    Use AI Draft Note
+                  </Button>
+                </div>
+                <Textarea
+                  rows={4}
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="Document verification & closeout note..."
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="ok"
+            size="sm"
+            disabled={saving || targets.length === 0}
+            onClick={async () => {
+              setSaving(true);
+              try {
+                await onConfirmCloseout(
+                  targets.map((t) => t.id),
+                  status,
+                  disposition,
+                  comment.trim(),
+                  isBulk && useAiDrafts,
+                );
+                onOpenChange(false);
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+            {saving
+              ? "Closing..."
+              : isBulk
+                ? useAiDrafts
+                  ? `Bulk Approve AI Closeouts (${targets.length})`
+                  : `Close Selected (${targets.length})`
+                : `Approve & Close in ${provider.display_name}`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

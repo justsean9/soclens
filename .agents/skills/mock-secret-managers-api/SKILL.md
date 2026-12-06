@@ -1,60 +1,34 @@
 ---
 name: mock-secret-managers-api
-description: Use this skill when building a local configurable fake secret manager / PAM API server covering HashiCorp Vault, 1Password Connect, Bitwarden Serve, Delinea Secret Server, and Akeyless for offline credential hydration and settings validation tests.
+description: Pure-Rust in-memory trait and fixture mocking guide covering HashiCorp Vault, 1Password Connect, Bitwarden, Delinea Secret Server, and Akeyless PAM backends in SOCLens v4.0 (zero HTTP servers, zero listening ports).
 ---
 
-# Mock Secret Managers / PAM API Skill (`soclens/secret_stores/`)
+# Pure-Rust Mock Secret Managers / PAM Skill (`crates/soclens-secrets/src/pam.rs`)
 
-Use this skill when creating fake local secret-manager HTTP servers to test SOCLens PAM integration (`secret_provider`, `vault_secret_map`, `user_secret_map`, `soclens secrets ...`, and Web Settings secret hydration) **with exclusively synthetic mock tokens and zero real credentials**.
+Use this skill when building or extending Pure-Rust in-memory mocks for SOCLens's 5 external PAM backends (`HashiCorp Vault`, `1Password Connect`, `Bitwarden`, `Delinea Secret Server`, `Akeyless`) to test credential hydration, auth expiry, path validation, and memory-only guarantees.
 
-## Supported Backends & HTTP Contracts
+> **ZERO-WEBSERVER INVARIANT:** Never spawn a local HTTP server or bind `TcpListener` for PAM tests. Inject an in-memory Rust trait / fixture provider backed by `Arc<Mutex<MockPamStore>>` (see `.agents/skills/mock-api-builder/SKILL.md`).
 
-### 1. HashiCorp Vault (`hashicorp_vault.py`, `vault_addr`)
-- Auth login: `POST /v1/auth/{auth_mount}/login` (supports AppRole `role_id`+`secret_id` -> `{"auth": {"client_token": "hvs.sim-vault-token", "lease_duration": 3600}}`).
-- Token check & health:
-  - `GET /v1/auth/token/lookup-self` (header `X-Vault-Token`, optional `X-Vault-Namespace`) -> `{"data": {"id": "sim-tok", "policies": ["default"]}}`
-  - `GET /v1/sys/health` -> `200` `{"initialized": true, "sealed": false}`
-- KV v2 read / list / subkeys (`vault_kv_mount`):
-  - `GET /v1/{kv_mount}/data/{path}` -> `{"data": {"data": {"api_token": "mock-rf-secret-val", ...}, "metadata": {"version": 1}}}`
-  - `LIST` / `GET /v1/{kv_mount}/metadata/{path}?list=true` -> `{"data": {"keys": ["mock-rf", "mock-s1"]}}`
-  - `GET /v1/{kv_mount}/subkeys/{path}` -> `{"data": {"subkeys": {"api_token": None}}}`
+## Supported Backend Fixture Contracts
 
-### 2. 1Password Connect (`onepassword_connect.py`, `op_connect_url`, `op_connect_token`)
-- Requires `Authorization: Bearer <op_connect_token>` when `require_auth=True`.
-- `GET /v1/vaults` -> `[{"id": "simvault111", "name": "SimLab Vault"}]`
-- `GET /v1/vaults/{vault_id}` -> Vault metadata object.
-- `GET /v1/vaults/{vault_id}/items` -> List item summaries (`[{"id": "simitem1", "title": "Sim RF API", "category": "API_CREDENTIAL", ...}]`).
-- `GET /v1/vaults/{vault_id}/items/{item_id}` -> Full item with `fields: [{"id": "f1", "label": "credential", "value": "mock-rf-tok-01"}]`.
+Represent all 5 PAM providers through a unified in-memory trait returning deterministic synthetic items:
+1. **HashiCorp Vault:** AppRole login (`sim-vault-token`), health (`initialized: true, sealed: false`), KV v2 `data` / `metadata` / `subkeys` lookups keyed by validated secret path.
+2. **1Password Connect:** Vault listing (`simvault111`), item listing, and field resolution requiring matching synthetic bearer auth.
+3. **Bitwarden:** Status (`unlocked`, `sim.analyst@sim-corp.test`), item listing/search, and field extraction.
+4. **Delinea Secret Server:** OAuth2 token issuance/expiry (`sim-tss-access`), secret search, and slug-based field lookup.
+5. **Akeyless:** Access-ID/key auth (`sim-akeyless-tok`), item listing under `/sim-soclens`, and static secret value lookup.
 
-### 3. Bitwarden CLI `bw serve` (`bitwarden.py`, `bw_serve_url`)
-- `GET /status` -> `{"success": true, "data": {"template": {"status": "unlocked", "userEmail": "analyst@sim-corp.test"}}}`
-- `GET /list/object/items` (supports `?search=...&folderid=...&collectionid=...`) -> `{"success": true, "data": {"object": "list", "data": [...]}}`
-- `GET /object/item/{item_id}` -> `{"success": true, "data": {"id": item_id, "name": "Sim S1 Credential", "login": {"username": "simuser", "password": "mock-s1-tok-01"}, "fields": [...]}}`
+## Mandatory Security & Negative Test Invariants
 
-### 4. Delinea / Thycotic Secret Server (`secret_server.py`, `tss_base_url`, `tss_platform_url`)
-- Auth endpoints:
-  - `POST /oauth2/token` (form-encoded `grant_type=password` or `client_credentials`) -> `{"access_token": "sim-tss-access", "token_type": "bearer", "expires_in": 3600}`
-  - Optional Delinea Platform federation: `GET {tss_platform_url}/vaultbroker/api/vaults` and `POST {tss_platform_url}/identity/api/oauth2/token/xpmplatform`
-  - Optional expiry probe: `GET /api/v1/oauth-expiration` -> `{"expiresInSeconds": 3600}`
-- Secrets CRUD/read:
-  - `GET /api/v1/secrets?filter.searchText=...&take=...` -> `{"records": [{"id": 1001, "name": "Sim Secret", "folderId": 1}]}`
-  - `GET /api/v1/secrets/{id}` -> `{"id": 1001, "name": "Sim Secret", "items": [{"slug": "api-key", "fieldName": "API Key", "itemValue": "mock-tok-1001"}]}`
-  - `GET /api/v1/secrets/{id}/fields/{slug}` -> `"mock-tok-1001"`
-
-### 5. Akeyless (`akeyless.py`, `akeyless_api_url`)
-- Auth: `POST /auth` (`{"access-id": "...", "access-key": "..."}`) -> `{"token": "sim-akeyless-tok"}`
-- Item listing & secret fetch (`POST` JSON with `"token"` in body):
-  - `POST /list-items` (`{"path": "/sim-soclens"}`) -> `{"items": [{"item_name": "/sim-soclens/mock-rf", "item_type": "STATIC_SECRET"}]}`
-  - `POST /describe-item` -> Item metadata + fields.
-  - `POST /get-secret-value` (`{"names": [...]}`) -> `{"/sim-soclens/mock-rf": "mock-rf-tok-akeyless"}`
-
-## Safety & Secret-Hydration Invariants
-
-1. **Fake Values Only:** Mock stores must ONLY return synthetic placeholder strings (`mock-rf-...`, `mock-s1-...`) wired to loopback mock endpoints — never mimic real key formats (avoid `AIza...`, `sk-proj-...`, `sk-ant-...`, `ghp_...`, `AKIA...`) so `scripts/check_leaks.py` stays clean.
-2. **Verify Session-Only Vault Hydration (`test_settings.py` invariants):**
-   - Assert hydrated values land in `set_session_overrides(..., vault_hydrated=True)` ONLY and are NEVER written plaintext to `settings.json` on disk (`vault_secret_map` references remain intact while plaintext hydrated secrets stay in memory).
-3. **Auth & Failure Path Coverage:** Implement toggleable `401` / `403` / expired-token responses (`require_auth=True`, `ttl_seconds`) to test automatic re-authentication and error redaction (`redact_sensitive_data()`).
+1. **Non-Triggering Synthetic Values Only:** Return clearly synthetic placeholder strings (`mock-rf-token-01`, `mock-s1-token-01`, `mock-splunk-token-01`) — never mimic live vendor token prefixes so `soclens leak-check` and `gitleaks` remain clean.
+2. **Strict Memory-Only Hydration:** Assert PAM-hydrated credentials populate in-memory runtime state (wrapped in `zeroize` types) **only** and are **never** serialized to `vault.enc.json`, `settings.json`, `db_backend.json`, or logs.
+3. **Path Traversal & Redirect Safety:** Include negative tests asserting secret paths containing `..`, `?`, `#`, raw control characters, or non-HTTPS remote URLs are rejected before request dispatch, and HTTP 3xx redirects are never followed with auth headers (`X-Vault-Token`, `Authorization`).
+4. **Auth Failure & Error Redaction:** Simulate `401`/`403`/expired-token responses and assert error messages returned to callers/logs redact all tokens and secrets.
 
 ## Verification
 
-- Test connection, search/list, field lookup, token expiry refresh, and non-persistence across `tests/test_secret_stores.py` / `tests/test_settings.py` + `uv run python scripts/check_leaks.py`.
+```bash
+cargo test -p soclens-secrets
+cargo test -p soclens-arch-tests
+cargo run -p soclens-cli -- leak-check
+```

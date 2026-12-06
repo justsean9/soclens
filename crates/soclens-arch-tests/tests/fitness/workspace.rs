@@ -1,0 +1,326 @@
+use crate::common::{
+    assert_contains_all, is_test_rs_path, production_rs_files, rel_unix, repo_root,
+    strip_production_code,
+};
+use regex::Regex;
+use soclens_connectors::http_client::{HttpClientConfig, HttpClientOptions};
+use soclens_connectors::splunk::SplunkConnector;
+use soclens_core::settings_specs::SETTING_SPECS;
+use std::collections::HashSet;
+use std::process::Command;
+use walkdir::WalkDir;
+
+#[test]
+fn zero_hardcoded_fallback_vault_passphrases() {
+    let root = repo_root();
+    let forbidden_literal = concat!("soclens-local", "-default-key");
+    let keyring_fallback_re = Regex::new(
+        r#"(?:load_from_os_keyring|get_or_create_os_keyring_master_key)[^;]{0,240}\.unwrap_or(?:_else)?\s*\([^)]*"[^"]+""#,
+    )
+    .unwrap();
+
+    for path in production_rs_files(&root) {
+        let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
+        assert!(
+            !prod.to_ascii_lowercase().contains(forbidden_literal),
+            "Hardcoded fallback vault passphrase found in {}",
+            path.display()
+        );
+        assert!(
+            !keyring_fallback_re.is_match(&prod),
+            "Hardcoded string fallback on OS keyring lookup found in {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn zero_bare_reqwest_client_new_in_production_crates() {
+    let root = repo_root();
+    let client_new_re = Regex::new(r"\b(?:reqwest::)?Client::new\s*\(").unwrap();
+    let builder_re =
+        Regex::new(r"\b(?:reqwest::)?(?:Client::builder|ClientBuilder::new)\s*\(").unwrap();
+
+    for path in production_rs_files(&root) {
+        let rel = rel_unix(&root, &path);
+        let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
+        assert!(
+            !client_new_re.is_match(&prod),
+            "Forbidden bare reqwest::Client::new() found in {rel}"
+        );
+        let is_central = rel == "crates/soclens-connectors/src/http_client.rs"
+            || rel == "crates/soclens-secrets/src/http.rs";
+        if !is_central {
+            assert!(
+                !builder_re.is_match(&prod),
+                "HTTP ClientBuilder used outside centralized builders in {rel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn splunk_verify_ssl_defaults_true() {
+    let root = repo_root();
+    let splunk_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "splunk_verify_ssl")
+        .expect("splunk_verify_ssl spec missing");
+    assert_eq!(splunk_spec.default_val, "true");
+
+    for spec in SETTING_SPECS.iter().filter(|s| {
+        s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
+    }) {
+        assert_eq!(
+            spec.default_val, "true",
+            "SSL setting '{}' must default to 'true'",
+            spec.key
+        );
+    }
+    assert!(SplunkConnector::default().verify_ssl);
+    assert!(HttpClientConfig::default().verify_ssl);
+    assert!(HttpClientOptions::default().verify_ssl);
+
+    let mut found_state_splunk_ssl = false;
+    for path in production_rs_files(&root) {
+        let rel = rel_unix(&root, &path);
+        let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
+
+        if rel.starts_with("src-tauri/src/") && prod.contains("\"splunk_verify_ssl\"") {
+            for (idx, _) in prod.match_indices("\"splunk_verify_ssl\"") {
+                let stmt = prod[idx..].split(';').next().unwrap_or(&prod[idx..]);
+                assert!(
+                    !stmt.contains("unwrap_or(false)"),
+                    "splunk_verify_ssl defaults false in {rel}"
+                );
+                if rel == "src-tauri/src/state.rs"
+                    && (stmt.contains("unwrap_or(true)") || stmt.contains("!= \"false\""))
+                {
+                    found_state_splunk_ssl = true;
+                }
+            }
+        }
+        if prod.contains("danger_accept_invalid_certs") {
+            let allowed = rel == "crates/soclens-connectors/src/http_client.rs"
+                || rel == "crates/soclens-secrets/src/http.rs";
+            assert!(
+                allowed,
+                "danger_accept_invalid_certs outside audited HTTP builder: {rel}"
+            );
+            assert!(
+                prod.contains("if !verify_ssl") || prod.contains("if !cfg.verify_ssl"),
+                "danger_accept_invalid_certs must be gated behind !verify_ssl in {rel}"
+            );
+        }
+    }
+    assert!(
+        found_state_splunk_ssl,
+        "src-tauri/src/state.rs must explicitly default splunk_verify_ssl to true"
+    );
+}
+
+#[test]
+fn zero_hardcoded_host_home_paths() {
+    let root = repo_root();
+    let out = Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("git ls-files");
+    assert!(out.status.success(), "git ls-files failed");
+
+    let pattern = format!(
+        r"(?:{}|{}|(?i){})([A-Za-z0-9._-]+)[/\\]",
+        concat!("/ho", "me/"),
+        concat!("/Us", "ers/"),
+        concat!("C:\\\\", "Us", "ers\\\\")
+    );
+    let re = Regex::new(&pattern).unwrap();
+    let placeholders: HashSet<&str> =
+        ["alice", "bob", "user", "analyst", "example", "test", "demo"]
+            .into_iter()
+            .collect();
+
+    for raw in out.stdout.split(|&b| b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let rel = String::from_utf8_lossy(raw);
+        if rel == "Cargo.lock"
+            || rel.ends_with("package-lock.json")
+            || rel.ends_with("leak_scanner.rs")
+        {
+            continue;
+        }
+        let full = root.join(rel.as_ref());
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        if !full.is_file() || bytes.contains(&0) {
+            continue;
+        }
+        let content = String::from_utf8_lossy(&bytes);
+        let is_test = rel.contains("/tests/")
+            || rel.contains("/test/")
+            || rel.ends_with("_tests.rs")
+            || rel.ends_with(".test.ts")
+            || rel.ends_with(".test.tsx");
+        for cap in re.captures_iter(&content) {
+            let user = cap[1].to_ascii_lowercase();
+            if is_test && placeholders.contains(user.as_str()) {
+                continue;
+            }
+            panic!("Hardcoded local host home path detected in {rel}");
+        }
+    }
+}
+
+#[test]
+fn outbound_http_clients_disable_redirects_and_enforce_tls() {
+    let root = repo_root();
+    for rel in [
+        "crates/soclens-connectors/src/http_client.rs",
+        "crates/soclens-secrets/src/http.rs",
+    ] {
+        let prod = strip_production_code(&std::fs::read_to_string(root.join(rel)).unwrap());
+        assert_contains_all(
+            &prod,
+            rel,
+            &[
+                "redirect::Policy::none()",
+                "min_tls_version(",
+                "TLS_1_2",
+                "connect_timeout(",
+                ".timeout(",
+            ],
+        );
+    }
+}
+
+#[test]
+fn local_vault_and_settings_use_strong_argon2_and_zeroize() {
+    let root = repo_root();
+    for path in production_rs_files(&root) {
+        let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
+        assert!(
+            !prod.contains("Argon2::default("),
+            "Weak Argon2::default() in {}",
+            path.display()
+        );
+    }
+
+    let vault = strip_production_code(
+        &std::fs::read_to_string(root.join("crates/soclens-secrets/src/local_vault.rs")).unwrap(),
+    );
+    assert_contains_all(
+        &vault,
+        "local_vault.rs",
+        &[
+            "Algorithm::Argon2id",
+            "Params::new(",
+            "MIN_VAULT_ARGON2_MEMORY_KIB",
+            "MAX_VAULT_ARGON2_MEMORY_KIB",
+            "VAULT_NONCE_LEN",
+            "Zeroizing",
+            "ZeroizeOnDrop",
+        ],
+    );
+
+    let crypto = strip_production_code(
+        &std::fs::read_to_string(root.join("crates/soclens-secrets/src/legacy_settings/crypto.rs"))
+            .unwrap(),
+    );
+    assert_contains_all(
+        &crypto,
+        "legacy_settings/crypto.rs",
+        &[
+            "Algorithm::Argon2id",
+            "Params::new(",
+            "validate_argon2_params",
+            "MIN_ARGON2_MEMORY_KIB",
+            "MAX_ARGON2_MEMORY_KIB",
+            "nonce.len() != 12",
+            "wrap_nonce.len() != 12",
+            "Zeroizing",
+        ],
+    );
+
+    for entry in WalkDir::new(root.join("crates/soclens-secrets/src/legacy_settings"))
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let p = entry.path();
+        if !p.is_file()
+            || p.extension().and_then(|s| s.to_str()) != Some("rs")
+            || is_test_rs_path(p)
+        {
+            continue;
+        }
+        let prod = strip_production_code(&std::fs::read_to_string(p).unwrap());
+        assert!(
+            !prod.contains(".pointer("),
+            "JSON Pointer forbidden in {}",
+            p.display()
+        );
+        assert!(
+            !prod.contains("Command::new(\"secret-tool\")")
+                && !prod.contains("Command::new(\"security\")"),
+            "External keychain subprocess forbidden in {}",
+            p.display()
+        );
+    }
+}
+
+#[test]
+fn zero_deprecated_yaml_crate_in_workspace() {
+    let root = repo_root();
+    let mut manifests = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
+    for entry in WalkDir::new(&root)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let p = entry.path();
+        if p.is_file() && p.file_name().and_then(|s| s.to_str()) == Some("Cargo.toml") {
+            manifests.push(p.to_path_buf());
+        }
+    }
+    for path in manifests {
+        let txt = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !txt.contains("serde_yaml") && !txt.contains("unsafe-libyaml"),
+            "Deprecated YAML crate found in {}",
+            path.display()
+        );
+    }
+    assert!(std::fs::read_to_string(root.join("Cargo.toml"))
+        .unwrap()
+        .contains("yaml-rust2"));
+    assert!(std::fs::read_to_string(root.join("Cargo.lock"))
+        .unwrap()
+        .contains("name = \"yaml-rust2\""));
+}
+
+#[test]
+fn release_workflow_attaches_slsa_provenance_before_immutable_publish() {
+    let root = repo_root();
+    let release_yml = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    assert!(
+        release_yml.contains("upload-assets: false"),
+        "slsa-provenance must set upload-assets: false so provenance is attached before immutable publish"
+    );
+    assert!(
+        !release_yml.contains("upload-assets: true"),
+        "release.yml must not post-publish upload SLSA provenance to an immutable release"
+    );
+    assert!(
+        release_yml.contains("--draft") && release_yml.contains("--draft=false"),
+        "publish-release must upload all assets to a draft release before finalizing immutable publish"
+    );
+}

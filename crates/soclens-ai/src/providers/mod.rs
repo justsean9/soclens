@@ -1,0 +1,155 @@
+mod discovery;
+mod streams;
+
+pub use discovery::{can_attach_provider_key, curated_models_for_provider, discover_ai_models};
+pub use streams::{
+    append_bounded_stream_chunk, build_gemini_generate_url, ToolLoopGuard, ToolLoopPolicy,
+    MAX_SSE_BUFFER_BYTES,
+};
+
+use crate::tool_exec::ToolExecutionOutput;
+use crate::AiError;
+use serde::{Deserialize, Serialize};
+use soclens_connectors::http_client::{build_http_client_with_options, HttpClientOptions};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::{SigmaEmbedCard, ToolTrace};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum StreamDelta {
+    Thinking(String),
+    Token(String),
+    ToolTrace(ToolTrace),
+    MatchedFinding(String),
+    SigmaCard(SigmaEmbedCard),
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmStreamRequest {
+    pub provider: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub system_prompt: String,
+    pub user_prompt: String,
+    pub reasoning_effort: Option<String>,
+    pub verify_ssl: bool,
+    pub ca_bundle: Option<String>,
+    pub https_proxy: Option<String>,
+    pub tools: Vec<serde_json::Value>,
+}
+
+pub type NativeToolExecutor = Box<
+    dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ToolExecutionOutput> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Defense-in-depth outbound LLM egress redaction for both system and user prompts.
+pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
+    let mut sanitized = req.clone();
+    sanitized.system_prompt = redact_secrets(&req.system_prompt);
+    sanitized.user_prompt = redact_secrets(&req.user_prompt);
+    sanitized
+}
+
+pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
+    let pick = |key: &str| {
+        secrets
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    match provider.trim().to_lowercase().as_str() {
+        "gemini" => pick("gemini_api_key")
+            .or_else(|| pick("rf_llm_api_key"))
+            .or_else(|| pick("llm_api_key"))
+            .unwrap_or_default(),
+        "anthropic" => pick("anthropic_api_key")
+            .or_else(|| pick("rf_llm_api_key"))
+            .or_else(|| pick("llm_api_key"))
+            .unwrap_or_default(),
+        "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
+            pick("ms_copilot_bearer_token")
+                .or_else(|| pick("ms_copilot_client_secret"))
+                .or_else(|| pick("ms_copilot_directline_secret"))
+                .or_else(|| pick("rf_llm_api_key"))
+                .or_else(|| pick("llm_api_key"))
+                .unwrap_or_default()
+        }
+        _ => pick("rf_llm_api_key")
+            .or_else(|| pick("llm_api_key"))
+            .unwrap_or_default(),
+    }
+}
+
+/// Stream a chat completion from OpenAI-compatible, Anthropic, Gemini, or Ollama
+/// directly over outbound TLS with zero local proxy servers.
+pub async fn stream_llm_completion(
+    req: &LlmStreamRequest,
+    delta_tx: mpsc::UnboundedSender<StreamDelta>,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_tools(req, delta_tx, None, 4).await
+}
+
+pub async fn stream_llm_completion_with_tools(
+    req: &LlmStreamRequest,
+    delta_tx: mpsc::UnboundedSender<StreamDelta>,
+    tool_executor: Option<NativeToolExecutor>,
+    max_tool_calls: usize,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_policy(
+        req,
+        delta_tx,
+        tool_executor,
+        ToolLoopPolicy {
+            max_tool_steps: max_tool_calls,
+            ..ToolLoopPolicy::default()
+        },
+    )
+    .await
+}
+
+pub async fn stream_llm_completion_with_policy(
+    req: &LlmStreamRequest,
+    delta_tx: mpsc::UnboundedSender<StreamDelta>,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    let safe_req = sanitize_llm_request(req);
+    let provider = safe_req.provider.trim().to_lowercase();
+    if safe_req.api_key.trim().is_empty() && provider != "ollama" {
+        return Err(AiError::Provider(
+            "No external LLM API key configured".into(),
+        ));
+    }
+
+    let client = build_http_client_with_options(&HttpClientOptions {
+        verify_ssl: safe_req.verify_ssl,
+        ca_bundle_path: safe_req.ca_bundle.as_deref(),
+        https_proxy: safe_req.https_proxy.as_deref(),
+        timeout_secs: 90,
+        connect_timeout_secs: 15,
+    })
+    .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+
+    match provider.as_str() {
+        "anthropic" => streams::stream_anthropic(&client, &safe_req, delta_tx).await,
+        "gemini" => {
+            streams::stream_gemini_with_tools(
+                &client,
+                &safe_req,
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
+        "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
+        _ => streams::stream_openai_compat(&client, &safe_req, delta_tx).await,
+    }
+}
