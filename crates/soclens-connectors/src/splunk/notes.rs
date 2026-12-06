@@ -10,6 +10,8 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::AlertNote;
 use std::collections::{HashMap, HashSet};
 
+pub const MAX_ALERT_NOTE_BYTES: usize = 10_000;
+
 pub(crate) fn validate_notable_event_id(event_id: &str) -> Result<&str, ConnectorError> {
     let trimmed = event_id.trim();
     if trimmed.is_empty()
@@ -17,12 +19,9 @@ pub(crate) fn validate_notable_event_id(event_id: &str) -> Result<&str, Connecto
         || trimmed == "."
         || trimmed == ".."
         || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.contains('%')
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@' | b'.' | b':'))
     {
         return Err(ConnectorError::GuardBlocked(
             "Invalid Splunk ES notable event_id.".into(),
@@ -131,7 +130,7 @@ pub fn normalize_and_dedupe_notes(raw: Vec<AlertNote>) -> Vec<AlertNote> {
     out
 }
 
-fn parse_mc_note_item(item: &Value) -> Option<AlertNote> {
+pub(crate) fn parse_mc_note_item(item: &Value) -> Option<AlertNote> {
     let src_type = item
         .get("source_type")
         .and_then(Value::as_str)
@@ -169,13 +168,12 @@ fn parse_mc_note_item(item: &Value) -> Option<AlertNote> {
         .or_else(|| item.get("author"))
         .and_then(Value::as_str)
         .unwrap_or("")
-        .trim()
-        .to_string();
+        .trim();
     Some(AlertNote {
         id,
-        text: text.to_string(),
-        title: title.to_string(),
-        author,
+        text: redact_secrets(text),
+        title: redact_secrets(title),
+        author: redact_secrets(author),
         created_at: splunk_ts_to_rfc3339(
             item.get("create_time").or_else(|| item.get("update_time")),
         ),
@@ -201,15 +199,15 @@ fn parse_incident_review_row(row: &Value) -> Option<AlertNote> {
             .unwrap_or("")
             .trim()
             .to_string(),
-        text: comment.to_string(),
+        text: redact_secrets(comment),
         title: String::new(),
-        author: row
-            .get("user")
-            .or_else(|| row.get("reviewer"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+        author: redact_secrets(
+            row.get("user")
+                .or_else(|| row.get("reviewer"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim(),
+        ),
         created_at: splunk_ts_to_rfc3339(row.get("time").or_else(|| row.get("_time"))),
         source: "splunk_es".into(),
         kind: "comment".into(),
@@ -434,15 +432,32 @@ impl SplunkConnector {
         https_proxy: Option<&str>,
     ) -> Result<AlertNote, ConnectorError> {
         let clean_id = validate_notable_event_id(event_id)?;
-        let clean_content = redact_secrets(content.trim());
-        if clean_content.is_empty() {
+        let raw_content = content.trim();
+        if raw_content.is_empty() {
             return Err(ConnectorError::GuardBlocked(
                 "Note content cannot be empty.".into(),
+            ));
+        }
+        if raw_content.len() > MAX_ALERT_NOTE_BYTES {
+            return Err(ConnectorError::GuardBlocked(
+                "Note content exceeds 10,000 byte limit.".into(),
+            ));
+        }
+        let clean_content = redact_secrets(raw_content);
+        if clean_content.len() > MAX_ALERT_NOTE_BYTES {
+            return Err(ConnectorError::GuardBlocked(
+                "Note content exceeds 10,000 byte limit.".into(),
             ));
         }
         let clean_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .map(|s| redact_secrets(&s.chars().take(512).collect::<String>()))
+            .unwrap_or_default();
+        let safe_author = self
+            .username
+            .as_deref()
+            .map(str::trim)
             .map(redact_secrets)
             .unwrap_or_default();
         let client = self.notes_client(20, ca_bundle, https_proxy)?;
@@ -475,7 +490,7 @@ impl SplunkConnector {
                     .to_string(),
                 text: clean_content,
                 title: clean_title,
-                author: self.username.clone().unwrap_or_default(),
+                author: safe_author.clone(),
                 created_at: Utc::now().to_rfc3339(),
                 source: "splunk_mc".into(),
                 kind: "note".into(),
@@ -513,7 +528,7 @@ impl SplunkConnector {
             id: format!("es_note_{}", Utc::now().timestamp_millis()),
             text: clean_content,
             title: clean_title,
-            author: self.username.clone().unwrap_or_default(),
+            author: safe_author,
             created_at: Utc::now().to_rfc3339(),
             source: "splunk_es".into(),
             kind: "comment".into(),

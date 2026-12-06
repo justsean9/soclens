@@ -935,4 +935,24 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     expect(invokeSpy.mock.calls[3][1]).not.toHaveProperty("warRoomSlug");
     expect(invokeSpy.mock.calls[3][1]).not.toHaveProperty("confirmed");
   });
+
+  it("invokes get_alert_event_url and open_alert_event_url with exact camelCase keys", async () => {
+    await soclensApi.getAlertEventUrl("alert_es_1");
+    await soclensApi.openAlertEventUrl("alert_es_1");
+
+    expect(invokeSpy.mock.calls).toEqual([
+      ["get_alert_event_url", { alertId: "alert_es_1" }, undefined],
+      ["open_alert_event_url", { alertId: "alert_es_1" }, undefined],
+    ]);
+  });
+
+  it("invokes list_splunk_es_users with optional refresh boolean", async () => {
+    await soclensApi.listSplunkEsUsers(false);
+    await soclensApi.listSplunkEsUsers(true);
+
+    expect(invokeSpy.mock.calls).toEqual([
+      ["list_splunk_es_users", { refresh: false }, undefined],
+      ["list_splunk_es_users", { refresh: true }, undefined],
+    ]);
+  });
 });

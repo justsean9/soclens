@@ -224,6 +224,7 @@ pub(crate) async fn maybe_record_closeout_learning(
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_upstream_writeback(
     state: &AppState,
     alert: &AlertQueueItem,
@@ -232,6 +233,7 @@ pub(crate) async fn dispatch_upstream_writeback(
     disposition: &str,
     clean_comment: &str,
     extra_params: Option<&Value>,
+    self_owner: Option<&str>,
 ) -> (bool, String) {
     dispatch_upstream_writeback_with_schema(
         state,
@@ -242,6 +244,7 @@ pub(crate) async fn dispatch_upstream_writeback(
         clean_comment,
         extra_params,
         None,
+        self_owner,
     )
     .await
 }
@@ -256,6 +259,7 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
     clean_comment: &str,
     extra_params: Option<&Value>,
     es_schema: Option<&EsClosingSchema>,
+    self_owner: Option<&str>,
 ) -> (bool, String) {
     let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
         return (false, "Saved locally (settings lock unavailable).".into());
@@ -291,12 +295,25 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
                 .and_then(|v| v.get("owner"))
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+                .or_else(|| {
+                    self_owner
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+                })
+                .or_else(|| {
+                    settings
+                        .custom_fields
+                        .get("splunk_es_user")
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+                })
                 .or_else(|| {
                     conn.username
                         .as_deref()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
                 });
             conn.update_notable_with_http_options(
                 ext_id,
@@ -340,11 +357,22 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
                 );
             }
             let is_playbook = is_rf_playbook_alert(&alert.id, ext_id, &alert.raw_json);
-            conn.update_alert_status_with_http_options(
+            let rf_owner = extra_params
+                .and_then(|v| v.get("owner"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+                .or_else(|| {
+                    self_owner
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+                });
+            conn.update_alert_status_with_owner_and_http_options(
                 ext_id,
                 is_playbook,
                 status,
                 clean_comment,
+                rf_owner,
                 ca_bundle.as_deref(),
                 https_proxy.as_deref(),
             )

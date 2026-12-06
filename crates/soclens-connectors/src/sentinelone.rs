@@ -652,10 +652,21 @@ impl SentinelOneConnector {
         }
         let tid = threat_id.trim();
         let _ = validate_and_encode_path_segment(tid)?;
-        let clean_text = redact_secrets(text.trim());
-        if clean_text.is_empty() {
+        let raw_text = text.trim();
+        if raw_text.is_empty() {
             return Err(ConnectorError::GuardBlocked(
                 "SentinelOne note text cannot be empty.".into(),
+            ));
+        }
+        if raw_text.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
+            return Err(ConnectorError::GuardBlocked(
+                "SentinelOne note text exceeds 10,000 byte limit.".into(),
+            ));
+        }
+        let clean_text = redact_secrets(raw_text);
+        if clean_text.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
+            return Err(ConnectorError::GuardBlocked(
+                "SentinelOne note text exceeds 10,000 byte limit.".into(),
             ));
         }
         validate_outbound_url(&self.base_url)?;

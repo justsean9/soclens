@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
-  BookOpen, Check, Copy, ExternalLink, Maximize2, MessageSquare,
+  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, Loader2, Maximize2, MessageSquare,
   Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
@@ -54,6 +54,9 @@ export interface QueueInspectorSheetProps {
   onRefineNote: (style: RefineStyle) => Promise<void>;
   onApproveAndClose: (confirmedDestructive: boolean) => Promise<void>;
   onAssignToSelf: (alertId: string) => Promise<void>;
+  assigning?: boolean;
+  onOpenInSource?: (alertId: string) => Promise<void> | void;
+  openingEventLink?: boolean;
   onPivotToHunt: (query: string) => Promise<void>;
   onTeachFromAlert: (entry: { tenantId: string; title: string; lesson: string }) => Promise<void>;
   onOpenView: (v: ViewId) => void;
@@ -92,7 +95,7 @@ export function QueueInspectorSheet({
   onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
   onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
   onRunAiTriage, onRefineNote, onApproveAndClose,
-  onAssignToSelf, onPivotToHunt, onTeachFromAlert, onOpenView, onSelectSimilarAlert,
+  onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onSelectSimilarAlert,
   onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
 }: QueueInspectorSheetProps) {
   const [moreOpen, setMoreOpen] = useState(false);
@@ -145,14 +148,27 @@ export function QueueInspectorSheet({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onOpenInSource && alert.source !== "demo" && (
+              <Button
+                type="button" variant="outline" size="xs" disabled={openingEventLink}
+                onClick={() => void onOpenInSource(alert.id)}
+                aria-label={`Link to Event in ${provider.display_name}`}
+                title={`Open this event in ${provider.display_name}`}
+              >
+                {openingEventLink ? <Loader2 className="h-3 w-3 animate-spin" /> : <ExternalLink className="h-3 w-3 text-cyan-bright" />}
+                <span>Link to Event</span>
+              </Button>
+            )}
+
             <Button
               type="button" variant={alert.assignee ? "outline" : "secondary"} size="xs"
+              disabled={assigning}
               onClick={() => void onAssignToSelf(alert.id)}
               aria-label={alert.assignee ? `Assign to Self (Owner: ${alert.assignee})` : "Assign to Self"}
               title={alert.assignee ? `Assigned to ${alert.assignee} — click to assign to self (a)` : "Assign to Self (a)"}
             >
-              <UserCheck className="h-3 w-3 text-ok-bright" />
-              <span className="max-w-[96px] truncate">{alert.assignee || "Assign to Self"}</span>
+              {assigning ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserCheck className="h-3 w-3 text-ok-bright" />}
+              <span className="max-w-[96px] truncate">{assigning ? "Assigning..." : alert.assignee || "Assign to Self"}</span>
             </Button>
 
             <div className="relative" ref={moreRef}>
@@ -224,23 +240,47 @@ export function QueueInspectorSheet({
             <span className="text-[10.5px] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <TabsList>
-              <TabsTrigger value="details">Details</TabsTrigger>
-              <TabsTrigger value="evidence">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
-              <TabsTrigger value="chat">AI Chat</TabsTrigger>
-              <TabsTrigger value="raw">Raw JSON</TabsTrigger>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <TabsList className="h-7 p-0.5">
+              <TabsTrigger value="details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
+              <TabsTrigger value="evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
+              <TabsTrigger value="raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
             </TabsList>
 
-            {dockTab !== "chat" && (
-              <Button
-                type="button" size="xs" variant={copilotOpen ? "cyan" : "outline"}
-                onClick={() => (copilotOpen ? onCloseCopilot() : onOpenCopilot())}
-                title="Open or hide floating/docked AI Copilot (i)" className="hidden sm:inline-flex"
-              >
-                <MessageSquare className="h-3 w-3" />{copilotOpen ? "AI Active" : "Copilot"}
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="xs"
+              variant={dockTab !== "chat" && copilotOpen ? "cyan" : "outline"}
+              onClick={() => {
+                if (dockTab === "chat") {
+                  onDockTabChange("details");
+                  onOpenCopilot();
+                } else if (copilotOpen) {
+                  onCloseCopilot();
+                } else {
+                  onOpenCopilot();
+                }
+              }}
+              title={
+                dockTab === "chat"
+                  ? "Pop AI Chat out into hovering or docked Copilot (i)"
+                  : "Open or hide floating/docked AI Copilot (i)"
+              }
+              className="hidden h-7 min-w-[84px] shrink-0 justify-center sm:inline-flex"
+            >
+              {dockTab === "chat" ? (
+                <>
+                  <ArrowUpRight className="h-3 w-3" />
+                  <span>Pop Out</span>
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="h-3 w-3" />
+                  <span>{copilotOpen ? "AI Active" : "Copilot"}</span>
+                </>
+              )}
+            </Button>
           </div>
         </div>
 
@@ -277,12 +317,20 @@ export function QueueInspectorSheet({
                 }
               />
             </div>
-            <SourceEvidenceCard alert={alert} provider={provider} mode="summary" onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot} />
+            <SourceEvidenceCard
+              alert={alert} provider={provider} mode="summary"
+              onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
+              onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
+            />
           </div>
         </TabsContent>
 
         <TabsContent ref={evidenceScrollRef} value="evidence" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
-          <SourceEvidenceCard alert={alert} provider={provider} mode="full" onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot} />
+          <SourceEvidenceCard
+            alert={alert} provider={provider} mode="full"
+            onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
+            onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
+          />
         </TabsContent>
 
         <TabsContent value="chat" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">

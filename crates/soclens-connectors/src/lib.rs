@@ -9,6 +9,7 @@ pub mod dfir_iris;
 pub mod elastic_security;
 pub mod email_util;
 pub mod eml_parser;
+pub mod event_links;
 pub mod generic_ingest;
 pub mod github_security;
 pub mod http_client;

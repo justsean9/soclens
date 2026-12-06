@@ -654,11 +654,17 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
     assert_eq!(after_repoll.notes.len(), 1);
     assert_eq!(after_repoll.status_label, "CUSTOM - Closed (SOC Verified)");
 
-    // Reject empty note.
+    // Reject empty and oversized (> 10,000 byte) notes before redaction.
     assert!(add_alert_note_inner(&state, alert.id.clone(), "   ".into())
         .await
         .unwrap_err()
         .contains("cannot be empty"));
+    assert!(
+        add_alert_note_inner(&state, alert.id.clone(), "x".repeat(10_001))
+            .await
+            .unwrap_err()
+            .contains("10,000")
+    );
 
     // Add note with secret: redacts secret, appends note, preserves status/disposition/closed_at, audits!
     let secret = ["sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"].concat();

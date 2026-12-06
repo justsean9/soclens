@@ -558,11 +558,17 @@ pub async fn closeout_alert_inner(
 ) -> Result<(), String> {
     let actor = queue_v2::resolve_actor(state)?;
     let clean_comment = redact_secrets(comment.trim());
-    let upstream = if let Some(alert) = queue_repo::get_queue_item(&state.storage.pool, &alert_id)
-        .await
-        .map_err(|e| e.to_string())?
+    let (self_owner, upstream) = if let Some(alert) =
+        queue_repo::get_queue_item(&state.storage.pool, &alert_id)
+            .await
+            .map_err(|e| e.to_string())?
     {
-        queue_v2::dispatch_upstream_writeback(
+        let owner = crate::commands::splunk_owner::resolve_closeout_self_owner(
+            state,
+            &alert.source,
+            &actor,
+        )?;
+        let wb = queue_v2::dispatch_upstream_writeback(
             state,
             &alert,
             "closeout",
@@ -570,10 +576,12 @@ pub async fn closeout_alert_inner(
             &disposition,
             &clean_comment,
             None,
+            Some(owner.as_str()),
         )
-        .await
+        .await;
+        (owner, wb)
     } else {
-        (false, String::new())
+        (actor.clone(), (false, String::new()))
     };
 
     queue_repo::update_alert_closeout_with_note(
@@ -581,7 +589,7 @@ pub async fn closeout_alert_inner(
         &alert_id,
         &status,
         &disposition,
-        &actor,
+        &self_owner,
         &clean_comment,
         Some(&actor),
     )
@@ -628,35 +636,7 @@ pub async fn assign_alert_to_self_inner(
     state: &AppState,
     alert_id: String,
 ) -> Result<AlertQueueItem, String> {
-    let identity = resolve_verified_identity(state)?;
-    let items = queue_repo::list_queue_items(&state.storage.pool, "ws_default")
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut item = items
-        .into_iter()
-        .find(|i| i.id == alert_id)
-        .ok_or_else(|| format!("Alert '{alert_id}' not found."))?;
-    item.assignee = identity.analyst_id.clone();
-    item.updated_at = Utc::now();
-    item.unread = false;
-    queue_repo::upsert_queue_item(&state.storage.pool, &item)
-        .await
-        .map_err(|e| e.to_string())?;
-    state
-        .storage
-        .emit_sync("queue_updated", "queue", &alert_id, "default");
-    let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
-        &redacted_audit_log(
-            &identity.analyst_id,
-            "alert_assign",
-            &alert_id,
-            "ok",
-            &format!("Assigned alert to {}", item.assignee),
-        ),
-    )
-    .await;
-    Ok(item)
+    crate::commands::splunk_owner::assign_alert_to_self_inner(state, alert_id).await
 }
 
 #[tauri::command]

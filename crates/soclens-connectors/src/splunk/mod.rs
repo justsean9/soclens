@@ -2,6 +2,7 @@ pub mod es_schema;
 mod notable_parser;
 pub mod notes;
 mod spl_guard;
+pub mod users;
 
 pub use es_schema::{
     parse_comment_policy_payload, parse_reviewstatuses_payload, resolve_builtin_disposition,
@@ -11,6 +12,10 @@ pub use notable_parser::parse_es_notable_row;
 pub use notes::normalize_and_dedupe_notes;
 pub use spl_guard::{
     validate_readonly_spl, validate_spl_time_bound, validate_splunk_app, MAX_SPL_QUERY_BYTES,
+};
+pub use users::{
+    parse_splunk_current_context_payload, parse_splunk_owners_lookup_rows,
+    parse_splunk_users_payload, validate_splunk_owner,
 };
 
 use crate::http_client::{
@@ -450,26 +455,28 @@ impl SplunkConnector {
             None => resolve_builtin_disposition(disposition),
         };
         let clean_comment = redact_secrets(comment.trim());
-        let clean_owner = owner
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"));
+        let clean_owner = match owner {
+            Some(raw) => {
+                let t = raw.trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("unassigned") {
+                    None
+                } else {
+                    Some(validate_splunk_owner(t)?)
+                }
+            }
+            None => None,
+        };
 
         // Primary: Splunk ES 8 Mission Control v2 investigations bulk_update.
         let mc_url =
             format!("{base}/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update");
-        let mut mc_body = serde_json::json!({ "record_ids": [clean_id] });
-        if !status_label.is_empty() {
-            mc_body["status"] = serde_json::Value::String(status_label);
-        }
-        if !es_disp_id.is_empty() {
-            mc_body["disposition"] = serde_json::Value::String(es_disp_id.clone());
-        }
-        if let Some(own) = clean_owner {
-            mc_body["owner"] = serde_json::Value::String(own.to_string());
-        }
-        if !clean_comment.is_empty() {
-            mc_body["investigation_note"] = serde_json::json!({ "content": clean_comment });
-        }
+        let mc_body = build_mc_bulk_update_payload(
+            clean_id,
+            &status_label,
+            &es_disp_id,
+            &clean_comment,
+            clean_owner.as_deref(),
+        );
 
         let mc_res = self
             .apply_auth(client.post(&mc_url))
@@ -479,9 +486,7 @@ impl SplunkConnector {
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let mc_code = mc_res.status().as_u16();
         if (200..300).contains(&mc_code) {
-            let body = read_bounded_text(mc_res, MAX_PAYLOAD_BYTES)
-                .await
-                .unwrap_or_default();
+            let body = read_bounded_text(mc_res, MAX_PAYLOAD_BYTES).await?;
             validate_mc_bulk_update_response(&body)?;
             return Ok(());
         }
@@ -499,19 +504,13 @@ impl SplunkConnector {
 
         // Legacy fallback: Splunk ES notable_update with numeric status, real disposition ID, and clean comment.
         let legacy_url = format!("{base}/services/notable_update?output_mode=json");
-        let mut form_fields: Vec<(&str, String)> = vec![("ruleUIDs", clean_id.to_string())];
-        if !status_code.is_empty() {
-            form_fields.push(("status", status_code));
-        }
-        if !es_disp_id.is_empty() {
-            form_fields.push(("disposition", es_disp_id));
-        }
-        if let Some(own) = clean_owner {
-            form_fields.push(("newOwner", own.to_string()));
-        }
-        if !clean_comment.is_empty() {
-            form_fields.push(("comment", clean_comment));
-        }
+        let form_fields = build_notable_update_form_fields(
+            clean_id,
+            &status_code,
+            &es_disp_id,
+            &clean_comment,
+            clean_owner.as_deref(),
+        );
 
         let res = self
             .apply_auth(client.post(&legacy_url))
@@ -520,17 +519,64 @@ impl SplunkConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let code = res.status().as_u16();
-        let body = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
-            .await
-            .unwrap_or_default();
         if code >= 400 {
+            let body = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+                .await
+                .unwrap_or_default();
             return Err(ConnectorError::Upstream {
                 status: code,
                 detail: redact_secrets(&body),
             });
         }
+        let body = read_bounded_text(res, MAX_PAYLOAD_BYTES).await?;
         validate_notable_update_json_response(&body)
     }
+}
+
+pub fn build_mc_bulk_update_payload(
+    event_id: &str,
+    status_label: &str,
+    es_disp_id: &str,
+    clean_comment: &str,
+    clean_owner: Option<&str>,
+) -> serde_json::Value {
+    let mut mc_body = serde_json::json!({ "record_ids": [event_id] });
+    if !status_label.is_empty() {
+        mc_body["status"] = serde_json::Value::String(status_label.to_string());
+    }
+    if !es_disp_id.is_empty() {
+        mc_body["disposition"] = serde_json::Value::String(es_disp_id.to_string());
+    }
+    if let Some(own) = clean_owner {
+        mc_body["owner"] = serde_json::Value::String(own.to_string());
+    }
+    if !clean_comment.is_empty() {
+        mc_body["investigation_note"] = serde_json::json!({ "content": clean_comment });
+    }
+    mc_body
+}
+
+pub fn build_notable_update_form_fields(
+    event_id: &str,
+    status_code: &str,
+    es_disp_id: &str,
+    clean_comment: &str,
+    clean_owner: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut form_fields: Vec<(&'static str, String)> = vec![("ruleUIDs", event_id.to_string())];
+    if !status_code.is_empty() {
+        form_fields.push(("status", status_code.to_string()));
+    }
+    if !es_disp_id.is_empty() {
+        form_fields.push(("disposition", es_disp_id.to_string()));
+    }
+    if let Some(own) = clean_owner {
+        form_fields.push(("newOwner", own.to_string()));
+    }
+    if !clean_comment.is_empty() {
+        form_fields.push(("comment", clean_comment.to_string()));
+    }
+    form_fields
 }
 
 pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError> {
@@ -541,6 +587,24 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
     let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         return Ok(());
     };
+    if val.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        let msg = val
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Splunk MC bulk_update reported success=false");
+        return Err(ConnectorError::Upstream {
+            status: 400,
+            detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
+        });
+    }
+    if let Some(errs) = val.get("errors").and_then(serde_json::Value::as_array) {
+        if !errs.is_empty() {
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update error: {errs:?}")),
+            });
+        }
+    }
     let items: &[serde_json::Value] = if let Some(arr) = val.as_array() {
         arr.as_slice()
     } else if let Some(arr) = val.get("results").and_then(serde_json::Value::as_array) {
@@ -549,6 +613,23 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
         &[]
     };
     for item in items {
+        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update error: {s}")),
+            });
+        }
+        if item.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+            let msg = item
+                .get("message")
+                .or_else(|| item.get("error"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("item update failed");
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
+            });
+        }
         if let Some(err) = item.get("error").filter(|e| !e.is_null()) {
             let msg = err
                 .as_str()
@@ -571,6 +652,15 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
             return Err(ConnectorError::Upstream {
                 status: 400,
                 detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
+            });
+        }
+    }
+    if let Some(msg) = val.get("message").and_then(serde_json::Value::as_str) {
+        let low = msg.trim().to_ascii_lowercase();
+        if low == "failure" || low == "partial failure" {
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update failed: {msg}")),
             });
         }
     }
@@ -734,13 +824,48 @@ mod tests {
         assert!(validate_mc_bulk_update_response(r#"[{"id":"e1","status":"Closed"}]"#).is_ok());
 
         assert!(notes::validate_notable_event_id("abc-123@@notable@@time1796564170").is_ok());
-        assert!(notes::validate_notable_event_id("../admin").is_err());
-        assert!(notes::validate_notable_event_id("id?foo=1").is_err());
+        for bad_id in [
+            "../admin",
+            "id?foo=1",
+            "abc\" | delete",
+            "abc`evil`",
+            "abc\n| collect",
+            "abc;drop",
+            "abc$var",
+        ] {
+            assert!(
+                notes::validate_notable_event_id(bad_id).is_err(),
+                "expected bad notable event_id blocked: {bad_id}"
+            );
+        }
         assert!(
             validate_readonly_spl("`incident_review` | where isnotnull(comment) | head 10").is_ok()
         );
+        for evil_spl in [
+            "`incident_review` | collect index=summary",
+            "`incident_review` | outputlookup evil.csv",
+            "`incident_review` | sendemail to=a@b.example",
+            "`incident_review(| delete)`",
+            "`incident_review` [ | rest /services/server/info ]",
+        ] {
+            assert!(
+                validate_readonly_spl(evil_spl).is_err(),
+                "expected SPL guard to block: {evil_spl}"
+            );
+        }
 
         let secret = ["sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"].concat();
+        let parsed_mc = notes::parse_mc_note_item(&serde_json::json!({
+            "id": "mc1",
+            "title": format!("Title {secret}"),
+            "content": format!("Body {secret}"),
+            "author": { "username": format!("user-{secret}") },
+            "create_time": "2026-12-06T12:00:00Z"
+        }))
+        .expect("parsed mc note");
+        assert!(!parsed_mc.title.contains(&secret));
+        assert!(!parsed_mc.text.contains(&secret));
+        assert!(!parsed_mc.author.contains(&secret));
         let deduped = normalize_and_dedupe_notes(vec![
             AlertNote {
                 id: "n1".into(),

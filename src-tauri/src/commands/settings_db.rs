@@ -146,6 +146,7 @@ pub async fn save_settings_inner(
     if let Ok(mut s) = state.settings.lock() {
         *s = clean_settings.clone();
     }
+    state.invalidate_es_schema_cache();
     if is_admin {
         if let Ok(mut p) = state.policy.lock() {
             *p = payload.policy.clone();

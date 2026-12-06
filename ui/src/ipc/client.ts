@@ -41,6 +41,7 @@ import type {
   SlackEscalateRequest,
   SlackEscalateResult,
   SocLearningEntry,
+  SplunkEsUser,
   StructuredSettingsPayload,
   SyncConnectorsReport,
   ToolDefinition,
@@ -174,6 +175,8 @@ export const soclensApi = {
   listQueueItems: () => ipcInvoke<AlertQueueItem[]>("list_queue_items"),
   assignAlertToSelf: (alertId: string) =>
     ipcInvoke<AlertQueueItem>("assign_alert_to_self", { alertId }),
+  listSplunkEsUsers: (refresh?: boolean) =>
+    ipcInvoke<SplunkEsUser[]>("list_splunk_es_users", { refresh }),
   getAlertThreads: (alertId: string) =>
     ipcInvoke<AlertTriageThread[]>("get_alert_threads", { alertId }),
   createAlertThread: (alertId: string, title: string) =>
@@ -300,6 +303,10 @@ export const soclensApi = {
     if (args.confirmed !== undefined) payload.confirmed = args.confirmed;
     return ipcInvoke<SlackEscalateResult>("slack_escalate_or_war_room", payload);
   },
+  getAlertEventUrl: (alertId: string) =>
+    ipcInvoke<string | null>("get_alert_event_url", { alertId }),
+  openAlertEventUrl: (alertId: string) =>
+    ipcInvoke<string>("open_alert_event_url", { alertId }),
   convertSigma: (yaml: string, profile: SigmaConversionProfile) =>
     ipcInvoke<SigmaConversionOutput[]>("convert_sigma", { yaml, profile }),
   listSigmaLibrary: () => ipcInvoke<SigmaLibraryEntry[]>("list_sigma_library"),

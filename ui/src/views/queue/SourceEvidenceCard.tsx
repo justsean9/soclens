@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Cpu, FileText,
+  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Cpu, ExternalLink, FileText,
   Globe, Link2, Mail, MessageSquare, Network, Paperclip, Search, Shield, ShieldAlert, ShieldCheck,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
@@ -17,6 +17,7 @@ export interface SourceEvidenceCardProps {
   mode?: "summary" | "full";
   onPivotToHunt: (query: string) => void;
   onAskCopilot: (prompt: string) => void;
+  onOpenInSource?: (alertId: string) => void;
 }
 
 const defangIndicator = (v: string) => v.replace(/@/g, "[@]").replace(/\./g, "[.]");
@@ -296,7 +297,7 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
   );
 }
 
-export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotToHunt, onAskCopilot }: SourceEvidenceCardProps) {
+export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotToHunt, onAskCopilot, onOpenInSource }: SourceEvidenceCardProps) {
   const [activeObsKey, setActiveObsKey] = useState<string | null>(null);
   const [copiedObs, setCopiedObs] = useState<string | null>(null);
 
@@ -355,11 +356,24 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
       )}
 
       <Card className="sl-card overflow-hidden border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2 text-xs font-bold text-bright">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2 text-xs font-bold text-bright">
           <span className="inline-flex items-center gap-1.5">
             <Shield className="h-3.5 w-3.5 text-accent-soft" />{provider.display_name} Finding Overview
           </span>
-          <span className="font-mono text-[10.5px] font-normal text-dim">{alert.external_id}</span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[10.5px] font-normal text-dim">{alert.external_id}</span>
+            {onOpenInSource && alert.source !== "demo" && (
+              <button
+                type="button"
+                onClick={() => onOpenInSource(alert.id)}
+                title={`Open this event in ${provider.display_name}`}
+                className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[10.5px] font-medium text-cyan-bright transition-colors hover:border-cyan/60 hover:bg-hover hover:text-bright"
+              >
+                <span>Open in {provider.display_name}</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-px bg-border/50 text-xs sm:grid-cols-2">
           {overviewFacts.slice(0, mode === "full" ? 24 : 8).map((f) => (

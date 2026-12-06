@@ -65,6 +65,13 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "",
         "Splunk management API URL (default port 8089).",
     ),
+    url(
+        "splunk_web_url",
+        "splunk",
+        "Splunk Web UI URL",
+        "",
+        "Optional Splunk Web UI base URL for event deep-links (defaults to splunk_host with port 8000).",
+    ),
     secret(
         "splunk_token",
         "splunk",
@@ -77,6 +84,13 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Splunk Username",
         "",
         "Splunk username (used when Bearer token is not set).",
+    ),
+    text(
+        "splunk_es_user",
+        "splunk",
+        "Splunk ES User Profile (Default Owner)",
+        "",
+        "Splunk ES username used as owner when assigning or closing notables as self.",
     ),
     secret(
         "splunk_password",

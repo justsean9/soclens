@@ -699,6 +699,7 @@ export interface QueueCloseoutViewProps {
   providers?: ProviderDescriptor[];
   queueUiPrefs?: QueueUiPrefs;
   onUpdateQueueUiPrefs?: (patch: Partial<QueueUiPrefs>) => void;
+  triagingAlertIds?: ReadonlySet<string>;
   onRunAiTriage?: (alertId: string, force?: boolean) => Promise<AlertQueueItem | null>;
   onRefineCloseoutNote?: (
     alertId: string,

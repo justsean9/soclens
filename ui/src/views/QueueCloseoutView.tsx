@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { soclensApi } from "../ipc/client";
 import {
@@ -69,7 +69,7 @@ export function QueueCloseoutView(
     showThinking, showTools, showMatchedFindings, killSwitchEngaged, settings,
     personas, chatSkills, activeRuns, toolConfigRevision, inlineError = null,
     currentAnalystId = "", providers: propProviders, queueUiPrefs: propPrefs, uiZoom,
-    onSendAlertMessage, onUpdateQueueUiPrefs, onRunAiTriage, onRefineCloseoutNote,
+    onSendAlertMessage, onUpdateQueueUiPrefs, triagingAlertIds: propTriagingAlertIds, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onBulkCloseout, onFindSimilarAlerts, onFetchAlertNotes,
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
     onDeleteThread, onSendMessage, onStopRun, onTyping, onToggleVisibility,
@@ -116,12 +116,17 @@ export function QueueCloseoutView(
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ text: string; isError: boolean } | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [assigningAlertId, setAssigningAlertId] = useState<string | null>(null);
 
   const workbenchRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const userToggledCopilotRef = useRef(false);
+  const lastAutoFetchedNotesIdRef = useRef<string | null>(null);
+  const localInFlightTriageRef = useRef<Set<string>>(new Set());
+  const selectedAlertIdRef = useRef<string | null>(selectedAlert?.id ?? null);
+  selectedAlertIdRef.current = selectedAlert?.id ?? null;
   const [containerWidth, setContainerWidth] = useState(0);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
@@ -131,7 +136,8 @@ export function QueueCloseoutView(
   const [selectedStatus, setSelectedStatus] = useState("closed");
   const [teachKnowledge, setTeachKnowledge] = useState(false);
   const [safetyConfirmed, setSafetyConfirmed] = useState(false);
-  const [triaging, setTriaging] = useState(false);
+  const [localTriagingIds, setLocalTriagingIds] = useState<Set<string>>(() => new Set());
+  const [openingEventLinkId, setOpeningEventLinkId] = useState<string | null>(null);
   const [submittingCloseout, setSubmittingCloseout] = useState(false);
   const [notesLoading, setNotesLoading] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -222,8 +228,14 @@ export function QueueCloseoutView(
   }, [selectedAlert?.id, selectedAlert?.ai_triage?.triaged_at, selectedProvider?.id]);
 
   useEffect(() => {
-    if (!selectedAlert?.id) return;
-    void loadAlertNotes(selectedAlert.id);
+    const alertId = selectedAlert?.id ?? null;
+    if (!alertId) {
+      lastAutoFetchedNotesIdRef.current = null;
+      return;
+    }
+    if (lastAutoFetchedNotesIdRef.current === alertId) return;
+    lastAutoFetchedNotesIdRef.current = alertId;
+    void loadAlertNotes(alertId);
   }, [selectedAlert?.id, loadAlertNotes]);
 
   useEffect(() => {
@@ -362,18 +374,76 @@ export function QueueCloseoutView(
     tenantFilter, severity, lifecycle, verdictFilter, timeframe, customFrom, customTo, search, sortKey, sortDir,
   ]);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg((curr) => (curr === msg ? null : curr)), 4500);
+  const activeTriagingIds = useMemo<ReadonlySet<string>>(() => {
+    if (!propTriagingAlertIds || propTriagingAlertIds.size === 0) return localTriagingIds;
+    if (localTriagingIds.size === 0) return propTriagingAlertIds;
+    const merged = new Set<string>(propTriagingAlertIds);
+    for (const id of localTriagingIds) merged.add(id);
+    return merged;
+  }, [propTriagingAlertIds, localTriagingIds]);
+
+  const showToast = useCallback((text: string, isError = false) => {
+    const entry = { text, isError };
+    setToastMsg(entry);
+    setTimeout(() => setToastMsg((curr) => (curr === entry ? null : curr)), 4500);
   }, []);
 
-  const handleRunTriage = useCallback(async (alertId: string, force = true) => {
-    setTriaging(true);
+  const handleOpenInSource = useCallback(async (alertId: string) => {
+    const target = items.find((i) => i.id === alertId) ?? selectedAlert;
+    const prov = target ? resolveProv(target.source) : null;
+    setOpeningEventLinkId(alertId);
     try {
-      if (onRunAiTriage) { const u = await onRunAiTriage(alertId, force); if (u?.ai_triage?.draft_closeout_note) setCloseoutNote(u.ai_triage.draft_closeout_note); }
-      else { setDockTab("chat"); await onSendMessage(`Triage alert ${alertId} and draft a concise closeout note.`); }
-    } finally { setTriaging(false); }
-  }, [onRunAiTriage, onSendMessage]);
+      await soclensApi.openAlertEventUrl(alertId);
+      showToast(`Opened ${target?.external_id || alertId} in ${prov?.display_name || "source system"}.`);
+    } catch (err) {
+      showToast(`Unable to open event link: ${String(err)}`, true);
+    } finally {
+      setOpeningEventLinkId((curr) => (curr === alertId ? null : curr));
+    }
+  }, [items, selectedAlert, resolveProv, showToast]);
+
+  const handleAssignAlertToSelf = useCallback(async (alertId: string) => {
+    if (!alertId || assigningAlertId === alertId) return;
+    const target = items.find((i) => i.id === alertId) ?? selectedAlert;
+    setAssigningAlertId(alertId);
+    try {
+      await onAssignToSelf(alertId);
+      showToast(`Assigned ${target?.external_id || alertId} to self.`);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setAssigningAlertId((curr) => (curr === alertId ? null : curr));
+    }
+  }, [assigningAlertId, items, selectedAlert, onAssignToSelf, showToast]);
+
+  const handleRunTriage = useCallback(async (alertId: string, force = true) => {
+    if (!alertId || localInFlightTriageRef.current.has(alertId) || propTriagingAlertIds?.has(alertId)) return;
+    localInFlightTriageRef.current.add(alertId);
+    setLocalTriagingIds((prev) => {
+      const next = new Set(prev);
+      next.add(alertId);
+      return next;
+    });
+    try {
+      if (onRunAiTriage) {
+        const u = await onRunAiTriage(alertId, force);
+        if (selectedAlertIdRef.current === alertId && u?.ai_triage?.draft_closeout_note) {
+          setCloseoutNote(u.ai_triage.draft_closeout_note);
+        }
+      } else {
+        setDockTab("chat");
+        await onSendMessage(`Triage alert ${alertId} and draft a concise closeout note.`);
+      }
+    } finally {
+      localInFlightTriageRef.current.delete(alertId);
+      setLocalTriagingIds((prev) => {
+        if (!prev.has(alertId)) return prev;
+        const next = new Set(prev);
+        next.delete(alertId);
+        return next;
+      });
+    }
+  }, [onRunAiTriage, onSendMessage, propTriagingAlertIds]);
 
   const handleRefineNote = useCallback(async (style: RefineStyle) => {
     if (!selectedAlert) return;
@@ -409,12 +479,17 @@ export function QueueCloseoutView(
       : undefined;
     try {
       if (onExecuteProviderAction) {
-        await onExecuteProviderAction({
+        const res = await onExecuteProviderAction({
           alertId: selectedAlert.id,
           actionId: selectedActionId || selectedProvider.actions[0]?.id || "close",
           status: selectedStatus, disposition: selectedDisposition, comment: closeoutNote.trim(), teachKnowledge,
           extraParams: isConfirmed ? { confirm_destructive: true } : undefined,
         });
+        if (res && !res.upstream_synced && /failed/i.test(res.upstream_message)) {
+          setSafetyConfirmed(false);
+          showToast(res.upstream_message, true);
+          return;
+        }
       } else {
         await onCloseout(selectedAlert.id, selectedStatus, selectedDisposition, closeoutNote.trim());
         if (teachKnowledge) await onTeachFromAlert({ tenantId: selectedAlert.tenant_id || "global", title: `Closeout: ${selectedAlert.title}`, lesson: closeoutNote.trim() || selectedAlert.summary });
@@ -423,6 +498,8 @@ export function QueueCloseoutView(
       const verb = wasClosed ? "Updated" : "Closed";
       if (nextOpen) { onSelectAlert(nextOpen); showToast(`${verb} ${selectedAlert.external_id} in ${selectedProvider.display_name} · Loaded ${nextOpen.external_id}`); }
       else showToast(`${verb} ${selectedAlert.external_id} in ${selectedProvider.display_name}`);
+    } catch (err) {
+      showToast(String(err), true);
     } finally { setSubmittingCloseout(false); }
   }, [selectedAlert, selectedProvider, safetyGateRequired, safetyConfirmed, prefs.autoAdvanceOnClose, filtered, resolveProv, onExecuteProviderAction, selectedActionId, selectedStatus, selectedDisposition, closeoutNote, teachKnowledge, onCloseout, onTeachFromAlert, onSelectAlert, showToast]);
 
@@ -432,12 +509,26 @@ export function QueueCloseoutView(
     showToast(mode === "append" ? "Appended AI response to Closeout Note." : "Applied AI response as Closeout Note.");
   }, [showToast]);
 
+  const handleDockTabChange = useCallback((nextTab: InspectorTab) => {
+    setDockTab(nextTab);
+    if (nextTab === "chat" && effectiveCopilotOpen) {
+      userToggledCopilotRef.current = true;
+      updatePrefs({ copilotOpen: false, copilotMinimized: false });
+    }
+  }, [effectiveCopilotOpen, updatePrefs]);
+
   const handleToggleCopilot = useCallback(() => {
     userToggledCopilotRef.current = true;
+    if (dockTab === "chat") {
+      setDockTab("details");
+      if (!selectedAlert && filtered[0]) onSelectAlert(filtered[0]);
+      updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotMode: effectiveCopilotMode });
+      return;
+    }
     const nextOpen = !effectiveCopilotOpen;
     if (nextOpen && !selectedAlert && filtered[0]) onSelectAlert(filtered[0]);
     updatePrefs({ copilotOpen: nextOpen, copilotMinimized: false, copilotMode: effectiveCopilotMode });
-  }, [effectiveCopilotOpen, effectiveCopilotMode, selectedAlert, filtered, onSelectAlert, updatePrefs]);
+  }, [dockTab, effectiveCopilotOpen, effectiveCopilotMode, selectedAlert, filtered, onSelectAlert, updatePrefs]);
 
   const handleSwitchCopilotMode = useCallback((mode: QueueCopilotMode) => {
     userToggledCopilotRef.current = true;
@@ -446,13 +537,14 @@ export function QueueCloseoutView(
 
   const handleEscalateOpenCopilot = useCallback(() => {
     userToggledCopilotRef.current = true;
+    if (dockTab === "chat") setDockTab("details");
     updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
     setTimeout(() => {
       const shell = document.querySelector('[data-testid="queue-copilot-shell"]');
       const input = shell?.querySelector<HTMLTextAreaElement | HTMLInputElement>("textarea, input");
-      input?.focus();
+      input?.focus({ preventScroll: true });
     }, 40);
-  }, [updatePrefs]);
+  }, [dockTab, updatePrefs]);
 
   const handleMoveColumn = useCallback((col: QueueColKey, direction: -1 | 1) => {
     const idx = columnOrder.indexOf(col);
@@ -515,7 +607,7 @@ export function QueueCloseoutView(
       if (k === "j") { e.preventDefault(); const n = filtered[Math.min(filtered.length - 1, idx + 1)]; if (n) onSelectAlert(n); }
       else if (k === "k") { e.preventDefault(); const p = filtered[Math.max(0, idx <= 0 ? 0 : idx - 1)]; if (p) onSelectAlert(p); }
       else if (k === "x" && selectedAlert) { e.preventDefault(); toggleChecked(selectedAlert.id); }
-      else if (k === "a" && selectedAlert) { e.preventDefault(); void onAssignToSelf(selectedAlert.id); }
+      else if (k === "a" && selectedAlert) { e.preventDefault(); void handleAssignAlertToSelf(selectedAlert.id); }
       else if (k === "r" && selectedAlert) { e.preventDefault(); void handleRunTriage(selectedAlert.id, true); }
       else if (k === "e" && selectedAlert) { e.preventDefault(); setDockTab("details"); setTimeout(() => noteTextareaRef.current?.focus(), 20); }
       else if (/^[1-9]$/.test(k) && selectedProvider) {
@@ -543,7 +635,7 @@ export function QueueCloseoutView(
   }, [
     filtered, selectedAlert, selectedProvider, selectedMatchingCustomButtons, closeModalOpen, effectiveCopilotOpen,
     effectiveCopilotMode, inspectorExpanded, handleApproveAndClose, handleSwitchCopilotMode,
-    handleToggleCopilot, handleRunTriage, toggleChecked, onCloseDrawer, onSelectAlert, onAssignToSelf, updatePrefs,
+    handleToggleCopilot, handleRunTriage, toggleChecked, onCloseDrawer, onSelectAlert, handleAssignAlertToSelf, updatePrefs,
   ]);
 
   async function handleRefreshQueue() {
@@ -582,7 +674,8 @@ export function QueueCloseoutView(
 
   const checkedAlerts = useMemo(() => items.filter((i) => checkedIds.has(i.id)), [items, checkedIds]);
   const closeTargets = checkedAlerts.length > 0 ? checkedAlerts : selectedAlert ? [selectedAlert] : [];
-  const showDockedCopilot = Boolean(copilotAlert) && effectiveCopilotOpen && effectiveCopilotMode === "docked" && dockTab !== "chat";
+  const externalCopilotVisible = Boolean(copilotAlert) && effectiveCopilotOpen && dockTab !== "chat";
+  const showDockedCopilot = externalCopilotVisible && effectiveCopilotMode === "docked";
   const showFloatingCopilot = Boolean(copilotAlert) && effectiveCopilotMode === "floating" && dockTab !== "chat";
   const inspectorPct = Math.max(36, Math.min(68, prefs.inspectorWidthPct || 50));
   const inspectorStyleWidth = inspectorExpanded ? "100%" : `${inspectorPct}%`;
@@ -661,8 +754,8 @@ export function QueueCloseoutView(
         sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0} timeframe={timeframe}
         customFrom={customFrom} customTo={customTo} search={search} tenantFilter={tenantFilter}
         tenants={distinctTenants} severity={severity} lifecycle={lifecycle} verdictFilter={verdictFilter}
-        syncing={syncing} visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
-        autoAdvance={prefs.autoAdvanceOnClose} copilotOpen={effectiveCopilotOpen} copilotMode={effectiveCopilotMode}
+        syncing={syncing} triagingCount={activeTriagingIds.size} visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
+        autoAdvance={prefs.autoAdvanceOnClose} copilotOpen={externalCopilotVisible} copilotMode={effectiveCopilotMode}
         searchInputRef={searchInputRef}
         onSelectPreset={(id) => { setActivePresetId((c) => (c === id ? "" : id)); setLifecycle("ALL"); setSeverity("ALL"); }}
         onSaveCurrentPreset={(label) => {
@@ -709,14 +802,22 @@ export function QueueCloseoutView(
             items={filtered} totalItemCount={items.length} selectedAlert={selectedAlert}
             checkedIds={checkedIds} checkedAlerts={checkedAlerts} providers={providers}
             visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
-            sortKey={sortKey} sortDir={sortDir} syncing={syncing} paneWidth={queuePaneWidth}
+            sortKey={sortKey} sortDir={sortDir} syncing={syncing} triagingAlertIds={activeTriagingIds} paneWidth={queuePaneWidth}
             onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
             onToggleAllVisible={() => setCheckedIds(filtered.every((f) => checkedIds.has(f.id)) ? new Set() : new Set(filtered.map((f) => f.id)))}
             onClearChecked={() => setCheckedIds(new Set())}
             onSort={(k) => { if (sortKey === k) setSortDir((d) => (d === "asc" ? "desc" : "asc")); else { setSortKey(k); setSortDir("desc"); } }}
             onReorderColumn={handleReorderColumn}
             onCorrelateSelected={handleCorrelateSelected} onOpenBulkCloseout={() => setCloseModalOpen(true)}
-            onBulkAssignToSelf={async () => { for (const a of checkedAlerts) await onAssignToSelf(a.id); showToast(`Assigned ${checkedAlerts.length} alert(s) to you.`); }}
+            onBulkAssignToSelf={async () => {
+              let ok = 0; let lastErr = "";
+              for (const a of checkedAlerts) {
+                try { await onAssignToSelf(a.id); ok += 1; }
+                catch (err) { lastErr = String(err); }
+              }
+              if (lastErr) showToast(`Assigned ${ok}/${checkedAlerts.length} alert(s); error: ${lastErr}`, true);
+              else showToast(`Assigned ${ok} alert(s) to you.`);
+            }}
             onRefreshQueue={() => void handleRefreshQueue()} onOpenView={onOpenView}
           />
         )}
@@ -731,10 +832,10 @@ export function QueueCloseoutView(
             className={cn("min-w-[440px] shrink-0 overflow-hidden", inspectorExpanded ? "flex-1" : "max-w-[1800px]")}>
             <QueueInspectorSheet
               alert={selectedAlert} provider={selectedProvider} similarAlerts={similarAlerts}
-              dockTab={dockTab} expanded={inspectorExpanded} triaging={triaging} submittingCloseout={submittingCloseout}
+              dockTab={dockTab} expanded={inspectorExpanded} triaging={activeTriagingIds.has(selectedAlert.id)} submittingCloseout={submittingCloseout}
               closeoutNote={closeoutNote} selectedActionId={selectedActionId} selectedDisposition={selectedDisposition}
               selectedStatus={selectedStatus} teachKnowledge={teachKnowledge} safetyConfirmed={safetyConfirmed}
-              noteTextareaRef={noteTextareaRef} copilotOpen={effectiveCopilotOpen}
+              noteTextareaRef={noteTextareaRef} copilotOpen={externalCopilotVisible}
               copilotBaseProps={copilotBaseProps} embeddedCopilotProps={embeddedCopilotProps}
               notesLoading={notesLoading} addingNote={addingNote}
               customCloseButtons={customCloseButtons}
@@ -742,16 +843,22 @@ export function QueueCloseoutView(
               onDeleteCustomCloseButton={handleDeleteCustomCloseButton}
               onRefreshNotes={() => loadAlertNotes(selectedAlert.id)}
               onAddNoteOnly={handleAddNoteOnly}
-              onDockTabChange={setDockTab} onToggleExpanded={() => setInspectorExpanded((v) => !v)}
+              onDockTabChange={handleDockTabChange} onToggleExpanded={() => setInspectorExpanded((v) => !v)}
               onCloseDrawer={() => { setInspectorExpanded(false); onCloseDrawer(); }}
               onCloseoutNoteChange={setCloseoutNote} onSelectActionId={setSelectedActionId}
               onSelectDisposition={setSelectedDisposition} onSelectStatus={setSelectedStatus}
               onToggleTeachKnowledge={setTeachKnowledge} onSafetyConfirmedChange={setSafetyConfirmed}
               onRunAiTriage={(force) => handleRunTriage(selectedAlert.id, force)}
               onRefineNote={handleRefineNote} onApproveAndClose={(confirmed) => handleApproveAndClose(confirmed)}
-              onAssignToSelf={onAssignToSelf} onPivotToHunt={onPivotToHunt}
+              onAssignToSelf={handleAssignAlertToSelf} assigning={assigningAlertId === selectedAlert.id} onOpenInSource={handleOpenInSource} openingEventLink={openingEventLinkId === selectedAlert.id} onPivotToHunt={onPivotToHunt}
               onTeachFromAlert={onTeachFromAlert} onOpenView={onOpenView} onSelectSimilarAlert={onSelectAlert}
-              onAskCopilot={(prompt) => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false }); void sendToAlertChat(selectedAlert, activeThreadId, prompt); }}
+              onAskCopilot={(prompt) => {
+                if (dockTab !== "chat") {
+                  userToggledCopilotRef.current = true;
+                  updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
+                }
+                void sendToAlertChat(selectedAlert, activeThreadId, prompt);
+              }}
               onSwitchCopilotMode={handleSwitchCopilotMode}
               onCloseCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false }); }}
               onOpenCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false }); }}
@@ -772,8 +879,17 @@ export function QueueCloseoutView(
       </div>
 
       {toastMsg && (
-        <div role="status" className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-ok/60 bg-popover px-3.5 py-2 text-xs font-medium text-bright shadow-2xl">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-ok-bright" /><span>{toastMsg}</span>
+        <div
+          role={toastMsg.isError ? "alert" : "status"}
+          className={cn(
+            "fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
+            toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright",
+          )}
+        >
+          {toastMsg.isError
+            ? <AlertTriangle className="h-4 w-4 shrink-0 text-destructive-bright" />
+            : <CheckCircle2 className="h-4 w-4 shrink-0 text-ok-bright" />}
+          <span>{toastMsg.text}</span>
         </div>
       )}
 

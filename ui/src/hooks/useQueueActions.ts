@@ -49,7 +49,7 @@ export interface UseQueueActionsResult {
   queueUiPrefs: QueueUiPrefs;
   updateQueueUiPrefs: (patch: Partial<QueueUiPrefs>) => void;
   resetQueueUiPrefs: () => void;
-  triagingAlertIds: Record<string, boolean>;
+  triagingAlertIds: ReadonlySet<string>;
   runAiTriage: (alertId: string, force?: boolean) => Promise<AlertQueueItem | null>;
   refineCloseoutNote: (alertId: string, currentNote: string, style: string, disposition: string) => Promise<string>;
   executeProviderAction: (args: ExecuteProviderActionArgs) => Promise<CloseoutActionResult | null>;
@@ -64,12 +64,19 @@ export interface UseQueueActionsResult {
 
 export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueActionsResult {
   const { initialQueuePrefs, onStatus, onRefreshBootstrap, onAlertMutated } = options;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+  const onRefreshBootstrapRef = useRef(onRefreshBootstrap);
+  onRefreshBootstrapRef.current = onRefreshBootstrap;
+  const onAlertMutatedRef = useRef(onAlertMutated);
+  onAlertMutatedRef.current = onAlertMutated;
   const [providers, setProviders] = useState<ProviderDescriptor[]>(DEFAULT_BUILT_IN_PROVIDERS);
   const [providersLoading, setProvidersLoading] = useState(false);
   const [queueUiPrefs, setQueueUiPrefs] = useState<QueueUiPrefs>(() =>
     mergeQueueUiPrefs(loadQueueUiPrefs(), initialQueuePrefs),
   );
-  const [triagingAlertIds, setTriagingAlertIds] = useState<Record<string, boolean>>({});
+  const [triagingAlertIds, setTriagingAlertIds] = useState<Set<string>>(() => new Set());
+  const inFlightTriageRef = useRef<Set<string>>(new Set());
   const prefsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hydratedInitialPrefsRef = useRef(false);
 
@@ -129,23 +136,34 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
   }, [schedulePrefsPersist]);
 
   const runAiTriage = useCallback(async (alertId: string, force = false): Promise<AlertQueueItem | null> => {
-    setTriagingAlertIds((prev) => ({ ...prev, [alertId]: true }));
+    if (!alertId || inFlightTriageRef.current.has(alertId)) return null;
+    inFlightTriageRef.current.add(alertId);
+    setTriagingAlertIds((prev) => {
+      const next = new Set(prev);
+      next.add(alertId);
+      return next;
+    });
     try {
       const updated = await soclensApi.runAlertAiTriage(alertId, force);
       if (updated && typeof updated === "object" && "id" in updated) {
-        onAlertMutated?.(updated);
-        await onRefreshBootstrap?.();
-        onStatus?.(`AI triage ready for ${updated.external_id || alertId}.`);
+        onAlertMutatedRef.current?.(updated);
+        onStatusRef.current?.(`AI triage ready for ${updated.external_id || alertId}.`);
         return updated;
       }
       return null;
     } catch (err) {
-      onStatus?.(`AI triage failed: ${String(err)}`);
+      onStatusRef.current?.(`AI triage failed: ${String(err)}`);
       return null;
     } finally {
-      setTriagingAlertIds((prev) => { const next = { ...prev }; delete next[alertId]; return next; });
+      inFlightTriageRef.current.delete(alertId);
+      setTriagingAlertIds((prev) => {
+        if (!prev.has(alertId)) return prev;
+        const next = new Set(prev);
+        next.delete(alertId);
+        return next;
+      });
     }
-  }, [onAlertMutated, onRefreshBootstrap, onStatus]);
+  }, []);
 
   const refineCloseoutNote = useCallback(
     async (alertId: string, currentNote: string, style: string, disposition: string): Promise<string> => {
@@ -248,14 +266,14 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
     try {
       const updated = await soclensApi.fetchAlertNotes(alertId);
       if (updated && typeof updated === "object" && "id" in updated) {
-        onAlertMutated?.(updated);
+        onAlertMutatedRef.current?.(updated);
         return updated;
       }
       return null;
     } catch {
       return null;
     }
-  }, [onAlertMutated]);
+  }, []);
 
   const addAlertNote = useCallback(async (alertId: string, note: string): Promise<CloseoutActionResult | null> => {
     const trimmed = note.trim();
@@ -263,17 +281,17 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
     try {
       const result = await soclensApi.addAlertNote(alertId, trimmed);
       if (result && typeof result === "object" && "alert" in result && result.alert) {
-        onAlertMutated?.(result.alert);
-        await onRefreshBootstrap?.();
-        onStatus?.(result.upstream_message || `Added note to ${result.alert.external_id || alertId}.`);
+        onAlertMutatedRef.current?.(result.alert);
+        await onRefreshBootstrapRef.current?.();
+        onStatusRef.current?.(result.upstream_message || `Added note to ${result.alert.external_id || alertId}.`);
         return result;
       }
       return null;
     } catch (err) {
-      onStatus?.(`Add note failed: ${String(err)}`);
+      onStatusRef.current?.(`Add note failed: ${String(err)}`);
       throw err;
     }
-  }, [onAlertMutated, onRefreshBootstrap, onStatus]);
+  }, []);
 
   return {
     providers, providersLoading, refreshProviders, resolveProvider,

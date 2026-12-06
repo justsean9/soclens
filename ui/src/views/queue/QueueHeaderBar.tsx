@@ -1,6 +1,6 @@
 import { useMemo, useState, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUp, BookmarkPlus, Columns3, FastForward, MessageSquare, PanelRight,
+  ArrowDown, ArrowUp, BookmarkPlus, Columns3, FastForward, Loader2, MessageSquare, PanelRight,
   RefreshCw, RotateCcw, Sparkles, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
@@ -55,6 +55,7 @@ export interface QueueHeaderBarProps {
   lifecycle: string;
   verdictFilter: string;
   syncing: boolean;
+  triagingCount?: number;
   visibleCols: Record<QueueColKey, boolean>;
   columnOrder?: QueueColKey[];
   density: QueueDensity;
@@ -95,7 +96,7 @@ const SELECT_CLS = "h-7 rounded border border-input bg-deep px-2 text-[11px] tex
 export function QueueHeaderBar({
   visibleCount, totalCount, presets, activePresetId, sources, allSourcesEnabled,
   timeframe, customFrom, customTo, search, tenantFilter, tenants, severity,
-  lifecycle, verdictFilter, syncing, visibleCols, columnOrder, density, autoAdvance,
+  lifecycle, verdictFilter, syncing, triagingCount = 0, visibleCols, columnOrder, density, autoAdvance,
   copilotOpen, copilotMode, searchInputRef, onSelectPreset, onSaveCurrentPreset,
   onDeleteCustomPreset, onToggleSource, onEnableAllSources, onTimeframeChange,
   onCustomFromChange, onCustomToChange, onSearchChange, onTenantFilterChange,
@@ -123,6 +124,12 @@ export function QueueHeaderBar({
           <Badge variant="default" className="shrink-0 font-mono text-[10.5px]">
             {visibleCount}{visibleCount !== totalCount ? ` / ${totalCount}` : ""} Visible
           </Badge>
+          {triagingCount > 0 && (
+            <Badge variant="cyan" data-testid="queue-triaging-count" className="shrink-0 font-mono text-[10px]">
+              <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />
+              {triagingCount} Triaging
+            </Badge>
+          )}
 
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Saved Filter Presets">
             {presets.map((preset) => {

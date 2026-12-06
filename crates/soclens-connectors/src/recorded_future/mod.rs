@@ -186,6 +186,15 @@ pub fn build_rf_classic_update_payload(
     status: Option<&str>,
     note: Option<&str>,
 ) -> serde_json::Value {
+    build_rf_classic_update_payload_with_assignee(alert_id, status, note, None)
+}
+
+pub fn build_rf_classic_update_payload_with_assignee(
+    alert_id: &str,
+    status: Option<&str>,
+    note: Option<&str>,
+    assignee: Option<&str>,
+) -> serde_json::Value {
     let mut item = serde_json::Map::new();
     item.insert("id".into(), serde_json::Value::String(alert_id.into()));
     if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
@@ -197,12 +206,26 @@ pub fn build_rf_classic_update_payload(
     if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
         item.insert("note".into(), serde_json::Value::String(n.into()));
     }
+    if let Some(own) = assignee
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+    {
+        item.insert("assignee".into(), serde_json::Value::String(own.into()));
+    }
     serde_json::Value::Array(vec![serde_json::Value::Object(item)])
 }
 
 pub fn build_rf_playbook_update_payload(
     status: Option<&str>,
     log_entry: Option<&str>,
+) -> serde_json::Value {
+    build_rf_playbook_update_payload_with_assignee(status, log_entry, None)
+}
+
+pub fn build_rf_playbook_update_payload_with_assignee(
+    status: Option<&str>,
+    log_entry: Option<&str>,
+    assignee: Option<&str>,
 ) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
@@ -213,6 +236,12 @@ pub fn build_rf_playbook_update_payload(
     }
     if let Some(log) = log_entry.map(str::trim).filter(|s| !s.is_empty()) {
         obj.insert("log_entry".into(), serde_json::Value::String(log.into()));
+    }
+    if let Some(own) = assignee
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+    {
+        obj.insert("assignee".into(), serde_json::Value::String(own.into()));
     }
     serde_json::Value::Object(obj)
 }
@@ -587,6 +616,39 @@ impl RecordedFutureConnector {
         read_bounded_json(res, MAX_PAYLOAD_BYTES).await
     }
 
+    async fn finish_rf_mutation_response(
+        res: reqwest::Response,
+        is_playbook: bool,
+    ) -> Result<(), ConnectorError> {
+        let code = res.status().as_u16();
+        if code >= 400 {
+            let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+                .await
+                .unwrap_or_default();
+            return Err(ConnectorError::Upstream {
+                status: code,
+                detail: redact_secrets(&detail),
+            });
+        }
+        let body = read_bounded_text(res, MAX_PAYLOAD_BYTES).await?;
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            let json: serde_json::Value =
+                serde_json::from_str(trimmed).map_err(|e| ConnectorError::Upstream {
+                    status: code,
+                    detail: redact_secrets(&format!(
+                        "Invalid JSON in Recorded Future response: {e}"
+                    )),
+                })?;
+            if is_playbook {
+                validate_rf_playbook_response(&json)?;
+            } else {
+                validate_rf_classic_update_response(&json)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn check_connection(&self) -> Result<String, ConnectorError> {
         self.check_connection_with_http_options(None, None).await
     }
@@ -761,48 +823,71 @@ impl RecordedFutureConnector {
         ca_bundle: Option<&str>,
         https_proxy: Option<&str>,
     ) -> Result<CloseoutWritebackResult, ConnectorError> {
+        self.update_alert_status_with_owner_and_http_options(
+            alert_id,
+            is_playbook,
+            status,
+            note,
+            None,
+            ca_bundle,
+            https_proxy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_alert_status_with_owner_and_http_options(
+        &self,
+        alert_id: &str,
+        is_playbook: bool,
+        status: &str,
+        note: &str,
+        assignee: Option<&str>,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Result<CloseoutWritebackResult, ConnectorError> {
         let (client, base) = self.prepare_client(30, ca_bundle, https_proxy)?;
         let aid = alert_id.trim();
         let encoded = validate_and_encode_path_segment(aid)?;
         let clean_note = redact_secrets(note.trim());
         let note_opt = (!clean_note.is_empty()).then_some(clean_note.as_str());
+        let clean_assignee = match assignee {
+            Some(raw) => {
+                let t = raw.trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("unassigned") {
+                    None
+                } else {
+                    Some(crate::splunk::validate_splunk_owner(t)?)
+                }
+            }
+            None => None,
+        };
         let res = if is_playbook {
             client
                 .put(format!("{base}/playbook-alert/common/{encoded}"))
                 .header("X-RFToken", self.api_token.trim())
-                .json(&build_rf_playbook_update_payload(Some(status), note_opt))
+                .json(&build_rf_playbook_update_payload_with_assignee(
+                    Some(status),
+                    note_opt,
+                    clean_assignee.as_deref(),
+                ))
                 .send()
                 .await
         } else {
             client
                 .post(format!("{base}/alert/v2/update"))
                 .header("X-RFToken", self.api_token.trim())
-                .json(&build_rf_classic_update_payload(
+                .json(&build_rf_classic_update_payload_with_assignee(
                     aid,
                     Some(status),
                     note_opt,
+                    clean_assignee.as_deref(),
                 ))
                 .send()
                 .await
         }
         .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let code = res.status().as_u16();
-        if code >= 400 {
-            let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
-                .await
-                .unwrap_or_default();
-            return Err(ConnectorError::Upstream {
-                status: code,
-                detail: redact_secrets(&detail),
-            });
-        }
-        if let Ok(json) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-            if is_playbook {
-                validate_rf_playbook_response(&json)?;
-            } else {
-                validate_rf_classic_update_response(&json)?;
-            }
-        }
+        Self::finish_rf_mutation_response(res, is_playbook).await?;
         let eff_st = if is_playbook {
             map_rf_playbook_status(status)
         } else {
@@ -812,6 +897,51 @@ impl RecordedFutureConnector {
             synced: true,
             message: format!("Recorded Future alert status updated to '{eff_st}'."),
             upstream_action: format!("rf_status({eff_st})"),
+        })
+    }
+
+    pub async fn assign_alert_owner_with_http_options(
+        &self,
+        alert_id: &str,
+        is_playbook: bool,
+        assignee: &str,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Result<CloseoutWritebackResult, ConnectorError> {
+        let clean_assignee = crate::splunk::validate_splunk_owner(assignee)?;
+        let (client, base) = self.prepare_client(20, ca_bundle, https_proxy)?;
+        let aid = alert_id.trim();
+        let encoded = validate_and_encode_path_segment(aid)?;
+        let res = if is_playbook {
+            client
+                .put(format!("{base}/playbook-alert/common/{encoded}"))
+                .header("X-RFToken", self.api_token.trim())
+                .json(&build_rf_playbook_update_payload_with_assignee(
+                    None,
+                    None,
+                    Some(&clean_assignee),
+                ))
+                .send()
+                .await
+        } else {
+            client
+                .post(format!("{base}/alert/v2/update"))
+                .header("X-RFToken", self.api_token.trim())
+                .json(&build_rf_classic_update_payload_with_assignee(
+                    aid,
+                    None,
+                    None,
+                    Some(&clean_assignee),
+                ))
+                .send()
+                .await
+        }
+        .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+        Self::finish_rf_mutation_response(res, is_playbook).await?;
+        Ok(CloseoutWritebackResult {
+            synced: true,
+            message: format!("Assigned Recorded Future alert to '{clean_assignee}'."),
+            upstream_action: format!("rf_assign({clean_assignee})"),
         })
     }
 
@@ -859,10 +989,16 @@ impl RecordedFutureConnector {
         let (client, base) = self.prepare_client(15, ca_bundle, https_proxy)?;
         let aid = alert_id.trim();
         let encoded = validate_and_encode_path_segment(aid)?;
-        let clean_note = redact_secrets(note.trim());
-        if clean_note.is_empty() {
+        let raw_note = note.trim();
+        if raw_note.is_empty() || raw_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
             return Err(ConnectorError::GuardBlocked(
-                "Recorded Future note cannot be empty.".into(),
+                "Recorded Future note must be 1..=10,000 bytes.".into(),
+            ));
+        }
+        let clean_note = redact_secrets(raw_note);
+        if clean_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
+            return Err(ConnectorError::GuardBlocked(
+                "Recorded Future note exceeds 10,000 byte limit.".into(),
             ));
         }
         let res = if is_playbook {
@@ -911,161 +1047,4 @@ impl RecordedFutureConnector {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_rf_v3_and_playbook_alerts() {
-        let v3 = serde_json::json!({
-            "id": "sim-rf-1",
-            "title": "Brand Mentions - 4 refs",
-            "rule": { "name": "Brand Mentions" },
-            "review": { "statusInPortal": "no-action", "priority": "informational", "assignee": "" },
-            "log": { "triggered": "2026-12-06T10:00:00Z" }
-        });
-        let a = parse_rf_v3_alert(&v3, "ws_default");
-        assert_eq!(a.id, "rf_sim-rf-1");
-        assert_eq!(a.severity, "info");
-        assert_eq!(a.status, "no-action");
-
-        let pb = serde_json::json!({
-            "playbook_alert_id": "sim-pb-1",
-            "category": "cyber_vulnerability",
-            "priority": "Moderate",
-            "status": "New",
-            "title": "CVE-2026-134401",
-            "risk_score": 72,
-            "panel_status": {
-                "entity_name": "CVE-2026-134401",
-                "targets": ["brand.example.test"]
-            }
-        });
-        let b = parse_rf_playbook_alert(&pb, "ws_default");
-        assert_eq!(b.id, "rf_pb_sim-pb-1");
-        assert_eq!(b.severity, "medium");
-        assert_eq!(b.entities, vec!["CVE-2026-134401", "brand.example.test"]);
-    }
-
-    #[test]
-    fn validates_rf_entity_lookup_and_defaults_verify_ssl_true() {
-        assert!(RecordedFutureConnector::default().verify_ssl);
-        assert!(validate_rf_entity_lookup("../admin", "1.1.1.1").is_err());
-        assert!(validate_rf_entity_lookup("ip", "../../secret").is_err());
-        assert!(validate_rf_entity_lookup("domain", "evil.example?token=1").is_err());
-        let (et, enc) =
-            validate_rf_entity_lookup("url", "https://bad.example/path?a=1").expect("url encoded");
-        assert_eq!(et, "url");
-        assert!(!enc.contains('/'));
-        assert!(!enc.contains('?'));
-        assert!(validate_rf_entity_lookup("ip", "10.0.0.1").is_err());
-        assert!(validate_rf_entity_lookup("ip", "010.0.0.1").is_err());
-        assert!(validate_rf_entity_lookup("ip", "127.00.00.01").is_err());
-        assert!(validate_rf_entity_lookup("domain", "0x7f000001").is_err());
-        assert!(validate_rf_entity_lookup("url", "http://127.0.0.1/admin").is_err());
-        assert!(validate_rf_entity_lookup("url", "http://10.0.0.1/internal").is_err());
-        assert!(validate_rf_entity_lookup("ip", "1.1.1.1").is_ok());
-    }
-
-    #[tokio::test]
-    async fn lookup_entity_rejects_private_and_obfuscated_indicators_before_egress() {
-        let conn = RecordedFutureConnector {
-            base_url: "https://api.recordedfuture.com".into(),
-            api_token: "test-rf-token".into(),
-            verify_ssl: true,
-        };
-        for (kind, val) in [
-            ("ip", "10.0.0.1"),
-            ("ip", "010.0.0.1"),
-            ("url", "http://127.0.0.1/admin"),
-        ] {
-            let err = conn
-                .lookup_entity(kind, val)
-                .await
-                .expect_err("expected private/obfuscated RF lookup blocked");
-            assert!(matches!(err, ConnectorError::GuardBlocked(_)));
-        }
-    }
-
-    #[test]
-    fn rf_classic_v2_payload_playbook_detection_and_notes_sync() {
-        assert!(is_rf_playbook_alert(
-            "rf_pb_sim-pb-1",
-            "sim-pb-1",
-            &serde_json::json!({})
-        ));
-        assert!(is_rf_playbook_alert(
-            "rf_x",
-            "sim-pb-42",
-            &serde_json::json!({})
-        ));
-        assert!(is_rf_playbook_alert(
-            "rf_x",
-            "task:1",
-            &serde_json::json!({})
-        ));
-        assert!(is_rf_playbook_alert(
-            "rf_x",
-            "abc",
-            &serde_json::json!({"playbook_alert_id": "p1"})
-        ));
-        assert!(!is_rf_playbook_alert(
-            "rf_sim-rf-1",
-            "sim-rf-1",
-            &serde_json::json!({})
-        ));
-
-        let classic_body =
-            build_rf_classic_update_payload("sim-rf-1", Some("resolved"), Some("Done"));
-        assert!(classic_body.is_array());
-        assert_eq!(classic_body[0]["id"], "sim-rf-1");
-        assert_eq!(classic_body[0]["statusInPortal"], "Resolved");
-        assert_eq!(classic_body[0]["note"], "Done");
-
-        let note_only = build_rf_classic_update_payload("sim-rf-1", None, Some("Append note"));
-        assert!(note_only[0].get("statusInPortal").is_none());
-        assert!(validate_rf_classic_update_response(
-            &serde_json::json!({"success":["sim-rf-1"],"error":[]})
-        )
-        .is_ok());
-        assert!(validate_rf_classic_update_response(
-            &serde_json::json!({"success":[],"error":["bad id"]})
-        )
-        .is_err());
-
-        let pb_body = build_rf_playbook_update_payload(Some("in_progress"), Some("Checking"));
-        assert_eq!(pb_body["status"], "InProgress");
-        assert_eq!(pb_body["log_entry"], "Checking");
-        assert!(pb_body.get("category").is_none());
-        let pb_note_only = build_rf_playbook_update_payload(None, Some("Note only"));
-        assert!(pb_note_only.get("status").is_none() && pb_note_only.get("category").is_none());
-
-        let v3 = serde_json::json!({
-            "id": "sim-rf-9",
-            "title": "Leak",
-            "review": { "statusInPortal": "New", "note": "Prior review note" },
-            "log": { "triggered": "2026-12-06T10:00:00Z", "status_change_by": "analyst" }
-        });
-        let a = parse_rf_v3_alert(&v3, "ws_default");
-        assert_eq!(a.notes.len(), 1);
-        assert_eq!(a.notes[0].text, "Prior review note");
-
-        let pb_detail = serde_json::json!({
-            "panel_log_v2": [
-                {"id": "l1", "author_name": "soc-bot", "created": "2026-12-06T12:00:00Z", "log_entry": "Triaged playbook"}
-            ]
-        });
-        let pb_notes = parse_rf_playbook_notes(&pb_detail);
-        assert_eq!(pb_notes.len(), 1);
-        assert_eq!(pb_notes[0].text, "Triaged playbook");
-
-        let appended = append_rf_classic_note(
-            Some("First"),
-            "Second Bearer secret_token_1234567890",
-            "alice",
-        );
-        assert!(appended.starts_with("First\n[alice]: Second "));
-        assert!(!appended.contains("secret_token_1234567890"));
-        let bounded = append_rf_classic_note(Some(&"a".repeat(1995)), "extra text", "bob");
-        assert!(bounded.chars().count() <= 2000);
-    }
-}
+mod tests;

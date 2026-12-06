@@ -259,13 +259,13 @@ export const DEFAULT_QUEUE_UI_PREFS: QueueUiPrefs = {
 
 export function computeDefaultQueueUiPrefs(): QueueUiPrefs {
   const width = typeof window !== "undefined" ? window.innerWidth : 1920;
-  const isWide = width >= 1720;
+  const isWide = width >= 1960;
   return {
     ...DEFAULT_QUEUE_UI_PREFS,
     copilotMode: isWide ? "docked" : "floating",
     copilotOpen: isWide,
     copilotDockWidth: width >= 2560 ? 480 : 420,
-    inspectorWidthPct: isWide ? 48 : 56,
+    inspectorWidthPct: isWide ? 48 : 50,
     floatingRect: { x: Math.max(24, width - 468), y: 84, width: 440, height: 580 },
     visibleCols: { ...DEFAULT_VISIBLE_QUEUE_COLS },
     columnOrder: [...DEFAULT_QUEUE_COLUMN_ORDER],

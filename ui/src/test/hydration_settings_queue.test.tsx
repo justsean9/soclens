@@ -292,6 +292,20 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
               choices: [],
             },
             {
+              key: "splunk_es_user",
+              category: "splunk",
+              label: "Splunk ES User Profile (Default Owner)",
+              secret: false,
+              value_type: "str",
+              value: "",
+              configured: false,
+              source: "unset",
+              locked: false,
+              db_controlled: false,
+              description: "Splunk ES default notable owner.",
+              choices: [],
+            },
+            {
               key: "gemini_api_key",
               category: "ai",
               label: "Google Gemini API Key",
@@ -327,6 +341,14 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         };
       }
       if (cmd === "save_structured_settings") return makeBootstrap();
+      if (cmd === "save_settings") return makeBootstrap();
+      if (cmd === "list_splunk_es_users") {
+        return [
+          { username: "admin", realname: "Administrator", email: "admin@example.com", roles: ["admin"] },
+          { username: "daniel.brooks", realname: "Daniel Brooks (Tier 3)", email: "", roles: ["ess_admin"] },
+          { username: "emily.carter", realname: "Emily Carter", email: "", roles: ["ess_analyst"] },
+        ];
+      }
       if (cmd === "list_admin_controlled_settings") return adminRows;
       if (cmd === "upsert_admin_controlled_setting") {
         const key = String(args?.key || "");
@@ -501,5 +523,54 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       expect(mockInvoke).toHaveBeenCalledWith("run_knowledge_discovery", undefined);
       expect(screen.getByText(/discovered 3 tenant\(s\) and staged 2 learning\(s\)/i)).toBeTruthy();
     });
+  });
+
+  it("hydrates Splunk ES User Profile dropdown from list_splunk_es_users, refreshes live, and persists selection", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
+    await user.click(screen.getByText("User Settings"));
+
+    // 1. User Profile screen: hydrates dropdown from list_splunk_es_users(false)
+    await user.click(await screen.findByRole("button", { name: /0\. User Profile/i }));
+    const ownerSelect = (await screen.findByLabelText(
+      "Splunk ES User Profile (Default Owner)",
+    )) as HTMLSelectElement;
+    expect(ownerSelect.tagName).toBe("SELECT");
+    expect(mockInvoke).toHaveBeenCalledWith("list_splunk_es_users", { refresh: false });
+    expect(within(ownerSelect).getByRole("option", { name: "Daniel Brooks (Tier 3) (daniel.brooks)" })).toBeInTheDocument();
+    expect(within(ownerSelect).getByRole("option", { name: "Emily Carter (emily.carter)" })).toBeInTheDocument();
+
+    // 2. Refresh Users calls list_splunk_es_users(true)
+    await user.click(screen.getByRole("button", { name: /Refresh Users/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_splunk_es_users", { refresh: true });
+    });
+
+    // 3. Selecting a user & clicking Save User Profile persists splunk_es_user and clears dirty count
+    await user.selectOptions(ownerSelect, "daniel.brooks");
+    expect(screen.getByRole("button", { name: /Save Settings \(1\)/i })).toBeInTheDocument();
+    mockInvoke.mockClear();
+    await user.click(screen.getByRole("button", { name: /Save User Profile/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_structured_settings",
+        expect.objectContaining({
+          profile: "default",
+          updates: expect.objectContaining({ splunk_es_user: "daniel.brooks" }),
+        }),
+      );
+      expect(mockInvoke).toHaveBeenCalledWith("get_structured_settings", { profile: "default" });
+      expect(screen.getByRole("button", { name: /^Save Settings$/i })).toBeInTheDocument();
+    });
+
+    // 4. Splunk & Splunk ES category ALSO renders hydrated dropdown
+    await user.click(screen.getByRole("button", { name: "Splunk & Splunk ES" }));
+    const catSelect = (await screen.findByLabelText(
+      "Splunk ES User Profile (Default Owner)",
+    )) as HTMLSelectElement;
+    expect(catSelect.tagName).toBe("SELECT");
+    expect(within(catSelect).getByRole("option", { name: "Administrator (admin)" })).toBeInTheDocument();
   });
 });

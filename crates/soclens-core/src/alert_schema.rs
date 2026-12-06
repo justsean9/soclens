@@ -366,3 +366,14 @@ pub struct CloseoutActionResult {
     pub upstream_message: String,
     pub learning_created: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SplunkEsUser {
+    pub username: String,
+    #[serde(default)]
+    pub realname: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub roles: Vec<String>,
+}

@@ -184,6 +184,7 @@ fn apply_profile_preserves_distinct_llm_keys_maps_pam_and_resets_cleared_keys() 
         ("vault_secret_map".into(), "rf_api_token=kv/rf".into()),
         ("soclens_timezone".into(), "UTC".into()),
         ("soclens_analyst_id".into(), "analyst_zero".into()),
+        ("splunk_es_user".into(), "daniel.brooks".into()),
     ]);
 
     let mut settings = ConnectorSettings::default();
@@ -213,6 +214,13 @@ fn apply_profile_preserves_distinct_llm_keys_maps_pam_and_resets_cleared_keys() 
     );
     assert_eq!(prefs.timezone, "UTC");
     assert_eq!(prefs.manual_analyst_id.as_deref(), Some("analyst_zero"));
+    assert_eq!(
+        settings
+            .custom_fields
+            .get("splunk_es_user")
+            .map(String::as_str),
+        Some("daniel.brooks")
+    );
 
     assert_eq!(
         secrets.get("vault_only_secret").map(String::as_str),
@@ -364,6 +372,7 @@ fn lib_rs_registers_all_required_ipc_commands_and_camel_case_contracts() {
         "commands::send_chat_message",
         "commands::list_active_runs",
         "commands::assign_alert_to_self",
+        "commands::splunk_owner::list_splunk_es_users",
         "commands::save_settings",
         "commands::test_database_connection",
         "commands::configure_database_backend",

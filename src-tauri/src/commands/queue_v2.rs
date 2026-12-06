@@ -16,6 +16,7 @@ pub(crate) use crate::commands::queue_v2_validate::{
     resolve_custom_provider_secret, validate_custom_auth_header, validate_custom_poll_url,
 };
 use crate::commands::rbac::{redacted_audit_log, require_admin};
+use crate::commands::splunk_owner::{resolve_closeout_self_owner, validate_owner_value};
 use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
@@ -389,6 +390,16 @@ pub async fn execute_provider_action_inner(
         disposition.trim()
     };
     let clean_comment = redact_secrets(comment.trim());
+    let effective_owner = match extra_params
+        .as_ref()
+        .and_then(|v| v.get("owner"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
+    {
+        Some(explicit) => validate_owner_value(explicit)?,
+        None => resolve_closeout_self_owner(state, &alert.source, &actor)?,
+    };
 
     let es_schema = if alert.source == AlertSource::SplunkEs {
         let settings = state.settings.lock().ok().map(|g| g.clone());
@@ -410,6 +421,7 @@ pub async fn execute_provider_action_inner(
         &clean_comment,
         extra_params.as_ref(),
         es_schema.as_ref(),
+        Some(effective_owner.as_str()),
     )
     .await;
 
@@ -432,7 +444,7 @@ pub async fn execute_provider_action_inner(
         &status_label,
         eff_disp,
         &disp_label,
-        &actor,
+        &effective_owner,
         &clean_comment,
         is_closing.then_some(actor.as_str()),
     )
@@ -659,10 +671,14 @@ pub async fn add_alert_note_inner(
     note: String,
 ) -> Result<CloseoutActionResult, String> {
     let actor = resolve_actor(state)?;
-    let clean_note = redact_secrets(note.trim());
-    if clean_note.is_empty() {
+    let raw_note = note.trim();
+    if raw_note.is_empty() {
         return Err("Validation error: note cannot be empty.".into());
     }
+    if raw_note.len() > 10_000 {
+        return Err("Validation error: note exceeds 10,000 characters.".into());
+    }
+    let clean_note = redact_secrets(raw_note);
     if clean_note.len() > 10_000 {
         return Err("Validation error: note exceeds 10,000 characters.".into());
     }

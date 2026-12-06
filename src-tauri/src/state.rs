@@ -13,7 +13,7 @@ use crate::state_persistence::{
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
-use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
 use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
 use soclens_secrets::local_vault::load_encrypted_secrets;
@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const ES_SCHEMA_CACHE_TTL_SECS: u64 = 300;
+pub const ES_USERS_CACHE_TTL_SECS: u64 = 300;
 type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
+type EsUsersCacheSlot = Option<(String, String, Instant, Vec<SplunkEsUser>)>;
 
 pub struct AppState {
     pub workspace_dir: PathBuf,
@@ -53,6 +55,7 @@ pub struct AppState {
     pub rbac: Arc<Mutex<RbacContext>>,
     pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
+    pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
 }
 
 impl AppState {
@@ -186,6 +189,32 @@ impl AppState {
         if let Ok(mut guard) = self.es_schema_cache.lock() {
             *guard = None;
         }
+        self.invalidate_es_users_cache();
+    }
+
+    pub fn get_cached_es_users(&self, base_url: &str, app: &str) -> Option<Vec<SplunkEsUser>> {
+        let guard = self.es_users_cache.lock().ok()?;
+        let (cached_url, cached_app, cached_at, users) = guard.as_ref()?;
+        if cached_url == base_url
+            && cached_app == app
+            && cached_at.elapsed() < Duration::from_secs(ES_USERS_CACHE_TTL_SECS)
+        {
+            Some(users.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_es_users(&self, base_url: &str, app: &str, users: Vec<SplunkEsUser>) {
+        if let Ok(mut guard) = self.es_users_cache.lock() {
+            *guard = Some((base_url.to_string(), app.to_string(), Instant::now(), users));
+        }
+    }
+
+    pub fn invalidate_es_users_cache(&self) {
+        if let Ok(mut guard) = self.es_users_cache.lock() {
+            *guard = None;
+        }
     }
 }
 
@@ -279,6 +308,24 @@ pub fn apply_profile_to_runtime(
                 .insert(spec.key.to_string(), val.to_string());
         } else {
             settings.custom_fields.remove(spec.key);
+        }
+    }
+    // Non-spec user-profile and portal-URL override keys also carried in custom_fields.
+    for extra_key in [
+        "splunk_es_default_owner",
+        "display_name",
+        "rf_user_account",
+        "token_expiry_warning_days",
+        "rf_portal_url",
+        "checkpoint_email_portal_url",
+        "knowbe4_phisher_portal_url",
+    ] {
+        if let Some(val) = get(extra_key) {
+            settings
+                .custom_fields
+                .insert(extra_key.to_string(), val.to_string());
+        } else {
+            settings.custom_fields.remove(extra_key);
         }
     }
     // Never retain credential-bearing DSN keys in connector custom_fields.
@@ -500,6 +547,7 @@ impl AppState {
             rbac: Arc::new(Mutex::new(rbac)),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
+            es_users_cache: Arc::new(Mutex::new(None)),
         })
     }
 }
@@ -541,6 +589,7 @@ impl AppState {
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
+            es_users_cache: Arc::new(Mutex::new(None)),
         }
     }
 }

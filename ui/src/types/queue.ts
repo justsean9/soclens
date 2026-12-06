@@ -250,6 +250,13 @@ export interface CloseoutActionResult {
   learning_created: boolean;
 }
 
+export interface SplunkEsUser {
+  username: string;
+  realname: string;
+  email: string;
+  roles: string[];
+}
+
 export interface QueuePreset {
   id: string;
   label: string;

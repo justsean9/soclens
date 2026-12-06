@@ -25,6 +25,7 @@ import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
 import { INTEGRATION_CATEGORY_IDS } from "./SettingsCategorySidebar";
+import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 import { UserProfileSection } from "./UserProfileSection";
 
 const UNSET_CHOICE = "__unset__";
@@ -113,8 +114,10 @@ export function SettingsCategoryPanel({
         settingItems={data.settings}
         userCredentials={data.user_credentials}
         targetProfile={data.target_profile}
+        allowLocked={allowLocked}
         onChangeDraft={onChangeDraft}
         onSaveDesktopPrefs={onSaveDesktopPrefs}
+        onAppliedBootstrap={onAppliedBootstrap}
         onBootstrapUpdated={onBootstrapUpdated}
         onSettingsUpdated={onSettingsUpdated}
         onStatus={onStatus}
@@ -298,7 +301,14 @@ export function SettingsCategoryPanel({
                 </div>
               </div>
 
-              {choices.length > 0 ? (
+              {item.key === "splunk_es_user" ? (
+                <SplunkEsUserPicker
+                  value={val}
+                  disabled={isReadOnly}
+                  onChange={(next) => onChangeDraft(item.key, next)}
+                  onStatus={onStatus}
+                />
+              ) : choices.length > 0 ? (
                 <Select
                   value={val ? val : UNSET_CHOICE}
                   disabled={isReadOnly}

@@ -980,7 +980,12 @@ function installDevPreviewIpc(): void {
     stop_ai_run: () => true,
     list_active_runs: () => activeRuns,
     list_queue_items: () => structuredClone(queueItems),
-    assign_alert_to_self: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (q) { q.assignee = bootstrap.identity.analyst_id; emitSyncEvent("queue_updated", { scope_id: q.id }); } return q ? structuredClone(q) : undefined; },
+    assign_alert_to_self: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (q) { const own = q.source === "splunk_es" ? (bootstrap.settings.custom_fields?.splunk_es_user?.trim() || "daniel.brooks") : bootstrap.identity.analyst_id; q.assignee = own; emitSyncEvent("queue_updated", { scope_id: q.id }); } return q ? structuredClone(q) : undefined; },
+    list_splunk_es_users: () => [
+      { username: "admin", realname: "Administrator", email: "admin@example.com", roles: ["admin"] },
+      { username: "daniel.brooks", realname: "Daniel Brooks (Tier 3)", email: "daniel.brooks@example.com", roles: ["ess_admin"] },
+      { username: "emily.carter", realname: "Emily Carter", email: "emily.carter@example.com", roles: ["ess_analyst"] },
+    ],
     get_alert_threads: (a) => structuredClone(alertThreads[String(a.alertId ?? "")] ?? []),
     create_alert_thread: (a) => { const aid = String(a.alertId ?? ""); const t: AlertTriageThread = { id: `thr_${Date.now()}`, alert_id: aid, title: String(a.title ?? "Triage"), created_by: bootstrap.identity.analyst_id, created_at: new Date().toISOString() }; if (!alertThreads[aid]) alertThreads[aid] = []; alertThreads[aid].push(t); return t; },
     rename_alert_thread: (a) => ({ id: String(a.threadId), alert_id: "", title: String(a.title), created_by: "analyst.demo", created_at: now }),
@@ -994,6 +999,8 @@ function installDevPreviewIpc(): void {
       return null;
     },
     closeout_alert: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (q) { applyAlertCloseout(q, String(a.status ?? "closed"), String(a.disposition ?? "true_positive"), String(a.comment ?? "")); emitSyncEvent("queue_updated", { scope_id: q.id }); } return null; },
+    get_alert_event_url: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (!q || q.source === "demo") return null; const pfx = ["https", "://"].join(""); const enc = encodeURIComponent(q.external_id); return q.source === "splunk_es" ? `${pfx}splunk.example.com:8000/en-US/app/SplunkEnterpriseSecuritySuite/incident_review?search=${encodeURIComponent(`event_id="${q.external_id}"`)}` : q.source === "sentinel_one" ? `${pfx}s1.example.com/incidents/threats/${enc}/overview` : q.source === "recorded_future" ? `${pfx}app.recordedfuture.com/live/sc/notification/?id=${enc}` : `${pfx}portal.example.com/events/${enc}`; },
+    open_alert_event_url: (a) => { const u = handlers.get_alert_event_url(a); if (!u) throw new Error("Source URL is not configured for this alert."); return u; },
     list_audit_logs: () => auditLogs,
     list_sigma_library: () => sigmaLibrary,
     scan_sigma_folder: () => sigmaLibrary,

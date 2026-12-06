@@ -470,5 +470,6 @@ pub async fn rehydrate_state_from_storage(
         );
     }
 
+    state.invalidate_es_schema_cache();
     Ok(())
 }

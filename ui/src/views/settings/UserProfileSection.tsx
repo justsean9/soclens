@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { soclensApi } from "../../ipc/client";
 import { describeSettingSource } from "../../lib/settingsUtils";
+import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 import type {
   AIPolicyConfig,
   AppPreferences,
@@ -24,8 +25,10 @@ interface UserProfileSectionProps {
   settingItems?: SanitizedSettingItem[];
   userCredentials?: UserCredentialSummary[];
   targetProfile: string;
+  allowLocked?: boolean;
   onChangeDraft: (key: string, value: string) => void;
   onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onAppliedBootstrap?: (next: BootstrapState, message: string) => Promise<void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;
   onStatus: (msg: string) => void;
@@ -40,8 +43,10 @@ export function UserProfileSection({
   settingItems = [],
   userCredentials = [],
   targetProfile,
+  allowLocked = false,
   onChangeDraft,
   onSaveDesktopPrefs,
+  onAppliedBootstrap,
   onBootstrapUpdated,
   onSettingsUpdated,
   onStatus,
@@ -50,6 +55,7 @@ export function UserProfileSection({
   const s1Spec = itemByKey.get("s1_api_token");
   const splunkSpec = itemByKey.get("splunk_token");
   const rfSpec = itemByKey.get("rf_api_token");
+  const esUserLocked = Boolean(itemByKey.get("splunk_es_user")?.locked) && !allowLocked;
   const [analystId, setAnalystId] = useState(
     preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "",
   );
@@ -57,7 +63,7 @@ export function UserProfileSection({
     settings.custom_fields?.display_name ?? "",
   );
   const [esOwner, setEsOwner] = useState(
-    settings.custom_fields?.splunk_es_user ?? "",
+    draft.splunk_es_user ?? settings.custom_fields?.splunk_es_user ?? "",
   );
   const [rfUser, setRfUser] = useState(
     settings.custom_fields?.rf_user_account ?? "",
@@ -65,6 +71,23 @@ export function UserProfileSection({
   const [expiryDays, setExpiryDays] = useState(
     settings.custom_fields?.token_expiry_warning_days ?? "14",
   );
+
+  useEffect(() => {
+    setAnalystId(preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "");
+  }, [preferences.manual_analyst_id, draft.soclens_analyst_id]);
+
+  useEffect(() => {
+    setDisplayName(settings.custom_fields?.display_name ?? "");
+    setEsOwner(draft.splunk_es_user ?? settings.custom_fields?.splunk_es_user ?? "");
+    setRfUser(settings.custom_fields?.rf_user_account ?? "");
+    setExpiryDays(settings.custom_fields?.token_expiry_warning_days ?? "14");
+  }, [
+    draft.splunk_es_user,
+    settings.custom_fields?.display_name,
+    settings.custom_fields?.splunk_es_user,
+    settings.custom_fields?.rf_user_account,
+    settings.custom_fields?.token_expiry_warning_days,
+  ]);
 
   const [vaultPassphrase, setVaultPassphrase] = useState("");
   const [s1Token, setS1Token] = useState("");
@@ -81,18 +104,51 @@ export function UserProfileSection({
       };
       await onSaveDesktopPrefs(nextPrefs);
 
-      onChangeDraft("soclens_analyst_id", analystId.trim());
+      const cleanAid = analystId.trim();
+      const cleanDisp = displayName.trim();
+      const cleanEs = esOwner.trim();
+      const cleanRf = rfUser.trim();
+      const cleanExp = expiryDays.trim() || "14";
+
+      onChangeDraft("soclens_analyst_id", cleanAid);
+      if (!esUserLocked) {
+        onChangeDraft("splunk_es_user", cleanEs);
+      }
+
+      const updates: Record<string, string> = {
+        token_expiry_warning_days: cleanExp,
+      };
+      const clears: string[] = [];
+      const fieldPairs: Array<readonly [string, string]> = [
+        ["soclens_analyst_id", cleanAid],
+        ["display_name", cleanDisp],
+        ["rf_user_account", cleanRf],
+      ];
+      if (!esUserLocked) {
+        fieldPairs.push(["splunk_es_user", cleanEs]);
+      }
+      for (const [k, v] of fieldPairs) {
+        if (v) updates[k] = v;
+        else clears.push(k);
+      }
+
       const next = await soclensApi.saveStructuredSettings(
         targetProfile,
-        { soclens_analyst_id: analystId.trim() },
-        analystId.trim() ? [] : ["soclens_analyst_id"],
+        updates,
+        clears,
       );
-      if (onBootstrapUpdated) {
-        onBootstrapUpdated(next);
+      const okMsg = cleanEs
+        ? `User profile saved (Splunk ES Default Owner: ${cleanEs}).`
+        : "User profile & assignee defaults saved.";
+      if (onAppliedBootstrap) {
+        await onAppliedBootstrap(next, okMsg);
       } else {
+        if (onBootstrapUpdated) {
+          onBootstrapUpdated(next);
+        }
         await onSettingsUpdated();
+        onStatus(okMsg);
       }
-      onStatus("User profile & assignee defaults saved.");
     } catch (err) {
       onStatus(`Failed to save user profile: ${String(err)}`);
     } finally {
@@ -212,11 +268,14 @@ export function UserProfileSection({
             <label className="text-[11.5px] font-semibold text-bright">
               Splunk ES User Profile (Default Owner)
             </label>
-            <Input
+            <SplunkEsUserPicker
               value={esOwner}
-              onChange={(e) => setEsOwner(e.target.value)}
-              placeholder="Splunk ES username (e.g. jdoe)"
-              className="font-mono"
+              disabled={esUserLocked}
+              onChange={(nextVal) => {
+                setEsOwner(nextVal);
+                onChangeDraft("splunk_es_user", nextVal);
+              }}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">

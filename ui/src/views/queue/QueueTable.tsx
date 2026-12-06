@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { GitMerge, GripVertical, Sparkles, UserCheck, X } from "lucide-react";
+import { GitMerge, GripVertical, Loader2, Sparkles, UserCheck, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
@@ -35,6 +35,7 @@ export interface QueueTableProps {
   sortKey: QueueSortKey;
   sortDir: "asc" | "desc";
   syncing: boolean;
+  triagingAlertIds?: ReadonlySet<string>;
   paneWidth?: number;
   onSelectAlert: (alert: AlertQueueItem) => void;
   onToggleChecked: (alertId: string) => void;
@@ -116,6 +117,7 @@ export function QueueTable({
   sortKey,
   sortDir,
   syncing,
+  triagingAlertIds,
   paneWidth = 0,
   onSelectAlert,
   onToggleChecked,
@@ -222,15 +224,28 @@ export function QueueTable({
             )}
           </TableCell>
         );
-      case "notes":
+      case "notes": {
+        const isRowTriaging = Boolean(triagingAlertIds?.has(item.id));
         return (
           <TableCell key="notes" className={cn(cellPad, !compactSplit && "max-w-[320px]")}>
             <div className="flex min-w-0 items-center gap-1.5">
-              <Badge variant={vp.variant} className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
+              {isRowTriaging ? (
+                <Badge
+                  variant="cyan"
+                  data-testid={`row-triaging-${item.id}`}
+                  className="shrink-0 animate-pulse whitespace-nowrap font-mono text-[9.5px]"
+                >
+                  <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />
+                  Triaging...
+                </Badge>
+              ) : (
+                <Badge variant={vp.variant} className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
+              )}
               {!ultraTight && draftPreview && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{draftPreview}</span>}
             </div>
           </TableCell>
         );
+      }
       case "assignee":
         return (
           <TableCell key="assignee" className={cn(cellPad, "truncate text-[11px] text-muted-foreground")}>

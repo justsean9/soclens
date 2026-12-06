@@ -145,16 +145,18 @@ export function App() {
     }
   }, [applyBootstrap, loadPendingKnowledge]);
 
+  const handleAlertMutated = useCallback((alert: AlertQueueItem) => {
+    setSelectedAlert((prev) => (prev?.id === alert.id ? alert : prev));
+    setBootstrap((prev) =>
+      prev ? { ...prev, queue_items: prev.queue_items.map((q) => (q.id === alert.id ? alert : q)) } : prev,
+    );
+  }, []);
+
   const queueActions = useQueueActions({
     initialQueuePrefs,
     onStatus: setStatusBanner,
     onRefreshBootstrap: loadBootstrap,
-    onAlertMutated: (alert) => {
-      setSelectedAlert((prev) => (prev?.id === alert.id ? alert : prev));
-      setBootstrap((prev) =>
-        prev ? { ...prev, queue_items: prev.queue_items.map((q) => (q.id === alert.id ? alert : q)) } : prev,
-      );
-    },
+    onAlertMutated: handleAlertMutated,
   });
 
   const runLiveConnectorSync = useCallback(async (silentOnZero = false) => {
@@ -719,9 +721,17 @@ export function App() {
   }
 
   async function handleAssignToSelf(alertId: string) {
-    const updated = await soclensApi.assignAlertToSelf(alertId);
-    await loadBootstrap();
-    setStatusBanner(`Assigned ${updated?.external_id || alertId} to ${updated?.assignee || "self"}.`);
+    try {
+      const updated = await soclensApi.assignAlertToSelf(alertId);
+      if (updated && typeof updated === "object" && "id" in updated) {
+        handleAlertMutated(updated);
+      }
+      await loadBootstrap();
+      setStatusBanner(`Assigned ${updated?.external_id || alertId} to ${updated?.assignee || "self"}.`);
+    } catch (err) {
+      setStatusBanner(`Assign to self failed: ${String(err)}`);
+      throw err;
+    }
   }
 
   async function handlePivotToHunt(query: string) {
@@ -945,6 +955,7 @@ export function App() {
             providers={queueActions.providers}
             queueUiPrefs={queueActions.queueUiPrefs}
             onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs}
+            triagingAlertIds={queueActions.triagingAlertIds}
             onRunAiTriage={queueActions.runAiTriage}
             onRefineCloseoutNote={queueActions.refineCloseoutNote}
             onExecuteProviderAction={queueActions.executeProviderAction}

@@ -381,11 +381,11 @@ pub fn analyze_alert_deterministic(
         let closed_st = if alert.status.trim().is_empty() {
             "closed".to_string()
         } else {
-            alert.status.trim().to_string()
+            redact_secrets(alert.status.trim())
         };
         if has_final_disposition(alert) {
             rec_status = closed_st;
-            rec_disp = alert.disposition.trim().to_string();
+            rec_disp = redact_secrets(alert.disposition.trim());
             rec_actions.clear();
         } else {
             rec_status = closed_st;
@@ -393,7 +393,7 @@ pub fn analyze_alert_deterministic(
                 rec_disp = if alert.disposition.trim().is_empty() {
                     "undetermined".to_string()
                 } else {
-                    alert.disposition.trim().to_string()
+                    redact_secrets(alert.disposition.trim())
                 };
             }
         }
