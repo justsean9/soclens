@@ -1,0 +1,134 @@
+use super::*;
+
+#[test]
+fn splunk_and_all_verify_ssl_specs_default_to_true() {
+    let spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "splunk_verify_ssl")
+        .expect("splunk_verify_ssl spec");
+    assert_eq!(spec.default_val, "true");
+
+    for s in SETTING_SPECS.iter().filter(|s| {
+        s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
+    }) {
+        assert_eq!(s.default_val, "true", "{} must default true", s.key);
+        assert_eq!(s.choices, &["true", "false"]);
+    }
+
+    let sanitized = sanitize_profile_settings(&HashMap::new());
+    let item = sanitized
+        .into_iter()
+        .find(|i| i.key == "splunk_verify_ssl")
+        .expect("sanitized splunk_verify_ssl");
+    assert_eq!(item.value, "true");
+    assert_eq!(item.source, "default");
+}
+
+#[test]
+fn broadened_secret_key_detection_catches_sensitive_keys_without_false_positives() {
+    for sensitive in [
+        "session_cookie",
+        "proxy_auth",
+        "custom_auth_header",
+        "oauth_payload",
+        "service_credential",
+        "tls_private_key",
+        "custom_bearer",
+        "vendor_apikey",
+        "vendor_api_key",
+        "redis_dsn",
+        "db_dsn",
+        "pg_connection_string",
+        "rf_api_token",
+        "vault_password",
+        "master_passphrase",
+        "client_secret",
+        "abusech_auth_key",
+        "xmatters_flow_trigger_url",
+        "slack_webhook_url",
+        "tenable_access_key",
+        "proofpoint_tap_secret",
+    ] {
+        assert!(
+            is_secret_setting_key(sensitive),
+            "expected '{sensitive}' to be classified as secret"
+        );
+    }
+
+    for non_sensitive in [
+        "ms_copilot_auth_mode",
+        "servicenow_auth_mode",
+        "xmatters_auth_mode",
+        "cortex_xdr_auth_mode",
+        "cortex_xdr_api_key_id",
+        "wiz_auth_url",
+        "proofpoint_tap_principal",
+        "checkpoint_email_client_id",
+        "knowbe4_enabled",
+        "splunk_host",
+        "splunk_verify_ssl",
+        "soclens_timezone",
+        "rule_author",
+        "certificate_authority",
+    ] {
+        assert!(
+            !is_secret_setting_key(non_sensitive),
+            "expected '{non_sensitive}' NOT to be classified as secret"
+        );
+    }
+}
+
+#[test]
+fn sanitize_redacts_proxy_and_url_userinfo_credentials() {
+    let profile = HashMap::from([
+        (
+            "https_proxy".to_string(),
+            "http://alice:SuperSecretProxy123@proxy.example.com:8080/egress".to_string(),
+        ),
+        (
+            "splunk_host".to_string(),
+            "https://svc:p@ss:word99@splunk.example.com:8089".to_string(),
+        ),
+        (
+            "rf_base_url".to_string(),
+            "https://api.recordedfuture.com".to_string(),
+        ),
+        (
+            "xmatters_flow_trigger_url".to_string(),
+            "https://xm.example.com/api/integration/1/functions/trigger-uuid/triggers".to_string(),
+        ),
+        (
+            "slack_webhook_url".to_string(),
+            "https://hooks.example.com/services/T000/B000/placeholder_hook_tok".to_string(),
+        ),
+    ]);
+    let sanitized = sanitize_profile_settings(&profile);
+    let by_key: HashMap<String, SanitizedSettingItem> = sanitized
+        .into_iter()
+        .map(|item| (item.key.clone(), item))
+        .collect();
+
+    let proxy = &by_key["https_proxy"].value;
+    assert_eq!(proxy, "http://[REDACTED]@proxy.example.com:8080/egress");
+    assert!(!proxy.contains("SuperSecretProxy123"));
+    assert!(!proxy.contains("alice"));
+
+    let splunk = &by_key["splunk_host"].value;
+    assert_eq!(splunk, "https://[REDACTED]@splunk.example.com:8089");
+    assert!(!splunk.contains("p@ss:word99"));
+
+    assert_eq!(by_key["xmatters_flow_trigger_url"].value, "********");
+    assert_eq!(by_key["slack_webhook_url"].value, "********");
+    assert_eq!(
+        by_key["rf_base_url"].value,
+        "https://api.recordedfuture.com"
+    );
+    assert_eq!(
+        redact_url_userinfo("user:secret@proxy.example.com:3128"),
+        "[REDACTED]@proxy.example.com:3128"
+    );
+    assert_eq!(
+        redact_url_userinfo("https://only_token_here@proxy.example.com:8443"),
+        "https://[REDACTED]@proxy.example.com:8443"
+    );
+}

@@ -4300,9 +4300,13 @@ dependencies = [
 name = "soclens-connectors"
 version = "4.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures",
  "hex",
+ "hmac 0.12.1",
+ "percent-encoding",
+ "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -4313,6 +4317,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,0 +1,393 @@
+#[cfg(test)]
+mod settings_specs_tests;
+mod specs_commercial;
+mod specs_core;
+mod specs_integrations;
+mod specs_platform;
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingCategoryInfo {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SettingSpec {
+    pub key: &'static str,
+    pub category: &'static str,
+    pub label: &'static str,
+    pub secret: bool,
+    pub value_type: &'static str,
+    pub default_val: &'static str,
+    pub description: &'static str,
+    pub choices: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SanitizedSettingItem {
+    pub key: String,
+    pub category: String,
+    pub label: String,
+    pub secret: bool,
+    pub value_type: String,
+    pub value: String,
+    pub configured: bool,
+    pub source: String,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub db_controlled: bool,
+    #[serde(default)]
+    pub updated_by: Option<String>,
+    pub description: String,
+    pub choices: Vec<String>,
+}
+
+pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
+    // Core SOC platforms & runtime categories
+    ("recorded_future", "Recorded Future API"),
+    ("splunk", "Splunk & Splunk ES"),
+    ("sentinelone", "SentinelOne EDR"),
+    ("checkpoint_email", "Check Point Harmony Email"),
+    ("knowbe4", "KnowBe4 PhishER / KMSAT"),
+    // Full-featured company trio
+    ("servicenow", "ServiceNow ITSM / SecOps SIR"),
+    ("xmatters", "Everbridge xMatters"),
+    ("slack", "Slack (Outbound Web API)"),
+    // Free-testable Top-25 integrations
+    ("wazuh", "Wazuh SIEM / XDR"),
+    ("elastic_security", "Elastic Security"),
+    ("opensearch_siem", "OpenSearch Security Analytics"),
+    ("misp", "MISP Threat Sharing"),
+    ("opencti", "OpenCTI Threat Intelligence"),
+    ("dfir_iris", "DFIR-IRIS Incident Response"),
+    ("jira_cloud", "Jira Cloud"),
+    ("okta", "Okta Identity"),
+    ("cloudflare", "Cloudflare WAF / Edge"),
+    ("github_security", "GitHub Security (GHAS)"),
+    // Commercial Top-25 integrations
+    ("crowdstrike", "CrowdStrike Falcon"),
+    ("ms_defender_xdr", "Microsoft Defender XDR"),
+    ("ms_sentinel", "Microsoft Sentinel"),
+    ("cortex_xdr", "Palo Alto Cortex XDR"),
+    ("wiz", "Wiz CNAPP"),
+    ("tenable_vm", "Tenable Vulnerability Management"),
+    ("proofpoint_tap", "Proofpoint TAP"),
+    // Platform services
+    ("ai", "AI & LLM Settings"),
+    ("secret_manager", "Secret Manager (PAM / Vault)"),
+    ("osint", "OSINT Enrichment APIs"),
+    ("database", "Database & Storage"),
+    ("network", "Network, SSL & Proxy"),
+    ("workspace", "Workspace & Tool Defaults"),
+];
+
+pub(super) const BOOL_CHOICES: &[&str] = &["true", "false"];
+
+pub(super) const fn text(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+    default_val: &'static str,
+    description: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "str",
+        default_val,
+        description,
+        choices: &[],
+    }
+}
+
+pub(super) const fn url(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+    default_val: &'static str,
+    description: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "url",
+        default_val,
+        description,
+        choices: &[],
+    }
+}
+
+pub(super) const fn secret(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+    description: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: true,
+        value_type: "secret",
+        default_val: "",
+        description,
+        choices: &[],
+    }
+}
+
+pub(super) const fn flag(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+    default_val: &'static str,
+    description: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "bool",
+        default_val,
+        description,
+        choices: BOOL_CHOICES,
+    }
+}
+
+pub(super) const fn verify_ssl(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "bool",
+        default_val: "true",
+        description:
+            "Verify TLS certificates for outbound HTTPS calls (fail-closed default: true).",
+        choices: BOOL_CHOICES,
+    }
+}
+
+pub(super) const fn enabled_flag(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "bool",
+        default_val: "false",
+        description: "Enable outbound alert polling and writeback for this integration.",
+        choices: BOOL_CHOICES,
+    }
+}
+
+pub(super) const fn auto_learn(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "bool",
+        default_val: "false",
+        description: "Allow optional background SOC knowledge discovery from this integration.",
+        choices: BOOL_CHOICES,
+    }
+}
+
+pub(super) const fn choice(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+    default_val: &'static str,
+    description: &'static str,
+    choices: &'static [&'static str],
+) -> SettingSpec {
+    SettingSpec {
+        key,
+        category,
+        label,
+        secret: false,
+        value_type: "choice",
+        default_val,
+        description,
+        choices,
+    }
+}
+
+const TOTAL_SETTING_SPECS: usize = specs_core::CORE_SETTING_SPECS.len()
+    + specs_platform::PLATFORM_SETTING_SPECS.len()
+    + specs_integrations::INTEGRATION_SETTING_SPECS.len()
+    + specs_commercial::COMMERCIAL_SETTING_SPECS.len();
+
+const fn copy_slice<const N: usize>(
+    mut dst: [SettingSpec; N],
+    src: &[SettingSpec],
+    offset: usize,
+) -> [SettingSpec; N] {
+    let mut i = 0;
+    while i < src.len() {
+        dst[offset + i] = src[i];
+        i += 1;
+    }
+    dst
+}
+
+const fn build_all_setting_specs() -> [SettingSpec; TOTAL_SETTING_SPECS] {
+    let mut out = [specs_core::CORE_SETTING_SPECS[0]; TOTAL_SETTING_SPECS];
+    let mut off = 0;
+    out = copy_slice(out, specs_core::CORE_SETTING_SPECS, off);
+    off += specs_core::CORE_SETTING_SPECS.len();
+    out = copy_slice(out, specs_platform::PLATFORM_SETTING_SPECS, off);
+    off += specs_platform::PLATFORM_SETTING_SPECS.len();
+    out = copy_slice(out, specs_integrations::INTEGRATION_SETTING_SPECS, off);
+    off += specs_integrations::INTEGRATION_SETTING_SPECS.len();
+    copy_slice(out, specs_commercial::COMMERCIAL_SETTING_SPECS, off)
+}
+
+static ALL_SETTING_SPECS_BUF: [SettingSpec; TOTAL_SETTING_SPECS] = build_all_setting_specs();
+pub static SETTING_SPECS: &[SettingSpec] = &ALL_SETTING_SPECS_BUF;
+
+pub fn is_secret_setting_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if let Some(spec) = SETTING_SPECS.iter().find(|s| s.key == trimmed) {
+        return spec.secret;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("secret")
+        || low.contains("token")
+        || low.contains("password")
+        || low.contains("passphrase")
+        || low.contains("api_key")
+        || low.contains("apikey")
+        || low.contains("private_key")
+        || low.contains("bearer")
+        || low.contains("cookie")
+        || low.contains("credential")
+        || low.contains("connection_string")
+        || low.contains("dsn")
+    {
+        return true;
+    }
+    low.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|seg| (seg.starts_with("auth") && !seg.starts_with("author")) || seg.ends_with("auth"))
+}
+
+/// Redact embedded URL userinfo credentials (`user:pass@` or `token@`) while preserving
+/// scheme, host, port, and path.
+pub fn redact_url_userinfo(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(scheme_pos) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_pos + 3..];
+        let auth_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let host_and_rest = &after_scheme[at_pos + 1..];
+            return format!("{}://[REDACTED]@{host_and_rest}", &trimmed[..scheme_pos]);
+        }
+        return trimmed.to_string();
+    }
+
+    let auth_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let authority = &trimmed[..auth_end];
+    if let Some(at_pos) = authority.rfind('@') {
+        return format!("[REDACTED]@{}", &trimmed[at_pos + 1..]);
+    }
+    trimmed.to_string()
+}
+
+pub fn setting_category_for_key(key: &str) -> &'static str {
+    let trimmed = key.trim();
+    if let Some(spec) = SETTING_SPECS.iter().find(|s| s.key == trimmed) {
+        return spec.category;
+    }
+    "workspace"
+}
+
+pub fn sanitize_profile_settings(
+    profile_map: &HashMap<String, String>,
+) -> Vec<SanitizedSettingItem> {
+    let empty_sources = HashMap::new();
+    let empty_set = HashSet::new();
+    let empty_actors = HashMap::new();
+    sanitize_effective_settings(
+        profile_map,
+        &empty_sources,
+        &empty_set,
+        &empty_set,
+        &empty_actors,
+    )
+}
+
+pub fn sanitize_effective_settings(
+    effective_map: &HashMap<String, String>,
+    source_map: &HashMap<String, String>,
+    locked_keys: &HashSet<String>,
+    db_controlled_keys: &HashSet<String>,
+    updated_by_map: &HashMap<String, String>,
+) -> Vec<SanitizedSettingItem> {
+    SETTING_SPECS
+        .iter()
+        .map(|spec| {
+            let raw = effective_map.get(spec.key).map(|s| s.trim()).unwrap_or("");
+            let configured = !raw.is_empty();
+            let resolved_src = source_map
+                .get(spec.key)
+                .map(|s| s.as_str())
+                .unwrap_or("settings_file");
+            let (value, source) = if configured {
+                if spec.secret {
+                    ("********".to_string(), resolved_src.to_string())
+                } else if spec.value_type == "url" || spec.key == "https_proxy" {
+                    let sanitized_url = crate::redaction::redact_secrets(&redact_url_userinfo(raw));
+                    (sanitized_url, resolved_src.to_string())
+                } else {
+                    (raw.to_string(), resolved_src.to_string())
+                }
+            } else if !spec.default_val.is_empty() {
+                (spec.default_val.to_string(), "default".to_string())
+            } else {
+                (String::new(), "unset".to_string())
+            };
+            SanitizedSettingItem {
+                key: spec.key.to_string(),
+                category: spec.category.to_string(),
+                label: spec.label.to_string(),
+                secret: spec.secret,
+                value_type: spec.value_type.to_string(),
+                value,
+                configured,
+                source,
+                locked: locked_keys.contains(spec.key),
+                db_controlled: db_controlled_keys.contains(spec.key),
+                updated_by: updated_by_map
+                    .get(spec.key)
+                    .filter(|u| !u.trim().is_empty())
+                    .cloned(),
+                description: spec.description.to_string(),
+                choices: spec.choices.iter().map(|s| (*s).to_string()).collect(),
+            }
+        })
+        .collect()
+}

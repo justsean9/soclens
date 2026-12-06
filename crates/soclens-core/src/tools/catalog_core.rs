@@ -1,16 +1,7 @@
-use serde::Serialize;
+use super::ToolDefinition;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ToolDefinition {
-    pub name: &'static str,
-    pub group: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
-}
-
-/// Canonical 35 allowlisted read-only SOC tools matching `READONLY_TOOL_GROUPS`
-/// in `ui/src/views/admin/AiPolicyPanel.tsx`.
-pub const READONLY_TOOL_CATALOG: &[ToolDefinition] = &[
+/// Original 35 allowlisted read-only SOC tools preserved unchanged for backward compatibility.
+pub(super) const CORE_READONLY_TOOLS: &[ToolDefinition] = &[
     // Local DB (3)
     ToolDefinition {
         name: "local_lookup_ioc_sightings",
@@ -229,30 +220,3 @@ pub const READONLY_TOOL_CATALOG: &[ToolDefinition] = &[
         description: "Query Splunk ES threat intelligence collections for matching indicators.",
     },
 ];
-
-pub fn list_readonly_tools() -> &'static [ToolDefinition] {
-    READONLY_TOOL_CATALOG
-}
-
-pub fn is_known_readonly_tool(name: &str) -> bool {
-    let trimmed = name.trim();
-    READONLY_TOOL_CATALOG
-        .iter()
-        .any(|t| t.name.eq_ignore_ascii_case(trimmed))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn catalog_contains_35_unique_tools() {
-        assert_eq!(READONLY_TOOL_CATALOG.len(), 35);
-        let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 35);
-        assert!(is_known_readonly_tool("sigma_convert_rule"));
-        assert!(is_known_readonly_tool("splunk_es_list_notables"));
-        assert!(!is_known_readonly_tool("unknown_tool"));
-    }
-}

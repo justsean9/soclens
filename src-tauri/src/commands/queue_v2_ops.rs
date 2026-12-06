@@ -422,10 +422,10 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
             .unwrap_or_else(|e| wb_err("KnowBe4 PhishER", e))
         }
         AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
-        AlertSource::Custom(_) => (
+        _ => (
             false,
             format!(
-                "Saved locally ({} has no upstream writeback).",
+                "Saved locally ({} has no upstream writeback configured yet).",
                 alert.source_label
             ),
         ),

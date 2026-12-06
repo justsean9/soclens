@@ -16,6 +16,9 @@ use soclens_core::{AlertSource, CustomProviderConfig, CustomProviderFieldMap};
 fn builtin_catalog_covers_all_required_providers() {
     let list = builtin_provider_descriptors();
     let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
+    let uniq: std::collections::HashSet<&str> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), 26, "expected 25 built-in SOC providers + demo");
+    assert_eq!(uniq.len(), 26, "duplicate built-in provider IDs detected");
     for req in [
         "splunk_es",
         "sentinel_one",
@@ -23,6 +26,26 @@ fn builtin_catalog_covers_all_required_providers() {
         "checkpoint_harmony_email",
         "knowbe4_phisher",
         "demo",
+        "servicenow",
+        "xmatters",
+        "slack",
+        "wazuh",
+        "elastic_security",
+        "opensearch_siem",
+        "misp",
+        "opencti",
+        "dfir_iris",
+        "jira_cloud",
+        "okta",
+        "cloudflare",
+        "github_security",
+        "crowdstrike",
+        "ms_defender_xdr",
+        "ms_sentinel",
+        "cortex_xdr",
+        "wiz",
+        "tenable_vm",
+        "proofpoint_tap",
     ] {
         assert!(ids.contains(&req), "missing builtin provider {req}");
     }
@@ -39,6 +62,26 @@ fn builtin_catalog_covers_all_required_providers() {
         .actions
         .iter()
         .any(|a| a.id == "close_threat_phishrip" && a.requires_confirmation));
+    for (pid, act_id) in [
+        ("servicenow", "escalate_sir"),
+        ("xmatters", "terminate_event"),
+        ("slack", "create_war_room"),
+        ("wazuh", "active_response_block"),
+        ("okta", "suspend_user"),
+        ("okta", "revoke_sessions"),
+        ("cloudflare", "block_ip"),
+        ("crowdstrike", "contain_host"),
+        ("ms_defender_xdr", "isolate_machine"),
+        ("cortex_xdr", "isolate_endpoint"),
+    ] {
+        let p = list.iter().find(|d| d.id == pid).unwrap();
+        assert!(
+            p.actions
+                .iter()
+                .any(|a| a.id == act_id && a.requires_confirmation),
+            "provider '{pid}' action '{act_id}' must require explicit confirmation"
+        );
+    }
 }
 
 #[test]
@@ -322,10 +365,7 @@ fn generic_ingest_imports_eml_checkpoint_knowbe4_ocsf_cef_syslog_and_custom_json
         &[custom_cfg],
     )
     .unwrap();
-    assert_eq!(
-        mapped[0].source,
-        AlertSource::Custom("proofpoint_tap".into())
-    );
+    assert_eq!(mapped[0].source, AlertSource::ProofpointTap);
     assert_eq!(mapped[0].tenant_id, "acme-fin");
     assert_eq!(mapped[0].summary, "https://mal.example/dl");
 }

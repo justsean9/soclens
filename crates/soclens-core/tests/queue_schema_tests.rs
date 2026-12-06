@@ -40,10 +40,85 @@ fn alert_source_round_trip_builtin_aliases_and_custom() {
             "email_security",
         ),
         (AlertSource::Demo, "demo", "Demo", "demo"),
+        (AlertSource::ServiceNow, "servicenow", "ServiceNow", "itsm"),
         (
-            AlertSource::Custom("proofpoint_tap".into()),
+            AlertSource::XMatters,
+            "xmatters",
+            "xMatters",
+            "incident_response",
+        ),
+        (AlertSource::Slack, "slack", "Slack", "collaboration"),
+        (AlertSource::Wazuh, "wazuh", "Wazuh", "siem"),
+        (
+            AlertSource::ElasticSecurity,
+            "elastic_security",
+            "Elastic Security",
+            "siem",
+        ),
+        (
+            AlertSource::OpenSearchSiem,
+            "opensearch_siem",
+            "OpenSearch Security Analytics",
+            "siem",
+        ),
+        (AlertSource::Misp, "misp", "MISP", "threat_intel"),
+        (AlertSource::OpenCti, "opencti", "OpenCTI", "threat_intel"),
+        (
+            AlertSource::DfirIris,
+            "dfir_iris",
+            "DFIR-IRIS",
+            "incident_response",
+        ),
+        (AlertSource::JiraCloud, "jira_cloud", "Jira Cloud", "itsm"),
+        (AlertSource::Okta, "okta", "Okta", "identity"),
+        (
+            AlertSource::Cloudflare,
+            "cloudflare",
+            "Cloudflare",
+            "network_edge",
+        ),
+        (
+            AlertSource::GitHubSecurity,
+            "github_security",
+            "GitHub Security",
+            "appsec",
+        ),
+        (
+            AlertSource::CrowdStrike,
+            "crowdstrike",
+            "CrowdStrike Falcon",
+            "edr",
+        ),
+        (
+            AlertSource::MicrosoftDefenderXdr,
+            "ms_defender_xdr",
+            "Microsoft Defender XDR",
+            "edr",
+        ),
+        (
+            AlertSource::MicrosoftSentinel,
+            "ms_sentinel",
+            "Microsoft Sentinel",
+            "siem",
+        ),
+        (AlertSource::CortexXdr, "cortex_xdr", "Cortex XDR", "edr"),
+        (AlertSource::Wiz, "wiz", "Wiz", "cloud"),
+        (
+            AlertSource::TenableVm,
+            "tenable_vm",
+            "Tenable VM",
+            "vuln_mgmt",
+        ),
+        (
+            AlertSource::ProofpointTap,
             "proofpoint_tap",
-            "Proofpoint Tap",
+            "Proofpoint TAP",
+            "email_security",
+        ),
+        (
+            AlertSource::Custom("acme_email_gw".into()),
+            "acme_email_gw",
+            "Acme Email Gw",
             "custom",
         ),
     ];
@@ -71,11 +146,30 @@ fn alert_source_round_trip_builtin_aliases_and_custom() {
     );
     assert_eq!(
         AlertSource::from_str_lossy("Proofpoint-TAP"),
-        AlertSource::Custom("proofpoint_tap".into())
+        AlertSource::ProofpointTap
+    );
+    assert_eq!(AlertSource::from_str_lossy("snow"), AlertSource::ServiceNow);
+    assert_eq!(AlertSource::from_str_lossy("xm"), AlertSource::XMatters);
+    assert_eq!(AlertSource::from_str_lossy("iris"), AlertSource::DfirIris);
+    assert_eq!(
+        AlertSource::from_str_lossy("mde"),
+        AlertSource::MicrosoftDefenderXdr
+    );
+    assert_eq!(
+        AlertSource::from_str_lossy("ghas"),
+        AlertSource::GitHubSecurity
+    );
+    assert_eq!(
+        AlertSource::from_str_lossy("Acme-Email-GW"),
+        AlertSource::Custom("acme_email_gw".into())
     );
     assert_eq!(
         AlertSource::from_str_lossy("   "),
         AlertSource::Custom("custom".into())
+    );
+    assert_eq!(
+        AlertSource::from_str_lossy("crowdstrike_falcon"),
+        AlertSource::CrowdStrike
     );
     assert_ne!(
         AlertSource::from_str_lossy("crowdstrike_falcon"),
@@ -129,6 +223,9 @@ fn alert_queue_item_and_policy_backward_compatible_serde() {
         serde_json::from_value(legacy_policy).expect("deserialize legacy AIPolicyConfig");
     assert!(!policy.auto_checkpoint_email_learning_enabled);
     assert!(!policy.auto_knowbe4_learning_enabled);
+    assert!(!policy.auto_servicenow_learning_enabled);
+    assert!(!policy.auto_xmatters_learning_enabled);
+    assert!(!policy.auto_slack_learning_enabled);
 }
 
 #[test]
@@ -295,8 +392,32 @@ fn contract_schemas_round_trip_cleanly() {
 #[test]
 fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
     let category_ids: HashSet<&str> = SETTING_CATEGORIES.iter().map(|(id, _)| *id).collect();
-    assert!(category_ids.contains("checkpoint_email"));
-    assert!(category_ids.contains("knowbe4"));
+    for cat in [
+        "checkpoint_email",
+        "knowbe4",
+        "servicenow",
+        "xmatters",
+        "slack",
+        "wazuh",
+        "elastic_security",
+        "opensearch_siem",
+        "misp",
+        "opencti",
+        "dfir_iris",
+        "jira_cloud",
+        "okta",
+        "cloudflare",
+        "github_security",
+        "crowdstrike",
+        "ms_defender_xdr",
+        "ms_sentinel",
+        "cortex_xdr",
+        "wiz",
+        "tenable_vm",
+        "proofpoint_tap",
+    ] {
+        assert!(category_ids.contains(cat), "Missing category: {cat}");
+    }
 
     let mut seen_keys = HashSet::new();
     for spec in SETTING_SPECS {
@@ -326,6 +447,40 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
         "knowbe4_kmsat_api_token",
         "knowbe4_enabled",
         "auto_knowbe4_learning_enabled",
+        "abusech_auth_key",
+        "servicenow_instance_url",
+        "servicenow_auth_mode",
+        "servicenow_table",
+        "servicenow_verify_ssl",
+        "auto_servicenow_learning_enabled",
+        "xmatters_base_url",
+        "xmatters_flow_trigger_url",
+        "xmatters_verify_ssl",
+        "auto_xmatters_learning_enabled",
+        "slack_bot_token",
+        "slack_webhook_url",
+        "slack_war_room_prefix",
+        "slack_verify_ssl",
+        "auto_slack_learning_enabled",
+        "wazuh_manager_url",
+        "wazuh_indexer_url",
+        "elastic_es_url",
+        "elastic_kibana_url",
+        "opensearch_url",
+        "misp_base_url",
+        "opencti_base_url",
+        "dfir_iris_base_url",
+        "jira_base_url",
+        "okta_domain_url",
+        "cloudflare_api_token",
+        "github_token",
+        "crowdstrike_client_secret",
+        "ms_defender_mde_scope",
+        "ms_sentinel_workspace_id",
+        "cortex_xdr_auth_mode",
+        "wiz_auth_url",
+        "tenable_access_key",
+        "proofpoint_tap_secret",
     ] {
         assert!(seen_keys.contains(key), "Missing SETTING_SPEC key: {key}");
     }
@@ -333,8 +488,18 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
     assert!(is_secret_setting_key("checkpoint_email_client_secret"));
     assert!(is_secret_setting_key("knowbe4_phisher_api_token"));
     assert!(is_secret_setting_key("knowbe4_kmsat_api_token"));
+    assert!(is_secret_setting_key("abusech_auth_key"));
+    assert!(is_secret_setting_key("xmatters_flow_trigger_url"));
+    assert!(is_secret_setting_key("slack_webhook_url"));
     assert!(!is_secret_setting_key("checkpoint_email_client_id"));
     assert!(!is_secret_setting_key("knowbe4_enabled"));
+    assert!(!is_secret_setting_key("servicenow_auth_mode"));
+    assert!(!is_secret_setting_key("cortex_xdr_api_key_id"));
+    assert_eq!(setting_category_for_key("abusech_auth_key"), "osint");
+    assert_eq!(
+        setting_category_for_key("servicenow_instance_url"),
+        "servicenow"
+    );
     assert_eq!(
         setting_category_for_key("checkpoint_email_api_url"),
         "checkpoint_email"

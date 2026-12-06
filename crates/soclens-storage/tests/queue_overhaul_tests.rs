@@ -48,10 +48,16 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
             "Quarantined Spoofed Wire Email",
         ),
         (
-            "legacy_custom",
+            "legacy_pp",
             "proofpoint_tap",
             "PP-200",
             "Blocked Credential Harvester",
+        ),
+        (
+            "legacy_custom",
+            "acme_mail_gw",
+            "ACME-300",
+            "Custom Mail Gateway Alert",
         ),
     ] {
         sqlx::query(
@@ -86,13 +92,21 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
     assert!(cp.closed_at.is_none());
     assert!(cp.closed_by.is_none());
 
+    let pp = queue_repo::get_queue_item(&pool, "legacy_pp")
+        .await
+        .unwrap()
+        .expect("legacy_pp found");
+    assert_eq!(pp.source, AlertSource::ProofpointTap);
+    assert_eq!(pp.source_label, "Proofpoint TAP");
+    assert_eq!(pp.source_category, "email_security");
+
     let custom = queue_repo::get_queue_item(&pool, "legacy_custom")
         .await
         .unwrap()
         .expect("legacy_custom found");
-    assert_eq!(custom.source, AlertSource::Custom("proofpoint_tap".into()));
+    assert_eq!(custom.source, AlertSource::Custom("acme_mail_gw".into()));
     assert_ne!(custom.source, AlertSource::Demo);
-    assert_eq!(custom.source_label, "Proofpoint Tap");
+    assert_eq!(custom.source_label, "Acme Mail Gw");
     assert_eq!(custom.source_category, "custom");
 }
 

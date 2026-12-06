@@ -1,0 +1,2 @@
+# Allow tracking the secret-free placeholder template while keeping real `.env` strictly ignored.
+!.env.example

@@ -2,16 +2,37 @@
 //! Check Point Harmony Email, KnowBe4 PhishER/KMSAT, generic ingest) and 16 passive OSINT feeds.
 
 pub mod checkpoint_email;
+pub mod cloudflare;
+pub mod cortex_xdr;
+pub mod crowdstrike;
+pub mod dfir_iris;
+pub mod elastic_security;
 pub mod email_util;
 pub mod eml_parser;
 pub mod generic_ingest;
+pub mod github_security;
 pub mod http_client;
+pub mod jira;
 pub mod knowbe4;
+pub mod misp;
+pub mod ms_defender_xdr;
+pub mod ms_sentinel;
+pub mod okta;
+pub mod opencti;
+pub mod opensearch_siem;
 pub mod osint;
+pub mod proofpoint_tap;
 pub mod provider;
 pub mod recorded_future;
 pub mod sentinelone;
+pub mod servicenow;
+pub mod slack;
 pub mod splunk;
+pub mod tenable;
+pub mod transport;
+pub mod wazuh;
+pub mod wiz;
+pub mod xmatters;
 
 use thiserror::Error;
 
