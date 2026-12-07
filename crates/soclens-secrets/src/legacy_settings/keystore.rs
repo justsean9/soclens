@@ -10,7 +10,7 @@ use crate::fs_secure::write_private_atomic;
 use crate::SecretError;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::Path;
@@ -101,8 +101,8 @@ pub(crate) fn get_or_create_kek_in_keyring_entry(
             Ok(bytes)
         }
         Err(keyring::Error::NoEntry) => {
-            let mut kek = Zeroizing::new(vec![0u8; 32]);
-            OsRng.fill_bytes(kek.as_mut_slice());
+            let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+            let kek = Zeroizing::new(kek_bytes.to_vec());
             let encoded = Zeroizing::new(hex::encode(kek.as_slice()));
             entry.set_password(encoded.as_str()).map_err(|e| {
                 SecretError::Crypto(format!("Failed to persist master key in OS keystore: {e}"))
@@ -225,14 +225,13 @@ pub(crate) fn get_or_create_local_kek(
         }
     }
 
-    let mut kek = Zeroizing::new(vec![0u8; 32]);
-    OsRng.fill_bytes(kek.as_mut_slice());
+    let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let kek = Zeroizing::new(kek_bytes.to_vec());
 
     // Generate an independent random 16-hex-char key identifier (never derived from KEK bytes).
     let mut key_id = String::new();
     for _ in 0..8 {
-        let mut id_bytes = [0u8; 8];
-        OsRng.fill_bytes(&mut id_bytes);
+        let id_bytes: [u8; 8] = OsRng.gen();
         let candidate = hex::encode(id_bytes);
         if !existing_keys.contains_key(&candidate) {
             key_id = candidate;

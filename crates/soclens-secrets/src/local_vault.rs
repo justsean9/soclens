@@ -6,7 +6,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use std::collections::HashMap;
@@ -138,8 +138,7 @@ pub fn get_or_create_os_keyring_master_key(
             Ok(Zeroizing::new(trimmed))
         }
         Err(keyring::Error::NoEntry) => {
-            let mut key_bytes = Zeroizing::new([0u8; 32]);
-            OsRng.fill_bytes(&mut *key_bytes);
+            let key_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
             let encoded = Zeroizing::new(hex::encode(*key_bytes));
             entry
                 .set_password(&encoded)
@@ -220,10 +219,8 @@ fn save_encrypted_secrets_with_params(
     }
     kdf.validate()?;
 
-    let mut salt = [0u8; 16];
-    let mut nonce_bytes = [0u8; VAULT_NONCE_LEN];
-    OsRng.fill_bytes(&mut salt);
-    OsRng.fill_bytes(&mut nonce_bytes);
+    let salt: [u8; 16] = OsRng.gen();
+    let nonce_bytes: [u8; VAULT_NONCE_LEN] = OsRng.gen();
 
     let aad = format!("soclens-vault-v4:{workspace_id}");
     let key = derive_key_with_params(passphrase, &salt, &aad, kdf)?;
@@ -330,146 +327,5 @@ pub fn load_encrypted_secrets(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn round_trips_aes_256_gcm_siv_vault() {
-        let dir = TempDir::new().unwrap();
-        let vault_path = dir.path().join("nested").join("vault.json");
-        let mut secrets = HashMap::new();
-        secrets.insert("SPLUNK_TOKEN".into(), "demo-token-val".into());
-
-        save_encrypted_secrets(&vault_path, "correct-horse-battery", "ws_default", &secrets)
-            .unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let file_mode = fs::metadata(&vault_path).unwrap().permissions().mode() & 0o777;
-            let dir_mode = fs::metadata(vault_path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(file_mode, 0o600, "vault file must be 0600");
-            assert_eq!(dir_mode, 0o700, "vault parent dir must be 0700");
-        }
-
-        let loaded =
-            load_encrypted_secrets(&vault_path, "correct-horse-battery", "ws_default").unwrap();
-        assert_eq!(loaded.get("SPLUNK_TOKEN").unwrap(), "demo-token-val");
-
-        assert!(load_encrypted_secrets(&vault_path, "wrong-pass", "ws_default").is_err());
-        assert!(load_encrypted_secrets(&vault_path, "correct-horse-battery", "other_ws").is_err());
-        assert!(load_encrypted_secrets(&vault_path, "", "ws_default").is_err());
-    }
-
-    #[test]
-    fn rejects_short_or_malformed_nonce_without_panicking() {
-        let dir = TempDir::new().unwrap();
-        let vault_path = dir.path().join("bad_nonce.json");
-        let payload = serde_json::json!({
-            "version": 4,
-            "salt_b64": STANDARD.encode([0x11u8; 16]),
-            "nonce_b64": STANDARD.encode([0x22u8; 4]),
-            "ciphertext_b64": STANDARD.encode([0x33u8; 32]),
-        });
-        fs::write(&vault_path, payload.to_string()).unwrap();
-
-        let err = load_encrypted_secrets(&vault_path, "test-passphrase", "ws_default").unwrap_err();
-        assert!(err.to_string().contains("nonce length"));
-    }
-
-    #[test]
-    fn rejects_short_salt_and_wrong_version_without_running_kdf() {
-        let dir = TempDir::new().unwrap();
-
-        let bad_salt_path = dir.path().join("bad_salt.json");
-        fs::write(
-            &bad_salt_path,
-            serde_json::json!({
-                "version": 4,
-                "salt_b64": STANDARD.encode([0x11u8; 8]),
-                "nonce_b64": STANDARD.encode([0x22u8; 12]),
-                "ciphertext_b64": STANDARD.encode([0x33u8; 32]),
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let err =
-            load_encrypted_secrets(&bad_salt_path, "test-passphrase", "ws_default").unwrap_err();
-        assert!(err.to_string().contains("salt length"));
-
-        let bad_ver_path = dir.path().join("bad_ver.json");
-        fs::write(
-            &bad_ver_path,
-            serde_json::json!({
-                "version": 3,
-                "salt_b64": STANDARD.encode([0x11u8; 16]),
-                "nonce_b64": STANDARD.encode([0x22u8; 12]),
-                "ciphertext_b64": STANDARD.encode([0x33u8; 32]),
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let err =
-            load_encrypted_secrets(&bad_ver_path, "test-passphrase", "ws_default").unwrap_err();
-        assert!(err.to_string().contains("Unsupported vault version"));
-    }
-
-    #[test]
-    fn rejects_unbounded_argon2id_kdf_params_before_execution() {
-        let dir = TempDir::new().unwrap();
-        let dos_path = dir.path().join("dos_vault.json");
-        fs::write(
-            &dos_path,
-            serde_json::json!({
-                "version": 4,
-                "salt_b64": STANDARD.encode([0x11u8; 16]),
-                "nonce_b64": STANDARD.encode([0x22u8; 12]),
-                "ciphertext_b64": STANDARD.encode([0x33u8; 32]),
-                "kdf": {
-                    "memory_kib": 4_194_304,
-                    "time_cost": 4,
-                    "parallelism": 4
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let err = load_encrypted_secrets(&dos_path, "test-passphrase", "ws_default").unwrap_err();
-        assert!(err.to_string().contains("memory_kib"));
-
-        let weak_params = VaultKdfParams {
-            memory_kib: 1024,
-            time_cost: 1,
-            parallelism: 1,
-        };
-        assert!(weak_params.validate().is_err());
-
-        let high_time = VaultKdfParams {
-            memory_kib: 131_072,
-            time_cost: 50,
-            parallelism: 4,
-        };
-        assert!(high_time.validate().is_err());
-
-        let high_par = VaultKdfParams {
-            memory_kib: 131_072,
-            time_cost: 4,
-            parallelism: 32,
-        };
-        assert!(high_par.validate().is_err());
-    }
-
-    #[test]
-    fn default_kdf_uses_strong_argon2id_parameters() {
-        let defaults = VaultKdfParams::default();
-        assert_eq!(defaults.memory_kib, 131_072);
-        assert_eq!(defaults.time_cost, 4);
-        assert_eq!(defaults.parallelism, 4);
-        assert!(defaults.validate().is_ok());
-    }
-}
+#[path = "local_vault_tests.rs"]
+mod tests;

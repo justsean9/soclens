@@ -2,7 +2,7 @@
 
 use crate::SecretError;
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -93,8 +93,7 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<(), SecretEr
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
         .unwrap_or("secret");
-    let mut rand_suffix = [0u8; 8];
-    OsRng.fill_bytes(&mut rand_suffix);
+    let rand_suffix: [u8; 8] = OsRng.gen();
     let tmp_name = format!(".{file_name}.{}.tmp", hex::encode(rand_suffix));
     let tmp_path: PathBuf = parent.join(tmp_name);
 

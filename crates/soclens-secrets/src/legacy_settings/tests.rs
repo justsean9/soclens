@@ -51,8 +51,8 @@ impl KeystoreProvider for MockMemoryKeystore {
         if let Some(existing) = guard.as_ref() {
             return Ok(Zeroizing::new(existing.clone()));
         }
-        let mut kek = vec![0u8; 32];
-        OsRng.fill_bytes(&mut kek);
+        let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+        let kek = kek_bytes.to_vec();
         *guard = Some(kek.clone());
         Ok(Zeroizing::new(kek))
     }
@@ -84,21 +84,21 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     let keyfile = dir.path().join(".settings.key");
     let settings_path = dir.path().join("settings.json");
 
-    let kek = [0x11u8; 32];
-    let dek = [0x22u8; 32];
+    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
     let key_id = "abcd1234abcd1234";
     fs::write(
         &keyfile,
         serde_json::json!({
             "schema_version": 1,
             "active_key_id": key_id,
-            "keys": { key_id: STANDARD.encode(kek) }
+            "keys": { key_id: STANDARD.encode(kek.as_slice()) }
         })
         .to_string(),
     )
     .unwrap();
 
-    let wrap_nonce = [0x33u8; 12];
+    let wrap_nonce: [u8; 12] = OsRng.gen();
     let wrap_aad = canonical_json_bytes(&serde_json::json!({
         "purpose": "dek-wrap",
         "format": ENCRYPTED_SETTINGS_FORMAT,
@@ -106,12 +106,12 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
         "key_id": key_id
     }))
     .unwrap();
-    let wrapped_dek = Aes256Gcm::new_from_slice(&kek)
+    let wrapped_dek = Aes256Gcm::new_from_slice(kek.as_slice())
         .unwrap()
         .encrypt(
             aes_gcm::Nonce::from_slice(&wrap_nonce),
             aes_gcm::aead::Payload {
-                msg: &dek,
+                msg: dek.as_slice(),
                 aad: &wrap_aad,
             },
         )
@@ -131,7 +131,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
         "key_protection": kp
     }))
     .unwrap();
-    let nonce = [0x44u8; 12];
+    let nonce: [u8; 12] = OsRng.gen();
     let plaintext = serde_json::json!({
         "schema_version": 2,
         "active_profile": "default",
@@ -143,7 +143,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
         }
     })
     .to_string();
-    let ciphertext = Aes256Gcm::new_from_slice(&dek)
+    let ciphertext = Aes256Gcm::new_from_slice(dek.as_slice())
         .unwrap()
         .encrypt(
             aes_gcm::Nonce::from_slice(&nonce),
@@ -211,16 +211,17 @@ fn local_keyfile_key_id_never_matches_raw_kek_prefix_and_enforces_0600_perms() {
 fn rejects_json_pointer_traversal_key_ids_in_local_keyfile() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
-    let secret_kek = [0xAAu8; 32];
+    let secret_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let valid_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
     fs::write(
         &keyfile,
         serde_json::json!({
             "schema_version": 1,
             "active_key_id": "validkey12345678",
-            "other_secret": STANDARD.encode(secret_kek),
+            "other_secret": STANDARD.encode(secret_kek.as_slice()),
             "keys": {
-                "validkey12345678": STANDARD.encode([0xBBu8; 32]),
-                "nested": { "inner": STANDARD.encode(secret_kek) }
+                "validkey12345678": STANDARD.encode(valid_kek.as_slice()),
+                "nested": { "inner": STANDARD.encode(secret_kek.as_slice()) }
             }
         })
         .to_string(),
@@ -251,14 +252,15 @@ fn rejects_untrusted_service_and_account_in_keystore_envelope() {
     let kek = provider
         .get_or_create_kek(KEYCHAIN_SERVICE_NAME, DEFAULT_KEYCHAIN_ACCOUNT)
         .unwrap();
-    let dek = [0x55u8; 32];
+    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
 
     let mut evil_meta = Map::new();
     evil_meta.insert("type".into(), Value::String("macos_keychain".into()));
     evil_meta.insert("service".into(), Value::String("com.other.app".into()));
     evil_meta.insert("account".into(), Value::String("victim-user".into()));
     evil_meta.insert("wrap_cipher".into(), Value::String(CIPHER_GCM_SIV.into()));
-    let (wrap_nonce, wrapped) = wrap_dek_with_kek(&dek, kek.as_slice(), &evil_meta).unwrap();
+    let (wrap_nonce, wrapped) =
+        wrap_dek_with_kek(dek.as_slice(), kek.as_slice(), &evil_meta).unwrap();
 
     let mut kp = evil_meta;
     kp.insert(
@@ -292,9 +294,14 @@ fn rejects_unbounded_argon2id_parameters_before_running_kdf() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
     let provider = UnavailableKeystore;
-    let salt_b64 = STANDARD.encode([0x77u8; 16]);
-    let wrap_nonce_b64 = STANDARD.encode([0x88u8; 12]);
-    let wrapped_dek_b64 = STANDARD.encode([0x99u8; 48]);
+    let salt_b64 = STANDARD.encode(OsRng.gen::<[u8; 16]>());
+    let wrap_nonce_b64 = STANDARD.encode(OsRng.gen::<[u8; 12]>());
+    let wrapped_dek_bytes = [
+        OsRng.gen::<[u8; 32]>().as_slice(),
+        OsRng.gen::<[u8; 16]>().as_slice(),
+    ]
+    .concat();
+    let wrapped_dek_b64 = STANDARD.encode(wrapped_dek_bytes);
 
     let invalid_cases: Vec<(&str, Value)> = vec![
         (
@@ -505,8 +512,8 @@ fn keyring_entry_create_and_read_round_trips_using_mock_credential() {
 
 #[test]
 fn windows_dpapi_envelope_validates_fields_and_decodes_expected_entropy() {
-    let expected_dek = [0x42u8; 32];
-    let salt = [0x19u8; 32];
+    let expected_dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let salt: [u8; 32] = OsRng.gen();
     let wrapped_blob = b"mock-dpapi-protected-blob";
 
     let kp = serde_json::json!({
@@ -521,12 +528,12 @@ fn windows_dpapi_envelope_validates_fields_and_decodes_expected_entropy() {
         Ok(Zeroizing::new(expected_dek.to_vec()))
     })
     .unwrap();
-    assert_eq!(dek.as_slice(), &expected_dek);
+    assert_eq!(dek.as_slice(), expected_dek.as_slice());
 
     // Reject invalid entropy_salt length
     let bad_salt = serde_json::json!({
         "type": "windows_dpapi",
-        "entropy_salt": STANDARD.encode([0x01u8; 8]),
+        "entropy_salt": STANDARD.encode(OsRng.gen::<[u8; 8]>()),
         "wrapped_dek": STANDARD.encode(wrapped_blob),
     });
     assert!(
@@ -539,7 +546,7 @@ fn windows_dpapi_envelope_validates_fields_and_decodes_expected_entropy() {
     // Reject unexpected unwrapped DEK length
     assert!(
         unwrap_windows_dpapi_dek_with(kp.as_object().unwrap(), |_, _| {
-            Ok(Zeroizing::new(vec![0u8; 16]))
+            Ok(Zeroizing::new(OsRng.gen::<[u8; 16]>().to_vec()))
         })
         .is_err()
     );
@@ -596,11 +603,153 @@ fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
     // Corrupt payload nonce length and verify clean rejection without panicking
     let mut raw: Value =
         serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
-    raw["nonce"] = Value::String(STANDARD.encode([0x55u8; 5]));
+    raw["nonce"] = Value::String(STANDARD.encode(OsRng.gen::<[u8; 5]>()));
     let bad_nonce_path = dir.path().join("bad_nonce_settings.json");
     fs::write(&bad_nonce_path, raw.to_string()).unwrap();
 
     let err = load_settings_from_path(&bad_nonce_path, &keyfile, Some("strong-passphrase-test"))
         .unwrap_err();
     assert!(err.to_string().contains("nonce length"));
+}
+
+#[test]
+fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_reject_tamper() {
+    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let mut meta = Map::new();
+    meta.insert("type".into(), Value::String("local_keyfile".into()));
+    meta.insert("key_id".into(), Value::String("abcd1234abcd1234".into()));
+    meta.insert("wrap_cipher".into(), Value::String(CIPHER_GCM_SIV.into()));
+
+    let (wn1, ct1) = wrap_dek_with_kek(dek.as_slice(), kek.as_slice(), &meta).unwrap();
+    let (wn2, ct2) = wrap_dek_with_kek(dek.as_slice(), kek.as_slice(), &meta).unwrap();
+    assert!(wn1.iter().any(|&b| b != 0) && wn2.iter().any(|&b| b != 0));
+    assert_ne!(wn1, wn2, "wrap_dek_with_kek must generate distinct nonces");
+    assert_ne!(ct1, ct2, "wrap_dek_with_kek ciphertexts must differ");
+
+    let dir = TempDir::new().unwrap();
+    let keyfile = dir.path().join(".settings.key");
+    let p1 = dir.path().join("s1.json");
+    let p2 = dir.path().join("s2.json");
+    let mut store = OriginalSettingsStore::default();
+    store
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .insert("splunk_host".into(), "https://splunk.example:8089".into());
+
+    save_settings_with_passphrase(&store, &p1, "strong-passphrase-test").unwrap();
+    save_settings_with_passphrase(&store, &p2, "strong-passphrase-test").unwrap();
+
+    let j1: Value = serde_json::from_str(&fs::read_to_string(&p1).unwrap()).unwrap();
+    let j2: Value = serde_json::from_str(&fs::read_to_string(&p2).unwrap()).unwrap();
+
+    let salt1 = STANDARD
+        .decode(j1["key_protection"]["salt"].as_str().unwrap())
+        .unwrap();
+    let salt2 = STANDARD
+        .decode(j2["key_protection"]["salt"].as_str().unwrap())
+        .unwrap();
+    let wrap_n1 = STANDARD
+        .decode(j1["key_protection"]["wrap_nonce"].as_str().unwrap())
+        .unwrap();
+    let wrap_n2 = STANDARD
+        .decode(j2["key_protection"]["wrap_nonce"].as_str().unwrap())
+        .unwrap();
+    let pay_n1 = STANDARD.decode(j1["nonce"].as_str().unwrap()).unwrap();
+    let pay_n2 = STANDARD.decode(j2["nonce"].as_str().unwrap()).unwrap();
+
+    assert_eq!((salt1.len(), salt2.len()), (32, 32));
+    assert_eq!((wrap_n1.len(), wrap_n2.len()), (12, 12));
+    assert_eq!((pay_n1.len(), pay_n2.len()), (12, 12));
+    assert!(salt1.iter().any(|&b| b != 0) && salt2.iter().any(|&b| b != 0));
+    assert!(wrap_n1.iter().any(|&b| b != 0) && wrap_n2.iter().any(|&b| b != 0));
+    assert!(pay_n1.iter().any(|&b| b != 0) && pay_n2.iter().any(|&b| b != 0));
+    assert_ne!(salt1, salt2, "passphrase salts must be distinct");
+    assert_ne!(wrap_n1, wrap_n2, "wrap nonces must be distinct");
+    assert_ne!(pay_n1, pay_n2, "payload nonces must be distinct");
+    assert_ne!(j1["ciphertext"], j2["ciphertext"]);
+
+    // Tampering ciphertext, payload nonce, wrap_nonce, wrapped_dek, or wrong KEK must fail closed
+    let provider = MockMemoryKeystore::new("linux_secret_service");
+    let ks_path = dir.path().join("ks_envelope.json");
+    save_settings_to_path_with_provider(
+        &store,
+        &ks_path,
+        &keyfile,
+        KeystoreFallbackPolicy::FailClosed,
+        &provider,
+    )
+    .unwrap();
+    let ks_json: Value = serde_json::from_str(&fs::read_to_string(&ks_path).unwrap()).unwrap();
+
+    // Wrong KEK provider fails closed
+    let wrong_provider = MockMemoryKeystore::new("linux_secret_service");
+    wrong_provider
+        .get_or_create_kek(KEYCHAIN_SERVICE_NAME, DEFAULT_KEYCHAIN_ACCOUNT)
+        .unwrap();
+    assert!(
+        load_settings_from_path_with_provider(&ks_path, &keyfile, None, &wrong_provider).is_err(),
+        "wrong KEK must fail closed"
+    );
+
+    for (label, mutate_fn) in [
+        (
+            "ciphertext",
+            Box::new(|v: &mut Value| {
+                let mut b = STANDARD.decode(v["ciphertext"].as_str().unwrap()).unwrap();
+                b[0] ^= 0x01;
+                v["ciphertext"] = Value::String(STANDARD.encode(b));
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "nonce",
+            Box::new(|v: &mut Value| {
+                let mut b = STANDARD.decode(v["nonce"].as_str().unwrap()).unwrap();
+                b[0] ^= 0x01;
+                v["nonce"] = Value::String(STANDARD.encode(b));
+            }),
+        ),
+        (
+            "wrap_nonce",
+            Box::new(|v: &mut Value| {
+                let mut b = STANDARD
+                    .decode(v["key_protection"]["wrap_nonce"].as_str().unwrap())
+                    .unwrap();
+                b[0] ^= 0x01;
+                v["key_protection"]["wrap_nonce"] = Value::String(STANDARD.encode(b));
+            }),
+        ),
+        (
+            "wrapped_dek",
+            Box::new(|v: &mut Value| {
+                let mut b = STANDARD
+                    .decode(v["key_protection"]["wrapped_dek"].as_str().unwrap())
+                    .unwrap();
+                b[0] ^= 0x01;
+                v["key_protection"]["wrapped_dek"] = Value::String(STANDARD.encode(b));
+            }),
+        ),
+    ] {
+        let mut tampered = ks_json.clone();
+        mutate_fn(&mut tampered);
+        let tp = dir.path().join(format!("tampered_ks_{label}.json"));
+        fs::write(&tp, tampered.to_string()).unwrap();
+        assert!(
+            load_settings_from_path_with_provider(&tp, &keyfile, None, &provider).is_err(),
+            "tampered keystore settings envelope must fail closed"
+        );
+    }
+
+    // Tampered passphrase salt must also fail closed
+    let mut tampered_pw = j1.clone();
+    let mut bad_salt = salt1;
+    bad_salt[0] ^= 0x01;
+    tampered_pw["key_protection"]["salt"] = Value::String(STANDARD.encode(bad_salt));
+    let tp_pw = dir.path().join("tampered_pw_salt.json");
+    fs::write(&tp_pw, tampered_pw.to_string()).unwrap();
+    assert!(
+        load_settings_from_path(&tp_pw, &keyfile, Some("strong-passphrase-test")).is_err(),
+        "tampered passphrase salt must fail closed"
+    );
 }

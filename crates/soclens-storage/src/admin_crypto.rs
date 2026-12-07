@@ -8,7 +8,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -42,14 +42,12 @@ impl AdminSettingsKey {
     }
 
     pub fn from_slice(slice: &[u8]) -> Result<Self, StorageError> {
-        if slice.len() != KEY_LEN {
-            return Err(StorageError::Crypto(format!(
+        let bytes: [u8; KEY_LEN] = slice.try_into().map_err(|_| {
+            StorageError::Crypto(format!(
                 "AdminSettingsKey must be exactly {KEY_LEN} bytes (got {}).",
                 slice.len()
-            )));
-        }
-        let mut bytes = [0u8; KEY_LEN];
-        bytes.copy_from_slice(slice);
+            ))
+        })?;
         Ok(Self { bytes })
     }
 
@@ -72,9 +70,7 @@ impl AdminSettingsKey {
 
     /// Generate a fresh 256-bit key using the OS CSPRNG.
     pub fn generate() -> Self {
-        let mut bytes = [0u8; KEY_LEN];
-        OsRng.fill_bytes(&mut bytes);
-        Self { bytes }
+        Self { bytes: OsRng.gen() }
     }
 
     /// Load an `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` (base64 32 bytes), if set.
@@ -144,10 +140,8 @@ pub fn encrypt_admin_value(
     setting_key: &str,
     plaintext: &str,
 ) -> Result<String, StorageError> {
-    let mut salt = [0u8; SALT_LEN];
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut salt);
-    OsRng.fill_bytes(&mut nonce_bytes);
+    let salt: [u8; SALT_LEN] = OsRng.gen();
+    let nonce_bytes: [u8; NONCE_LEN] = OsRng.gen();
 
     let dek = derive_record_key(master_key, &salt)?;
     let cipher = Aes256GcmSiv::new_from_slice(&*dek)
@@ -299,4 +293,105 @@ pub fn unseal_admin_setting_value(
         );
     }
     Ok(stored_value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_keys_are_non_zero_distinct_and_round_trip_base64() {
+        let k1 = AdminSettingsKey::generate();
+        let k2 = AdminSettingsKey::generate();
+        assert!(k1.as_bytes().iter().any(|&b| b != 0));
+        assert!(k2.as_bytes().iter().any(|&b| b != 0));
+        assert_ne!(k1.as_bytes(), k2.as_bytes());
+
+        let encoded = k1.to_base64();
+        let decoded = AdminSettingsKey::from_base64(&encoded).unwrap();
+        assert_eq!(decoded.as_bytes(), k1.as_bytes());
+
+        let short_slice: [u8; 16] = OsRng.gen();
+        assert!(AdminSettingsKey::from_slice(&short_slice).is_err());
+        assert!(AdminSettingsKey::from_base64("!!!not-base64!!!").is_err());
+    }
+
+    #[test]
+    fn encrypt_admin_value_uses_distinct_non_zero_salts_and_nonces() {
+        let key = AdminSettingsKey::generate();
+        let e1 = encrypt_admin_value(&key, "default", "splunk_token", "demo-token-val").unwrap();
+        let e2 = encrypt_admin_value(&key, "default", "splunk_token", "demo-token-val").unwrap();
+        assert_ne!(e1, e2, "re-encrypting must produce distinct envelopes");
+
+        let parts1: Vec<&str> = e1
+            .strip_prefix(ADMIN_ENC_PREFIX)
+            .unwrap()
+            .split('.')
+            .collect();
+        let parts2: Vec<&str> = e2
+            .strip_prefix(ADMIN_ENC_PREFIX)
+            .unwrap()
+            .split('.')
+            .collect();
+        assert_eq!(parts1.len(), 3);
+        assert_eq!(parts2.len(), 3);
+
+        let salt1 = URL_SAFE_NO_PAD.decode(parts1[0]).unwrap();
+        let salt2 = URL_SAFE_NO_PAD.decode(parts2[0]).unwrap();
+        let nonce1 = URL_SAFE_NO_PAD.decode(parts1[1]).unwrap();
+        let nonce2 = URL_SAFE_NO_PAD.decode(parts2[1]).unwrap();
+
+        assert_eq!((salt1.len(), salt2.len()), (SALT_LEN, SALT_LEN));
+        assert_eq!((nonce1.len(), nonce2.len()), (NONCE_LEN, NONCE_LEN));
+        assert!(salt1.iter().any(|&b| b != 0) && salt2.iter().any(|&b| b != 0));
+        assert!(nonce1.iter().any(|&b| b != 0) && nonce2.iter().any(|&b| b != 0));
+        assert_ne!(salt1, salt2, "per-record salts must be distinct");
+        assert_ne!(nonce1, nonce2, "per-record nonces must be distinct");
+
+        assert_eq!(
+            decrypt_admin_value(&key, "default", "splunk_token", &e1)
+                .unwrap()
+                .as_str(),
+            "demo-token-val"
+        );
+        assert_eq!(
+            decrypt_admin_value(&key, "default", "splunk_token", &e2)
+                .unwrap()
+                .as_str(),
+            "demo-token-val"
+        );
+    }
+
+    #[test]
+    fn decrypt_admin_value_rejects_wrong_key_aad_and_tampered_components() {
+        let key = AdminSettingsKey::generate();
+        let wrong_key = AdminSettingsKey::generate();
+        let env = encrypt_admin_value(&key, "default", "rf_api_token", "demo-token-val").unwrap();
+
+        assert!(decrypt_admin_value(&wrong_key, "default", "rf_api_token", &env).is_err());
+        assert!(decrypt_admin_value(&key, "staging", "rf_api_token", &env).is_err());
+        assert!(decrypt_admin_value(&key, "default", "other_key", &env).is_err());
+        assert!(decrypt_admin_value(&key, "default", "rf_api_token", "enc:v2:a.b.c").is_err());
+
+        let parts: Vec<&str> = env
+            .strip_prefix(ADMIN_ENC_PREFIX)
+            .unwrap()
+            .split('.')
+            .collect();
+        for idx in 0..3 {
+            let mut decoded = URL_SAFE_NO_PAD.decode(parts[idx]).unwrap();
+            decoded[0] ^= 0x01;
+            let mut mutated = parts.clone();
+            let encoded = URL_SAFE_NO_PAD.encode(&decoded);
+            mutated[idx] = &encoded;
+            let tampered = format!(
+                "{ADMIN_ENC_PREFIX}{}.{}.{}",
+                mutated[0], mutated[1], mutated[2]
+            );
+            assert!(
+                decrypt_admin_value(&key, "default", "rf_api_token", &tampered).is_err(),
+                "tampered envelope component must fail closed"
+            );
+        }
+    }
 }

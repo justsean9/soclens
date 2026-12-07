@@ -16,7 +16,7 @@ use crypto::{
 };
 use keystore::{build_os_key_protection, KeystoreProvider, SystemKeystoreProvider};
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -332,8 +332,7 @@ pub(crate) fn save_settings_to_path_with_provider(
     policy: KeystoreFallbackPolicy,
     provider: &dyn KeystoreProvider,
 ) -> Result<String, SecretError> {
-    let mut dek = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(&mut *dek);
+    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
 
     let (kp_obj, label) = build_os_key_protection(dek.as_slice(), keyfile, policy, provider)?;
     write_encrypted_envelope(store, path, dek.as_slice(), "os_keystore", kp_obj)?;
@@ -348,10 +347,8 @@ pub fn save_settings_with_passphrase(
     if passphrase.is_empty() {
         return Err(SecretError::LockedOrInvalidKey);
     }
-    let mut dek = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(&mut *dek);
-    let mut salt = [0u8; 32];
-    OsRng.fill_bytes(&mut salt);
+    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let salt: [u8; 32] = OsRng.gen();
 
     let kdf_params = ValidatedArgon2Params {
         memory_cost: DEFAULT_ARGON2_MEMORY_KIB,
@@ -407,8 +404,7 @@ fn write_encrypted_envelope(
     mode: &str,
     kp_obj: Map<String, Value>,
 ) -> Result<(), SecretError> {
-    let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    let nonce: [u8; 12] = OsRng.gen();
 
     let mut aad_obj = Map::new();
     aad_obj.insert(
