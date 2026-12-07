@@ -201,16 +201,83 @@ soclens_v4 · LISTEN/NOTIFY`"]
 
 ---
 
-## Testing Status: End-to-End Tested vs. Not Yet Live-Tested
+## Testing Status
 
-SOCLens is designed to be completely honest about what has been verified against live services versus what is currently verified only through pure-Rust in-memory contract mocks (`HttpJsonTransport` / `MockJsonTransport`). Default `cargo test --workspace` runs 100% offline and deterministically; live wire-protocol tests are opt-in (`#[ignore]`).
+Every integration, OSINT feed, PAM backend, AI provider, and database is tracked below (**60 total** — **60/60 Mock/Unit**, **38/60 Live E2E**, **30/60 Human Validated**). Items marked `❌` under **Live E2E** or **Human Validated** are the highest-priority targets for [community sandbox testing](#contributing-with-access-to-paid--enterprise-tools).
 
-| Coverage Tier | Components & Integrations | Verification Method & Exact Status |
-| :--- | :--- | :--- |
-| **Live E2E Wire-Protocol Tested (10/10 PASS + Core)** | **Splunk Core** (`10.6.2` — Core SPL/REST/indexes/SPL guard **only**; *not* Splunk ES), **Wazuh** (`4.11.2`), **Elastic Security** (`8.17.0` + Kibana writeback), **OpenSearch Security Analytics** (`2.19.8`), **MISP** (`2.5.53`), **OpenCTI** (`6.5.10` GraphQL), **DFIR-IRIS** (`v2.4.25`), **HashiCorp Vault / OpenBao** (`2.2.2` KV v2), **RFC-5322 `.eml` Ingest** (Mailpit + Rspamd), **6 Zero-Key OSINT Feeds** (`shodan_internetdb`, `rdap_bgp`, `cisa_kev`, `nvd_epss`, `osv_dev`, `crt_sh` + 16-feed private-IP block), **Local SQLite (WAL)**, **Local Encrypted Vault v4** | Live wire-protocol E2E verified via `labs/e2e-free-soc/` Docker profiles (`live_e2e_phase0`, `live_e2e_docker_soc`, `live_e2e_pam`) and default workspace tests (`cargo test --workspace`). See [labs/e2e-free-soc/README.md](labs/e2e-free-soc/README.md). |
-| **Contract/Mock Tested in CI + Opt-In Free Cloud `--ignored` Tests Ready** | **ServiceNow** *(ITSM Incident / CSM Case / RITM via free PDI)*, **Everbridge xMatters**, **Slack** *(outbound Web API)*, **Jira Cloud**, **Okta**, **Cloudflare**, **GitHub Security**, **Akeyless PAM**, **10 Keyed OSINT Feeds** (`virustotal`, `abuseipdb`, `greynoise`, `urlscan`, `alienvault_otx`, `pulsedive`, `threatfox`, `malwarebazaar`, `urlhaus`, `feodo_tracker`) | Covered in CI by pure-Rust in-memory contract/fixture mocks (`*_connectors_tests.rs`, `osint_live_contract_tests.rs`). Opt-in `--ignored` live smoke tests (`live_e2e_cloud_byol`, `live_e2e_pam`, `live_e2e_phase0`) are implemented and cleanly skip (`14/14`) when credentials are unset. |
-| **Paid / Enterprise — Contract/Mock Tested ONLY + Opt-In BYOL `--ignored` Ready (Not Yet Live-Tested)** | **CrowdStrike Falcon**, **Microsoft Defender XDR**, **Microsoft Sentinel**, **Palo Alto Cortex XDR**, **Wiz**, **Tenable VM**, **Proofpoint TAP** | Verified **only** via pure-Rust in-memory contract & negative security mocks. Opt-in BYOL smoke tests exist in `crates/soclens-connectors/tests/live_e2e_cloud_byol.rs`, but have **not yet been live-tested against a paid enterprise tenant**. |
-| **Paid / Enterprise & Team Backends — Contract/Unit Mocks ONLY (No Dedicated Live CI Target Yet)** | **Splunk Enterprise Security (ES)** *(notables/RBA/owner/writeback)*, **SentinelOne**, **Recorded Future**, **Check Point Harmony Email**, **KnowBe4 PhishER / KMSAT**, **ServiceNow SecOps SIR (`sn_si_incident`)**, **1Password Connect**, **Bitwarden (`bw serve`)**, **Delinea Secret Server**, **Shared PostgreSQL (`LISTEN/NOTIFY`)**, **All 8 AI / LLM & Microsoft Copilot Providers** (`ollama`, `openai`, `anthropic`, `gemini`, `m365_copilot`, `copilot_studio`, `copilot_directline`, `security_copilot`) | Verified **only** via pure-Rust unit, trait-mock, TLS-policy (`pg_tls`), and security/redaction tests (`crates/soclens-connectors/tests/`, `crates/soclens-ai/tests/`, `crates/soclens-storage/tests/`, `crates/soclens-secrets/`). Connectors can be smoke-checked live via the desktop app or `./target/release/soclens --check-bootstrap --live --sync`. |
+| Tool / Backend | Mock / Unit | Live E2E | Human Validated |
+| :--- | :---: | :---: | :---: |
+| **SIEM** | | | |
+| Splunk Core | ✅ | ✅ | ✅ |
+| Splunk Enterprise Security (ES) | ✅ | ✅ | ✅ |
+| Wazuh | ✅ | ✅ | ❌ |
+| Elastic Security | ✅ | ✅ | ❌ |
+| OpenSearch Security Analytics | ✅ | ✅ | ❌ |
+| Microsoft Sentinel | ✅ | ❌ | ❌ |
+| **EDR / XDR** | | | |
+| SentinelOne | ✅ | ✅ | ✅ |
+| CrowdStrike Falcon | ✅ | ❌ | ❌ |
+| Microsoft Defender XDR | ✅ | ❌ | ❌ |
+| Palo Alto Cortex XDR | ✅ | ❌ | ❌ |
+| **Threat Intelligence** | | | |
+| Recorded Future | ✅ | ✅ | ✅ |
+| MISP | ✅ | ✅ | ❌ |
+| OpenCTI | ✅ | ✅ | ❌ |
+| **ITSM & Case Management** | | | |
+| Jira Cloud | ✅ | ✅ | ✅ |
+| DFIR-IRIS | ✅ | ✅ | ❌ |
+| ServiceNow (ITSM / CSM / RITM) | ✅ | ❌ | ❌ |
+| ServiceNow SecOps SIR | ✅ | ❌ | ❌ |
+| **Email Security & Ingest** | | | |
+| Local `.eml` Ingest (RFC-5322 / Mailpit) | ✅ | ✅ | ❌ |
+| Check Point Harmony Email | ✅ | ❌ | ❌ |
+| KnowBe4 PhishER / KMSAT | ✅ | ❌ | ❌ |
+| Proofpoint TAP | ✅ | ❌ | ❌ |
+| **Cloud, IAM, Edge, AppSec & Vuln** | | | |
+| Wiz | ✅ | ❌ | ❌ |
+| Tenable VM | ✅ | ❌ | ❌ |
+| Okta | ✅ | ❌ | ❌ |
+| Cloudflare | ✅ | ❌ | ❌ |
+| GitHub Security | ✅ | ❌ | ❌ |
+| **Comms & Incident Paging** | | | |
+| Everbridge xMatters | ✅ | ❌ | ❌ |
+| Slack (Outbound Web API) | ✅ | ❌ | ❌ |
+| **Passive OSINT Feeds (16)** | | | |
+| Shodan InternetDB (`shodan_internetdb`) | ✅ | ✅ | ✅ |
+| FIRST EPSS + NIST NVD (`nvd_epss`) | ✅ | ✅ | ✅ |
+| CISA KEV (`cisa_kev`) | ✅ | ✅ | ✅ |
+| crt.sh (`crt_sh`) | ✅ | ✅ | ✅ |
+| RIPEstat RDAP / BGP (`rdap_bgp`) | ✅ | ✅ | ✅ |
+| Google OSV.dev (`osv_dev`) | ✅ | ✅ | ✅ |
+| VirusTotal (`virustotal`) | ✅ | ✅ | ✅ |
+| AbuseIPDB (`abuseipdb`) | ✅ | ✅ | ✅ |
+| GreyNoise (`greynoise`) | ✅ | ✅ | ✅ |
+| urlscan.io (`urlscan`) | ✅ | ✅ | ✅ |
+| AlienVault OTX (`alienvault_otx`) | ✅ | ✅ | ✅ |
+| Pulsedive (`pulsedive`) | ✅ | ✅ | ✅ |
+| ThreatFox (`threatfox`) | ✅ | ✅ | ✅ |
+| MalwareBazaar (`malwarebazaar`) | ✅ | ✅ | ✅ |
+| URLhaus (`urlhaus`) | ✅ | ✅ | ✅ |
+| Feodo Tracker (`feodo_tracker`) | ✅ | ✅ | ✅ |
+| **PAM / Secret Managers & Vault** | | | |
+| OS Keyring & Local Vault v4 | ✅ | ✅ | ✅ |
+| Akeyless | ✅ | ✅ | ✅ |
+| Delinea Secret Server | ✅ | ✅ | ✅ |
+| HashiCorp Vault / OpenBao | ✅ | ✅ | ❌ |
+| Bitwarden (`bw serve`) | ✅ | ❌ | ❌ |
+| 1Password Connect | ✅ | ❌ | ❌ |
+| **AI / LLM & Microsoft Copilot** | | | |
+| Ollama (Local) | ✅ | ✅ | ✅ |
+| OpenAI / OpenAI-Compatible | ✅ | ✅ | ✅ |
+| Google Gemini | ✅ | ✅ | ✅ |
+| Copilot Studio (Direct-to-Engine) | ✅ | ✅ | ✅ |
+| Anthropic Claude | ✅ | ❌ | ❌ |
+| M365 Copilot Chat | ✅ | ❌ | ❌ |
+| Copilot Studio (Direct Line v3) | ✅ | ❌ | ❌ |
+| Microsoft Security Copilot | ✅ | ❌ | ❌ |
+| **Storage & Team Sync** | | | |
+| Local SQLite (WAL) | ✅ | ✅ | ✅ |
+| Shared PostgreSQL (`LISTEN/NOTIFY`) | ✅ | ✅ | ✅ |
 
 ---
 
@@ -299,7 +366,7 @@ actionlint && zizmor .github/workflows
 
 ## Contributing With Access to Paid / Enterprise Tools
 
-If you are a security analyst, detection engineer, or SOC architect with access to a **non-production or sandbox tenant** for commercial tools — such as **CrowdStrike Falcon**, **Microsoft Defender XDR**, **Microsoft Sentinel**, **Palo Alto Cortex XDR**, **Wiz**, **Tenable VM**, **Proofpoint TAP**, **Splunk ES**, **SentinelOne**, **Recorded Future**, **Check Point Harmony Email**, **KnowBe4 PhishER / KMSAT**, **ServiceNow SecOps SIR**, commercial **Jira / PAM** instances, or **Microsoft Enterprise Copilot** — your real-world testing is one of the highest-impact ways to harden SOCLens.
+If you are a security analyst, detection engineer, or SOC architect with access to a **non-production or sandbox tenant** for any tool marked `❌` in the [Testing Status](#testing-status) checklist — especially **CrowdStrike Falcon**, **Microsoft Defender XDR**, **Microsoft Sentinel**, **Palo Alto Cortex XDR**, **Wiz**, **Tenable VM**, **Proofpoint TAP**, **Check Point Harmony Email**, **KnowBe4 PhishER / KMSAT**, **ServiceNow** (ITSM/CSM/RITM & SecOps SIR), **1Password Connect**, **Bitwarden**, **Anthropic Claude**, or **M365 / Security Copilot** — your real-world testing is one of the highest-impact ways to harden SOCLens.
 
 ### Running Opt-In Live Smoke Tests Against a Sandbox Tenant
 
