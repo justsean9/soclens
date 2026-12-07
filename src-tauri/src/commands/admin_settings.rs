@@ -5,6 +5,7 @@ use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{redacted_audit_log, require_admin};
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{persist_runtime_settings_kv, AppState};
+use soclens_core::settings_specs::validate_verify_ssl_setting_value;
 use soclens_core::{AdminControlledSettingItem, BootstrapState};
 use soclens_storage::{admin_settings_repo, audit_repo};
 use tauri::State;
@@ -46,6 +47,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     locked_for_analysts: Option<bool>,
 ) -> Result<Vec<AdminControlledSettingItem>, String> {
     let actor = require_admin(state, "upsert_admin_controlled_setting").await?;
+    validate_verify_ssl_setting_value(&key, &value)?;
     let active = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         profile

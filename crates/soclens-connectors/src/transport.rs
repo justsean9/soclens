@@ -387,6 +387,13 @@ mod tests {
         for (k, v) in [("Host", "evil.example.com"), ("X-T", "bad\r\nEvil: 1")] {
             assert!(is_guard(tx.execute(get("/v1").header(k, v)).await));
         }
+        let insecure_tls = ReqwestTransport {
+            verify_ssl: false,
+            ..Default::default()
+        };
+        let err = insecure_tls.execute(get("/v1")).await.unwrap_err();
+        assert!(matches!(err, ConnectorError::GuardBlocked(_)));
+        assert!(err.to_string().contains("ca_bundle"));
     }
 
     #[tokio::test]

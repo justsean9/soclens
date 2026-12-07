@@ -414,3 +414,29 @@ async fn fetch_pam_secrets_akeyless_rejects_malformed_cred_and_unsafe_url_before
     assert!(err2.to_string().contains("https://"));
     assert!(!err2.to_string().contains("t-short-canary-token-99"));
 }
+
+#[tokio::test]
+async fn fetch_pam_secrets_rejects_disabled_verify_ssl_without_leaking_token() {
+    let req = PamFetchRequest {
+        provider: PamProviderKind::HashicorpVault,
+        base_url: "https://vault.example.com:8200".into(),
+        auth_token: "token-placeholder".into(),
+        secret_path: "secret/data/soclens".into(),
+        verify_ssl: false,
+    };
+    let err = fetch_pam_secrets(&req).await.unwrap_err();
+    assert!(matches!(err, SecretError::Http(_)));
+    let msg = err.to_string();
+    assert!(
+        msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
+        "expected actionable CA bundle guidance"
+    );
+    assert!(!msg.contains("token-placeholder"));
+
+    // Deserializing a JSON PamFetchRequest without `verify_ssl` defaults fail-closed to true.
+    let parsed: PamFetchRequest = serde_json::from_str(
+        r#"{"provider":"hashicorp_vault","base_url":"https://vault.example.com:8200","auth_token":"tok","secret_path":"secret/data/soclens"}"#,
+    )
+    .unwrap();
+    assert!(parsed.verify_ssl);
+}

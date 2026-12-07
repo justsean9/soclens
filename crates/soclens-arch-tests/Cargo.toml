@@ -9,6 +9,7 @@ regex = { workspace = true }
 serde_json = { workspace = true }
 soclens-connectors = { path = "../soclens-connectors" }
 soclens-core = { path = "../soclens-core" }
+soclens-secrets = { path = "../soclens-secrets" }
 soclens-sigma = { path = "../soclens-sigma" }
 tempfile = { workspace = true }
 walkdir = "2.5"

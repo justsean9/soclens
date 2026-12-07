@@ -56,8 +56,8 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "ai",
         "AI / LLM SSL Verification",
         "",
-        "Verify LLM TLS certificates (blank inherits global SSL setting).",
-        &["", "true", "false"],
+        "Verify LLM TLS certificates (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
+        &["", "true"],
     ),
     secret(
         "gemini_api_key",

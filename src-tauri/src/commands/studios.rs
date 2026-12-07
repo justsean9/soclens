@@ -577,6 +577,21 @@ pub async fn hydrate_pam_secrets_inner(
 ) -> Result<usize, String> {
     let input_token = Zeroizing::new(auth_token);
     let actor = resolve_verified_identity(state)?.analyst_id;
+    if verify_ssl == Some(false) {
+        let err = soclens_secrets::http::TLS_VERIFICATION_REQUIRED_MSG.to_string();
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "pam_secrets_hydrate_denied",
+                &format!("{provider:?}"),
+                "denied",
+                &err,
+            ),
+        )
+        .await;
+        return Err(err);
+    }
     let resolved_token = if !input_token.trim().is_empty() {
         input_token
     } else {

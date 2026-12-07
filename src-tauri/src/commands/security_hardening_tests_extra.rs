@@ -781,3 +781,88 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
         "expected forensic audit log for denied PAM origin"
     );
 }
+
+#[tokio::test]
+async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
+    use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
+    use crate::commands::studios::hydrate_pam_secrets_inner;
+    use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+    use soclens_secrets::pam::PamProviderKind;
+
+    let dir = TempDir::new("tls_fail_closed");
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
+
+    // 1. PAM hydration fails closed on verify_ssl = Some(false), logs audit, and never leaks token.
+    let pam_err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::HashicorpVault,
+        "https://vault.example.com:8200".into(),
+        "token-placeholder".into(),
+        "secret/data/soclens".into(),
+        Some(false),
+    )
+    .await
+    .unwrap_err();
+    assert!(pam_err.contains("ca_bundle"));
+    assert!(!pam_err.contains("token-placeholder"));
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "pam_secrets_hydrate_denied" && l.status == "denied"));
+
+    // 2. Structured settings save rejects disabling any *_verify_ssl or verify_ssl key.
+    for (k, v) in [
+        ("verify_ssl", "false"),
+        ("splunk_verify_ssl", "0"),
+        ("rf_llm_verify_ssl", "FALSE"),
+    ] {
+        let err = save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(k.into(), v.into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("ca_bundle"),
+            "expected CA bundle guidance when disabling verify_ssl"
+        );
+    }
+
+    // 3. Admin DB setting upsert rejects disabling TLS verification.
+    let admin_err = upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "rf_verify_ssl".into(),
+        "false".into(),
+        Some("recorded_future".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(admin_err.contains("ca_bundle"));
+
+    // 4. Legacy save_settings fails closed when splunk_verify_ssl or s1_verify_ssl is false.
+    let mut bad_settings = ConnectorSettings::default();
+    assert!(bad_settings.splunk_verify_ssl && bad_settings.s1_verify_ssl);
+    bad_settings.splunk_verify_ssl = false;
+    let save_err = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: bad_settings,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(save_err.contains("ca_bundle"));
+}

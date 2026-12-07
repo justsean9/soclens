@@ -32,12 +32,17 @@ pub enum PamProviderKind {
     Akeyless,
 }
 
+fn default_verify_ssl() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PamFetchRequest {
     pub provider: PamProviderKind,
     pub base_url: String,
     pub auth_token: String,
     pub secret_path: String,
+    #[serde(default = "default_verify_ssl")]
     pub verify_ssl: bool,
 }
 

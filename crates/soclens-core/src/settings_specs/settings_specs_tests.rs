@@ -11,9 +11,23 @@ fn splunk_and_all_verify_ssl_specs_default_to_true() {
     for s in SETTING_SPECS.iter().filter(|s| {
         s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
     }) {
-        assert_eq!(s.default_val, "true", "{} must default true", s.key);
-        assert_eq!(s.choices, &["true", "false"]);
+        assert_eq!(s.default_val, "true", "verify_ssl spec must default true");
+        assert_eq!(s.choices, &["true"], "verify_ssl spec must not offer false");
     }
+
+    let llm_ssl = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "rf_llm_verify_ssl")
+        .expect("rf_llm_verify_ssl spec");
+    assert_eq!(llm_ssl.choices, &["", "true"]);
+    assert!(!llm_ssl.choices.contains(&"false"));
+
+    assert!(validate_verify_ssl_setting_value("verify_ssl", "false").is_err());
+    assert!(validate_verify_ssl_setting_value("splunk_verify_ssl", "0").is_err());
+    assert!(validate_verify_ssl_setting_value("rf_llm_verify_ssl", "FALSE").is_err());
+    assert!(validate_verify_ssl_setting_value("splunk_verify_ssl", "true").is_ok());
+    assert!(validate_verify_ssl_setting_value("rf_llm_verify_ssl", "").is_ok());
+    assert!(validate_verify_ssl_setting_value("splunk_app", "false").is_ok());
 
     let sanitized = sanitize_profile_settings(&HashMap::new());
     let item = sanitized

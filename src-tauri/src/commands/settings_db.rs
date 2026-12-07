@@ -10,6 +10,9 @@ use crate::state::{
 };
 use serde::Deserialize;
 use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::{
+    validate_verify_ssl_setting_value, TLS_VERIFICATION_REQUIRED_MSG,
+};
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::save_original_settings_store;
 use soclens_secrets::local_vault::save_encrypted_secrets;
@@ -96,6 +99,13 @@ pub async fn save_settings_inner(
     }
 
     let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
+
+    if !payload.settings.splunk_verify_ssl || !payload.settings.s1_verify_ssl {
+        return Err(TLS_VERIFICATION_REQUIRED_MSG.into());
+    }
+    for (k, v) in &payload.settings.custom_fields {
+        validate_verify_ssl_setting_value(k, v)?;
+    }
 
     let mut clean_settings = payload.settings.clone();
     clean_settings.custom_fields.remove("db_dsn");

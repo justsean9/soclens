@@ -1,4 +1,4 @@
-use super::{choice, flag, secret, text, url, SettingSpec};
+use super::{choice, flag, secret, text, url, verify_ssl, SettingSpec};
 
 /// Core 5 SOC connectors + OSINT + Database + Network + Workspace setting specs.
 pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
@@ -16,13 +16,7 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "https://api.recordedfuture.com",
         "Base URL for Recorded Future Core REST APIs.",
     ),
-    flag(
-        "rf_verify_ssl",
-        "recorded_future",
-        "RF SSL Verification",
-        "true",
-        "Verify Recorded Future TLS certificates.",
-    ),
+    verify_ssl("rf_verify_ssl", "recorded_future", "RF SSL Verification"),
     secret(
         "rf_sandbox_token",
         "recorded_future",
@@ -105,13 +99,7 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "SplunkEnterpriseSecuritySuite",
         "Target Splunk app context for saved searches.",
     ),
-    flag(
-        "splunk_verify_ssl",
-        "splunk",
-        "Splunk SSL Verification",
-        "true",
-        "Verify Splunk TLS certificates (true or false).",
-    ),
+    verify_ssl("splunk_verify_ssl", "splunk", "Splunk SSL Verification"),
     text(
         "splunk_es_tenant_field",
         "splunk",
@@ -140,13 +128,7 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "SentinelOne API Token",
         "SentinelOne API token.",
     ),
-    flag(
-        "s1_verify_ssl",
-        "sentinelone",
-        "SentinelOne SSL Verification",
-        "true",
-        "Verify SentinelOne TLS certificate.",
-    ),
+    verify_ssl("s1_verify_ssl", "sentinelone", "SentinelOne SSL Verification"),
     // Check Point Harmony Email
     url(
         "checkpoint_email_api_url",
@@ -290,13 +272,7 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "PostgreSQL connection URI when db_backend=postgres.",
     ),
     // Network
-    flag(
-        "verify_ssl",
-        "network",
-        "Global SSL Verification",
-        "true",
-        "Default TLS verification for outbound connectors.",
-    ),
+    verify_ssl("verify_ssl", "network", "Global SSL Verification"),
     text(
         "ca_bundle",
         "network",

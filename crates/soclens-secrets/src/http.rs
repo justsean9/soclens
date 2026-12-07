@@ -11,6 +11,7 @@ use std::time::Duration;
 
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 15;
+pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
 
 #[derive(Debug, Clone)]
 pub struct HardenedHttpConfig {
@@ -36,15 +37,15 @@ impl Default for HardenedHttpConfig {
 pub fn build_hardened_http_client(
     cfg: &HardenedHttpConfig,
 ) -> Result<reqwest::Client, SecretError> {
+    if !cfg.verify_ssl {
+        return Err(SecretError::Http(TLS_VERIFICATION_REQUIRED_MSG.into()));
+    }
+
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .connect_timeout(cfg.connect_timeout)
         .timeout(cfg.request_timeout);
-
-    if !cfg.verify_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
 
     if let Some(ca_path) = cfg
         .ca_bundle
@@ -106,6 +107,24 @@ mod tests {
         let cfg = HardenedHttpConfig::default();
         assert!(cfg.verify_ssl);
         assert!(build_hardened_http_client(&cfg).is_ok());
+    }
+
+    #[test]
+    fn disabled_verify_ssl_fails_closed_with_ca_bundle_guidance() {
+        for ca_bundle in [None, Some("/etc/ssl/custom-ca.pem".to_string())] {
+            let cfg = HardenedHttpConfig {
+                verify_ssl: false,
+                ca_bundle,
+                ..Default::default()
+            };
+            let err = build_hardened_http_client(&cfg).unwrap_err();
+            assert!(matches!(err, SecretError::Http(_)));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
+                "expected actionable CA bundle guidance"
+            );
+        }
     }
 
     #[test]

@@ -3,9 +3,11 @@ use crate::common::{
     strip_production_code,
 };
 use regex::Regex;
-use soclens_connectors::http_client::{HttpClientConfig, HttpClientOptions};
+use soclens_connectors::http_client::{build_http_client, HttpClientConfig, HttpClientOptions};
 use soclens_connectors::splunk::SplunkConnector;
 use soclens_core::settings_specs::SETTING_SPECS;
+use soclens_core::ConnectorSettings;
+use soclens_secrets::http::{build_hardened_http_client, HardenedHttpConfig};
 use std::collections::HashSet;
 use std::process::Command;
 use walkdir::WalkDir;
@@ -71,15 +73,24 @@ fn splunk_verify_ssl_defaults_true() {
     for spec in SETTING_SPECS.iter().filter(|s| {
         s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
     }) {
-        assert_eq!(
-            spec.default_val, "true",
-            "SSL setting '{}' must default to 'true'",
-            spec.key
+        assert_eq!(spec.default_val, "true", "SSL setting must default to true");
+        assert!(
+            !spec.choices.contains(&"false"),
+            "SSL setting must not offer false choice"
         );
     }
     assert!(SplunkConnector::default().verify_ssl);
+    assert!(ConnectorSettings::default().splunk_verify_ssl);
+    assert!(ConnectorSettings::default().s1_verify_ssl);
     assert!(HttpClientConfig::default().verify_ssl);
     assert!(HttpClientOptions::default().verify_ssl);
+    assert!(HardenedHttpConfig::default().verify_ssl);
+    assert!(build_http_client(false, None).is_err());
+    assert!(build_hardened_http_client(&HardenedHttpConfig {
+        verify_ssl: false,
+        ..Default::default()
+    })
+    .is_err());
 
     let mut found_state_splunk_ssl = false;
     for path in production_rs_files(&root) {
@@ -100,18 +111,11 @@ fn splunk_verify_ssl_defaults_true() {
                 }
             }
         }
-        if prod.contains("danger_accept_invalid_certs") {
-            let allowed = rel == "crates/soclens-connectors/src/http_client.rs"
-                || rel == "crates/soclens-secrets/src/http.rs";
-            assert!(
-                allowed,
-                "danger_accept_invalid_certs outside audited HTTP builder: {rel}"
-            );
-            assert!(
-                prod.contains("if !verify_ssl") || prod.contains("if !cfg.verify_ssl"),
-                "danger_accept_invalid_certs must be gated behind !verify_ssl in {rel}"
-            );
-        }
+        assert!(
+            !prod.contains("danger_accept_invalid_certs")
+                && !prod.contains("danger_accept_invalid_hostnames"),
+            "Disabling TLS certificate or hostname validation is forbidden in {rel}"
+        );
     }
     assert!(
         found_state_splunk_ssl,

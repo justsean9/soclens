@@ -3,6 +3,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_max_identical_tool_calls() -> u32 {
     4
 }
@@ -152,24 +156,63 @@ impl Default for AppPreferences {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectorSettings {
+    #[serde(default)]
     pub splunk_base_url: String,
+    #[serde(default = "default_true")]
     pub splunk_verify_ssl: bool,
+    #[serde(default)]
     pub splunk_ca_bundle: String,
+    #[serde(default)]
     pub s1_base_url: String,
+    #[serde(default = "default_true")]
     pub s1_verify_ssl: bool,
+    #[serde(default)]
     pub rf_base_url: String,
+    #[serde(default)]
     pub llm_provider: String,
+    #[serde(default)]
     pub llm_base_url: String,
+    #[serde(default)]
     pub llm_model: String,
+    #[serde(default)]
     pub copilot_transport: String,
+    #[serde(default)]
     pub copilot_tenant_id: String,
+    #[serde(default)]
     pub copilot_client_id: String,
+    #[serde(default)]
     pub pam_provider: String,
+    #[serde(default)]
     pub pam_url: String,
+    #[serde(default)]
     pub pam_mount: String,
+    #[serde(default)]
     pub custom_fields: HashMap<String, String>,
+}
+
+impl Default for ConnectorSettings {
+    fn default() -> Self {
+        Self {
+            splunk_base_url: String::new(),
+            splunk_verify_ssl: true,
+            splunk_ca_bundle: String::new(),
+            s1_base_url: String::new(),
+            s1_verify_ssl: true,
+            rf_base_url: String::new(),
+            llm_provider: String::new(),
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            copilot_transport: String::new(),
+            copilot_tenant_id: String::new(),
+            copilot_client_id: String::new(),
+            pam_provider: String::new(),
+            pam_url: String::new(),
+            pam_mount: String::new(),
+            custom_fields: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

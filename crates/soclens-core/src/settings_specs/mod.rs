@@ -86,6 +86,30 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
 ];
 
 pub(super) const BOOL_CHOICES: &[&str] = &["true", "false"];
+pub(super) const ENFORCED_TRUE_CHOICES: &[&str] = &["true"];
+
+pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
+
+pub fn is_verify_ssl_setting_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    lower == "verify_ssl" || lower.ends_with("_verify_ssl")
+}
+
+pub fn is_disabled_bool_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    trimmed.eq_ignore_ascii_case("false") || trimmed == "0"
+}
+
+pub fn validate_verify_ssl_setting_value(key: &str, val: &str) -> Result<(), String> {
+    if is_verify_ssl_setting_key(key) && is_disabled_bool_value(val) {
+        return Err(format!(
+            "Disabling TLS certificate verification (`{}` = `{}`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.",
+            key.trim(),
+            val.trim()
+        ));
+    }
+    Ok(())
+}
 
 pub(super) const fn text(
     key: &'static str,
@@ -175,8 +199,8 @@ pub(super) const fn verify_ssl(
         value_type: "bool",
         default_val: "true",
         description:
-            "Verify TLS certificates for outbound HTTPS calls (fail-closed default: true).",
-        choices: BOOL_CHOICES,
+            "Verify TLS certificates for outbound HTTPS calls (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
+        choices: ENFORCED_TRUE_CHOICES,
     }
 }
 

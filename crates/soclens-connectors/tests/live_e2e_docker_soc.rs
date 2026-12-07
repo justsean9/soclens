@@ -29,7 +29,8 @@ fn env_or(k: &str, d: &str) -> String {
 }
 fn lab_tx() -> ReqwestTransport {
     ReqwestTransport {
-        verify_ssl: false,
+        verify_ssl: true,
+        ca_bundle: env_opt("SOCLENS_E2E_CA_BUNDLE"),
         allow_loopback_http: true,
         timeout_secs: 20,
         ..Default::default()
@@ -91,7 +92,8 @@ async fn live_e2e_opensearch_security_analytics() {
     os_cfg.url = env_or("OPENSEARCH_URL", def);
     os_cfg.username = user;
     os_cfg.password = pwd;
-    os_cfg.verify_ssl = false;
+    os_cfg.verify_ssl = true;
+    os_cfg.ca_bundle = env_any(&["OPENSEARCH_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]);
     let conn = OpenSearchSiemConnector::new(os_cfg);
     let st = conn
         .check_connection()
@@ -167,7 +169,8 @@ async fn live_e2e_elastic_security() {
     es_cfg.api_key = key.clone().unwrap_or_default();
     es_cfg.username = user.clone();
     es_cfg.password = pass.clone().unwrap_or_default();
-    es_cfg.verify_ssl = false;
+    es_cfg.verify_ssl = true;
+    es_cfg.ca_bundle = env_any(&["ELASTIC_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]);
     let es_conn = ElasticSecurityConnector::new(es_cfg);
     let st = es_conn
         .check_connection()
@@ -190,7 +193,8 @@ async fn live_e2e_elastic_security() {
     kbn_cfg.api_key = key.unwrap_or_default();
     kbn_cfg.username = user;
     kbn_cfg.password = pass.unwrap_or_default();
-    kbn_cfg.verify_ssl = false;
+    kbn_cfg.verify_ssl = true;
+    kbn_cfg.ca_bundle = env_any(&["ELASTIC_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]);
     let kbn = ElasticSecurityConnector::new(kbn_cfg);
     let _ = kbn.check_connection().await;
     if env_opt("SOCLENS_E2E_ELASTIC_WRITEBACK").as_deref() == Some("1") {
@@ -259,8 +263,8 @@ async fn live_e2e_wazuh_manager_and_indexer() {
         indexer_url: i_url,
         indexer_user: i_user,
         indexer_password: i_pass,
-        verify_ssl: false,
-        ca_bundle: None,
+        verify_ssl: true,
+        ca_bundle: env_any(&["WAZUH_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]),
         https_proxy: None,
     });
     let st = conn.check_connection().await.unwrap();
@@ -315,8 +319,8 @@ async fn live_e2e_dfir_iris_alerts_cases_iocs() {
     let conn = DfirIrisConnector::new(DfirIrisConfig {
         base_url,
         api_key,
-        verify_ssl: false,
-        ca_bundle: None,
+        verify_ssl: true,
+        ca_bundle: env_any(&["DFIR_IRIS_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]),
         https_proxy: None,
     });
     let st = conn
@@ -398,8 +402,8 @@ async fn live_e2e_misp_events_attributes_sightings() {
     let conn = MispConnector::new(MispConfig {
         base_url,
         api_key: misp_key,
-        verify_ssl: false,
-        ca_bundle: None,
+        verify_ssl: true,
+        ca_bundle: env_any(&["MISP_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]),
         https_proxy: None,
     });
     let st = conn.check_connection().await.expect("MISP check failed");
@@ -466,7 +470,8 @@ async fn live_e2e_opencti_graphql_observables_incidents_notes() {
     let mut octi_cfg = OpenCtiConfig::default();
     octi_cfg.base_url = base_url;
     octi_cfg.api_token = token;
-    octi_cfg.verify_ssl = false;
+    octi_cfg.verify_ssl = true;
+    octi_cfg.ca_bundle = env_any(&["OPENCTI_CA_BUNDLE", "SOCLENS_E2E_CA_BUNDLE"]);
     let conn = OpenCtiConnector::new(octi_cfg);
     let st = conn.check_connection().await.expect("OpenCTI check failed");
     let obs = conn

@@ -15,7 +15,10 @@ use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
 };
 use serde::Serialize;
-use soclens_core::settings_specs::{SanitizedSettingItem, SettingCategoryInfo, SETTING_CATEGORIES};
+use soclens_core::settings_specs::{
+    validate_verify_ssl_setting_value, SanitizedSettingItem, SettingCategoryInfo,
+    SETTING_CATEGORIES,
+};
 use soclens_core::{BootstrapState, UserCredentialSummary};
 use soclens_secrets::legacy_settings::{
     default_local_keyfile_path, load_settings_from_path, save_original_settings_store,
@@ -316,6 +319,7 @@ pub async fn save_structured_settings_inner(
         if trimmed == "********" {
             continue;
         }
+        validate_verify_ssl_setting_value(key, trimmed)?;
         if is_privileged_setting_key(key) {
             let cur = existing_profile.get(key).map(|s| s.trim()).unwrap_or("");
             if cur != trimmed {

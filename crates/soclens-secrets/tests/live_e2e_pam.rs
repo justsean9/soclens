@@ -8,7 +8,10 @@
 
 use serde_json::json;
 use soclens_secrets::http::{build_hardened_http_client, HardenedHttpConfig};
-use soclens_secrets::pam::{fetch_pam_secrets, PamFetchRequest, PamProviderKind};
+use soclens_secrets::pam::{
+    fetch_pam_secrets, fetch_pam_secrets_with_options, PamFetchRequest, PamHttpOptions,
+    PamProviderKind,
+};
 use soclens_secrets::pam_akeyless::DEFAULT_AKEYLESS_BASE_URL;
 use zeroize::Zeroizing;
 
@@ -29,8 +32,15 @@ async fn live_e2e_openbao_kv2_write_and_fetch() {
     let base_url = env_opt("OPENBAO_URL").unwrap_or_else(|| "http://127.0.0.1:18200".to_string());
     let base_trimmed = base_url.trim_end_matches('/');
 
+    let ca_bundle = env_opt("OPENBAO_CA_BUNDLE").or_else(|| env_opt("SOCLENS_E2E_CA_BUNDLE"));
+    let pam_http_opts = PamHttpOptions {
+        ca_bundle: ca_bundle.clone(),
+        ..Default::default()
+    };
+
     let client = build_hardened_http_client(&HardenedHttpConfig {
-        verify_ssl: false,
+        verify_ssl: true,
+        ca_bundle,
         ..Default::default()
     })
     .expect("hardened HTTP client must build");
@@ -77,9 +87,9 @@ async fn live_e2e_openbao_kv2_write_and_fetch() {
         base_url: base_trimmed.to_string(),
         auth_token: root_token.clone(),
         secret_path: secret_path.to_string(),
-        verify_ssl: false,
+        verify_ssl: true,
     };
-    let fetched = fetch_pam_secrets(&req)
+    let fetched = fetch_pam_secrets_with_options(&req, &pam_http_opts)
         .await
         .expect("fetch_pam_secrets must read back seeded OpenBao KV v2 secret");
 
@@ -102,9 +112,9 @@ async fn live_e2e_openbao_kv2_write_and_fetch() {
         base_url: base_trimmed.to_string(),
         auth_token: "invalid-e2e-token-value".to_string(),
         secret_path: secret_path.to_string(),
-        verify_ssl: false,
+        verify_ssl: true,
     };
-    let err = fetch_pam_secrets(&bad_req)
+    let err = fetch_pam_secrets_with_options(&bad_req, &pam_http_opts)
         .await
         .expect_err("invalid OpenBao token must fail closed");
     let err_msg = err.to_string();

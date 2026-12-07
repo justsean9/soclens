@@ -3,7 +3,6 @@ import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
-import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
 
 const DEFAULT_VAULT_SECRET_PATH = "secret/data/soclens";
@@ -90,7 +89,6 @@ export function PamHydrationModal({
   const [secretPath, setSecretPath] = useState(
     initialProv === "akeyless" ? DEFAULT_AKEYLESS_SECRET_PATH : DEFAULT_VAULT_SECRET_PATH,
   );
-  const [verifySsl, setVerifySsl] = useState(true);
   const [busy, setBusy] = useState(false);
   const prevOpenRef = useRef(open);
 
@@ -148,7 +146,7 @@ export function PamHydrationModal({
         baseUrl.trim(),
         authToken.trim(),
         secretPath.trim(),
-        verifySsl,
+        true,
       );
       setAuthToken("");
       onHydrated(count);
@@ -224,10 +222,10 @@ export function PamHydrationModal({
             />
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between pt-1">
-            <span className="text-xs text-muted-foreground">Verify TLS Certificates</span>
-            <Switch checked={verifySsl} onCheckedChange={setVerifySsl} />
-          </label>
+          <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+            TLS certificate verification is always enforced. For internal or self-signed PKI, configure{" "}
+            <span className="font-mono text-bright">ca_bundle</span> in Network settings.
+          </div>
         </div>
 
         <DialogFooter>

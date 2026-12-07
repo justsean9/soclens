@@ -8,6 +8,7 @@ use url::{Host, Url};
 
 pub const MAX_PAYLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
 const MAX_URL_LEN: usize = 2048;
 
 #[derive(Debug, Clone)]
@@ -62,6 +63,12 @@ fn configure_client_builder(
     timeout_secs: u64,
     connect_timeout_secs: u64,
 ) -> Result<reqwest::ClientBuilder, ConnectorError> {
+    if !verify_ssl {
+        return Err(ConnectorError::GuardBlocked(
+            TLS_VERIFICATION_REQUIRED_MSG.into(),
+        ));
+    }
+
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(1)))
         .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
@@ -69,26 +76,22 @@ fn configure_client_builder(
         .min_tls_version(tls::Version::TLS_1_2)
         .user_agent("SOCLens-Desktop/4.0");
 
-    if !verify_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    } else if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = fs::read(path).map_err(|e| {
             ConnectorError::Http(redact_secrets(&format!(
                 "Failed to read CA bundle '{path}': {e}"
             )))
         })?;
-        match Certificate::from_pem_bundle(&pem) {
-            Ok(certs) if !certs.is_empty() => {
-                for cert in certs {
-                    builder = builder.add_root_certificate(cert);
-                }
-            }
-            _ => {
-                let cert = Certificate::from_pem(&pem).map_err(|e| {
-                    ConnectorError::Http(redact_secrets(&format!("Invalid CA bundle PEM: {e}")))
-                })?;
-                builder = builder.add_root_certificate(cert);
-            }
+        let certs = Certificate::from_pem_bundle(&pem).map_err(|e| {
+            ConnectorError::Http(redact_secrets(&format!("Invalid CA bundle PEM: {e}")))
+        })?;
+        if certs.is_empty() {
+            return Err(ConnectorError::Http(redact_secrets(&format!(
+                "CA bundle '{path}' contained no valid PEM certificates"
+            ))));
+        }
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
         }
     }
 
@@ -763,5 +766,50 @@ mod tests {
             ..Default::default()
         };
         assert!(build_http_client_with_options(&good).is_ok());
+    }
+
+    #[tokio::test]
+    async fn disabled_verify_ssl_fails_closed_across_all_builders() {
+        let errs = vec![
+            build_http_client(false, None).unwrap_err(),
+            build_http_client_with_timeout(false, Some("/etc/ssl/custom.pem"), 15).unwrap_err(),
+            build_http_client_with_options(&HttpClientOptions {
+                verify_ssl: false,
+                ..Default::default()
+            })
+            .unwrap_err(),
+            build_ssrf_pinned_client(
+                "https://api.example.com/v1",
+                &HttpClientConfig {
+                    verify_ssl: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err(),
+        ];
+        for err in errs {
+            assert!(
+                matches!(err, ConnectorError::GuardBlocked(_)),
+                "expected GuardBlocked error when verify_ssl is false"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
+                "expected actionable CA bundle guidance"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_ca_bundle_fails_closed() {
+        assert!(build_http_client(true, Some("/nonexistent/path/ca-bundle.pem")).is_err());
+
+        let bad_pem =
+            std::env::temp_dir().join(format!("soclens-bad-ca-{}.pem", uuid::Uuid::new_v4()));
+        fs::write(&bad_pem, b"not-a-valid-pem-certificate").unwrap();
+        let res = build_http_client(true, Some(bad_pem.to_str().unwrap()));
+        let _ = fs::remove_file(&bad_pem);
+        assert!(res.is_err());
     }
 }

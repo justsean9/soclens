@@ -257,7 +257,8 @@ async fn live_e2e_mailpit_eml_ingest() {
     let base = http_url.trim_end_matches('/');
 
     let transport = ReqwestTransport {
-        verify_ssl: false,
+        verify_ssl: true,
+        ca_bundle: env_opt("SOCLENS_E2E_CA_BUNDLE"),
         allow_loopback_http: true,
         timeout_secs: 15,
         ..Default::default()
@@ -373,8 +374,8 @@ async fn live_e2e_splunk_core_connection_indexes_and_search() {
         username: password.as_ref().map(|_| username),
         password,
         app: Some("search".to_string()),
-        verify_ssl: false,
-        ca_bundle: None,
+        verify_ssl: true,
+        ca_bundle: env_opt("SPLUNK_CA_BUNDLE").or_else(|| env_opt("SOCLENS_E2E_CA_BUNDLE")),
     };
 
     // 1. Verify Splunk Core management REST handshake.
