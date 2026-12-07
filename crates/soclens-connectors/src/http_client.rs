@@ -811,5 +811,17 @@ mod tests {
         let res = build_http_client(true, Some(bad_pem.to_str().unwrap()));
         let _ = fs::remove_file(&bad_pem);
         assert!(res.is_err());
+
+        let empty_pem =
+            std::env::temp_dir().join(format!("soclens-empty-ca-{}.pem", uuid::Uuid::new_v4()));
+        fs::write(&empty_pem, b"").unwrap();
+        let empty_err = build_http_client(true, Some(empty_pem.to_str().unwrap())).unwrap_err();
+        let _ = fs::remove_file(&empty_pem);
+        assert!(
+            empty_err
+                .to_string()
+                .contains("contained no valid PEM certificates"),
+            "0-byte CA bundle must fail closed via empty-bundle guard"
+        );
     }
 }

@@ -143,6 +143,18 @@ mod tests {
             ..Default::default()
         };
         assert!(build_hardened_http_client(&invalid).is_err());
+
+        let empty_pem = dir.path().join("empty.pem");
+        fs::write(&empty_pem, b"").unwrap();
+        let empty = HardenedHttpConfig {
+            ca_bundle: Some(empty_pem.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let empty_err = build_hardened_http_client(&empty).unwrap_err().to_string();
+        assert!(
+            empty_err.contains("contained no valid PEM certificates"),
+            "0-byte CA bundle must fail closed via empty-bundle guard"
+        );
     }
 
     #[test]

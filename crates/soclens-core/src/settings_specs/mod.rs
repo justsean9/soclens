@@ -95,15 +95,15 @@ pub fn is_verify_ssl_setting_key(key: &str) -> bool {
     lower == "verify_ssl" || lower.ends_with("_verify_ssl")
 }
 
-pub fn is_disabled_bool_value(val: &str) -> bool {
+pub fn is_allowed_verify_ssl_value(val: &str) -> bool {
     let trimmed = val.trim();
-    trimmed.eq_ignore_ascii_case("false") || trimmed == "0"
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
 }
 
 pub fn validate_verify_ssl_setting_value(key: &str, val: &str) -> Result<(), String> {
-    if is_verify_ssl_setting_key(key) && is_disabled_bool_value(val) {
+    if is_verify_ssl_setting_key(key) && !is_allowed_verify_ssl_value(val) {
         return Err(format!(
-            "Disabling TLS certificate verification (`{}` = `{}`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.",
+            "Disabling TLS certificate verification (`{}` = `{}`) is not permitted. Keep TLS verification enabled (`true`) and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.",
             key.trim(),
             val.trim()
         ));

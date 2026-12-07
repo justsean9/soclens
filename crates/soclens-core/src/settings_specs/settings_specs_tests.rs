@@ -22,12 +22,34 @@ fn splunk_and_all_verify_ssl_specs_default_to_true() {
     assert_eq!(llm_ssl.choices, &["", "true"]);
     assert!(!llm_ssl.choices.contains(&"false"));
 
-    assert!(validate_verify_ssl_setting_value("verify_ssl", "false").is_err());
-    assert!(validate_verify_ssl_setting_value("splunk_verify_ssl", "0").is_err());
-    assert!(validate_verify_ssl_setting_value("rf_llm_verify_ssl", "FALSE").is_err());
-    assert!(validate_verify_ssl_setting_value("splunk_verify_ssl", "true").is_ok());
-    assert!(validate_verify_ssl_setting_value("rf_llm_verify_ssl", "").is_ok());
+    for rejected in [
+        "false", "0", "FALSE", "no", "off", "f", "disabled", "invalid",
+    ] {
+        assert!(
+            validate_verify_ssl_setting_value("verify_ssl", rejected).is_err(),
+            "non-allowlisted verify_ssl value must fail closed"
+        );
+        assert!(
+            validate_verify_ssl_setting_value("s1_verify_ssl", rejected).is_err(),
+            "non-allowlisted s1_verify_ssl value must fail closed"
+        );
+        assert!(
+            validate_verify_ssl_setting_value("rf_llm_verify_ssl", rejected).is_err(),
+            "non-allowlisted rf_llm_verify_ssl value must fail closed"
+        );
+    }
+    for allowed in ["true", "TRUE", "1", "", "  "] {
+        assert!(
+            validate_verify_ssl_setting_value("splunk_verify_ssl", allowed).is_ok(),
+            "allowlisted verify_ssl value must be accepted"
+        );
+        assert!(
+            validate_verify_ssl_setting_value("rf_llm_verify_ssl", allowed).is_ok(),
+            "allowlisted rf_llm_verify_ssl value must be accepted"
+        );
+    }
     assert!(validate_verify_ssl_setting_value("splunk_app", "false").is_ok());
+    assert!(validate_verify_ssl_setting_value("splunk_app", "no").is_ok());
 
     let sanitized = sanitize_profile_settings(&HashMap::new());
     let item = sanitized

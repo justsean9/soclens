@@ -812,11 +812,15 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
         .iter()
         .any(|l| l.action == "pam_secrets_hydrate_denied" && l.status == "denied"));
 
-    // 2. Structured settings save rejects disabling any *_verify_ssl or verify_ssl key.
+    // 2. Structured settings save rejects any non-allowlisted value on verify_ssl / *_verify_ssl keys.
     for (k, v) in [
         ("verify_ssl", "false"),
         ("splunk_verify_ssl", "0"),
         ("rf_llm_verify_ssl", "FALSE"),
+        ("s1_verify_ssl", "no"),
+        ("s1_verify_ssl", "off"),
+        ("s1_verify_ssl", "disabled"),
+        ("verify_ssl", "invalid"),
     ] {
         let err = save_structured_settings_inner(
             &state,
