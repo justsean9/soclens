@@ -1,6 +1,14 @@
+mod path_guards;
+
+#[cfg(test)]
+use path_guards::check_symlink_target;
+use path_guards::{
+    canonical_rel_key, check_symlink_target_with_map, is_forbidden_filename, load_index_symlinks,
+    scan_raw_git_entries,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
@@ -54,22 +62,6 @@ const ALLOWED_TEST_DOMAINS: &[&str] = &[
 
 const SAFE_TEST_PLACEHOLDER_USERS: &[&str] =
     &["alice", "bob", "user", "analyst", "example", "test", "demo"];
-
-const FORBIDDEN_FILENAMES: &[&str] = &[
-    "apikey.key",
-    ".settings.key",
-    ".soclens_settings.key",
-    "settings.json",
-    ".env",
-    "brands.csv",
-    "watchlist.csv",
-];
-
-const ALLOWED_ENV_TEMPLATES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
-
-const FORBIDDEN_SUFFIXES: &[&str] = &[
-    ".key", ".pem", ".p12", ".pfx", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3",
-];
 
 static SECRET_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
@@ -158,21 +150,6 @@ pub enum ScanMode {
     Staged,
 }
 
-fn is_forbidden_filename(rel: &str) -> Option<String> {
-    let name = Path::new(rel).file_name().and_then(|s| s.to_str())?;
-    let lower_name = name.to_lowercase();
-    let is_forbidden_env = lower_name == ".env"
-        || (lower_name.starts_with(".env.")
-            && !ALLOWED_ENV_TEMPLATES.contains(&lower_name.as_str()));
-    if is_forbidden_env
-        || FORBIDDEN_FILENAMES.contains(&lower_name.as_str())
-        || FORBIDDEN_SUFFIXES.iter().any(|s| lower_name.ends_with(s))
-    {
-        return Some(name.to_string());
-    }
-    None
-}
-
 fn line_number_at(content: &str, byte_offset: usize) -> usize {
     let clamped = byte_offset.min(content.len());
     content.as_bytes()[..clamped]
@@ -185,6 +162,8 @@ fn line_number_at(content: &str, byte_offset: usize) -> usize {
 pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFinding>, String> {
     let args = match mode {
         ScanMode::Tracked => vec![
+            "-c",
+            "core.quotePath=false",
             "ls-files",
             "--cached",
             "--others",
@@ -192,10 +171,12 @@ pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFindi
             "-z",
         ],
         ScanMode::Staged => vec![
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--cached",
             "--name-only",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             "-z",
         ],
     };
@@ -212,15 +193,68 @@ pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFindi
 
     let denylist = load_denylist(repo_root);
     let mut findings = Vec::new();
-
-    for raw_path in output.stdout.split(|&b| b == 0) {
-        if raw_path.is_empty() {
-            continue;
+    let mut seen: HashSet<LeakFinding> = HashSet::new();
+    let mut push_unique = |f: LeakFinding| {
+        if seen.insert(f.clone()) {
+            findings.push(f);
         }
-        let rel = String::from_utf8_lossy(raw_path).to_string();
-        if let Some(name) = is_forbidden_filename(&rel) {
-            findings.push(LeakFinding {
+    };
+
+    let paths: Vec<String> = output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).to_string())
+        .collect();
+
+    let index_symlinks = load_index_symlinks(repo_root)?;
+    let mut symlink_map: HashMap<String, String> = HashMap::new();
+    for (rel, target) in &index_symlinks {
+        symlink_map.insert(canonical_rel_key(rel), target.clone());
+    }
+
+    let mut worktree_symlinks: Vec<(String, String)> = Vec::new();
+    for rel in &paths {
+        let full_path = repo_root.join(rel);
+        if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(&full_path) {
+                    let target_str = target.to_string_lossy().to_string();
+                    symlink_map
+                        .entry(canonical_rel_key(rel))
+                        .or_insert_with(|| target_str.clone());
+                    worktree_symlinks.push((rel.clone(), target_str));
+                }
+            }
+        }
+    }
+
+    let staged_filter: Option<HashSet<String>> = match mode {
+        ScanMode::Staged => Some(paths.iter().cloned().collect()),
+        ScanMode::Tracked => None,
+    };
+    for (rel, target) in &index_symlinks {
+        if let Some(ref allowed) = staged_filter {
+            if !allowed.contains(rel) {
+                continue;
+            }
+        }
+        if let Some(reason) = check_symlink_target_with_map(rel, target, &symlink_map) {
+            push_unique(LeakFinding {
                 path: rel.clone(),
+                rule: "forbidden_sensitive_file".into(),
+                detail: format!("Forbidden symlink ({reason})."),
+            });
+        }
+    }
+
+    let canonical_repo_root = std::fs::canonicalize(repo_root).ok();
+    let worktree_link_set: HashMap<String, String> = worktree_symlinks.into_iter().collect();
+
+    for rel in paths {
+        if let Some(name) = is_forbidden_filename(&rel) {
+            push_unique(LeakFinding {
+                path: rel,
                 rule: "forbidden_sensitive_file".into(),
                 detail: format!("Sensitive runtime file '{name}' must not be committed."),
             });
@@ -228,6 +262,43 @@ pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFindi
         }
 
         let full_path = repo_root.join(&rel);
+        if let Some(target_str) = worktree_link_set.get(&rel) {
+            if let Some(reason) = check_symlink_target_with_map(&rel, target_str, &symlink_map) {
+                push_unique(LeakFinding {
+                    path: rel,
+                    rule: "forbidden_sensitive_file".into(),
+                    detail: format!("Forbidden symlink ({reason})."),
+                });
+                continue;
+            }
+            if let (Some(ref root_canon), Ok(target_canon)) =
+                (&canonical_repo_root, std::fs::canonicalize(&full_path))
+            {
+                if !target_canon.starts_with(root_canon) {
+                    push_unique(LeakFinding {
+                        path: rel,
+                        rule: "forbidden_sensitive_file".into(),
+                        detail: "Forbidden symlink (canonical target escapes repository root)."
+                            .into(),
+                    });
+                    continue;
+                }
+                if let Ok(canon_rel) = target_canon.strip_prefix(root_canon) {
+                    let canon_rel_str = canon_rel.to_string_lossy();
+                    if let Some(hit) = is_forbidden_filename(&canon_rel_str) {
+                        push_unique(LeakFinding {
+                            path: rel,
+                            rule: "forbidden_sensitive_file".into(),
+                            detail: format!(
+                                "Forbidden symlink (canonical target resolves to '{hit}')."
+                            ),
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+
         if !full_path.is_file() {
             continue;
         }
@@ -238,7 +309,11 @@ pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFindi
             continue;
         }
         let content = String::from_utf8_lossy(&bytes);
-        scan_text_content(&rel, &content, &denylist, &mut findings);
+        let mut local = Vec::new();
+        scan_text_content(&rel, &content, &denylist, &mut local);
+        for f in local {
+            push_unique(f);
+        }
     }
 
     Ok(findings)
@@ -254,24 +329,40 @@ pub fn scan_diff_range(repo_root: &Path, diff_range: &str) -> Result<Vec<LeakFin
         return Err("Invalid git diff range specification.".into());
     }
 
-    let names_out = Command::new("git")
+    let raw_out = Command::new("git")
         .args([
+            "-c",
+            "core.quotePath=false",
             "diff",
-            "--name-only",
-            "--diff-filter=ACMR",
+            "--raw",
+            "--no-abbrev",
+            "--diff-filter=ACMRT",
             "-z",
             range,
             "--",
         ])
         .current_dir(repo_root)
         .output()
-        .map_err(|e| format!("Failed to invoke git diff --name-only: {e}"))?;
-    if !names_out.status.success() {
-        return Err(String::from_utf8_lossy(&names_out.stderr).to_string());
+        .map_err(|e| format!("Failed to invoke git diff --raw: {e}"))?;
+    if !raw_out.status.success() {
+        return Err(String::from_utf8_lossy(&raw_out.stderr).to_string());
     }
 
     let patch_out = Command::new("git")
-        .args(["diff", "--unified=0", "--no-color", range, "--"])
+        .args([
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-ext-diff",
+            "--unified=0",
+            "--no-color",
+            range,
+            "--",
+        ])
         .current_dir(repo_root)
         .output()
         .map_err(|e| format!("Failed to invoke git diff: {e}"))?;
@@ -288,22 +379,64 @@ pub fn scan_diff_range(repo_root: &Path, diff_range: &str) -> Result<Vec<LeakFin
         }
     };
 
-    for raw_path in names_out.stdout.split(|&b| b == 0) {
-        if raw_path.is_empty() {
-            continue;
+    let mut symlink_map: HashMap<String, String> = HashMap::new();
+    for (rel, target) in load_index_symlinks(repo_root)? {
+        symlink_map.insert(canonical_rel_key(&rel), target);
+    }
+    let mut pending_symlinks: Vec<(String, String)> = Vec::new();
+
+    scan_raw_git_entries(
+        repo_root,
+        &raw_out.stdout,
+        &mut symlink_map,
+        &mut pending_symlinks,
+        &mut push_unique,
+    )?;
+
+    if range.contains("..") {
+        let mut log_args = vec!["-c", "core.quotePath=false", "log", "-m"];
+        if range.contains("...") {
+            log_args.push("--right-only");
         }
-        let rel = String::from_utf8_lossy(raw_path).to_string();
-        if let Some(name) = is_forbidden_filename(&rel) {
+        log_args.extend([
+            "--format=",
+            "--raw",
+            "--no-abbrev",
+            "--diff-filter=ACMRT",
+            "-z",
+            range,
+            "--",
+        ]);
+        let log_out = Command::new("git")
+            .args(log_args)
+            .current_dir(repo_root)
+            .output()
+            .map_err(|e| format!("Failed to invoke git log --raw: {e}"))?;
+        if !log_out.status.success() {
+            return Err(String::from_utf8_lossy(&log_out.stderr).to_string());
+        }
+        scan_raw_git_entries(
+            repo_root,
+            &log_out.stdout,
+            &mut symlink_map,
+            &mut pending_symlinks,
+            &mut push_unique,
+        )?;
+    }
+
+    for (rel, target) in pending_symlinks {
+        if let Some(reason) = check_symlink_target_with_map(&rel, &target, &symlink_map) {
             push_unique(LeakFinding {
                 path: rel,
                 rule: "forbidden_sensitive_file".into(),
-                detail: format!("Sensitive runtime file '{name}' must not be committed."),
+                detail: format!("Forbidden symlink ({reason})."),
             });
         }
     }
 
     let patch_text = String::from_utf8_lossy(&patch_out.stdout);
     let mut current_file: Option<String> = None;
+    let mut in_hunk = false;
     let mut added_buf = String::new();
     let flush = |file_opt: &Option<String>,
                  buf: &mut String,
@@ -325,16 +458,7 @@ pub fn scan_diff_range(repo_root: &Path, diff_range: &str) -> Result<Vec<LeakFin
     };
 
     for line in patch_text.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            flush(
-                &current_file,
-                &mut added_buf,
-                &denylist,
-                &mut findings,
-                &mut seen,
-            );
-            current_file = Some(rest.to_string());
-        } else if line.starts_with("+++ /dev/null") {
+        if line.starts_with("diff --git ") {
             flush(
                 &current_file,
                 &mut added_buf,
@@ -343,8 +467,15 @@ pub fn scan_diff_range(repo_root: &Path, diff_range: &str) -> Result<Vec<LeakFin
                 &mut seen,
             );
             current_file = None;
-        } else if let Some(added) = line.strip_prefix('+') {
-            if !line.starts_with("+++") {
+            in_hunk = false;
+        } else if !in_hunk && line.starts_with("+++ b/") {
+            current_file = Some(line["+++ b/".len()..].to_string());
+        } else if !in_hunk && line.starts_with("+++ /dev/null") {
+            current_file = None;
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if in_hunk {
+            if let Some(added) = line.strip_prefix('+') {
                 added_buf.push_str(added);
                 added_buf.push('\n');
             }
@@ -594,6 +725,31 @@ mod tests {
         assert!(is_forbidden_filename("certs/bundle.pfx").is_some());
         assert!(is_forbidden_filename(".env.production").is_some());
         assert!(is_forbidden_filename(".env.example").is_none());
+
+        assert!(is_forbidden_filename("docs/api_specs/vendor_spec.json").is_some());
+        assert!(is_forbidden_filename("./docs//api_specs/SPEC.YAML").is_some());
+        assert!(is_forbidden_filename("Docs/API_Specs/vendor_spec.json").is_some());
+        assert!(is_forbidden_filename("docs/sub/../api_specs/vendor_spec.json").is_some());
+        assert!(is_forbidden_filename(r"docs\api_specs\vendor_spec.json").is_some());
+        assert!(is_forbidden_filename("nested/docs/api_specs/vendor_spec.json").is_some());
+        assert!(is_forbidden_filename("nested/docs/api_specs").is_some());
+        assert!(is_forbidden_filename("docs/api_specs").is_some());
+        assert!(is_forbidden_filename("DOCS/IGNORE/private.md").is_some());
+        assert!(is_forbidden_filename("docs/a/../ignore/private.md").is_some());
+        assert!(is_forbidden_filename("INSTRUCTIONS/local_plan.md").is_some());
+        assert!(is_forbidden_filename(r"config\.env").is_some());
+        assert!(is_forbidden_filename(r"secrets\settings.json").is_some());
+        assert!(is_forbidden_filename(r"sub\.env.production").is_some());
+        assert!(is_forbidden_filename(r"sub\.env.example").is_none());
+        assert!(is_forbidden_filename("docs/COPILOT_STUDIO_AGENT_INSTRUCTIONS.md").is_none());
+        assert!(is_forbidden_filename("docs/api_specs_guide.md").is_none());
+
+        assert!(check_symlink_target("docs/specs_link", "api_specs").is_some());
+        assert!(check_symlink_target("docs/spec_ref.json", "api_specs/vendor_spec.json").is_some());
+        assert!(check_symlink_target("docs/env_ref", "../.env").is_some());
+        assert!(check_symlink_target("docs/escape_link", "../../etc/hosts").is_some());
+        assert!(check_symlink_target("docs/abs_link", "/etc/hosts").is_some());
+        assert!(check_symlink_target("docs/readme_link.md", "README.md").is_none());
     }
 
     #[test]
