@@ -7,6 +7,9 @@ pub mod http;
 pub mod legacy_settings;
 pub mod local_vault;
 pub mod pam;
+pub mod pam_akeyless;
+#[cfg(test)]
+mod pam_tests;
 
 use thiserror::Error;
 

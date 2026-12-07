@@ -72,6 +72,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     .map_err(|e| e.to_string())?;
 
     rehydrate_state_from_storage(state, &state.storage, Some(&active), false).await?;
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = persist_runtime_settings_kv(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
@@ -137,6 +138,7 @@ pub async fn delete_admin_controlled_setting_inner(
         .map_err(|e| e.to_string())?;
 
     rehydrate_state_from_storage(state, &state.storage, Some(&active), false).await?;
+    state.remove_pam_secret_key(&key);
     let _ = persist_runtime_settings_kv(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
@@ -172,6 +174,7 @@ pub async fn rehydrate_settings_inner(
     profile: Option<String>,
 ) -> Result<BootstrapState, String> {
     rehydrate_state_from_storage(state, &state.storage, profile.as_deref(), true).await?;
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = persist_runtime_settings_kv(state).await;
     get_bootstrap_state_inner(state).await
 }

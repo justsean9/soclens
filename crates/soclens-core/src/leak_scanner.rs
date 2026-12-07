@@ -46,6 +46,7 @@ const ALLOWED_TEST_DOMAINS: &[&str] = &[
     "api.anthropic.com",
     "generativelanguage.googleapis.com",
     "api.recordedfuture.com",
+    "api.akeyless.io",
     "www.virustotal.com",
     "api.abuseipdb.com",
     "internetdb.shodan.io",

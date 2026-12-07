@@ -1,29 +1,63 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../../components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
+
+const DEFAULT_VAULT_SECRET_PATH = "secret/data/soclens";
+const DEFAULT_AKEYLESS_SECRET_PATH = "/soclens/secrets";
+
+export interface PamProviderUrls {
+  hashicorp_vault?: string;
+  onepassword_connect?: string;
+  bitwarden?: string;
+  secret_server?: string;
+  akeyless?: string;
+}
+
+const PROVIDER_ALIASES: Record<string, string> = {
+  hashicorp_vault: "hashicorp_vault",
+  onepassword_connect: "onepassword_connect",
+  one_password_connect: "onepassword_connect",
+  bitwarden: "bitwarden",
+  secret_server: "secret_server",
+  delinea_secret_server: "secret_server",
+  akeyless: "akeyless",
+};
+
+function normalizePamProvider(raw: string | undefined): string {
+  return PROVIDER_ALIASES[(raw ?? "").trim().toLowerCase()] ?? "";
+}
+
+export function resolvePamProviderBaseUrl(
+  provider: string | undefined,
+  urls: PamProviderUrls,
+  fallbackUrl?: string,
+  fallbackProvider?: string,
+): string {
+  const norm = normalizePamProvider(provider);
+  const byProvider: Record<string, string | undefined> = {
+    akeyless: urls.akeyless,
+    hashicorp_vault: urls.hashicorp_vault,
+    onepassword_connect: urls.onepassword_connect,
+    bitwarden: urls.bitwarden,
+    secret_server: urls.secret_server,
+  };
+  if (norm && byProvider[norm]) return byProvider[norm] ?? "";
+  if (norm && fallbackUrl && normalizePamProvider(fallbackProvider) === norm) {
+    return fallbackUrl;
+  }
+  return "";
+}
 
 interface PamHydrationModalProps {
   open: boolean;
   onClose: () => void;
   defaultProvider?: string;
   defaultBaseUrl?: string;
+  providerUrls?: PamProviderUrls;
   onHydrated: (count: number) => void;
   onError: (msg: string) => void;
 }
@@ -41,27 +75,66 @@ export function PamHydrationModal({
   onClose,
   defaultProvider,
   defaultBaseUrl,
+  providerUrls,
   onHydrated,
   onError,
 }: PamHydrationModalProps) {
   const initialProv =
-    PAM_PROVIDERS.find((p) => p.value === defaultProvider)?.value ?? "hashicorp_vault";
+    PAM_PROVIDERS.find((p) => p.value === normalizePamProvider(defaultProvider))?.value ??
+    "hashicorp_vault";
   const [provider, setProvider] = useState(initialProv);
-  const [baseUrl, setBaseUrl] = useState(defaultBaseUrl ?? "");
+  const [baseUrl, setBaseUrl] = useState(
+    defaultBaseUrl ?? (providerUrls ? resolvePamProviderBaseUrl(initialProv, providerUrls) : ""),
+  );
   const [authToken, setAuthToken] = useState("");
-  const [secretPath, setSecretPath] = useState("secret/data/soclens");
+  const [secretPath, setSecretPath] = useState(
+    initialProv === "akeyless" ? DEFAULT_AKEYLESS_SECRET_PATH : DEFAULT_VAULT_SECRET_PATH,
+  );
   const [verifySsl, setVerifySsl] = useState(true);
   const [busy, setBusy] = useState(false);
+  const prevOpenRef = useRef(open);
 
   useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) {
       setAuthToken("");
       return;
     }
-    const matched = PAM_PROVIDERS.find((p) => p.value === defaultProvider)?.value;
-    if (matched) setProvider(matched);
-    if (defaultBaseUrl) setBaseUrl(defaultBaseUrl);
-  }, [open, defaultProvider, defaultBaseUrl]);
+    if (wasOpen) return;
+    const matched = PAM_PROVIDERS.find((p) => p.value === normalizePamProvider(defaultProvider))?.value;
+    const nextProv = matched ?? "hashicorp_vault";
+    setProvider(nextProv);
+    const nextUrl =
+      defaultBaseUrl ?? (providerUrls ? resolvePamProviderBaseUrl(nextProv, providerUrls) : "");
+    setBaseUrl(nextUrl);
+    setSecretPath((cur) => {
+      if (nextProv === "akeyless") {
+        return !cur.trim() || cur === DEFAULT_VAULT_SECRET_PATH ? DEFAULT_AKEYLESS_SECRET_PATH : cur;
+      }
+      return cur === DEFAULT_AKEYLESS_SECRET_PATH ? DEFAULT_VAULT_SECRET_PATH : cur;
+    });
+  }, [open, defaultProvider, defaultBaseUrl, providerUrls]);
+
+  function handleProviderChange(next: string) {
+    setProvider(next);
+    if (next === "akeyless") {
+      setSecretPath((cur) =>
+        !cur.trim() || cur === DEFAULT_VAULT_SECRET_PATH ? DEFAULT_AKEYLESS_SECRET_PATH : cur,
+      );
+    } else {
+      setSecretPath((cur) =>
+        cur === DEFAULT_AKEYLESS_SECRET_PATH ? DEFAULT_VAULT_SECRET_PATH : cur,
+      );
+    }
+    if (providerUrls || defaultBaseUrl) {
+      const knownUrls = [...Object.values(providerUrls ?? {}), defaultBaseUrl]
+        .map((u) => (u ?? "").trim())
+        .filter(Boolean);
+      const nextUrl = providerUrls ? resolvePamProviderBaseUrl(next, providerUrls) : "";
+      setBaseUrl((cur) => (!cur.trim() || knownUrls.includes(cur.trim()) ? nextUrl : cur));
+    }
+  }
 
   async function handleHydrate() {
     if (!baseUrl.trim() || !secretPath.trim()) {
@@ -77,6 +150,7 @@ export function PamHydrationModal({
         secretPath.trim(),
         verifySsl,
       );
+      setAuthToken("");
       onHydrated(count);
       onClose();
     } catch (err) {
@@ -85,6 +159,8 @@ export function PamHydrationModal({
       setBusy(false);
     }
   }
+
+  const isAkeyless = provider === "akeyless";
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -99,7 +175,7 @@ export function PamHydrationModal({
         <div className="space-y-3 text-xs">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-bright">PAM / Vault Provider</label>
-            <Select value={provider} onValueChange={setProvider}>
+            <Select value={provider} onValueChange={handleProviderChange}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
@@ -118,7 +194,7 @@ export function PamHydrationModal({
             <Input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="vault.example.com:8200"
+              placeholder={isAkeyless ? "api.akeyless.io" : "vault.example.com:8200"}
               className="font-mono"
             />
           </div>
@@ -129,7 +205,11 @@ export function PamHydrationModal({
               type="password"
               value={authToken}
               onChange={(e) => setAuthToken(e.target.value)}
-              placeholder="Enter PAM token (stored in memory only)"
+              placeholder={
+                isAkeyless
+                  ? "p-<access-id>:<access-key> or t-... (blank = use saved token)"
+                  : "Enter PAM token (blank = use saved token)"
+              }
               className="font-mono"
             />
           </div>
@@ -139,7 +219,7 @@ export function PamHydrationModal({
             <Input
               value={secretPath}
               onChange={(e) => setSecretPath(e.target.value)}
-              placeholder="secret/data/soclens"
+              placeholder={isAkeyless ? DEFAULT_AKEYLESS_SECRET_PATH : DEFAULT_VAULT_SECRET_PATH}
               className="font-mono"
             />
           </div>
@@ -154,13 +234,7 @@ export function PamHydrationModal({
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            disabled={busy}
-            onClick={() => void handleHydrate()}
-          >
+          <Button type="button" variant="default" size="sm" disabled={busy} onClick={() => void handleHydrate()}>
             {busy ? "Hydrating..." : "Hydrate into Memory"}
           </Button>
         </DialogFooter>

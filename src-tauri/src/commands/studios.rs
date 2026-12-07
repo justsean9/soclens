@@ -24,8 +24,10 @@ use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
 use soclens_secrets::pam::{
-    fetch_pam_secrets_with_options, PamFetchRequest, PamHttpOptions, PamProviderKind,
+    fetch_pam_secrets_with_options, validate_pam_base_url, PamFetchRequest, PamHttpOptions,
+    PamProviderKind,
 };
+use soclens_secrets::pam_akeyless::DEFAULT_AKEYLESS_BASE_URL;
 use soclens_sigma::{
     convert_sigma_yaml, export_directory_to_splunk, list_starter_rules, scan_sigma_directory,
     BulkExportReport, SigmaConversionOutput, SigmaConversionProfile, SigmaLibraryEntry,
@@ -35,6 +37,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use url::{Host, Url};
+use zeroize::Zeroizing;
 
 #[tauri::command]
 pub async fn convert_sigma(
@@ -389,6 +392,179 @@ pub async fn lookup_ioc_intel(
     lookup_ioc_intel_inner(&state, indicator).await
 }
 
+pub(crate) fn pam_saved_secret_key(provider: &PamProviderKind) -> &'static str {
+    match provider {
+        PamProviderKind::HashicorpVault => "vault_token",
+        PamProviderKind::OnePasswordConnect => "onepassword_token",
+        PamProviderKind::Bitwarden => "bitwarden_token",
+        PamProviderKind::DelineaSecretServer => "tss_access_token",
+        PamProviderKind::Akeyless => "akeyless_token",
+    }
+}
+
+pub(crate) fn pam_saved_url_key(provider: &PamProviderKind) -> &'static str {
+    match provider {
+        PamProviderKind::HashicorpVault => "vault_url",
+        PamProviderKind::OnePasswordConnect => "onepassword_url",
+        PamProviderKind::Bitwarden => "bitwarden_url",
+        PamProviderKind::DelineaSecretServer => "tss_url",
+        PamProviderKind::Akeyless => "akeyless_url",
+    }
+}
+
+pub(crate) fn scrub_pam_credential_error(raw: &str, cred: &str) -> String {
+    let mut msg = raw.to_string();
+    if !cred.is_empty() {
+        msg = msg.replace(cred, "[REDACTED]");
+        if let Some((_, key)) = cred.split_once(':') {
+            if !key.is_empty() {
+                msg = msg.replace(key, "[REDACTED]");
+            }
+        }
+    }
+    redact_secrets(&msg)
+}
+
+fn pam_provider_matches_strict(configured: &str, provider: &PamProviderKind) -> bool {
+    match configured.trim().to_ascii_lowercase().as_str() {
+        "hashicorp_vault" => matches!(provider, PamProviderKind::HashicorpVault),
+        "onepassword_connect" | "one_password_connect" => {
+            matches!(provider, PamProviderKind::OnePasswordConnect)
+        }
+        "bitwarden" => matches!(provider, PamProviderKind::Bitwarden),
+        "secret_server" | "delinea_secret_server" => {
+            matches!(provider, PamProviderKind::DelineaSecretServer)
+        }
+        "akeyless" => matches!(provider, PamProviderKind::Akeyless),
+        _ => false,
+    }
+}
+
+/// Resolve the single authoritative PAM base URL authorized to receive a saved token for `provider`,
+/// enforcing `db_admin` lock precedence and `secret_sources` origin isolation (no cross-provider bleed).
+pub(crate) fn resolve_authorized_pam_base_url(
+    state: &AppState,
+    provider: &PamProviderKind,
+) -> Option<String> {
+    let url_key = pam_saved_url_key(provider);
+    let secret_key = pam_saved_secret_key(provider);
+
+    let mut locked_db_url: Option<String> = None;
+    let mut unlocked_db_url: Option<String> = None;
+    let mut has_db_url_row = false;
+    let mut secret_from_db_admin = state
+        .secret_sources
+        .lock()
+        .ok()
+        .and_then(|s| s.get(secret_key).cloned())
+        .map(|src| src == "db_admin")
+        .unwrap_or(false);
+
+    if let Ok(rows) = state.db_admin_rows.lock() {
+        for row in rows.iter() {
+            let k = row.key.trim();
+            if k.eq_ignore_ascii_case(secret_key)
+                && (row.locked_for_analysts || !row.value_text.trim().is_empty())
+            {
+                secret_from_db_admin = true;
+            }
+            if k.eq_ignore_ascii_case(url_key) {
+                has_db_url_row = true;
+                let val = row.value_text.trim().to_string();
+                if row.locked_for_analysts {
+                    locked_db_url = Some(val);
+                } else if !val.is_empty() {
+                    unlocked_db_url = Some(val);
+                }
+            }
+        }
+    }
+
+    if let Some(locked_val) = locked_db_url {
+        return (!locked_val.is_empty()).then_some(locked_val);
+    }
+
+    if secret_from_db_admin {
+        if let Some(db_url) = unlocked_db_url {
+            return Some(db_url);
+        }
+        if !has_db_url_row && matches!(provider, PamProviderKind::Akeyless) {
+            return Some(DEFAULT_AKEYLESS_BASE_URL.to_string());
+        }
+        return None;
+    }
+
+    if let Ok(store) = state.settings_store.lock() {
+        if let Some(prof) = store.profiles.get(&store.active_profile) {
+            if let Some(val) = prof
+                .get(url_key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    if let Some(db_url) = unlocked_db_url {
+        return Some(db_url);
+    }
+    if let Ok(settings) = state.settings.lock() {
+        if !settings.pam_url.trim().is_empty()
+            && pam_provider_matches_strict(&settings.pam_provider, provider)
+        {
+            return Some(settings.pam_url.trim().to_string());
+        }
+    }
+    if matches!(provider, PamProviderKind::Akeyless) {
+        return Some(DEFAULT_AKEYLESS_BASE_URL.to_string());
+    }
+    None
+}
+
+/// Origin-bind saved PAM credentials so stored tokens cannot be sent to arbitrary untrusted URLs.
+pub(crate) fn validate_saved_pam_origin(
+    state: &AppState,
+    provider: &PamProviderKind,
+    base_url: &str,
+) -> Result<(), String> {
+    let target = validate_pam_base_url(base_url).map_err(|e| redact_secrets(&e.to_string()))?;
+    let target_origin = target.origin();
+    let url_key = pam_saved_url_key(provider);
+
+    let origin_allowed = resolve_authorized_pam_base_url(state, provider)
+        .and_then(|candidate| validate_pam_base_url(&candidate).ok())
+        .map(|u| u.origin() == target_origin)
+        .unwrap_or(false);
+    if !origin_allowed {
+        return Err(format!(
+            "Saved PAM token cannot be sent to an unconfigured origin; save '{url_key}' in Settings first or provide an explicit Auth Token."
+        ));
+    }
+    Ok(())
+}
+
+fn lookup_saved_pam_token(
+    state: &AppState,
+    secret_key: &str,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let from_pam = {
+        let pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
+        pam.get(secret_key)
+            .map(|v| v.as_str().trim())
+            .filter(|s| !s.is_empty() && !crate::pam_auto::has_pam_ref_prefix(s))
+            .map(|s| Zeroizing::new(s.to_string()))
+    };
+    if from_pam.is_some() {
+        return Ok(from_pam);
+    }
+    let sec = state.secrets.lock().map_err(|e| e.to_string())?;
+    Ok(sec
+        .get(secret_key)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !crate::pam_auto::has_pam_ref_prefix(s))
+        .map(|s| Zeroizing::new(s.to_string())))
+}
+
 /// Fetch PAM credentials via the hardened PAM HTTP client and overlay them strictly
 /// into process memory (`AppState::pam_secrets`). Never writes PAM secrets to disk.
 pub async fn hydrate_pam_secrets_inner(
@@ -399,7 +575,60 @@ pub async fn hydrate_pam_secrets_inner(
     secret_path: String,
     verify_ssl: Option<bool>,
 ) -> Result<usize, String> {
+    let input_token = Zeroizing::new(auth_token);
     let actor = resolve_verified_identity(state)?.analyst_id;
+    let resolved_token = if !input_token.trim().is_empty() {
+        input_token
+    } else {
+        let secret_key = pam_saved_secret_key(&provider);
+        let has_saved = {
+            let in_pam = state
+                .pam_secrets
+                .lock()
+                .map_err(|e| e.to_string())?
+                .get(secret_key)
+                .map(|v| {
+                    let t = v.as_str().trim();
+                    !t.is_empty() && !crate::pam_auto::has_pam_ref_prefix(t)
+                })
+                .unwrap_or(false);
+            in_pam
+                || state
+                    .secrets
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .get(secret_key)
+                    .map(|v| {
+                        let t = v.trim();
+                        !t.is_empty() && !crate::pam_auto::has_pam_ref_prefix(t)
+                    })
+                    .unwrap_or(false)
+        };
+        if !has_saved {
+            return Err(format!(
+                "PAM auth token is required: provide a token or save '{secret_key}' in Settings first."
+            ));
+        }
+        if let Err(err) = validate_saved_pam_origin(state, &provider, &base_url) {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "pam_secrets_hydrate_denied",
+                    &format!("{provider:?}"),
+                    "denied",
+                    &err,
+                ),
+            )
+            .await;
+            return Err(err);
+        }
+        lookup_saved_pam_token(state, secret_key)?.ok_or_else(|| {
+            format!(
+                "PAM auth token is required: provide a token or save '{secret_key}' in Settings first."
+            )
+        })?
+    };
     let http_opts = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         let (ca_bundle, https_proxy) = resolve_connector_http_options(&s);
@@ -412,13 +641,13 @@ pub async fn hydrate_pam_secrets_inner(
     let req = PamFetchRequest {
         provider: provider.clone(),
         base_url,
-        auth_token,
+        auth_token: resolved_token.as_str().to_string(),
         secret_path,
         verify_ssl: verify_ssl.unwrap_or(true),
     };
     let fetched = fetch_pam_secrets_with_options(&req, &http_opts)
         .await
-        .map_err(|e| redact_secrets(&e.to_string()))?;
+        .map_err(|e| scrub_pam_credential_error(&e.to_string(), resolved_token.as_str()))?;
 
     let count = state.apply_pam_secrets_in_memory(fetched)?;
     let _ = audit_repo::append_audit_log(

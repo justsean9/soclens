@@ -250,14 +250,14 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "akeyless_url",
         "secret_manager",
         "Akeyless Gateway URL",
-        "",
-        "Akeyless API URL.",
+        "https://api.akeyless.io",
+        "Akeyless API or Gateway URL (default https://api.akeyless.io).",
     ),
     secret(
         "akeyless_token",
         "secret_manager",
         "Akeyless Token",
-        "Akeyless auth token.",
+        "Akeyless access-id:access-key (p-...:<key>) or short-lived t-... token.",
     ),
     text(
         "vault_secret_map",

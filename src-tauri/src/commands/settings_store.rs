@@ -405,6 +405,7 @@ pub async fn save_structured_settings_inner(
     if db_keys_changed {
         sync_db_backend_file(&state.workspace_dir, &active_map)?;
     }
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
 
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
@@ -516,6 +517,8 @@ pub async fn switch_or_create_profile_inner(
     if map_db_config_changed(&current_map, &active_map) {
         sync_db_backend_file(&state.workspace_dir, &active_map)?;
     }
+    state.clear_pam_secrets();
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -627,6 +630,7 @@ pub async fn import_settings_from_path_inner(
     if map_db_config_changed(&current_map, &active_map) {
         sync_db_backend_file(&state.workspace_dir, &active_map)?;
     }
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(

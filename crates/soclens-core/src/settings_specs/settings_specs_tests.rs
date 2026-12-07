@@ -132,3 +132,21 @@ fn sanitize_redacts_proxy_and_url_userinfo_credentials() {
         "https://[REDACTED]@proxy.example.com:8443"
     );
 }
+
+#[test]
+fn akeyless_setting_specs_have_official_default_url_and_dual_credential_help() {
+    let url_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "akeyless_url")
+        .expect("akeyless_url spec");
+    assert_eq!(url_spec.default_val, "https://api.akeyless.io");
+    assert!(url_spec.description.contains("https://api.akeyless.io"));
+
+    let tok_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "akeyless_token")
+        .expect("akeyless_token spec");
+    assert!(tok_spec.secret);
+    assert!(tok_spec.description.contains("p-...:<key>"));
+    assert!(tok_spec.description.contains("t-..."));
+}

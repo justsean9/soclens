@@ -573,3 +573,211 @@ async fn http_proxy_and_ca_bundle_propagated_across_outbound_commands() {
         "expected Splunk dry-run to enforce configured https_proxy, got: {splunk_err}"
     );
 }
+
+#[tokio::test]
+async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforces_origin() {
+    use crate::commands::studios::hydrate_pam_secrets_inner;
+    use soclens_secrets::pam::PamProviderKind;
+
+    let dir = TempDir::new("pam_saved_tok");
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
+
+    // Empty or whitespace auth_token with no saved provider token must fail closed before network.
+    for (provider, expected_key, url) in [
+        (
+            PamProviderKind::HashicorpVault,
+            "vault_token",
+            "https://vault.example.com:8200",
+        ),
+        (
+            PamProviderKind::OnePasswordConnect,
+            "onepassword_token",
+            "https://op.example.com",
+        ),
+        (
+            PamProviderKind::Bitwarden,
+            "bitwarden_token",
+            "http://127.0.0.1:8087",
+        ),
+        (
+            PamProviderKind::DelineaSecretServer,
+            "tss_access_token",
+            "https://tss.example.com",
+        ),
+        (
+            PamProviderKind::Akeyless,
+            "akeyless_token",
+            "https://api.akeyless.io",
+        ),
+    ] {
+        let err = hydrate_pam_secrets_inner(
+            &state,
+            provider,
+            url.into(),
+            "   ".into(),
+            "/soclens/secrets".into(),
+            Some(true),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains(expected_key),
+            "expected missing saved-token error naming '{expected_key}', got: {err}"
+        );
+    }
+
+    // With a saved Akeyless token, sending to an unconfigured origin must fail closed before network.
+    state
+        .secrets
+        .lock()
+        .unwrap()
+        .insert("akeyless_token".into(), "p-saved-acc:".into());
+
+    let origin_err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://evil.example.com".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        origin_err.contains("unconfigured origin"),
+        "expected origin-binding rejection, got: {origin_err}"
+    );
+
+    // Against the built-in official Akeyless origin, fallback loads the saved token and proceeds
+    // to Akeyless credential validation (still failing closed before network on malformed key).
+    let cred_err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://api.akeyless.io".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        cred_err.contains("access_key"),
+        "expected saved Akeyless credential to be resolved and validated, got: {cred_err}"
+    );
+    assert!(!cred_err.contains("p-saved-acc:"));
+
+    // Against a configured custom Akeyless Gateway URL saved in the active profile, origin matches,
+    // and public SaaS `https://api.akeyless.io` is now denied (preventing on-prem token leak to SaaS).
+    state
+        .settings_store
+        .lock()
+        .unwrap()
+        .profiles
+        .entry("default".into())
+        .or_default()
+        .insert("akeyless_url".into(), "https://gw.example.com:8081".into());
+    let gw_err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://gw.example.com:8081/api/v2".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        gw_err.contains("access_key"),
+        "expected saved custom gateway origin to pass origin check and validate cred, got: {gw_err}"
+    );
+    assert!(hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://api.akeyless.io".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err()
+    .contains("unconfigured origin"));
+
+    // Finding #1 regression: `pam_provider == ""` / `"none"` with another provider's URL in `pam_url`
+    // must NEVER whitelist that URL for Akeyless.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.pam_provider = String::new();
+        s.pam_url = "http://127.0.0.1:8087".into();
+    }
+    assert!(hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "http://127.0.0.1:8087".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err()
+    .contains("unconfigured origin"));
+
+    // Finding #2 regression: `db_admin` secret ignores local `settings_store` URL,
+    // and locked empty `akeyless_url` denies ALL origins including `https://api.akeyless.io`.
+    state.db_admin_rows.lock().unwrap().push(
+        soclens_storage::admin_settings_repo::AdminControlledSettingRow {
+            profile_name: "default".into(),
+            key: "akeyless_token".into(),
+            category: "secret_manager".into(),
+            value_text: "p-admin-acc:".into(),
+            is_sensitive: true,
+            locked_for_analysts: true,
+            updated_by: "soc-admin".into(),
+            updated_at: 1_700_000_000.0,
+        },
+    );
+    assert!(hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://gw.example.com:8081".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err()
+    .contains("unconfigured origin"));
+
+    state.db_admin_rows.lock().unwrap().push(
+        soclens_storage::admin_settings_repo::AdminControlledSettingRow {
+            profile_name: "default".into(),
+            key: "akeyless_url".into(),
+            category: "secret_manager".into(),
+            value_text: String::new(),
+            is_sensitive: false,
+            locked_for_analysts: true,
+            updated_by: "soc-admin".into(),
+            updated_at: 1_700_000_000.0,
+        },
+    );
+    assert!(hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::Akeyless,
+        "https://api.akeyless.io".into(),
+        String::new(),
+        "/soclens/secrets".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err()
+    .contains("unconfigured origin"));
+
+    // Denied origin attempts must emit a forensic audit log entry.
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.action == "pam_secrets_hydrate_denied" && l.status == "denied"),
+        "expected forensic audit log for denied PAM origin"
+    );
+}

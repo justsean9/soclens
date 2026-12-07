@@ -1,5 +1,6 @@
 use crate::commands::rbac::{is_caller_admin, RbacContext};
 use crate::hydration::{apply_effective_to_runtime, SECRET_KEY_PAIRS};
+use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
     local_preferences_path, migrate_legacy_db_backend_file, read_db_backend_kind,
@@ -128,7 +129,7 @@ impl AppState {
         for (k, v) in fetched {
             let key = k.trim().to_string();
             let val = v.trim().to_string();
-            if key.is_empty() || val.is_empty() {
+            if key.is_empty() || val.is_empty() || has_pam_ref_prefix(&val) {
                 continue;
             }
             count += 1;
@@ -151,13 +152,44 @@ impl AppState {
         Ok(count)
     }
 
-    /// Scrub and clear all memory-only PAM secrets (invoked on lock or shutdown).
+    /// Scrub and clear all memory-only PAM secrets (invoked on lock, profile switch, or shutdown).
     pub fn clear_pam_secrets(&self) {
         if let Ok(mut pam) = self.pam_secrets.lock() {
             pam.clear();
         }
         if let Ok(mut src) = self.secret_sources.lock() {
             src.retain(|_, v| v != "pam");
+        }
+    }
+
+    /// Remove a single setting key (and its mapped runtime alias) from memory-only `pam_secrets`.
+    pub fn remove_pam_secret_key(&self, raw_key: &str) {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return;
+        }
+        let mut keys_to_remove = vec![key.to_string()];
+        for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
+            if key == spec_key && runtime_key != spec_key {
+                keys_to_remove.push(runtime_key.to_string());
+            } else if key == runtime_key && spec_key != runtime_key {
+                keys_to_remove.push(spec_key.to_string());
+            }
+        }
+        if key == "rf_llm_api_key" {
+            keys_to_remove.push("llm_api_key".to_string());
+        }
+        if let Ok(mut pam) = self.pam_secrets.lock() {
+            for k in &keys_to_remove {
+                pam.remove(k);
+            }
+        }
+        if let Ok(mut src) = self.secret_sources.lock() {
+            for k in &keys_to_remove {
+                if src.get(k).map(String::as_str) == Some("pam") {
+                    src.remove(k);
+                }
+            }
         }
     }
 
@@ -339,14 +371,22 @@ pub fn apply_profile_to_runtime(
 
     for &(src_key, dst_key) in SECRET_KEY_PAIRS {
         if let Some(val) = get(src_key) {
-            secrets.insert(dst_key.to_string(), val.to_string());
+            if has_pam_ref_prefix(val) {
+                secrets.remove(dst_key);
+            } else {
+                secrets.insert(dst_key.to_string(), val.to_string());
+            }
         } else if cleared_set.contains(src_key) || cleared_set.contains(dst_key) {
             secrets.remove(dst_key);
         }
     }
 
     if let Some(val) = get("rf_llm_api_key") {
-        secrets.insert("llm_api_key".to_string(), val.to_string());
+        if has_pam_ref_prefix(val) {
+            secrets.remove("llm_api_key");
+        } else {
+            secrets.insert("llm_api_key".to_string(), val.to_string());
+        }
     } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {
         secrets.remove("llm_api_key");
     }
@@ -526,7 +566,7 @@ impl AppState {
             }
         }
 
-        Ok(Self {
+        let app_state = Self {
             workspace_dir,
             storage,
             kill_switch: ks,
@@ -548,7 +588,9 @@ impl AppState {
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
-        })
+        };
+        let _ = crate::pam_auto::resolve_pam_references_in_memory(&app_state).await;
+        Ok(app_state)
     }
 }
 

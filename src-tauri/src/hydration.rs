@@ -5,6 +5,7 @@ use soclens_core::settings_specs::{
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::load_original_settings_store;
 use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_with_key, AdminControlledSettingRow,
 };
@@ -119,7 +120,12 @@ pub fn build_effective_profile(
         let val = row.value_text.trim();
         if !val.is_empty() {
             view.values.insert(key.to_string(), val.to_string());
-            view.sources.insert(key.to_string(), "db_admin".to_string());
+            let src = if is_pam_reference(val) {
+                "pam_ref"
+            } else {
+                "db_admin"
+            };
+            view.sources.insert(key.to_string(), src.to_string());
         }
     }
 
@@ -135,8 +141,12 @@ pub fn build_effective_profile(
             continue;
         }
         view.values.insert(key.to_string(), val.to_string());
-        view.sources
-            .insert(key.to_string(), "settings_file".to_string());
+        let src = if is_pam_reference(val) {
+            "pam_ref"
+        } else {
+            "settings_file"
+        };
+        view.sources.insert(key.to_string(), src.to_string());
     }
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
@@ -152,10 +162,16 @@ pub fn build_effective_profile(
         let val = row.value_text.trim();
         if val.is_empty() {
             view.values.remove(key);
+            view.sources.insert(key.to_string(), "db_admin".to_string());
         } else {
             view.values.insert(key.to_string(), val.to_string());
+            let src = if is_pam_reference(val) {
+                "pam_ref"
+            } else {
+                "db_admin"
+            };
+            view.sources.insert(key.to_string(), src.to_string());
         }
-        view.sources.insert(key.to_string(), "db_admin".to_string());
     }
 
     // 4. Fill any secret keys present only in local encrypted vault / PAM,

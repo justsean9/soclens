@@ -23,7 +23,7 @@ import type {
   ProviderDescriptor,
   StructuredSettingsPayload,
 } from "../../types";
-import { PamHydrationModal } from "../settings/PamHydrationModal";
+import { PamHydrationModal, resolvePamProviderBaseUrl } from "../settings/PamHydrationModal";
 import { SettingsCategoryPanel } from "../settings/SettingsCategoryPanel";
 import { AdminDbControlledSection } from "./AdminDbControlledSection";
 import { PluggableSourcesSection } from "./PluggableSourcesSection";
@@ -368,17 +368,28 @@ export function AdminSettingsPanel({
         open={pamOpen}
         onClose={() => setPamOpen(false)}
         defaultProvider={draft.secret_provider || bootstrap.settings.pam_provider}
-        defaultBaseUrl={
-          draft.vault_url ||
-          draft.onepassword_url ||
-          draft.bitwarden_url ||
-          draft.tss_url ||
-          draft.akeyless_url ||
-          bootstrap.settings.pam_url
-        }
+        providerUrls={{
+          hashicorp_vault: draft.vault_url,
+          onepassword_connect: draft.onepassword_url,
+          bitwarden: draft.bitwarden_url,
+          secret_server: draft.tss_url,
+          akeyless: draft.akeyless_url,
+        }}
+        defaultBaseUrl={resolvePamProviderBaseUrl(
+          draft.secret_provider || bootstrap.settings.pam_provider,
+          {
+            hashicorp_vault: draft.vault_url,
+            onepassword_connect: draft.onepassword_url,
+            bitwarden: draft.bitwarden_url,
+            secret_server: draft.tss_url,
+            akeyless: draft.akeyless_url,
+          },
+          bootstrap.settings.pam_url,
+          bootstrap.settings.pam_provider,
+        )}
         onHydrated={(count) => {
           void loadSettings(data.target_profile);
-          onStatus(`Hydrated ${count} secret(s) into local encrypted vault.`);
+          onStatus(`Hydrated ${count} secret(s) into process memory (zero disk persistence).`);
         }}
         onError={onStatus}
       />

@@ -1,4 +1,5 @@
 use crate::http::{build_hardened_http_client, HardenedHttpConfig};
+use crate::pam_akeyless::fetch_akeyless_secrets;
 use crate::SecretError;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
@@ -64,12 +65,13 @@ pub struct PamHttpOptions {
     pub https_proxy: Option<String>,
 }
 
-fn redact_pam_error(raw: &str, auth_token: &str) -> String {
-    let scrubbed = if !auth_token.is_empty() {
-        raw.replace(auth_token, "[REDACTED]")
-    } else {
-        raw.to_string()
-    };
+pub(crate) fn redact_pam_error_multi(raw: &str, secrets: &[&str]) -> String {
+    let mut scrubbed = raw.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            scrubbed = scrubbed.replace(secret, "[REDACTED]");
+        }
+    }
     redact_secrets(&scrubbed)
 }
 
@@ -124,7 +126,7 @@ pub fn validate_pam_base_url(base_url: &str) -> Result<Url, SecretError> {
     }
 }
 
-fn validate_secret_path_segments(secret_path: &str) -> Result<Vec<&str>, SecretError> {
+pub(crate) fn validate_secret_path_segments(secret_path: &str) -> Result<Vec<&str>, SecretError> {
     if secret_path.is_empty() || secret_path.len() > MAX_SECRET_PATH_LEN {
         return Err(SecretError::Http(
             "PAM secret_path is empty or exceeds length limit".into(),
@@ -232,22 +234,37 @@ pub(crate) fn build_pam_endpoint_url(
     Ok(final_url)
 }
 
-async fn read_bounded_json(
+pub(crate) fn check_pam_response_len(len: u64) -> Result<(), SecretError> {
+    if len > MAX_PAM_RESPONSE_BYTES as u64 {
+        return Err(SecretError::Http(
+            "PAM response body exceeds maximum allowed size".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_pam_http_status(status: reqwest::StatusCode) -> Result<(), SecretError> {
+    if !status.is_success() {
+        return Err(SecretError::Http(format!(
+            "PAM endpoint returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn read_bounded_json(
     mut response: reqwest::Response,
-    auth_token: &str,
+    secrets: &[&str],
 ) -> Result<serde_json::Value, SecretError> {
     if let Some(len) = response.content_length() {
-        if len as usize > MAX_PAM_RESPONSE_BYTES {
-            return Err(SecretError::Http(
-                "PAM response body exceeds maximum allowed size".into(),
-            ));
-        }
+        check_pam_response_len(len)?;
     }
     let mut body = Zeroizing::new(Vec::new());
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), auth_token)))?
+        .map_err(|e| SecretError::Http(redact_pam_error_multi(&e.to_string(), secrets)))?
     {
         if body.len().saturating_add(chunk.len()) > MAX_PAM_RESPONSE_BYTES {
             return Err(SecretError::Http(
@@ -257,7 +274,19 @@ async fn read_bounded_json(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(body.as_slice())
-        .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), auth_token)))
+        .map_err(|e| SecretError::Http(redact_pam_error_multi(&e.to_string(), secrets)))
+}
+
+pub(crate) async fn send_and_read_json(
+    request: reqwest::RequestBuilder,
+    secrets: &[&str],
+) -> Result<serde_json::Value, SecretError> {
+    let res = request
+        .send()
+        .await
+        .map_err(|e| SecretError::Http(redact_pam_error_multi(&e.to_string(), secrets)))?;
+    check_pam_http_status(res.status())?;
+    read_bounded_json(res, secrets).await
 }
 
 pub async fn fetch_pam_secrets(
@@ -266,32 +295,45 @@ pub async fn fetch_pam_secrets(
     fetch_pam_secrets_with_options(req, &PamHttpOptions::default()).await
 }
 
+fn extract_kv_array(
+    arr: Option<&Vec<serde_json::Value>>,
+    key_field: &str,
+    val_field: &str,
+    out: &mut HashMap<String, String>,
+) {
+    if let Some(items) = arr {
+        for item in items {
+            if let (Some(k), Some(v)) = (
+                item.get(key_field).and_then(|x| x.as_str()),
+                item.get(val_field).and_then(|x| x.as_str()),
+            ) {
+                out.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+}
+
 pub async fn fetch_pam_secrets_with_options(
     req: &PamFetchRequest,
     http_opts: &PamHttpOptions,
 ) -> Result<HashMap<String, String>, SecretError> {
     let endpoint = build_pam_endpoint_url(&req.provider, &req.base_url, &req.secret_path)?;
-
     let client = build_hardened_http_client(&HardenedHttpConfig {
         verify_ssl: req.verify_ssl,
         ca_bundle: http_opts.ca_bundle.clone(),
         https_proxy: http_opts.https_proxy.clone(),
         ..Default::default()
     })?;
-
     let token = Zeroizing::new(req.auth_token.clone());
+    let scrub = [token.as_str()];
 
     match req.provider {
         PamProviderKind::HashicorpVault => {
-            let res = client
-                .get(endpoint)
-                .header("X-Vault-Token", token.as_str())
-                .send()
-                .await
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?
-                .error_for_status()
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?;
-            let json = read_bounded_json(res, &token).await?;
+            let json = send_and_read_json(
+                client.get(endpoint).header("X-Vault-Token", token.as_str()),
+                &scrub,
+            )
+            .await?;
             let data = json
                 .get("data")
                 .and_then(|d| d.get("data").or(Some(d)))
@@ -304,38 +346,20 @@ pub async fn fetch_pam_secrets_with_options(
                 .collect())
         }
         PamProviderKind::OnePasswordConnect => {
-            let res = client
-                .get(endpoint)
-                .bearer_auth(token.as_str())
-                .send()
-                .await
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?
-                .error_for_status()
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?;
-            let json = read_bounded_json(res, &token).await?;
+            let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
+                .await?;
             let mut out = HashMap::new();
-            if let Some(fields) = json.get("fields").and_then(|v| v.as_array()) {
-                for f in fields {
-                    if let (Some(k), Some(v)) = (
-                        f.get("label").and_then(|x| x.as_str()),
-                        f.get("value").and_then(|x| x.as_str()),
-                    ) {
-                        out.insert(k.to_string(), v.to_string());
-                    }
-                }
-            }
+            extract_kv_array(
+                json.get("fields").and_then(|v| v.as_array()),
+                "label",
+                "value",
+                &mut out,
+            );
             Ok(out)
         }
         PamProviderKind::Bitwarden => {
-            let res = client
-                .get(endpoint)
-                .bearer_auth(token.as_str())
-                .send()
-                .await
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?
-                .error_for_status()
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?;
-            let json = read_bounded_json(res, &token).await?;
+            let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
+                .await?;
             let mut out = HashMap::new();
             if let Some(pw) = json
                 .get("data")
@@ -345,199 +369,30 @@ pub async fn fetch_pam_secrets_with_options(
             {
                 out.insert("password".into(), pw.to_string());
             }
-            if let Some(fields) = json
-                .get("data")
-                .and_then(|d| d.get("fields"))
-                .and_then(|v| v.as_array())
-            {
-                for f in fields {
-                    if let (Some(k), Some(v)) = (
-                        f.get("name").and_then(|x| x.as_str()),
-                        f.get("value").and_then(|x| x.as_str()),
-                    ) {
-                        out.insert(k.to_string(), v.to_string());
-                    }
-                }
-            }
+            extract_kv_array(
+                json.get("data")
+                    .and_then(|d| d.get("fields"))
+                    .and_then(|v| v.as_array()),
+                "name",
+                "value",
+                &mut out,
+            );
             Ok(out)
         }
         PamProviderKind::DelineaSecretServer => {
-            let res = client
-                .get(endpoint)
-                .bearer_auth(token.as_str())
-                .send()
-                .await
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?
-                .error_for_status()
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?;
-            let json = read_bounded_json(res, &token).await?;
+            let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
+                .await?;
             let mut out = HashMap::new();
-            if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
-                for item in items {
-                    if let (Some(k), Some(v)) = (
-                        item.get("slug").and_then(|x| x.as_str()),
-                        item.get("itemValue").and_then(|x| x.as_str()),
-                    ) {
-                        out.insert(k.to_string(), v.to_string());
-                    }
-                }
-            }
+            extract_kv_array(
+                json.get("items").and_then(|v| v.as_array()),
+                "slug",
+                "itemValue",
+                &mut out,
+            );
             Ok(out)
         }
         PamProviderKind::Akeyless => {
-            let res = client
-                .post(endpoint)
-                .json(&serde_json::json!({
-                    "names": [req.secret_path],
-                    "token": token.as_str(),
-                }))
-                .send()
-                .await
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?
-                .error_for_status()
-                .map_err(|e| SecretError::Http(redact_pam_error(&e.to_string(), &token)))?;
-            let json = read_bounded_json(res, &token).await?;
-            let mut out = HashMap::new();
-            if let Some(obj) = json.as_object() {
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        out.insert(k.clone(), s.to_string());
-                    }
-                }
-            }
-            Ok(out)
+            fetch_akeyless_secrets(&client, &req.base_url, endpoint, &token, &req.secret_path).await
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_remote_http_and_non_https_pam_base_urls() {
-        for bad in [
-            "http://vault.example.com:8200",
-            "http://10.0.0.10:8200",
-            "http://192.0.2.1:8200",
-            "http://0.0.0.0:8200",
-            "http://localhost.evil.example:8200",
-            "ftp://vault.example.com/v1",
-            "file:///etc/passwd",
-            "https://user:pass@vault.example.com:8200",
-            "https://vault.example.com:8200?foo=bar",
-            "https://vault.example.com:8200#frag",
-            "",
-        ] {
-            assert!(
-                validate_pam_base_url(bad).is_err(),
-                "expected PAM base_url '{bad}' to be rejected"
-            );
-        }
-
-        for ok in [
-            "https://vault.example.com:8200",
-            "https://vault.example.com/custom-prefix",
-            "http://127.0.0.1:8200",
-            "http://localhost:8087",
-            "http://[::1]:8200",
-        ] {
-            assert!(
-                validate_pam_base_url(ok).is_ok(),
-                "expected PAM base_url '{ok}' to be accepted"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_pam_path_traversal_delimiters_and_control_chars() {
-        for bad in [
-            "",
-            "/",
-            "//secret/data",
-            "secret//data",
-            "../sys/raw",
-            "secret/../admin",
-            "secret/./item",
-            "secret/item?version=1",
-            "secret/item#fragment",
-            "secret\\admin",
-            "secret/%2e%2e/admin",
-            "secret/%2fadmin",
-            "secret/%5cadmin",
-            "secret/%3fquery",
-            "secret/line1\r\nX-Injected: 1",
-            "secret/null\0byte",
-            "secret/trailing/",
-        ] {
-            assert!(
-                validate_and_encode_secret_path(bad).is_err(),
-                "expected malicious secret_path '{bad}' to be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn percent_encodes_valid_segments_and_preserves_origin() {
-        let encoded = validate_and_encode_secret_path("/secret/data/my vault/item+1").unwrap();
-        assert_eq!(encoded, "secret/data/my%20vault/item%2B1");
-
-        let url = build_pam_endpoint_url(
-            &PamProviderKind::HashicorpVault,
-            "https://vault.example.com:8200/",
-            "/secret/data/soc team/rf@key",
-        )
-        .unwrap();
-        assert_eq!(
-            url.as_str(),
-            "https://vault.example.com:8200/v1/secret/data/soc%20team/rf%40key"
-        );
-        assert!(url.query().is_none());
-        assert!(url.fragment().is_none());
-    }
-
-    #[test]
-    fn debug_and_error_redaction_never_expose_auth_tokens() {
-        let req = PamFetchRequest {
-            provider: PamProviderKind::HashicorpVault,
-            base_url: "https://vault.example.com:8200".into(),
-            auth_token: "super-secret-pam-token-99999999".into(),
-            secret_path: "secret/data/soc".into(),
-            verify_ssl: true,
-        };
-        let dbg = format!("{req:?}");
-        assert!(!dbg.contains("super-secret-pam-token-99999999"));
-        assert!(dbg.contains("[REDACTED]"));
-
-        let err = redact_pam_error(
-            "request failed with Bearer super_secret_bearer_token_123456 and custom super-secret-pam-token-99999999",
-            "super-secret-pam-token-99999999",
-        );
-        assert!(!err.contains("super_secret_bearer_token_123456"));
-        assert!(!err.contains("super-secret-pam-token-99999999"));
-        assert!(err.contains("[REDACTED]"));
-    }
-
-    #[tokio::test]
-    async fn fetch_pam_secrets_rejects_remote_http_and_traversal_before_network() {
-        let remote_http = PamFetchRequest {
-            provider: PamProviderKind::HashicorpVault,
-            base_url: "http://vault.example.com:8200".into(),
-            auth_token: "token-placeholder".into(),
-            secret_path: "secret/data/soc".into(),
-            verify_ssl: true,
-        };
-        let err = fetch_pam_secrets(&remote_http).await.unwrap_err();
-        assert!(err.to_string().contains("https://"));
-
-        let traversal = PamFetchRequest {
-            provider: PamProviderKind::HashicorpVault,
-            base_url: "https://vault.example.com:8200".into(),
-            auth_token: "token-placeholder".into(),
-            secret_path: "../sys/mounts?raw=1".into(),
-            verify_ssl: true,
-        };
-        let err2 = fetch_pam_secrets(&traversal).await.unwrap_err();
-        assert!(matches!(err2, SecretError::Http(_)));
     }
 }

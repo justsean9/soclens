@@ -9,6 +9,8 @@
 use serde_json::json;
 use soclens_secrets::http::{build_hardened_http_client, HardenedHttpConfig};
 use soclens_secrets::pam::{fetch_pam_secrets, PamFetchRequest, PamProviderKind};
+use soclens_secrets::pam_akeyless::DEFAULT_AKEYLESS_BASE_URL;
+use zeroize::Zeroizing;
 
 fn env_opt(name: &str) -> Option<String> {
     std::env::var(name)
@@ -112,6 +114,62 @@ async fn live_e2e_openbao_kv2_write_and_fetch() {
     );
     eprintln!(
         "[ok] live_e2e_openbao_kv2_write_and_fetch: verified {} KV v2 keys + fail-closed auth",
+        fetched.len()
+    );
+}
+
+#[tokio::test]
+#[ignore = "opt-in live E2E test"]
+async fn live_e2e_akeyless_pam_fetch() {
+    let Some(cred) = env_opt("SOCLENS_E2E_AKEYLESS_CRED").map(Zeroizing::new) else {
+        eprintln!("[skip] live_e2e_akeyless_pam_fetch: set SOCLENS_E2E_AKEYLESS_CRED");
+        return;
+    };
+    let Some(secret_path) = env_opt("SOCLENS_E2E_AKEYLESS_PATH") else {
+        eprintln!("[skip] live_e2e_akeyless_pam_fetch: set SOCLENS_E2E_AKEYLESS_PATH");
+        return;
+    };
+    let base_url = env_opt("SOCLENS_E2E_AKEYLESS_URL")
+        .unwrap_or_else(|| DEFAULT_AKEYLESS_BASE_URL.to_string());
+
+    let req = PamFetchRequest {
+        provider: PamProviderKind::Akeyless,
+        base_url: base_url.clone(),
+        auth_token: cred.as_str().to_string(),
+        secret_path: secret_path.clone(),
+        verify_ssl: true,
+    };
+    let fetched = fetch_pam_secrets(&req)
+        .await
+        .expect("fetch_pam_secrets must hydrate Akeyless secret(s) end-to-end");
+    assert!(
+        !fetched.is_empty(),
+        "expected Akeyless to return at least one secret key"
+    );
+    assert!(
+        fetched.values().all(|v| !v.trim().is_empty()),
+        "expected all returned Akeyless secret values to be non-empty"
+    );
+
+    // Negative security check: invalid API key pair must fail closed without leaking credentials.
+    let bad_key = "invalid-e2e-akeyless-key-999999";
+    let bad_req = PamFetchRequest {
+        provider: PamProviderKind::Akeyless,
+        base_url,
+        auth_token: format!("p-invalid-e2e-access:{bad_key}"),
+        secret_path,
+        verify_ssl: true,
+    };
+    let err = fetch_pam_secrets(&bad_req)
+        .await
+        .expect_err("invalid Akeyless credential must fail closed");
+    let err_msg = err.to_string();
+    assert!(
+        !err_msg.contains(bad_key) && !err_msg.contains(cred.as_str()),
+        "Akeyless error output must never leak credentials: {err_msg}"
+    );
+    eprintln!(
+        "[ok] live_e2e_akeyless_pam_fetch: hydrated {} key(s) + verified fail-closed auth",
         fetched.len()
     );
 }

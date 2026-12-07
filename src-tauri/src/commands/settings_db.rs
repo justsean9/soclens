@@ -2,6 +2,7 @@
 
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{enforce_save_settings_rbac, redacted_audit_log, require_admin};
+use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
     save_local_preferences, store_db_dsn_in_keyring, validate_postgres_dsn, write_db_backend_kind,
@@ -116,7 +117,8 @@ pub async fn save_settings_inner(
         for (k, v) in new_secrets {
             let key = k.trim().to_string();
             let val = v.trim().to_string();
-            if !key.is_empty() && !val.is_empty() && val != "********" {
+            if !key.is_empty() && !val.is_empty() && val != "********" && !has_pam_ref_prefix(&val)
+            {
                 updated_keys.push(key.clone());
                 candidate.insert(key, val);
             }
@@ -223,6 +225,7 @@ pub async fn save_settings_inner(
     )
     .await;
 
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     get_bootstrap_state_inner(state).await
 }
 
