@@ -53,10 +53,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run cargo-audit (RustSec advisories)
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998  # v2.0.0
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit@0.23.0
+          checksum: true
+          fallback: none
+
+      - name: Run cargo-audit (RustSec advisories)
+        run: cargo-audit audit --file Cargo.lock
 
       - name: Run cargo-deny check (advisories, licenses, bans, sources)
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5

@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -23,15 +24,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install Linux D-Bus build dependencies for soclens-cli
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
 
       - name: Run Native Rust Anti-Leak Scan
         env:
           SOCLENS_LEAK_DENYLIST: ${{ secrets.SOCLENS_LEAK_DENYLIST }}
-        run: cargo run -p soclens-cli -- leak-check
+        run: cargo run --locked -p soclens-cli -- leak-check
 
       - name: Run Gitleaks Secret Scan
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e  # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
