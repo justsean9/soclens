@@ -423,14 +423,11 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
     for spec in SETTING_SPECS {
         assert!(
             seen_keys.insert(spec.key),
-            "Duplicate SETTING_SPEC key: {}",
-            spec.key
+            "Duplicate SETTING_SPEC key detected"
         );
         assert!(
             category_ids.contains(spec.category),
-            "Unknown category '{}' on key '{}'",
-            spec.category,
-            spec.key
+            "Unknown SETTING_SPEC category detected"
         );
     }
 

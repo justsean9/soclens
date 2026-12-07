@@ -212,7 +212,7 @@ async fn pam_ref_in_db_admin_never_leaks_literally_into_runtime_secrets_and_show
     let snapshot = state.effective_secrets_snapshot().unwrap();
     assert!(
         snapshot.values().all(|v| !v.starts_with("pam://")),
-        "effective_secrets_snapshot must never contain literal pam:// values: {snapshot:?}"
+        "effective_secrets_snapshot must never contain literal pam:// values"
     );
     assert!(!snapshot.contains_key("jira_api_token"));
 

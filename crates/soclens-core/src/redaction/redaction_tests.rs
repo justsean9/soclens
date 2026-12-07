@@ -1,5 +1,12 @@
 use super::*;
 
+fn assert_canary_redacted(redacted_output: &str, label: &str, needle: &str) {
+    assert!(
+        !redacted_output.contains(needle),
+        "canary '{label}' leaked during redaction"
+    );
+}
+
 fn synthetic_pem_pair(label: &str) -> (String, String) {
     let dashes = "-".repeat(5);
     (
@@ -59,28 +66,21 @@ fn redacts_expanded_secret_formats_and_at_in_uri_password() {
     );
     let redacted = redact_secrets(&combined);
 
-    for canary in [
-        "adQssw5c",
-        "abcdefghij",
-        "CAESIG1234567890",
-        "11AAAAAA0123456789abcdef",
-        "IOSFODNN7EXAMPLE",
-        basic_val.as_str(),
-        uri_pass_tail,
-        "SuperRedisSecret99",
-        json_secret.as_str(),
-        vt_val.as_str(),
-        ak_val.as_str(),
-        xk_val.as_str(),
-    ] {
-        assert!(
-            !redacted.contains(canary),
-            "canary '{canary}' leaked in: {redacted}"
-        );
-    }
+    assert_canary_redacted(&redacted, "jwt_sig", "adQssw5c");
+    assert_canary_redacted(&redacted, "slack_bot", "abcdefghij");
+    assert_canary_redacted(&redacted, "vault_hvs", "CAESIG1234567890");
+    assert_canary_redacted(&redacted, "gh_pat", "11AAAAAA0123456789abcdef");
+    assert_canary_redacted(&redacted, "aws_sts", "IOSFODNN7EXAMPLE");
+    assert_canary_redacted(&redacted, "basic_hdr", basic_val.as_str());
+    assert_canary_redacted(&redacted, "uri_userinfo", uri_pass_tail);
+    assert_canary_redacted(&redacted, "redis_uri", "SuperRedisSecret99");
+    assert_canary_redacted(&redacted, "json_client_field", json_secret.as_str());
+    assert_canary_redacted(&redacted, "x_vault_hdr", vt_val.as_str());
+    assert_canary_redacted(&redacted, "auth_hdr", ak_val.as_str());
+    assert_canary_redacted(&redacted, "x_api_hdr", xk_val.as_str());
     assert!(
         redacted.contains("bob@example.com"),
-        "trailing email must not be eaten by URI redaction: {redacted}"
+        "trailing email must not be eaten by URI redaction"
     );
 }
 
@@ -125,32 +125,25 @@ fn redacts_slack_webhook_okta_ssws_elastic_apikey_and_tenable_xapikeys() {
     );
     let redacted = redact_secrets(&combined);
 
-    for canary in [
-        slack_tok.as_str(),
-        slack_gov_tok.as_str(),
-        okta_hdr_tok.as_str(),
-        okta_bare_tok.as_str(),
-        elastic_hdr_tok.as_str(),
-        elastic_bare_tok.as_str(),
-        ten_acc_1.as_str(),
-        ten_sec_1.as_str(),
-        ten_acc_2.as_str(),
-        ten_sec_2.as_str(),
-        ten_acc_rev.as_str(),
-        ten_sec_rev.as_str(),
-    ] {
-        assert!(
-            !redacted.contains(canary),
-            "secret canary '{canary}' leaked in: {redacted}"
-        );
-    }
+    assert_canary_redacted(&redacted, "slack_webhook", slack_tok.as_str());
+    assert_canary_redacted(&redacted, "slack_gov_webhook", slack_gov_tok.as_str());
+    assert_canary_redacted(&redacted, "okta_hdr", okta_hdr_tok.as_str());
+    assert_canary_redacted(&redacted, "okta_bare", okta_bare_tok.as_str());
+    assert_canary_redacted(&redacted, "elastic_hdr", elastic_hdr_tok.as_str());
+    assert_canary_redacted(&redacted, "elastic_bare", elastic_bare_tok.as_str());
+    assert_canary_redacted(&redacted, "tenable_access_1", ten_acc_1.as_str());
+    assert_canary_redacted(&redacted, "tenable_sec_1", ten_sec_1.as_str());
+    assert_canary_redacted(&redacted, "tenable_access_2", ten_acc_2.as_str());
+    assert_canary_redacted(&redacted, "tenable_sec_2", ten_sec_2.as_str());
+    assert_canary_redacted(&redacted, "tenable_access_rev", ten_acc_rev.as_str());
+    assert_canary_redacted(&redacted, "tenable_sec_rev", ten_sec_rev.as_str());
     assert!(redacted.contains("[REDACTED_SLACK_WEBHOOK]"));
     assert!(redacted.contains("Authorization: SSWS [REDACTED]"));
     assert!(redacted.contains("Authorization: ApiKey [REDACTED]"));
     assert!(redacted.contains("X-ApiKeys: accessKey=[REDACTED]; secretKey=[REDACTED]"));
     assert!(
         redacted.contains("trailing=ok") && redacted.contains("after_pair"),
-        "trailing safe text must be preserved: {redacted}"
+        "trailing safe text must be preserved"
     );
 
     // Zero false positives on normal security prose / documentation URLs.
@@ -194,18 +187,11 @@ fn streaming_redactor_blocks_top25_credentials_on_one_byte_chunks() {
     }
     emitted.push_str(&redactor.finish());
 
-    for canary in [
-        okta_tok.as_str(),
-        elastic_tok.as_str(),
-        ten_acc.as_str(),
-        ten_sec.as_str(),
-        hook_tok.as_str(),
-    ] {
-        assert!(
-            !emitted.contains(canary),
-            "streaming canary '{canary}' leaked in: {emitted}"
-        );
-    }
+    assert_canary_redacted(&emitted, "streaming_okta", okta_tok.as_str());
+    assert_canary_redacted(&emitted, "streaming_elastic", elastic_tok.as_str());
+    assert_canary_redacted(&emitted, "streaming_tenable_access", ten_acc.as_str());
+    assert_canary_redacted(&emitted, "streaming_tenable_sec", ten_sec.as_str());
+    assert_canary_redacted(&emitted, "streaming_slack_hook", hook_tok.as_str());
     assert!(emitted.contains("[REDACTED_SLACK_WEBHOOK]"));
     assert!(emitted.contains("EndSafeMarker"));
 }
