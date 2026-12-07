@@ -1,43 +1,49 @@
 # SOCLens Documentation Hub
 
-Welcome to the **SOCLens** documentation. SOCLens is an **open-source (`AGPL-3.0-only`), decentralized agentic SOC workbench** (Web UI + CLI) built to put security analysts and defenders in direct, local-first control of enterprise security stacks — without SaaS middlemen, cloud vendor lock-in, or handing external AI inbound access to internal tools.
+Welcome to the **SOCLens** documentation. **SOCLens v4.0** is an open-source (`AGPL-3.0-only`), **single-executable, zero-webserver native desktop SOC workbench** built with **Rust**, **Tauri v2**, and **React 19** — giving analysts local-first control over **25 SOC platform connectors**, **16 passive OSINT feeds**, **5 PAM / Secret Managers**, **8 local or cloud LLM & Microsoft Enterprise Copilot providers**, **73 read-only agent tools**, and a **Native Rust Sigma Studio** over local **SQLite (WAL)** or optional shared **PostgreSQL (`LISTEN/NOTIFY`)**.
 
 ---
 
-## Documentation Map
-
-### Core Guides
+## Core v4.0 Guides
 
 | Guide | Audience | What You'll Learn |
-|---|---|---|
-| **[Architecture & Decentralized Design](ARCHITECTURE.md)** | Security Architects, SOC Engineers, Contributors | Decentralized peer-to-peer model, inverted client-side agentic relay, dual-scope credentials, zero-EXE Starlette/Uvicorn runtime, 23-table SQLAlchemy storage, and codebase layout. |
-| **[Web UI & Theme Guide](WEB_UI_GUIDE.md)** | SOC Analysts, Threat Hunters | Visual walkthrough of all 6 Web UI views (`Alt+1`–`Alt+6`), Unified Queue & Closeout, AI Threat Hunt, Knowledge Base, Admin Workbench, Forensic Logs, and the 32 WCAG AA themes (including 6 retro themes). |
-| **[Agentic AI & SOC Knowledge Base](AGENTIC_AI_AND_KNOWLEDGE.md)** | Analysts, AI Governance, SOC Leads | Strictly read-only 32-tool allowlist, deterministic SPL lexer, Global AI Kill Switch, 7 LLM & Copilot providers, Dual-Chat feature parity, and AI-first SOC self-learning. |
-| **[CLI Reference](CLI_REFERENCE.md)** | Automation Engineers, Power Users | Complete reference for CLI subcommands (`web`, `watchlist`, `rf`, `research`, `splunk`, `s1`, `llm`, `settings`, `secrets`, `db`, `mock-api`, `bundle`) and 16 passive OSINT feeds. |
-| **[Configuration, Encryption & Security](CONFIGURATION_AND_SECURITY.md)** | Security Engineers, Admins | Settings precedence, AES-256-GCM encryption at rest (`os_keystore` vs. Scrypt `passphrase`), 5 zero-dependency PAM/Secret Managers, corporate SSL proxies, database setup, and anti-leak guardrails. |
-| **[Deployment, Air-Gapped & Offline Bundles](DEPLOYMENT_AND_OFFLINE.md)** | Operations, Air-Gapped Teams | Zero-internet installation (`install_offline.ps1` / `install_offline.sh`), reproducible offline `wheelhouse/`, custom bundle builds, multi-analyst PostgreSQL deployment, and unattended scheduled automation. |
+| :--- | :--- | :--- |
+| **[Desktop UI, Shortcuts & Theme Guide](DESKTOP_UI_GUIDE.md)** | SOC Analysts, Threat Hunters, Admins | Full visual walkthrough of all 6 native desktop views (`Alt+1`–`Alt+6`), Unified Queue & Closeout, AI Threat Hunt with Dual-Chat parity, Native Rust Sigma Studio, Per-Tenant Knowledge Base, 7-tab Admin Workbench, Settings & PAM Hydration, OCSF v1.3.0 Forensic Logs, keyboard shortcuts, and all 32 WCAG AA themes (including 6 retro themes). |
+| **[Solo-Developer Free Accounts, Trials & Live E2E Guide](SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)** | Solo Developers, Contributors, Security Engineers | Verified (2025–2026) setup, licensing tiers, rate limits, Docker lab commands, and live E2E smoke-test instructions covering all 25 SOC platforms, 16 passive OSINT feeds, and 5 PAM backends (46 integrations total). |
+| **[Free Self-Hosted Local Docker E2E SOC Labs](../labs/e2e-free-soc/README.md)** | Contributors, Connector Testers | Loopback-only (`127.0.0.1`) Docker Compose profiles for OpenBao, Mailpit + Rspamd, OpenSearch Security Analytics, Elastic Security, Wazuh, DFIR-IRIS, MISP, OpenCTI, and Splunk Core, plus exact `cargo test ... --ignored` wire-protocol commands. |
 
-### Specialized Integration & Lab Guides
+---
 
-| Guide | Focus |
-|---|---|
-| **[Extending Connectors & AI Providers](EXTENDING_CONNECTORS_AND_AI.md)** | Step-by-step developer guide for integrating any SIEM, EDR, SOAR, or LLM via `BaseSecurityConnector` and `BaseAIProvider`. |
-| **[Microsoft Copilot Integration Guide](MICROSOFT_COPILOT_GUIDE.md)** | Token-first setup for M365 Copilot Chat, Copilot Studio (Direct-to-Engine & Direct Line), and Security Copilot with zero Entra ID App Registration. |
-| **[Recorded Future API Reference](RF_API_REVIEW.md)** | Endpoint coverage across 22+ Recorded Future API families, entitlement probing, and ProxySG compatibility. |
-| **[PostgreSQL + Mock API Lab & Dev Splunk ES](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** | One-command Linux PostgreSQL + pseudonymized Recorded Future & SentinelOne mock API lab (`./scripts/launch_postgres_mock_lab.sh`) and local Dev Splunk ES setup. |
-| **[Brand Sync Automation Templates](../scripts/README_AUTOMATION.md)** | Windows Task Scheduler / PowerShell and Linux `systemd` timer templates for unattended brand logo hash monitoring. |
+## Project Policies & Release History
 
-### Project Policies & Release History
-
-- **[Main README](../README.md)** — Quick overview, architecture diagram, and 5-minute quick start
+- **[Main README](../README.md)** — Flagship overview, visual tour, 9-crate Rust architecture diagram, integrations matrix, honest live vs. mock testing status, paid-tool contributor guide, and quick start
 - **[CHANGELOG.md](../CHANGELOG.md)** — Versioned release notes
-- **[SECURITY.md](../SECURITY.md)** — Vulnerability reporting, encryption guarantees, and credential handling
-- **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Development setup, testing, and leak-guardrail workflow
+- **[SECURITY.md](../SECURITY.md)** — Coordinated Vulnerability Disclosure (GitHub PVR), v4.0 desktop security architecture, and SLSA / Cosign / CycloneDX SBOM release verification commands
+- **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Contributor workflow and anti-leak checks
 - **[LICENSE](../LICENSE)** — GNU Affero General Public License v3.0 (`AGPL-3.0-only`)
 - **[NOTICE](../NOTICE)** — Copyright, AGPL-3.0 summary & vendor non-affiliation notice
 
 ---
 
+## Legacy v3.x Reference Guides (v4.0 Refresh Pending)
+
+> **Note:** The following deep-dive documents were authored for the **v3.x Python / Starlette / SQLAlchemy** architecture (`soclens web`, `pip`, etc.) and have **not yet been rewritten for the v4.0 Rust + Tauri v2 desktop architecture**. They remain here for historical API reference and design context while their v4.0 replacements are prepared. For authoritative v4.0 architecture, security invariants, connectors, and E2E setup, consult **[README.md](../README.md)**, **[DESKTOP_UI_GUIDE.md](DESKTOP_UI_GUIDE.md)**, **[SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md](SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)**, and **[SECURITY.md](../SECURITY.md)**.
+
+| Legacy Document | Original Topic (v3.x) |
+| :--- | :--- |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Legacy v3.x decentralized design, Starlette/Uvicorn runtime, and SQLAlchemy storage notes |
+| **[AGENTIC_AI_AND_KNOWLEDGE.md](AGENTIC_AI_AND_KNOWLEDGE.md)** | Legacy v3.x agentic AI orchestrator, read-only tool concepts, and SOC knowledge base notes |
+| **[CLI_REFERENCE.md](CLI_REFERENCE.md)** | Legacy v3.x Python CLI reference (v4.0 native CLI ships `sigma`, `leak-check`, and `doctor`) |
+| **[CONFIGURATION_AND_SECURITY.md](CONFIGURATION_AND_SECURITY.md)** | Legacy v3.x configuration, encryption, and PAM notes |
+| **[DEPLOYMENT_AND_OFFLINE.md](DEPLOYMENT_AND_OFFLINE.md)** | Legacy v3.x offline Python wheelhouse and deployment notes |
+| **[EXTENDING_CONNECTORS_AND_AI.md](EXTENDING_CONNECTORS_AND_AI.md)** | Legacy v3.x Python connector and AI provider extension notes |
+| **[MICROSOFT_COPILOT_GUIDE.md](MICROSOFT_COPILOT_GUIDE.md)** | Legacy v3.x Microsoft 365 Copilot, Copilot Studio, and Security Copilot setup notes |
+| **[COPILOT_STUDIO_AGENT_INSTRUCTIONS.md](COPILOT_STUDIO_AGENT_INSTRUCTIONS.md)** | Legacy v3.x Copilot Studio agent prompt instructions |
+| **[RF_API_REVIEW.md](RF_API_REVIEW.md)** | Recorded Future API endpoint notes and entitlement reference |
+| **[POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** | Legacy v3.x PostgreSQL mock lab & Dev Splunk notes (superseded in v4.0 by [labs/e2e-free-soc/README.md](../labs/e2e-free-soc/README.md)) |
+
+---
+
 ## Vendor Non-Affiliation Disclaimer
 
-SOCLens is an **independent software project** and is **not affiliated with, endorsed by, sponsored by, or officially connected to** any third-party vendor or trademark holder referenced in this documentation, including but not limited to Splunk / Cisco, SentinelOne, Recorded Future / Mastercard, Microsoft, OpenAI, Google, Anthropic, Ollama, HashiCorp, 1Password, Bitwarden, Delinea / Thycotic, Akeyless, VirusTotal, Shodan, GreyNoise, AbuseIPDB, AlienVault / LevelBlue, or abuse.ch. All product names, logos, APIs, and trademarks are the property of their respective owners and are used strictly for technical interoperability and identification.
+SOCLens is an **independent software project** and is **not affiliated with, endorsed by, sponsored by, or officially connected to** any third-party vendor or trademark holder referenced in this documentation, including without limitation **Splunk / Cisco**, **SentinelOne**, **Recorded Future / Mastercard**, **CrowdStrike**, **Microsoft**, **Palo Alto Networks**, **Wiz**, **Tenable**, **Check Point / Avanan**, **KnowBe4**, **Proofpoint**, **ServiceNow**, **Atlassian / Jira**, **Everbridge / xMatters**, **Slack / Salesforce**, **Elastic**, **OpenSearch**, **Wazuh**, **MISP**, **OpenCTI / Filigran**, **DFIR-IRIS**, **Okta**, **Cloudflare**, **GitHub**, **OpenAI**, **Google**, **Anthropic**, **Ollama**, **HashiCorp**, **OpenBao**, **1Password**, **Bitwarden**, **Delinea / Thycotic**, **Akeyless**, **VirusTotal**, **Shodan**, **GreyNoise**, **AbuseIPDB**, **AlienVault / LevelBlue**, **Pulsedive**, **urlscan.io**, or **abuse.ch**. All product names, logos, APIs, and trademarks are the property of their respective owners and are used strictly for technical interoperability and identification.

@@ -37,34 +37,26 @@ function resolveChromeBin() {
 }
 
 const CHROME_BIN = resolveChromeBin();
-
 const OUT_DIR = path.resolve(
   process.env.SOCLENS_OUTPUT_DIR ||
     process.env.SCREENSHOT_OUT_DIR ||
     path.join(os.tmpdir(), "soclens-screenshots"),
 );
-
 const PREVIEW_PORT = Number(process.env.SOCLENS_PREVIEW_PORT || 4173);
 const CDP_PORT = Number(process.env.SOCLENS_CDP_PORT || 9222);
+const DEVICE_SCALE = Number(process.env.SOCLENS_DEVICE_SCALE || 2);
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function httpGetJson(url) {
   return new Promise((resolve, reject) => {
     http
       .get(url, (res) => {
         let data = "";
-        res.on("data", (chunk) => {
-          data += chunk;
-        });
+        res.on("data", (chunk) => { data += chunk; });
         res.on("end", () => {
-          try {
-            resolve(JSON.parse(data));
-          } catch (err) {
-            reject(new Error(`Invalid JSON from ${url}: ${err.message}`));
-          }
+          try { resolve(JSON.parse(data)); }
+          catch (err) { reject(new Error(`Invalid JSON from ${url}: ${err.message}`)); }
         });
       })
       .on("error", reject);
@@ -97,7 +89,6 @@ class MinimalWebSocketClient {
     this.socket = null;
     this.buffer = Buffer.alloc(0);
     this.fragmentChunks = [];
-    this.fragmentOpcode = 0;
     this.nextId = 1;
     this.pending = new Map();
     this.eventHandlers = [];
@@ -111,23 +102,23 @@ class MinimalWebSocketClient {
 
     await new Promise((resolve, reject) => {
       const sock = net.createConnection({ host, port }, () => {
-        const headers = [
-          `GET ${reqPath} HTTP/1.1`,
-          `Host: ${host}:${port}`,
-          "Upgrade: websocket",
-          "Connection: Upgrade",
-          `Sec-WebSocket-Key: ${key}`,
-          "Sec-WebSocket-Version: 13",
-          "",
-          "",
-        ].join("\r\n");
-        sock.write(headers);
+        sock.write(
+          [
+            `GET ${reqPath} HTTP/1.1`,
+            `Host: ${host}:${port}`,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            `Sec-WebSocket-Key: ${key}`,
+            "Sec-WebSocket-Version: 13",
+            "",
+            "",
+          ].join("\r\n"),
+        );
       });
 
       let upgraded = false;
       let handshakeBuf = Buffer.alloc(0);
-
-      const onData = (chunk) => {
+      sock.on("data", (chunk) => {
         if (!upgraded) {
           handshakeBuf = Buffer.concat([handshakeBuf, chunk]);
           const idx = handshakeBuf.indexOf("\r\n\r\n");
@@ -146,12 +137,8 @@ class MinimalWebSocketClient {
         } else {
           this._onWsData(chunk);
         }
-      };
-
-      sock.on("data", onData);
-      sock.on("error", (err) => {
-        if (!upgraded) reject(err);
       });
+      sock.on("error", (err) => { if (!upgraded) reject(err); });
     });
   }
 
@@ -178,9 +165,7 @@ class MinimalWebSocketClient {
       mask.copy(header, 10);
     }
     const masked = Buffer.allocUnsafe(len);
-    for (let i = 0; i < len; i++) {
-      masked[i] = payloadBuf[i] ^ mask[i & 3];
-    }
+    for (let i = 0; i < len; i++) masked[i] = payloadBuf[i] ^ mask[i & 3];
     this.socket.write(Buffer.concat([header, masked]));
   }
 
@@ -204,22 +189,14 @@ class MinimalWebSocketClient {
         payloadLen = Number(this.buffer.readBigUInt64BE(offset));
         offset += 8;
       }
-
       if (isMasked) offset += 4;
       if (this.buffer.length < offset + payloadLen) return;
 
-      let payload = this.buffer.subarray(offset, offset + payloadLen);
+      const payload = this.buffer.subarray(offset, offset + payloadLen);
       this.buffer = this.buffer.subarray(offset + payloadLen);
 
-      if (opcode === 0x8) {
-        this.close();
-        return;
-      }
-      if (opcode === 0x9) {
-        this._sendFrame(0xA, payload);
-        continue;
-      }
-
+      if (opcode === 0x8) { this.close(); return; }
+      if (opcode === 0x9) { this._sendFrame(0xa, payload); continue; }
       if (opcode === 0x0) {
         this.fragmentChunks.push(payload);
         if (fin) {
@@ -228,23 +205,15 @@ class MinimalWebSocketClient {
           this._handleMessage(full.toString("utf8"));
         }
       } else if (opcode === 0x1 || opcode === 0x2) {
-        if (fin) {
-          this._handleMessage(payload.toString("utf8"));
-        } else {
-          this.fragmentOpcode = opcode;
-          this.fragmentChunks = [payload];
-        }
+        if (fin) this._handleMessage(payload.toString("utf8"));
+        else this.fragmentChunks = [payload];
       }
     }
   }
 
   _handleMessage(raw) {
     let msg;
-    try {
-      msg = JSON.parse(raw);
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(raw); } catch { return; }
     if (msg.id !== undefined && this.pending.has(msg.id)) {
       const { resolve, reject } = this.pending.get(msg.id);
       this.pending.delete(msg.id);
@@ -263,30 +232,35 @@ class MinimalWebSocketClient {
     });
   }
 
-  onEvent(fn) {
-    this.eventHandlers.push(fn);
-  }
+  onEvent(fn) { this.eventHandlers.push(fn); }
 
   close() {
-    try {
-      this.socket?.end();
-      this.socket?.destroy();
-    } catch {
-      /* ignore */
-    }
+    try { this.socket?.end(); this.socket?.destroy(); } catch { /* ignore */ }
   }
 }
 
 function buildInitMockScript() {
   return `(() => {
-    const NOW = new Date().toISOString();
-    const TWO_HRS_AGO = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
-    const FOUR_HRS_AGO = new Date(Date.now() - 4 * 3600 * 1000).toISOString();
+    const minsAgo = (m) => new Date(Date.now() - m * 60 * 1000).toISOString();
+    const mkAlert = (o) => ({ workspace_id: "ws_default", external_id: o.id, notes: [], unread: false, disposition: "undetermined", updated_at: o.occurred_at, ...o });
+    const mkSet = (key, category, label, value, source, description, extra = {}) => ({
+      key, category, label, secret: Boolean(extra.secret), value_type: "string",
+      value, configured: extra.configured ?? Boolean(value), source, description,
+      choices: extra.choices || [], db_controlled: extra.db_controlled, locked_for_analysts: extra.locked_for_analysts,
+    });
+    const mkAct = (id, label, default_status, default_disposition, extra = {}) => ({
+      id, label, kind: extra.kind || "closeout", risk_level: extra.risk_level || "safe",
+      default_status, default_disposition, requires_note: extra.requires_note ?? true,
+      requires_confirmation: extra.requires_confirmation ?? false, confirmation_hint: extra.confirmation_hint || "",
+    });
 
     const state = {
       killSwitch: false,
       themeId: "default",
       navLayout: "horizontal",
+      uiZoom: 1,
+      textScale: 1,
+      queuePrefs: { inspectorWidthPct: 48, density: "comfortable" },
       dbBackend: "sqlite",
       dbDsn: "",
       activeProfile: "default",
@@ -296,14 +270,25 @@ function buildInitMockScript() {
         rf_api_token: "********",
         splunk_base_url: "https://splunk.example.com:8089",
         splunk_token: "********",
+        splunk_es_user: "alice",
         s1_base_url: "https://s1.example.com",
-        s1_token: "********",
+        s1_api_token: "********",
+        crowdstrike_base_url: "https://falcon.example.com",
+        servicenow_base_url: "https://itsm.example.com",
+        jira_base_url: "https://jira.example.com",
+        checkpoint_email_api_url: "https://harmony.example.com",
         rf_llm_provider: "openai",
         rf_llm_model: "gpt-4.1",
         rf_llm_reasoning_effort: "medium",
         rf_llm_base_url: "https://openai.example.com/v1",
         rf_llm_api_key: "********",
         rf_llm_verify_ssl: "true",
+        secret_provider: "hashicorp_vault",
+        vault_url: "https://vault.example.com:8200",
+        vault_token: "********",
+        vault_secret_map: "splunk_token=pam://secret/data/soclens#splunk, s1_token=pam://secret/data/soclens#s1, rf_token=pam://secret/data/soclens#rf",
+        onepassword_url: "https://op-connect.example.com",
+        akeyless_url: "https://akeyless.example.com",
         db_backend: "sqlite",
         db_dsn: "",
       },
@@ -311,604 +296,494 @@ function buildInitMockScript() {
         kill_switch_engaged: false,
         max_tool_steps: 15,
         learning_mode: "manual",
-        env_tenant_fields: ["tenant", "customer", "fi"],
+        env_tenant_fields: ["tenant", "customer_code", "fi"],
         auto_splunk_learning_enabled: true,
         auto_s1_learning_enabled: true,
-        auto_rf_learning_enabled: false,
-        disabled_tools: [],
+        auto_rf_learning_enabled: true,
+        auto_checkpoint_email_learning_enabled: true,
+        auto_knowbe4_learning_enabled: false,
+        auto_servicenow_learning_enabled: true,
+        auto_xmatters_learning_enabled: false,
+        auto_slack_learning_enabled: false,
+        disabled_tools: ["slack_read_channel_history", "github_list_security_alerts"],
         max_identical_tool_calls: 2,
-        max_same_tool_failures: 10,
+        max_same_tool_failures: 8,
       },
       preferences: {
-        minimize_to_tray: true,
-        quit_on_close: false,
-        desktop_notifications: true,
-        timezone: "America/New_York",
-        manual_analyst_id: "alice",
-        show_thinking: true,
-        show_tools: true,
-        show_matched_findings: true,
+        minimize_to_tray: true, quit_on_close: false, desktop_notifications: true,
+        timezone: "UTC", manual_analyst_id: "alice",
+        show_thinking: true, show_tools: true, show_matched_findings: true,
       },
       branding: {
-        app_title: "SOCLens",
-        subtitle: "Native",
-        logo_text: "SL",
-        accent_color: "#5865f2",
-        banner_text: "",
-        banner_tone: "info",
+        app_title: "SOCLens", subtitle: "Native Desktop", logo_text: "SL",
+        accent_color: "#5865f2", banner_text: "", banner_tone: "info",
       },
+      chatGroups: [
+        { id: "grp_active", workspace_id: "ws_default", name: "Active Investigations", color: "#38bdf8", owner: "alice", is_shared: true, sort_order: 1, is_collapsed: false, created_at: minsAgo(240), updated_at: minsAgo(5) },
+      ],
       channels: [
-        {
-          id: "ch_general_hunt",
-          workspace_id: "ws_default",
-          slug: "general-hunt",
-          name: "general-hunt",
-          kind: "hunt_channel",
-          is_shared: true,
-          owner: "system",
-          topic: "7-day IOC & Lateral Movement Sweep",
-          unread_count: 0,
-        },
-        {
-          id: "ch_private_alice",
-          workspace_id: "ws_default",
-          slug: "alice-sandbox",
-          name: "alice-sandbox",
-          kind: "hunt_channel",
-          is_shared: false,
-          owner: "alice",
-          topic: "Private Sigma Validation",
-          unread_count: 0,
-        },
+        { id: "ch_general_hunt", workspace_id: "ws_default", slug: "general-hunt", name: "C2 PowerShell Sweep", kind: "hunt_channel", is_shared: true, share_scope: "team", shared_with: [], group_id: "grp_active", sort_order: 1, is_pinned: true, owner: "alice", topic: "7-day IOC & lateral movement sweep for 203.0.113.42", unread_count: 0 },
+        { id: "ch_lsass_eu", workspace_id: "ws_default", slug: "lsass-containment-eu", name: "LSASS Containment EU", kind: "incident_channel", is_shared: true, share_scope: "users", shared_with: ["alice", "bob"], group_id: "grp_active", sort_order: 2, owner: "alice", topic: "SentinelOne MiniDump triage on northwind-eu", unread_count: 2 },
+        { id: "ch_phish_q4", workspace_id: "ws_default", slug: "phish-wire-q4", name: "Wire Transfer Phish Pivot", kind: "hunt_channel", is_shared: false, share_scope: "private", shared_with: [], group_id: "grp_active", sort_order: 3, owner: "alice", topic: "Vendor impersonation & Harmony quarantine audit", unread_count: 0 },
+        { id: "ch_dm_hunter", workspace_id: "ws_default", slug: "dm-threat-hunter", name: "@threat-hunter", kind: "persona_dm", is_shared: false, share_scope: "private", shared_with: [], group_id: null, sort_order: 4, owner: "alice", persona_id: "persona_hunter", topic: "Direct hunt session with Tier-3 Threat Hunter", unread_count: 1 },
+      ],
+      discoveredTenants: [
+        { tenant_id: "contoso-prod", tenant_field: "customer_code", source: "splunk_es", last_seen_at: minsAgo(4) },
+        { tenant_id: "northwind-eu", tenant_field: "customer_code", source: "sentinel_one", last_seen_at: minsAgo(11) },
+        { tenant_id: "fabrikam-fin", tenant_field: "tenant", source: "checkpoint_harmony_email", last_seen_at: minsAgo(23) },
+        { tenant_id: "meridian-ops", tenant_field: "tenant", source: "crowdstrike", last_seen_at: minsAgo(40) },
       ],
       queueItems: [
-        {
-          id: "alert_es_4821",
-          workspace_id: "ws_default",
-          source: "splunk_es",
-          external_id: "ES-NOTABLE-4821",
-          title: "Encoded PowerShell Staging via WinWord",
-          severity: "high",
-          status: "new",
-          disposition: "undetermined",
-          assignee: "",
-          tenant_id: "contoso-prod",
-          entities: ["win-wks-042.contoso.example", "203.0.113.88", "j.miller"],
-          summary: "winword.exe spawned powershell.exe -enc contacting 203.0.113.88",
-          raw_json: {
-            host: "win-wks-042.contoso.example",
-            user: "j.miller",
-            dest_ip: "203.0.113.88",
-            tenant: "contoso-prod",
-            rule_name: "Encoded PowerShell Staging",
+        mkAlert({
+          id: "ES-NOTABLE-4821", source: "splunk_es", source_label: "Splunk ES", source_category: "siem",
+          fingerprint: "splunk_es:contoso-prod:ps-cradle-203", title: "Encoded PowerShell Staging via WinWord",
+          severity: "high", status: "in_progress", assignee: "alice", tenant_id: "contoso-prod", unread: true, occurred_at: minsAgo(14),
+          entities: ["ws-fin-042.contoso.example", "203.0.113.42", "j.miller@contoso.example"],
+          summary: "winword.exe spawned powershell.exe -EncodedCommand contacting C2 staging host 203.0.113.42.",
+          raw_json: { rule_name: "Endpoint - Encoded PowerShell Staging", host: "ws-fin-042.contoso.example", user: "j.miller@contoso.example", src_ip: "198.51.100.14", dest_ip: "203.0.113.42", customer_code: "contoso-prod", servicenow_ref: "SIR004108", jira_ref: "SEC-1429" },
+          notes: [{ id: "es_note_1", title: "Escalation & Ticket Correlation", text: "Linked ServiceNow SIR004108 and Jira SEC-1429; containment confirmed on ws-fin-042.contoso.example.", author: "alice", created_at: minsAgo(8), source: "splunk_es", kind: "note" }],
+          ai_triage: {
+            status: "ready", verdict: "true_positive", confidence: 94,
+            executive_summary: "Confirmed macro-triggered PowerShell cradle on ws-fin-042.contoso.example (j.miller@contoso.example) reaching malicious C2 203.0.113.42. Linked to ServiceNow SIR004108 and Jira SEC-1429; 0 lateral SMB sessions observed.",
+            reasoning_steps: [
+              { label: "Process Lineage", outcome: "fail", detail: "winword.exe spawned powershell.exe -nop -w hidden -enc on ws-fin-042.contoso.example" },
+              { label: "OSINT & RF Intel", outcome: "fail", detail: "203.0.113.42 scored 88/99 (C2 staging across 4 passive feeds)" },
+              { label: "7d Lateral Sweep", outcome: "pass", detail: "0 SMB/WinRM pivots from j.miller@contoso.example; linked to SIR004108" },
+            ],
+            recommended_disposition: "true_positive", recommended_status: "closed", recommended_action_id: "close_true_positive", recommended_actions: ["close_true_positive"],
+            draft_closeout_note: "Confirmed true positive encoded PowerShell download cradle on ws-fin-042.contoso.example (j.miller@contoso.example) contacting 203.0.113.42. Host containment tracked under ServiceNow SIR004108 and perimeter block under Jira SEC-1429.",
+            matched_memory_ids: ["lrn_contoso_4"], similar_alert_ids: ["CS-FALCON-6208"], triaged_at: minsAgo(6),
           },
-          occurred_at: TWO_HRS_AGO,
-          updated_at: NOW,
-          unread: true,
-        },
-        {
-          id: "alert_s1_9012",
-          workspace_id: "ws_default",
-          source: "sentinel_one",
-          external_id: "S1-THREAT-9012",
-          title: "Suspicious LSASS Memory Read Attempt",
-          severity: "critical",
-          status: "in_progress",
-          disposition: "true_positive",
-          assignee: "alice",
-          tenant_id: "fabrikam-eu",
-          entities: ["srv-dc-01.fabrikam.example", "198.51.100.44"],
-          summary: "Unsigned binary attempted PROCESS_VM_READ against lsass.exe",
-          raw_json: {
-            agent: "srv-dc-01.fabrikam.example",
-            mitigation: "detect",
-            tenant: "fabrikam-eu",
+          evidence: {
+            ui_card_type: "siem_notable",
+            endpoint: { hostname: "ws-fin-042.contoso.example", os_name: "Windows 11 Enterprise", username: "j.miller@contoso.example", process_name: "powershell.exe", parent_process: "winword.exe", command_line: "powershell.exe -nop -w hidden -enc SQBFAFgA...", process_tree: ["explorer.exe", "winword.exe", "powershell.exe"] },
+            network: { src_ip: "198.51.100.14", src_port: 54112, src_host: "ws-fin-042.contoso.example", dest_ip: "203.0.113.42", dest_port: 443, dest_host: "c2-stage2.example", protocol: "TCP", direction: "outbound", action: "allowed", bytes_out: 18420, event_count: 4, rule_name: "Endpoint - Encoded PowerShell Staging", mitre_techniques: ["T1059.001", "T1071.001"] },
+            facts: [{ label: "ServiceNow", value: "SIR004108 (SecOps SIR)", group: "overview" }, { label: "Jira Issue", value: "SEC-1429 (Firewall Block)", group: "overview" }],
+            observables: [
+              { kind: "host", value: "ws-fin-042.contoso.example", role: "src_host", reputation: "suspicious", detail: "Finance workstation" },
+              { kind: "ip", value: "203.0.113.42", role: "dest_ip", reputation: "malicious", detail: "RF Risk 88 · Active C2" },
+              { kind: "email", value: "j.miller@contoso.example", role: "actor", reputation: "benign", detail: "Active AD user" },
+            ],
           },
-          occurred_at: FOUR_HRS_AGO,
-          updated_at: TWO_HRS_AGO,
-          unread: false,
-        },
-        {
-          id: "alert_rf_3301",
-          workspace_id: "ws_default",
-          source: "recorded_future",
-          external_id: "RF-ALERT-3301",
-          title: "Lookalike Domain Registration: login-contoso.example",
-          severity: "medium",
-          status: "new",
-          disposition: "undetermined",
-          assignee: "bob",
-          tenant_id: "contoso-prod",
+        }),
+        mkAlert({
+          id: "S1-THREAT-9014", source: "sentinel_one", source_label: "SentinelOne", source_category: "edr",
+          fingerprint: "sentinel_one:northwind-eu:lsass-minidump", title: "Suspicious LSASS Memory Read via comsvcs.dll MiniDump",
+          severity: "critical", status: "in_progress", disposition: "true_positive", assignee: "alice", tenant_id: "northwind-eu", unread: true, occurred_at: minsAgo(28),
+          entities: ["srv-dc-01.northwind.example", "198.51.100.44"],
+          summary: "rundll32.exe invoked comsvcs.dll MiniDump targeting lsass.exe PID 712 on srv-dc-01.northwind.example.",
+          raw_json: { agent: "srv-dc-01.northwind.example", mitigation: "killed", customer_code: "northwind-eu" },
+          ai_triage: {
+            status: "ready", verdict: "true_positive", confidence: 97,
+            executive_summary: "Active credential dumping attempt via comsvcs.dll MiniDump on domain controller srv-dc-01.northwind.example. SentinelOne killed rundll32.exe.",
+            reasoning_steps: [{ label: "Command Line", outcome: "fail", detail: "rundll32.exe comsvcs.dll, MiniDump 712 full" }],
+            recommended_disposition: "true_positive", recommended_status: "resolved", recommended_action_id: "resolve_tp", recommended_actions: ["resolve_tp"],
+            draft_closeout_note: "Confirmed true positive LSASS credential dump on srv-dc-01.northwind.example. ActiveEDR killed rundll32.exe; host isolated.",
+            matched_memory_ids: [], similar_alert_ids: [], triaged_at: minsAgo(20),
+          },
+          evidence: { ui_card_type: "endpoint_process", facts: [{ label: "MITRE", value: "T1003.001", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "CS-FALCON-6208", source: "crowdstrike", source_label: "CrowdStrike Falcon", source_category: "edr",
+          fingerprint: "crowdstrike:contoso-prod:wmi-lateral", title: "Remote WMI Process Execution via wmiprvse.exe",
+          severity: "high", status: "new", disposition: "true_positive", assignee: "bob", tenant_id: "contoso-prod", unread: true, occurred_at: minsAgo(46),
+          entities: ["srv-app-07.contoso.example", "198.51.100.14", "203.0.113.42"],
+          summary: "wmiprvse.exe spawned cmd.exe probing administrative shares from 198.51.100.14.",
+          raw_json: { device_name: "srv-app-07.contoso.example", tactic: "Lateral Movement", customer_code: "contoso-prod" },
+          ai_triage: {
+            status: "ready", verdict: "true_positive", confidence: 91,
+            executive_summary: "CrowdStrike Falcon flagged remote WMI execution from 198.51.100.14 targeting srv-app-07.contoso.example.",
+            reasoning_steps: [{ label: "Source Correlation", outcome: "fail", detail: "Source 198.51.100.14 matches ES-NOTABLE-4821 workstation" }],
+            recommended_disposition: "true_positive", recommended_status: "closed", recommended_action_id: "close_true_positive", recommended_actions: ["close_true_positive"],
+            draft_closeout_note: "Correlated CrowdStrike WMI lateral probe from 198.51.100.14 with ES-NOTABLE-4821; containment initiated.",
+            matched_memory_ids: [], similar_alert_ids: ["ES-NOTABLE-4821"], triaged_at: minsAgo(40),
+          },
+          evidence: { ui_card_type: "endpoint_process", facts: [{ label: "MITRE", value: "T1047", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "RF-ALERT-5510", source: "recorded_future", source_label: "Recorded Future", source_category: "threat_intel",
+          fingerprint: "recorded_future:contoso-prod:impersonation-domain", title: "Brand Impersonation Domain: login-contoso.example",
+          severity: "high", status: "new", assignee: "", tenant_id: "contoso-prod", unread: true, occurred_at: minsAgo(64),
           entities: ["login-contoso.example", "203.0.113.88"],
-          summary: "Recorded Future Brand Intelligence detected typosquatting domain",
-          raw_json: { domain: "login-contoso.example", risk_score: 78, tenant: "contoso-prod" },
-          occurred_at: FOUR_HRS_AGO,
-          updated_at: FOUR_HRS_AGO,
-          unread: true,
-        },
+          summary: "Recorded Future Brand Intelligence detected typosquatting SSO domain with active TLS certificate and MX record.",
+          raw_json: { domain: "login-contoso.example", risk_score: 86, customer_code: "contoso-prod" },
+          ai_triage: {
+            status: "ready", verdict: "suspicious", confidence: 86,
+            executive_summary: "Newly registered typosquat domain login-contoso.example (RF Risk 86/99) resolves to 203.0.113.88. 0 internal DNS hits.",
+            reasoning_steps: [{ label: "RF Risk Score", outcome: "fail", detail: "Score 86/99 — Brand Impersonation + TLS Cert" }],
+            recommended_disposition: "true_positive", recommended_status: "resolved", recommended_action_id: "resolve_confirmed", recommended_actions: ["resolve_confirmed"],
+            draft_closeout_note: "Confirmed typosquat domain login-contoso.example (203.0.113.88). Submitted DNS sinkhole and registrar takedown.",
+            matched_memory_ids: [], similar_alert_ids: [], triaged_at: minsAgo(55),
+          },
+          evidence: { ui_card_type: "threat_intel", facts: [{ label: "RF Risk", value: "86 / 99", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "SIR004108", source: "servicenow", source_label: "ServiceNow", source_category: "itsm",
+          fingerprint: "servicenow:contoso-prod:sir-c2-egress", title: "SecOps SIR: C2 Staging Host Containment (ws-fin-042.contoso.example)",
+          severity: "high", status: "in_progress", disposition: "true_positive", assignee: "alice", tenant_id: "contoso-prod", occurred_at: minsAgo(78),
+          entities: ["ws-fin-042.contoso.example", "203.0.113.42"],
+          summary: "ServiceNow SecOps incident linked to ES-NOTABLE-4821 tracking endpoint containment and token revocation.",
+          raw_json: { number: "SIR004108", table: "sn_si_incident", priority: "2 - High", linked_notable: "ES-NOTABLE-4821" },
+          ai_triage: {
+            status: "ready", verdict: "true_positive", confidence: 92,
+            executive_summary: "Active ServiceNow SecOps SIR004108 coordinating host isolation on ws-fin-042.contoso.example.",
+            reasoning_steps: [{ label: "CMDB Lookup", outcome: "info", detail: "Matched cmdb_ci ws-fin-042.contoso.example" }],
+            recommended_disposition: "true_positive", recommended_status: "resolved", recommended_action_id: "resolve_incident", recommended_actions: ["resolve_incident"],
+            draft_closeout_note: "Containment and credential rotation confirmed for SIR004108.",
+            matched_memory_ids: [], similar_alert_ids: ["ES-NOTABLE-4821"], triaged_at: minsAgo(70),
+          },
+          evidence: { ui_card_type: "generic_kv", facts: [{ label: "Table", value: "sn_si_incident", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "SEC-1429", source: "jira_cloud", source_label: "Jira Cloud", source_category: "itsm",
+          fingerprint: "jira_cloud:fabrikam-fin:egress-block", title: "Perimeter Firewall Block Request for C2 Subnet 203.0.113.42/32",
+          severity: "medium", status: "in_progress", disposition: "benign_positive", assignee: "bob", tenant_id: "fabrikam-fin", occurred_at: minsAgo(124),
+          entities: ["203.0.113.42", "203.0.113.88"],
+          summary: "Jira Cloud NetSec change ticket tracking emergency egress block for confirmed staging indicators.",
+          raw_json: { key: "SEC-1429", project: "SEC", status: "In Progress" },
+          ai_triage: {
+            status: "ready", verdict: "benign_positive", confidence: 89,
+            executive_summary: "Tracked NetSec remediation ticket SEC-1429 linked to C2 block list update.",
+            reasoning_steps: [{ label: "JQL Scope", outcome: "pass", detail: "Bounded Jira Cloud query verified open NetSec workflow" }],
+            recommended_disposition: "benign_positive", recommended_status: "done", recommended_action_id: "transition_done", recommended_actions: ["transition_done"],
+            draft_closeout_note: "Perimeter egress block rule deployed and verified; transitioning SEC-1429 to Done.",
+            matched_memory_ids: [], similar_alert_ids: [], triaged_at: minsAgo(110),
+          },
+          evidence: { ui_card_type: "generic_kv", facts: [{ label: "Project", value: "SEC (NetSec)", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "CP-EMAIL-3104", source: "checkpoint_harmony_email", source_label: "Check Point Harmony Email", source_category: "email_security",
+          fingerprint: "checkpoint_harmony_email:fabrikam-fin:wire-q4", title: "[Phishing] Urgent Q4 Wire Transfer Instructions Update",
+          severity: "high", status: "new", assignee: "", tenant_id: "fabrikam-fin", unread: true, occurred_at: minsAgo(142),
+          entities: ["billing@vendor-notice.example", "ap-team@fabrikam.example", "wire-verify.example"],
+          summary: "Spoofed vendor billing email failed SPF/DMARC with credential harvesting URL held in Harmony quarantine.",
+          raw_json: { eventId: "CP-EMAIL-3104", state: "Quarantined", tenant: "fabrikam-fin" },
+          ai_triage: {
+            status: "ready", verdict: "true_positive", confidence: 96,
+            executive_summary: "High-confidence BEC phish targeting ap-team@fabrikam.example. SPF/DMARC failed and wire-verify.example flagged 14/90.",
+            reasoning_steps: [{ label: "SPF/DKIM/DMARC", outcome: "fail", detail: "SPF fail, DKIM none, DMARC fail (p=reject)" }],
+            recommended_disposition: "true_positive", recommended_status: "closed", recommended_action_id: "close_malicious_keep_quarantined", recommended_actions: ["close_malicious_keep_quarantined"],
+            draft_closeout_note: "Confirmed true positive BEC phish from billing@vendor-notice.example. Keeping quarantined in Harmony Email.",
+            matched_memory_ids: [], similar_alert_ids: [], triaged_at: minsAgo(135),
+          },
+          evidence: { ui_card_type: "email_security", facts: [{ label: "Quarantine", value: "Held (0 clicks)", group: "overview" }], observables: [] },
+        }),
+        mkAlert({
+          id: "ES-NOTABLE-4859", source: "splunk_es", source_label: "Splunk ES", source_category: "siem",
+          fingerprint: "splunk_es:contoso-prod:vuln-scanner", title: "Scheduled Vulnerability Scanner Port Sweep (198.51.100.25)",
+          severity: "low", status: "new", disposition: "false_positive", assignee: "alice", tenant_id: "contoso-prod", occurred_at: minsAgo(192),
+          entities: ["vuln-scan-01.contoso.example", "198.51.100.25", "192.0.2.40"],
+          summary: "Authorized internal vulnerability scanner executed scheduled TCP sweep matching approved contoso-prod baseline.",
+          raw_json: { src_ip: "198.51.100.25", dest_ip: "192.0.2.40", customer_code: "contoso-prod" },
+          ai_triage: {
+            status: "ready", verdict: "false_positive", confidence: 98,
+            executive_summary: "Matches approved SOC knowledge entry lrn_contoso_1 for authorized Tuesday 02:00Z scanner window.",
+            reasoning_steps: [{ label: "Tenant SOC Memory", outcome: "pass", detail: "Matched approved scanner baseline lrn_contoso_1" }],
+            recommended_disposition: "false_positive", recommended_status: "closed", recommended_action_id: "close_false_positive", recommended_actions: ["close_false_positive"],
+            draft_closeout_note: "Verified authorized scanner 198.51.100.25 matching contoso-prod baseline (lrn_contoso_1); closing false positive.",
+            matched_memory_ids: ["lrn_contoso_1"], similar_alert_ids: [], triaged_at: minsAgo(185),
+          },
+          evidence: { ui_card_type: "siem_notable", facts: [{ label: "Baseline", value: "lrn_contoso_1", group: "overview" }], observables: [] },
+        }),
       ],
       personas: [
-        {
-          id: "persona_hunter",
-          name: "Tier-3 Threat Hunter",
-          handle: "threat-hunter",
-          role_title: "Principal Threat Hunter",
-          system_prompt: "Correlate Splunk ES, SentinelOne DV, and Recorded Future risk intelligence across 7d.",
-          avatar_badge: "TH",
-        },
-        {
-          id: "persona_ir",
-          name: "Incident Commander",
-          handle: "ir-lead",
-          role_title: "IR Triage Lead",
-          system_prompt: "Produce concise 4-line closeout summaries with host, user, IOC, and disposition.",
-          avatar_badge: "IR",
-        },
+        { id: "persona_hunter", name: "Tier-3 Threat Hunter", handle: "threat-hunter", role_title: "Principal Threat Hunter", system_prompt: "Correlate Splunk ES, SentinelOne DV, CrowdStrike, and Recorded Future across 7d.", avatar_badge: "TH" },
+        { id: "persona_ir", name: "Incident Commander", handle: "ir-lead", role_title: "IR Triage Lead", system_prompt: "Produce concise closeout summaries with host, user, IOC, and disposition.", avatar_badge: "IR" },
+        { id: "persona_spl", name: "Detection Engineer", handle: "sigma-eng", role_title: "Sigma & SPL Engineer", system_prompt: "Compile validated read-only SPL, CIM tstats, and SentinelOne S1QL queries.", avatar_badge: "DE" },
       ],
       knowledge: [
-        {
-          id: "lrn_contoso_1",
-          tenant_id: "contoso-prod",
-          tenant_field: "tenant",
-          tenant_scope: "tenant",
-          category: "benign_tool",
-          title: "Authorized Qualys Vulnerability Scanner",
-          lesson: "Scanner 198.51.100.10 executes authorized port sweeps every Tuesday 02:00Z.",
-          status: "approved",
-          source: "manual_ui",
-          tags: ["scanner", "baseline", "splunk_es"],
-          created_at: FOUR_HRS_AGO,
-        },
-        {
-          id: "lrn_fabrikam_2",
-          tenant_id: "fabrikam-eu",
-          tenant_field: "tenant",
-          tenant_scope: "tenant",
-          category: "triage_runbook",
-          title: "Domain Controller LSASS Escalation Policy",
-          lesson: "Any unsigned handle open on lsass.exe on srv-dc-* requires immediate host containment.",
-          status: "pending",
-          source: "chat_learning",
-          tags: ["lsass", "escalation", "sentinel_one"],
-          created_at: TWO_HRS_AGO,
-        },
-        {
-          id: "lrn_global_3",
-          tenant_id: "global",
-          tenant_field: "tenant",
-          tenant_scope: "global",
-          category: "playbook",
-          title: "RFC 2606 / Test-Net IOC Verification",
-          lesson: "Check OSINT 16-feed bundle and Splunk CIM Network_Traffic datamodel for outbound beacons.",
-          status: "approved",
-          source: "manual_ui",
-          tags: ["osint", "c2", "global"],
-          created_at: FOUR_HRS_AGO,
-        },
+        { id: "lrn_contoso_1", tenant_id: "contoso-prod", tenant_field: "customer_code", tenant_scope: "tenant", category: "false_positive", title: "Authorized Vulnerability Scanner Baseline (198.51.100.25)", lesson: "Host vuln-scan-01.contoso.example (198.51.100.25) executes authorized TCP port sweeps Tuesdays 02:00Z across contoso-prod subnets with zero established SMB sessions.", status: "approved", source: "splunk_es", tags: ["scanner", "baseline", "splunk_es"], created_at: minsAgo(260) },
+        { id: "lrn_northwind_2", tenant_id: "northwind-eu", tenant_field: "customer_code", tenant_scope: "tenant", category: "triage_runbook", title: "Domain Controller LSASS Containment Policy", lesson: "Any unsigned handle open or comsvcs.dll MiniDump targeting lsass.exe on srv-dc-*.northwind.example requires immediate SentinelOne containment and ServiceNow SecOps SIR escalation.", status: "pending", source: "chat_learning", tags: ["lsass", "escalation", "sentinel_one"], created_at: minsAgo(25) },
+        { id: "lrn_fabrikam_3", tenant_id: "fabrikam-fin", tenant_field: "tenant", tenant_scope: "tenant", category: "email_baseline", title: "External CPA Audit Encrypted PDF Allowlist", lesson: "Quarterly encrypted PDF packages from audit-partner@partner.example passing SPF/DKIM/DMARC alignment are expected for controller@fabrikam.example.", status: "pending", source: "checkpoint_harmony_email", tags: ["email", "restore-policy", "dmarc"], created_at: minsAgo(75) },
+        { id: "lrn_contoso_4", tenant_id: "contoso-prod", tenant_field: "customer_code", tenant_scope: "tenant", category: "incident_pattern", title: "Macro-Spawned PowerShell C2 Staging Signature", lesson: "winword.exe spawning powershell.exe -EncodedCommand contacting external HTTPS hosts on ws-fin-*.contoso.example is high-confidence true positive; cross-check ServiceNow SIR and Jira NetSec block tickets.", status: "approved", source: "crowdstrike", tags: ["powershell", "macro", "T1059.001"], created_at: minsAgo(190) },
+        { id: "lrn_northwind_5", tenant_id: "northwind-eu", tenant_field: "customer_code", tenant_scope: "tenant", category: "benign_tool", title: "Nightly Signed Backup Agent Snapshot Window", lesson: "Signed backup-agent.exe running under svc-backup@northwind.example between 01:00Z and 02:30Z performs expected VSS shadow copies on srv-app-*.northwind.example.", status: "approved", source: "sentinel_one", tags: ["backup", "vss", "baseline"], created_at: minsAgo(290) },
+        { id: "lrn_meridian_6", tenant_id: "meridian-ops", tenant_field: "tenant", tenant_scope: "tenant", category: "benign_tool", title: "Signed IT Diagnostics Deployment Utility", lesson: "Signed meridian-netdiag.exe launched by it-ops@meridian.example during approved change windows generates expected local DNS lookups with no persistence.", status: "approved", source: "crowdstrike", tags: ["it-ops", "signed-binary", "baseline"], created_at: minsAgo(310) },
+        { id: "lrn_global_7", tenant_id: "global", tenant_field: "tenant", tenant_scope: "global", category: "playbook", title: "16-Feed Passive OSINT & Egress Verification Playbook", lesson: "Correlate external indicators across the 16 passive OSINT feeds and Splunk CIM Network_Traffic datamodel before opening firewall block tasks.", status: "approved", source: "manual_ui", tags: ["osint", "c2", "global"], created_at: minsAgo(420) },
+      ],
+      sigmaLibrary: [
+        { id: "9f3c1e72-4a2b-4d6e-9c12-71a04f290001", title: "Suspicious Encoded PowerShell Execution", level: "high", logsource: "windows/process_creation", mitre_tags: ["attack.execution", "attack.t1059.001"], source_path: "rules/windows/proc_creation_win_powershell_encoded.yml", yaml: "title: Suspicious Encoded PowerShell Execution\\nlevel: high\\n" },
+        { id: "b2d44e10-81c9-4c88-a031-19044d2a0002", title: "LSASS Memory Dump via comsvcs.dll MiniDump", level: "critical", logsource: "windows/process_creation", mitre_tags: ["attack.credential_access", "attack.t1003.001"], source_path: "rules/windows/proc_creation_win_lsass_comsvcs.yml", yaml: "title: LSASS Memory Dump via comsvcs.dll MiniDump\\nlevel: critical\\n" },
+        { id: "c7f19a84-213b-42de-b802-40129c9b0003", title: "Remote WMI Process Spawn via wmiprvse.exe", level: "high", logsource: "windows/process_creation", mitre_tags: ["attack.execution", "attack.t1047"], source_path: "rules/windows/proc_creation_win_wmi_lateral.yml", yaml: "title: Remote WMI Process Spawn via wmiprvse.exe\\nlevel: high\\n" },
       ],
       auditLogs: [
-        {
-          id: "aud_101",
-          actor: "alice",
-          action: "ai.chat.turn",
-          target: "run_hunt_4821",
-          status: "ok",
-          detail: "Completed 7d IOC sweep for 203.0.113.88 across Splunk ES + S1 + RF",
-          created_at: NOW,
-        },
-        {
-          id: "aud_102",
-          actor: "system",
-          action: "spl.guard.blocked",
-          target: "run_hunt_4822",
-          status: "blocked",
-          detail: "Blocked mutating SPL pipe command: | delete",
-          created_at: TWO_HRS_AGO,
-        },
-        {
-          id: "aud_103",
-          actor: "alice",
-          action: "ui.settings.save",
-          target: "profile:default",
-          status: "ok",
-          detail: "Encrypted settings saved to vault",
-          created_at: TWO_HRS_AGO,
-        },
-        {
-          id: "aud_104",
-          actor: "soclens_sync",
-          action: "http.sync.connectors",
-          target: "splunk_es",
-          status: "ok",
-          detail: "Fetched 14 notables from Splunk ES REST endpoint",
-          created_at: FOUR_HRS_AGO,
-        },
+        { id: "aud_201", actor: "alice", action: "spl.guard.blocked", target: "run_hunt_4821", status: "blocked", detail: "Blocked mutating SPL '| delete' (read-only AST guard)", created_at: minsAgo(2) },
+        { id: "aud_202", actor: "alice", action: "ai.tool.splunk_es_list_notables", target: "run_hunt_4821", status: "ok", detail: "Returned 2 Splunk ES notables for IOC 203.0.113.42 in tenant contoso-prod (84ms; StreamingSecretRedactor verified 0 credential leaks).", created_at: minsAgo(3) },
+        { id: "aud_203", actor: "alice", action: "ai.tool.s1_dv_query", target: "run_hunt_4821", status: "ok", detail: "Executed read-only SentinelOne S1QL Deep Visibility query on ws-fin-042.contoso.example (118ms; 3 process events).", created_at: minsAgo(4) },
+        { id: "aud_204", actor: "alice", action: "ai.chat.turn", target: "run_hunt_4821", status: "ok", detail: "Completed 7d multi-source hunt turn (openai/gpt-4.1, 4 read-only tools, tenant=contoso-prod, outbound redaction active).", created_at: minsAgo(5) },
+        { id: "aud_205", actor: "alice", action: "sigma.compile.native", target: "rule_ps_cradle", status: "ok", detail: "Compiled Sigma YAML natively in Rust to Splunk SPL, CIM tstats, ES savedsearches.conf, and SentinelOne S1QL (6ms).", created_at: minsAgo(11) },
+        { id: "aud_206", actor: "soclens_pam", action: "pam.hydrate.memory", target: "pam_vault_sync", status: "ok", detail: "Hydrated 6 pam:// secret references into zeroized process memory from https://vault.example.com:8200 (0 disk writes).", created_at: minsAgo(18) },
+        { id: "aud_207", actor: "alice", action: "ui.queue.closeout", target: "run_close_4859", status: "ok", detail: "Closed false positive vulnerability scanner alert and synced disposition to Splunk ES.", created_at: minsAgo(34) },
+        { id: "aud_208", actor: "soclens_sync", action: "http.sync.connectors", target: "splunk_es", status: "ok", detail: "Synced 8 alerts across Splunk ES, SentinelOne, CrowdStrike, Recorded Future, ServiceNow, and Jira Cloud.", created_at: minsAgo(45) },
+        { id: "aud_209", actor: "system", action: "app.vault.unlock", target: "local_vault", status: "ok", detail: "Unlocked Argon2id/HKDF-SHA512/AES-256-GCM-SIV local vault via OS keyring.", created_at: minsAgo(62) },
       ],
     };
 
     const messagesByKey = {
       "channel:ch_general_hunt:default": [
         {
-          id: "msg_user_1",
-          scope_type: "channel",
-          scope_id: "ch_general_hunt",
-          sub_id: "default",
-          role: "user",
-          author: "alice",
-          content: "Sweep IOC 203.0.113.88 across the last 7 days for contoso-prod.",
-          thinking_steps: [],
-          tool_calls: [],
-          matched_findings: [],
-          created_at: TWO_HRS_AGO,
+          id: "msg_user_1", scope_type: "channel", scope_id: "ch_general_hunt", sub_id: "default", role: "user", author: "alice",
+          content: "Sweep IOC \`203.0.113.42\` across the last 7 days for \`contoso-prod\`, correlate Splunk ES, SentinelOne, and Recorded Future, and check ServiceNow for linked SecOps tickets.",
+          thinking_steps: [], tool_calls: [], matched_findings: [], created_at: minsAgo(7),
         },
         {
-          id: "msg_ai_1",
-          scope_type: "channel",
-          scope_id: "ch_general_hunt",
-          sub_id: "default",
-          role: "assistant",
-          author: "SOCLens AI (openai/gpt-4.1)",
+          id: "msg_ai_1", scope_type: "channel", scope_id: "ch_general_hunt", sub_id: "default", role: "assistant", author: "Tier-3 Threat Hunter (openai/gpt-4.1)",
           content:
-            "### 7-Day Telemetry Findings for \`203.0.113.88\`\\n- **Splunk ES**: Matched notable \`ES-NOTABLE-4821\` on \`win-wks-042.contoso.example\` (\`j.miller\`).\\n- **Recorded Future**: High risk score (82/100), associated with Cobalt Strike staging infrastructure.",
+            "### 7-Day Multi-Source Correlation: \`203.0.113.42\` (\`contoso-prod\`)\\n\\nConfirmed macro-triggered PowerShell C2 staging on \`ws-fin-042.contoso.example\` with linked ServiceNow & Jira tracking:\\n\\n| Source | ID | Asset | Signal | Verdict |\\n| --- | --- | --- | --- | --- |\\n| **Splunk ES** | \`ES-4821\` | \`ws-fin-042.contoso.example\` | \`j.miller\` → \`203.0.113.42:443\` | **TP (94%)** |\\n| **CrowdStrike** | \`CS-6208\` | \`srv-app-07.contoso.example\` | \`wmiprvse.exe\` ← \`198.51.100.14\` | **TP (91%)** |\\n| **Recorded Future** | \`RF-5510\` | \`login-contoso.example\` | Risk **88/99** · C2 staging | **Malicious** |\\n| **ServiceNow** | \`SIR004108\` | \`cmdb_ci: ws-fin-042\` | Owner \`alice\` · Priority 2 | **In Progress** |\\n\\n\`\`\`spl\\nindex=edr customer_code=\\"contoso-prod\\" dest_ip=\\"203.0.113.42\\" | stats count by host, user, process_name\\n\`\`\`",
           thinking_steps: [
-            "Checked tenant isolation for contoso-prod",
-            "Queried Splunk ES notables and Recorded Future IOC intel",
+            "Enforced tenant isolation boundary for contoso-prod (excluded northwind-eu and fabrikam-fin memories)",
+            "Correlated Splunk ES notables, SentinelOne Deep Visibility process trees, and Recorded Future IOC risk",
+            "Checked ServiceNow SecOps SIR tickets and verified read-only SPL validation prior to query execution",
           ],
           tool_calls: [
-            { tool_name: "splunk_es_list_notables", summary: "1 matching notable", status: "ok", duration_ms: 84 },
-            { tool_name: "rf_lookup_ioc_or_cve", summary: "Risk Score 82/100", status: "ok", duration_ms: 112 },
+            { tool_name: "splunk_es_list_notables", summary: "2 matching notables (contoso-prod)", status: "ok", duration_ms: 84 },
+            { tool_name: "s1_dv_query", summary: "winword.exe -> powershell.exe -enc", status: "ok", duration_ms: 118 },
+            { tool_name: "rf_lookup_ioc_or_cve", summary: "203.0.113.42 Risk Score 88/99", status: "ok", duration_ms: 96 },
+            { tool_name: "snow_search_incidents", summary: "Linked SIR004108 (In Progress)", status: "ok", duration_ms: 67 },
           ],
-          matched_findings: ["ES-NOTABLE-4821", "RF-ALERT-3301"],
-          created_at: NOW,
+          matched_findings: ["ES-NOTABLE-4821", "SIR004108", "tenant:contoso-prod -> Macro PowerShell staging baseline matched"],
+          created_at: minsAgo(5),
         },
       ],
-      "queue:alert_es_4821:default": [
+      "queue:ES-NOTABLE-4821:default": [
         {
-          id: "qmsg_1",
-          scope_type: "queue",
-          scope_id: "alert_es_4821",
-          sub_id: "default",
-          role: "assistant",
-          author: "SOCLens AI",
-          content: "Encoded PowerShell launched by winword.exe on win-wks-042.contoso.example. Recommend True Positive containment.",
+          id: "qmsg_1", scope_type: "queue", scope_id: "ES-NOTABLE-4821", sub_id: "default", role: "assistant", author: "SOCLens AI",
+          content: "Encoded PowerShell launched by winword.exe on ws-fin-042.contoso.example contacting 203.0.113.42. Recommend True Positive containment under SIR004108.",
           thinking_steps: ["Correlated process tree winword.exe -> powershell.exe"],
-          tool_calls: [{ tool_name: "local_search_soc_knowledge", summary: "1 tenant rule", status: "ok", duration_ms: 19 }],
-          matched_findings: ["win-wks-042.contoso.example", "203.0.113.88"],
-          created_at: NOW,
+          tool_calls: [{ tool_name: "local_search_soc_knowledge", summary: "1 tenant rule matched", status: "ok", duration_ms: 19 }],
+          matched_findings: ["ws-fin-042.contoso.example", "203.0.113.42", "SIR004108"],
+          created_at: minsAgo(6),
         },
       ],
     };
 
     function assertContract(cond, msg) {
-      if (!cond) {
-        state.contractErrors.push(msg);
-        throw new Error("IPC Contract Violation: " + msg);
-      }
+      if (!cond) { state.contractErrors.push(msg); throw new Error("IPC Contract Violation: " + msg); }
+    }
+
+    function buildProviders() {
+      const stdSt = [{ value: "new", label: "New", is_closed: false }, { value: "in_progress", label: "In Progress", is_closed: false }, { value: "closed", label: "Closed", is_closed: true }];
+      const stdDp = [{ value: "true_positive", label: "True Positive", tone: "danger" }, { value: "benign_positive", label: "Benign Positive", tone: "warn" }, { value: "false_positive", label: "False Positive", tone: "ok" }, { value: "undetermined", label: "Undetermined", tone: "neutral" }];
+      const p = (id, display_name, short_badge, category, ui_card_type, accent_color, statuses, actions) => ({
+        id, display_name, short_badge, category, ui_card_type, accent_color,
+        builtin: true, configured: true, supports_polling: true, supports_writeback: true, statuses, dispositions: stdDp, actions,
+      });
+      return [
+        p("splunk_es", "Splunk ES", "SPLUNK", "siem", "siem_notable", "emerald",
+          [{ value: "new", label: "New (1)", is_closed: false }, { value: "in_progress", label: "In Progress (2)", is_closed: false }, { value: "resolved", label: "Resolved (4)", is_closed: true }, { value: "closed", label: "Closed (5)", is_closed: true }],
+          [mkAct("close_true_positive", "Close as True Positive", "closed", "true_positive"), mkAct("close_false_positive", "Close as False Positive", "closed", "false_positive"), mkAct("close_benign_positive", "Close as Benign Positive", "closed", "benign_positive"), mkAct("mark_in_progress", "Mark In Progress", "in_progress", "undetermined", { kind: "triage", requires_note: false })]),
+        p("sentinel_one", "SentinelOne", "S1", "edr", "endpoint_process", "purple",
+          [{ value: "unresolved", label: "Unresolved", is_closed: false }, { value: "in_progress", label: "In Progress", is_closed: false }, { value: "resolved", label: "Resolved", is_closed: true }],
+          [mkAct("resolve_tp", "Resolve True Positive", "resolved", "true_positive"), mkAct("resolve_fp", "Resolve False Positive", "resolved", "false_positive")]),
+        p("crowdstrike", "CrowdStrike Falcon", "CS", "edr", "endpoint_process", "red", stdSt,
+          [mkAct("close_true_positive", "Close as True Positive", "closed", "true_positive"), mkAct("close_false_positive", "Close as False Positive", "closed", "false_positive")]),
+        p("recorded_future", "Recorded Future", "RF", "threat_intel", "threat_intel", "cyan",
+          [{ value: "new", label: "New", is_closed: false }, { value: "in_progress", label: "Investigating", is_closed: false }, { value: "resolved", label: "Resolved", is_closed: true }],
+          [mkAct("resolve_confirmed", "Resolve Confirmed Alert", "resolved", "true_positive"), mkAct("dismiss_no_action", "Dismiss (No Action)", "resolved", "false_positive")]),
+        p("servicenow", "ServiceNow", "SNOW", "itsm", "generic_kv", "emerald",
+          [{ value: "new", label: "New", is_closed: false }, { value: "in_progress", label: "In Progress", is_closed: false }, { value: "resolved", label: "Resolved", is_closed: true }],
+          [mkAct("resolve_incident", "Resolve Incident", "resolved", "true_positive"), mkAct("close_false_positive", "Close as False Positive", "closed", "false_positive")]),
+        p("jira_cloud", "Jira Cloud", "JIRA", "itsm", "generic_kv", "blue",
+          [{ value: "new", label: "To Do", is_closed: false }, { value: "in_progress", label: "In Progress", is_closed: false }, { value: "done", label: "Done", is_closed: true }],
+          [mkAct("transition_done", "Transition Issue to Done", "done", "true_positive"), mkAct("close_false_positive", "Close as False Positive", "done", "false_positive")]),
+        p("checkpoint_harmony_email", "Check Point Harmony Email", "CP-EMAIL", "email_security", "email_security", "rose", stdSt,
+          [mkAct("close_malicious_keep_quarantined", "Confirm Threat & Keep Quarantined", "closed", "true_positive"), mkAct("restore", "Restore to Mailbox (False Positive)", "closed", "false_positive", { risk_level: "destructive", requires_confirmation: true, confirmation_hint: "Releases quarantined email directly into recipient mailbox." })]),
+      ];
     }
 
     function buildBootstrap() {
+      const ws = { id: "ws_default", name: "Default SOC", slug: "default", backend: state.dbBackend, description: "SOCLens v4.0 Native Desktop" };
       return {
-        workspaces: [
-          {
-            id: "ws_default",
-            name: "Default SOC",
-            slug: "default",
-            backend: state.dbBackend,
-            postgres_url: state.dbDsn || null,
-            description: "SOCLens v4.0 Native Desktop",
-          },
-        ],
-        active_workspace: {
-          id: "ws_default",
-          name: "Default SOC",
-          slug: "default",
-          backend: state.dbBackend,
-          postgres_url: state.dbDsn || null,
-          description: "SOCLens v4.0 Native Desktop",
-        },
-        channels: state.channels,
-        queue_items: state.queueItems,
+        workspaces: [ws], active_workspace: ws, channels: state.channels, chat_groups: state.chatGroups, queue_items: state.queueItems,
         identity: { analyst_id: state.preferences.manual_analyst_id || "alice", display_name: "alice", source: "os_auto" },
-        policy: state.policy,
-        preferences: state.preferences,
-        branding: state.branding,
+        policy: state.policy, preferences: state.preferences, branding: state.branding,
         settings: {
-          splunk_base_url: state.settingsDraft.splunk_base_url,
-          splunk_verify_ssl: true,
-          splunk_ca_bundle: "",
-          s1_base_url: state.settingsDraft.s1_base_url,
-          s1_verify_ssl: true,
-          rf_base_url: "https://rf.example.com",
-          llm_provider: state.settingsDraft.rf_llm_provider || "openai",
-          llm_base_url: state.settingsDraft.rf_llm_base_url,
-          llm_model: state.settingsDraft.rf_llm_model || "gpt-4.1",
-          copilot_transport: "graph",
-          copilot_tenant_id: "",
-          copilot_client_id: "",
-          pam_provider: "none",
-          pam_url: "",
-          pam_mount: "secret",
-          custom_fields: { db_backend: state.dbBackend },
+          splunk_base_url: state.settingsDraft.splunk_base_url, splunk_verify_ssl: true, splunk_ca_bundle: "",
+          s1_base_url: state.settingsDraft.s1_base_url, s1_verify_ssl: true, rf_base_url: "https://rf.example.com",
+          llm_provider: state.settingsDraft.rf_llm_provider || "openai", llm_base_url: state.settingsDraft.rf_llm_base_url, llm_model: state.settingsDraft.rf_llm_model || "gpt-4.1",
+          copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
+          pam_provider: state.settingsDraft.secret_provider || "hashicorp_vault", pam_url: state.settingsDraft.vault_url, pam_mount: "secret",
+          custom_fields: { db_backend: state.dbBackend, splunk_es_user: state.settingsDraft.splunk_es_user },
         },
         active_runs: [],
+        configured_secrets: ["splunk_token", "s1_api_token", "rf_api_token", "crowdstrike_client_secret", "servicenow_password", "jira_api_token", "checkpoint_email_client_secret", "vault_token", "rf_llm_api_key"],
+        secret_sources: { splunk_token: "pam_ref", s1_api_token: "pam_ref", rf_api_token: "pam_ref", crowdstrike_client_secret: "pam_ref", servicenow_password: "pam_ref", jira_api_token: "keyring", checkpoint_email_client_secret: "keyring", vault_token: "keyring", rf_llm_api_key: "keyring" },
+        db_controlled_count: 6, discovered_tenants: state.discoveredTenants,
       };
     }
 
     function buildStructuredSettings() {
+      const d = state.settingsDraft;
       return {
         categories: [
-          { id: "recorded_future", label: "Recorded Future" },
-          { id: "splunk", label: "Splunk" },
-          { id: "sentinelone", label: "SentinelOne" },
-          { id: "ai", label: "AI & LLM" },
-          { id: "database", label: "Database" },
+          { id: "recorded_future", label: "Recorded Future API" }, { id: "splunk", label: "Splunk & Splunk ES" },
+          { id: "sentinelone", label: "SentinelOne EDR" }, { id: "checkpoint_email", label: "Check Point Harmony Email" },
+          { id: "knowbe4", label: "KnowBe4 PhishER / KMSAT" }, { id: "servicenow", label: "ServiceNow ITSM / SecOps SIR" },
+          { id: "xmatters", label: "Everbridge xMatters" }, { id: "slack", label: "Slack (Outbound Web API)" },
+          { id: "wazuh", label: "Wazuh SIEM / XDR" }, { id: "elastic_security", label: "Elastic Security" },
+          { id: "jira_cloud", label: "Jira Cloud" }, { id: "crowdstrike", label: "CrowdStrike Falcon" },
+          { id: "ms_defender_xdr", label: "Microsoft Defender XDR" }, { id: "ms_sentinel", label: "Microsoft Sentinel" },
+          { id: "ai", label: "AI & LLM Settings" }, { id: "secret_manager", label: "Secret Manager (PAM / Vault)" },
+          { id: "osint", label: "OSINT Enrichment APIs" }, { id: "database", label: "Database & Storage" },
         ],
         settings: [
-          {
-            key: "rf_api_token",
-            category: "recorded_future",
-            label: "Recorded Future API Token",
-            secret: true,
-            value_type: "string",
-            value: state.settingsDraft.rf_api_token,
-            configured: true,
-            source: "settings.json",
-            description: "Recorded Future API key",
-            choices: [],
-          },
-          {
-            key: "splunk_base_url",
-            category: "splunk",
-            label: "Splunk Management URL",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.splunk_base_url,
-            configured: true,
-            source: "settings.json",
-            description: "Splunk REST API endpoint",
-            choices: [],
-          },
-          {
-            key: "s1_base_url",
-            category: "sentinelone",
-            label: "SentinelOne Console URL",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.s1_base_url,
-            configured: true,
-            source: "settings.json",
-            description: "SentinelOne management console URL",
-            choices: [],
-          },
-          {
-            key: "rf_llm_provider",
-            category: "ai",
-            label: "Default AI Provider",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_provider,
-            configured: true,
-            source: "settings.json",
-            description: "Default LLM backend",
-            choices: [],
-          },
-          {
-            key: "rf_llm_model",
-            category: "ai",
-            label: "Default AI Model",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_model,
-            configured: true,
-            source: "settings.json",
-            description: "Default LLM model",
-            choices: [],
-          },
-          {
-            key: "rf_llm_reasoning_effort",
-            category: "ai",
-            label: "AI Reasoning Effort",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_reasoning_effort,
-            configured: true,
-            source: "settings.json",
-            description: "Reasoning effort level",
-            choices: ["", "low", "medium", "high"],
-          },
-          {
-            key: "rf_llm_base_url",
-            category: "ai",
-            label: "LLM Base URL",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_base_url,
-            configured: true,
-            source: "settings.json",
-            description: "Custom OpenAI/Ollama gateway URL",
-            choices: [],
-          },
-          {
-            key: "rf_llm_api_key",
-            category: "ai",
-            label: "OpenAI API Key",
-            secret: true,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_api_key,
-            configured: true,
-            source: "settings.json",
-            description: "OpenAI-compatible API key",
-            choices: [],
-          },
-          {
-            key: "rf_llm_verify_ssl",
-            category: "ai",
-            label: "Verify LLM TLS Certificates",
-            secret: false,
-            value_type: "string",
-            value: state.settingsDraft.rf_llm_verify_ssl,
-            configured: true,
-            source: "settings.json",
-            description: "Verify TLS certificates for outbound LLM calls",
-            choices: ["", "true", "false"],
-          },
-          {
-            key: "db_backend",
-            category: "database",
-            label: "Database Backend",
-            secret: false,
-            value_type: "string",
-            value: state.dbBackend,
-            configured: true,
-            source: "settings.json",
-            description: "sqlite or postgres",
-            choices: ["sqlite", "postgres"],
-          },
-          {
-            key: "db_dsn",
-            category: "database",
-            label: "PostgreSQL DSN",
-            secret: true,
-            value_type: "string",
-            value: state.dbDsn,
-            configured: Boolean(state.dbDsn),
-            source: state.dbDsn ? "settings.json" : "default",
-            description: "PostgreSQL connection URI",
-            choices: [],
-          },
+          mkSet("rf_api_token", "recorded_future", "Recorded Future API Token", d.rf_api_token, "pam_ref", "Hydrated in memory via pam://secret/data/soclens#rf.", { secret: true }),
+          mkSet("splunk_base_url", "splunk", "Splunk Management URL", d.splunk_base_url, "db_admin", "Splunk Core & Enterprise Security REST API endpoint.", { db_controlled: true, locked_for_analysts: true }),
+          mkSet("splunk_token", "splunk", "Splunk Bearer Token", d.splunk_token, "pam_ref", "Auto-hydrated via pam://secret/data/soclens#splunk.", { secret: true }),
+          mkSet("splunk_es_user", "splunk", "Splunk ES Default Owner", d.splunk_es_user, "local_vault", "Assigned owner when claiming Splunk ES notables."),
+          mkSet("s1_base_url", "sentinelone", "SentinelOne Console URL", d.s1_base_url, "db_admin", "SentinelOne management & Deep Visibility console URL.", { db_controlled: true }),
+          mkSet("s1_api_token", "sentinelone", "SentinelOne API Token", d.s1_api_token, "pam_ref", "Auto-hydrated via pam://secret/data/soclens#s1.", { secret: true }),
+          mkSet("crowdstrike_base_url", "crowdstrike", "CrowdStrike Falcon API URL", d.crowdstrike_base_url, "db_admin", "CrowdStrike Falcon Alerts v2 endpoint.", { db_controlled: true }),
+          mkSet("servicenow_base_url", "servicenow", "ServiceNow Instance URL", d.servicenow_base_url, "db_admin", "ServiceNow ITSM, CSM Case, RITM, and SecOps SIR URL.", { db_controlled: true }),
+          mkSet("jira_base_url", "jira_cloud", "Jira Cloud Site URL", d.jira_base_url, "local_vault", "Jira Cloud REST API v3 URL for bounded JQL."),
+          mkSet("checkpoint_email_api_url", "checkpoint_email", "Harmony Email SmartAPI URL", d.checkpoint_email_api_url, "local_vault", "Check Point Harmony Email API endpoint."),
+          mkSet("secret_provider", "secret_manager", "Secret Store Provider", d.secret_provider, "db_admin", "Enterprise PAM / Vault backend (HashiCorp Vault, 1Password Connect, Bitwarden, Delinea, Akeyless).", { db_controlled: true, choices: ["none", "hashicorp_vault", "onepassword_connect", "bitwarden", "secret_server", "akeyless"] }),
+          mkSet("vault_url", "secret_manager", "HashiCorp Vault URL", d.vault_url, "db_admin", "Origin-locked HashiCorp Vault / OpenBao HTTPS endpoint (TLS 1.2+ enforced).", { db_controlled: true, locked_for_analysts: true }),
+          mkSet("vault_token", "secret_manager", "HashiCorp Vault Token", d.vault_token, "keyring", "Stored in OS Keyring; never serialized to plaintext config files.", { secret: true }),
+          mkSet("vault_secret_map", "secret_manager", "PAM Reference Mapping (pam://)", d.vault_secret_map, "db_admin", "Zero-disk pam:// references auto-hydrated into zeroized process memory at startup.", { db_controlled: true }),
+          mkSet("onepassword_url", "secret_manager", "1Password Connect URL", d.onepassword_url, "pam", "Optional secondary 1Password Connect server endpoint."),
+          mkSet("akeyless_url", "secret_manager", "Akeyless Gateway URL", d.akeyless_url, "local_vault", "Akeyless API or Gateway HTTPS endpoint."),
+          mkSet("rf_llm_provider", "ai", "Default AI Provider", d.rf_llm_provider, "local_vault", "Default LLM backend"),
+          mkSet("rf_llm_model", "ai", "Default AI Model", d.rf_llm_model, "local_vault", "Default LLM model"),
+          mkSet("rf_llm_reasoning_effort", "ai", "AI Reasoning Effort", d.rf_llm_reasoning_effort, "local_vault", "Reasoning effort level", { choices: ["", "low", "medium", "high"] }),
+          mkSet("rf_llm_base_url", "ai", "LLM Base URL", d.rf_llm_base_url, "local_vault", "OpenAI-compatible gateway URL"),
+          mkSet("rf_llm_api_key", "ai", "OpenAI API Key", d.rf_llm_api_key, "keyring", "OpenAI-compatible API key", { secret: true }),
+          mkSet("rf_llm_verify_ssl", "ai", "Verify LLM TLS Certificates", d.rf_llm_verify_ssl, "local_vault", "Verify TLS certificates for outbound LLM calls", { choices: ["", "true", "false"] }),
+          mkSet("db_backend", "database", "Database Backend", state.dbBackend, "local_vault", "Local-first sqlite or shared team postgres", { choices: ["sqlite", "postgres"] }),
+          mkSet("db_dsn", "database", "PostgreSQL DSN", state.dbDsn, state.dbDsn ? "keyring" : "default", "PostgreSQL TLS connection URI (stored in OS keyring)", { secret: true, configured: Boolean(state.dbDsn) }),
         ],
-        active_profile: state.activeProfile,
-        target_profile: state.activeProfile,
-        profiles: state.profiles,
-        settings_path: "~/.config/soclens/settings.json",
-        encryption_summary: "AES-256-GCM-SIV | local_keyfile",
-        migrated_from_legacy: false,
+        active_profile: state.activeProfile, target_profile: state.activeProfile, profiles: state.profiles,
+        settings_path: "local-vault://default (0600)",
+        encryption_summary: "OS Keyring + Argon2id / HKDF-SHA512 / AES-256-GCM-SIV",
+        migrated_from_legacy: false, db_backend: state.dbBackend, db_controlled_count: 6, hydrated_secrets_count: 9,
       };
     }
 
     let nextCallbackId = 1;
     const callbacks = new Map();
-
+    const eventListeners = new Map();
     window.__SOCLENS_CONTRACT_ERRORS__ = state.contractErrors;
-
-    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-      unregisterListener: () => {},
-    };
-
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (ev, id) => { eventListeners.get(ev)?.delete(id); } };
     window.__TAURI_INTERNALS__ = {
-      transformCallback(cb) {
-        const id = nextCallbackId++;
-        callbacks.set(id, cb);
-        return id;
-      },
-      unregisterCallback(id) {
-        callbacks.delete(id);
-      },
+      callbacks,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+      convertFileSrc: (p) => p,
+      transformCallback(cb, once = false) { const id = nextCallbackId++; callbacks.set(id, { cb, once }); return id; },
+      unregisterCallback(id) { callbacks.delete(id); },
+      runCallback(id, data) { const entry = callbacks.get(id); if (!entry) return; if (entry.once) callbacks.delete(id); entry.cb(data); },
       async invoke(cmd, args = {}) {
-        if (cmd === "plugin:event|listen") return nextCallbackId++;
-        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "plugin:event|listen") {
+          const ev = String(args.event || ""); const id = Number(args.handler || nextCallbackId++);
+          if (!eventListeners.has(ev)) eventListeners.set(ev, new Set());
+          eventListeners.get(ev).add(id); return id;
+        }
+        if (cmd === "plugin:event|unlisten") { eventListeners.get(String(args.event || ""))?.delete(Number(args.eventId || 0)); return null; }
+        if (cmd === "plugin:event|emit") return null;
 
         switch (cmd) {
           case "get_bootstrap_state":
+          case "rehydrate_settings":
             return buildBootstrap();
           case "get_ui_prefs":
-            return { analyst_theme: state.themeId, nav_layout: state.navLayout };
+            return { analyst_theme: state.themeId, nav_layout: state.navLayout, ui_zoom: state.uiZoom, text_scale: state.textScale, queue_prefs: state.queuePrefs };
           case "save_ui_prefs":
             assertContract("themeId" in args && "navLayout" in args, "save_ui_prefs missing themeId/navLayout");
-            state.themeId = args.themeId;
-            state.navLayout = args.navLayout;
+            state.themeId = args.themeId; state.navLayout = args.navLayout;
+            if (args.uiZoom !== undefined) state.uiZoom = args.uiZoom;
+            if (args.textScale !== undefined) state.textScale = args.textScale;
             return null;
+          case "save_queue_ui_prefs":
+            state.queuePrefs = { ...state.queuePrefs, ...(args.prefs || {}) }; return state.queuePrefs;
+          case "list_alert_providers": return buildProviders();
+          case "list_queue_items": return state.queueItems;
+          case "fetch_alert_notes": return state.queueItems.find((q) => q.id === args.alertId) || null;
+          case "find_similar_alerts": {
+            const target = state.queueItems.find((q) => q.id === args.alertId);
+            return target ? state.queueItems.filter((q) => q.id === "CS-FALCON-6208" && q.id !== target.id) : [];
+          }
+          case "get_alert_threads":
+            return [{ id: "default", alert_id: args.alertId, title: "Initial Triage", created_by: "alice", created_at: minsAgo(10) }];
+          case "get_alert_event_url":
+            return "https://splunk.example.com:8000/en-US/app/SplunkEnterpriseSecuritySuite/incident_review";
           case "get_chat_messages":
             return messagesByKey[args.scopeType + ":" + args.scopeId + ":" + args.subId] || [];
-          case "get_live_chat_states":
-            return [];
-          case "list_active_runs":
-            return [];
-          case "list_personas":
-            return state.personas;
+          case "get_live_chat_states": return [];
+          case "list_active_runs": return [];
+          case "list_chat_groups": return state.chatGroups;
+          case "list_chat_skills": return [];
+          case "list_available_tools": return [];
+          case "get_chat_tool_config": return { tools_enabled: true, mode: "all", enabled_tools: [], disabled_tools: [] };
+          case "mark_channel_read": return state.channels.find((c) => c.id === args.channelId) || null;
+          case "list_known_analysts": return ["alice", "bob", "claire"];
+          case "list_personas": return state.personas;
           case "upsert_persona":
-            assertContract("persona" in args, "upsert_persona missing persona wrapper");
-            return args.persona;
+            assertContract("persona" in args, "upsert_persona missing persona wrapper"); return args.persona;
           case "list_ai_models":
             return {
-              default_provider: "openai",
-              default_model: "gpt-4.1",
-              provider_defaults: { openai: "gpt-4.1", anthropic: "claude-sonnet-4-20250514", ollama: "llama3.1:8b" },
+              default_provider: "openai", default_model: "gpt-4.1",
+              provider_defaults: { openai: "gpt-4.1", anthropic: "claude-sonnet-4-20250514", gemini: "gemini-2.5-pro", ollama: "qwen2.5:14b" },
               providers: [
                 { provider: "openai", ok: true, models: ["gpt-4.1", "gpt-4o", "o3-mini"], base_url: "https://openai.example.com/v1" },
                 { provider: "anthropic", ok: true, models: ["claude-sonnet-4-20250514"], base_url: "https://anthropic.example.com" },
-                { provider: "ollama", ok: true, models: ["llama3.1:8b", "qwen2.5:14b"], base_url: "http://127.0.0.1:11434" },
-                { provider: "gemini", ok: true, models: ["gemini-2.5-pro"], base_url: "" },
+                { provider: "gemini", ok: true, models: ["gemini-2.5-pro"], base_url: "https://gemini.example.com" },
+                { provider: "ollama", ok: true, models: ["qwen2.5:14b", "llama3.1:8b"], base_url: "http://127.0.0.1:11434" },
               ],
             };
           case "test_connector_health":
             return [
-              { id: "recorded_future", label: "Recorded Future", status: "configured", ok: true, detail: "RF token ready" },
-              { id: "splunk", label: "Splunk Core", status: "configured", ok: true, detail: "https://splunk.example.com:8089" },
-              { id: "splunk_es", label: "Splunk ES", status: "configured", ok: true, detail: "ES notables ready" },
-              { id: "sentinelone", label: "SentinelOne", status: "configured", ok: true, detail: "https://s1.example.com" },
-              { id: "database", label: "Database", status: "healthy", ok: true, detail: state.dbBackend + " active pool" },
-              { id: "ai", label: "LLM Provider", status: "configured", ok: true, detail: "openai/gpt-4.1" },
+              { id: "splunk_es", label: "Splunk ES", status: "healthy", ok: true, detail: "splunk.example.com:8089", configured: true, latency_ms: 42 },
+              { id: "sentinel_one", label: "SentinelOne", status: "healthy", ok: true, detail: "s1.example.com", configured: true, latency_ms: 58 },
+              { id: "crowdstrike", label: "CrowdStrike", status: "healthy", ok: true, detail: "falcon.example.com", configured: true, latency_ms: 51 },
+              { id: "recorded_future", label: "Recorded Future", status: "healthy", ok: true, detail: "rf.example.com", configured: true, latency_ms: 74 },
+              { id: "servicenow", label: "ServiceNow", status: "healthy", ok: true, detail: "itsm.example.com", configured: true, latency_ms: 49 },
+              { id: "jira_cloud", label: "Jira Cloud", status: "healthy", ok: true, detail: "jira.example.com", configured: true, latency_ms: 63 },
+              { id: "secret_manager", label: "HashiCorp Vault", status: "healthy", ok: true, detail: "vault.example.com:8200", configured: true, latency_ms: 29 },
+              { id: "ai", label: "LLM Provider", status: "healthy", ok: true, detail: "openai/gpt-4.1", configured: true, latency_ms: 86 },
             ];
-          case "get_structured_settings":
-            return buildStructuredSettings();
+          case "get_structured_settings": return buildStructuredSettings();
           case "save_structured_settings":
-            assertContract(
-              typeof args.profile === "string" &&
-              typeof args.updates === "object" &&
-              Array.isArray(args.clearKeys),
-              "save_structured_settings invalid args: " + JSON.stringify(Object.keys(args)),
-            );
+            assertContract(typeof args.profile === "string" && typeof args.updates === "object" && Array.isArray(args.clearKeys), "save_structured_settings invalid args");
             Object.assign(state.settingsDraft, args.updates);
             if (args.updates.db_backend) state.dbBackend = args.updates.db_backend;
             if (args.updates.db_dsn !== undefined) state.dbDsn = args.updates.db_dsn;
             return buildBootstrap();
           case "save_settings":
-            assertContract(
-              "payload" in args && Object.keys(args).length === 1 && args.payload && typeof args.payload === "object",
-              "save_settings MUST wrap args under { payload }, got keys: " + JSON.stringify(Object.keys(args)),
-            );
+            assertContract("payload" in args && Object.keys(args).length === 1 && args.payload && typeof args.payload === "object", "save_settings MUST wrap args under { payload }");
             if (args.payload.policy) state.policy = args.payload.policy;
             if (args.payload.preferences) state.preferences = args.payload.preferences;
             if (args.payload.branding) state.branding = args.payload.branding;
             return buildBootstrap();
-          case "test_database_connection":
-            assertContract("postgresUrl" in args && "dbBackend" in args, "test_database_connection missing keys");
-            return {
-              ok: true,
-              dialect: args.dbBackend || "sqlite",
-              detail: args.dbBackend === "postgres"
-                ? "PostgreSQL connection verified (migrations & LISTEN/NOTIFY ready)."
-                : "Local-first SQLite backend ready.",
-            };
-          case "configure_database_backend":
-            assertContract("postgresUrl" in args, "configure_database_backend missing postgresUrl");
-            if (args.postgresUrl) {
-              state.dbBackend = "postgres";
-              state.dbDsn = args.postgresUrl;
-              return "PostgreSQL verified & saved (restart SOCLens to switch active pool).";
-            }
-            state.dbBackend = "sqlite";
-            state.dbDsn = "";
-            return "Reverted to local-first SQLite backend.";
-          case "get_alert_threads":
-            return [
-              { id: "default", alert_id: args.alertId, title: "Initial Triage", created_by: "system", created_at: NOW },
-            ];
+          case "list_splunk_es_users":
+            return [{ username: "alice", realname: "Alice Morgan (Tier-3)", email: "alice@soc.example", roles: ["ess_admin"] }];
+          case "list_admin_controlled_settings": return [];
+          case "sync_connectors_now": return 0;
+          case "sync_connectors_detailed": return { total_synced: 0, tenants_discovered: state.discoveredTenants.length, sources: [] };
+          case "test_database_connection": return { ok: true, dialect: args.dbBackend || "sqlite", detail: "Local-first SQLite backend ready." };
+          case "configure_database_backend": return "Local-first SQLite backend active.";
+          case "list_discovered_tenants": return state.discoveredTenants;
           case "list_knowledge":
-            return args.statusFilter
-              ? state.knowledge.filter((k) => k.status === args.statusFilter)
-              : state.knowledge;
-          case "list_audit_logs":
-            return state.auditLogs;
-          case "list_sigma_library":
-            return [];
+            return args.statusFilter ? state.knowledge.filter((k) => k.status === args.statusFilter) : state.knowledge;
+          case "list_audit_logs": return state.auditLogs;
+          case "list_sigma_library": return state.sigmaLibrary;
+          case "convert_sigma":
+            return [{
+              title: "Suspicious Encoded PowerShell Execution",
+              rule_id: "9f3c1e72-4a2b-4d6e-9c12-71a04f290001",
+              level: "high",
+              status: "test",
+              mitre_tags: ["attack.execution", "attack.t1059.001"],
+              logsource_summary: "windows / process_creation",
+              spl: 'index=main (Image="*\\\\powershell.exe" OR Image="*\\\\pwsh.exe") (CommandLine="* -enc *" OR CommandLine="* -EncodedCommand *")\\n| table _time, host, user, Image, CommandLine',
+              cim_tstats: '| tstats summariesonly=true count from datamodel=Endpoint.Processes where (Processes.process_name="powershell.exe" OR Processes.process_name="pwsh.exe") (Processes.process="* -enc *" OR Processes.process="* -EncodedCommand *") by Processes.dest, Processes.user, Processes.process_name',
+              savedsearch_stanza: '[SOCLens - Suspicious Encoded PowerShell Execution]\\nsearch = index=main (Image="*\\\\powershell.exe" OR Image="*\\\\pwsh.exe") CommandLine="* -enc *"\\ncron_schedule = */15 * * * *\\naction.notable = 1\\naction.notable.param.security_domain = endpoint',
+              s1ql: 'ObjectType = "Process" AND SrcProcName In Contains AnyCase ("powershell.exe", "pwsh.exe")\\nAND SrcProcCmdLine Contains AnyCase (" -enc ", " -EncodedCommand ")',
+              warnings: [],
+            }];
+          case "dry_run_splunk_query":
+            return { ok: true, read_only: true, reason: "SPL passed strict read-only AST guard." };
           case "set_kill_switch":
-            state.killSwitch = Boolean(args.engaged);
-            state.policy.kill_switch_engaged = state.killSwitch;
-            return state.killSwitch;
+            state.killSwitch = Boolean(args.engaged); state.policy.kill_switch_engaged = state.killSwitch; return state.killSwitch;
           default:
-            return null;
+            state.contractErrors.push("Unhandled IPC command: " + cmd); return null;
         }
       },
     };
@@ -917,9 +792,7 @@ function buildInitMockScript() {
 
 async function run() {
   if (!CHROME_BIN || !fs.existsSync(CHROME_BIN)) {
-    throw new Error(
-      `Chromium binary not found (${CHROME_BIN || "unset"}). Set SOCLENS_CHROME_BIN to a valid Chromium executable.`,
-    );
+    throw new Error(`Chromium binary not found (${CHROME_BIN || "unset"}). Set SOCLENS_CHROME_BIN.`);
   }
   const distIndex = path.join(UI_DIR, "dist", "index.html");
   if (!fs.existsSync(distIndex)) {
@@ -928,7 +801,6 @@ async function run() {
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "soclens-cdp-"));
-
   const viteBin = path.join(UI_DIR, "node_modules", "vite", "bin", "vite.js");
   const previewProc = spawn(
     process.execPath,
@@ -941,18 +813,11 @@ async function run() {
 
   try {
     await waitForHttp(`http://127.0.0.1:${PREVIEW_PORT}/`);
-
     chromeProc = spawn(
       CHROME_BIN,
       [
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu",
-        "--disable-dev-shm-usage",
-        `--remote-debugging-port=${CDP_PORT}`,
-        `--user-data-dir=${userDataDir}`,
-        "--window-size=1440,900",
-        "about:blank",
+        "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+        `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${userDataDir}`, "--window-size=1440,900", "about:blank",
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -960,9 +825,7 @@ async function run() {
     await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/list`);
     const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
     const pageTarget = targets.find((t) => t.type === "page") || targets[0];
-    if (!pageTarget?.webSocketDebuggerUrl) {
-      throw new Error("No CDP page target found");
-    }
+    if (!pageTarget?.webSocketDebuggerUrl) throw new Error("No CDP page target found");
 
     ws = new MinimalWebSocketClient(pageTarget.webSocketDebuggerUrl);
     await ws.connect();
@@ -970,20 +833,12 @@ async function run() {
     const runtimeErrors = [];
     ws.onEvent((method, params) => {
       if (method === "Runtime.exceptionThrown") {
-        const desc =
-          params?.exceptionDetails?.exception?.description ||
-          params?.exceptionDetails?.text ||
-          "Uncaught exception";
-        runtimeErrors.push(`pageerror: ${desc}`);
+        runtimeErrors.push(`pageerror: ${params?.exceptionDetails?.exception?.description || params?.exceptionDetails?.text || "Uncaught exception"}`);
       } else if (method === "Runtime.consoleAPICalled" && params?.type === "error") {
-        const txt = (params.args || []).map((a) => a.value ?? a.description ?? "").join(" ");
-        runtimeErrors.push(`console.error: ${txt}`);
+        runtimeErrors.push(`console.error: ${(params.args || []).map((a) => a.value ?? a.description ?? "").join(" ")}`);
       } else if (method === "Log.entryAdded" && params?.entry?.level === "error") {
         const entryUrl = params.entry.url || "";
-        const isFavicon404 =
-          entryUrl.endsWith("/favicon.ico") &&
-          String(params.entry.text || "").includes("404");
-        if (!isFavicon404) {
+        if (!(entryUrl.endsWith("/favicon.ico") && String(params.entry.text || "").includes("404"))) {
           runtimeErrors.push(`log.error (${entryUrl}): ${params.entry.text}`);
         }
       }
@@ -992,36 +847,20 @@ async function run() {
     await ws.send("Page.enable");
     await ws.send("Runtime.enable");
     await ws.send("Log.enable");
-    await ws.send("Emulation.setDeviceMetricsOverride", {
-      width: 1440,
-      height: 900,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await ws.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: buildInitMockScript(),
-    });
+    await ws.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: DEVICE_SCALE, mobile: false });
+    await ws.send("Page.addScriptToEvaluateOnNewDocument", { source: buildInitMockScript() });
     await ws.send("Page.navigate", { url: `http://127.0.0.1:${PREVIEW_PORT}/` });
 
     const evalJs = async (expression) => {
-      const res = await ws.send("Runtime.evaluate", {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-      });
-      if (res?.exceptionDetails) {
-        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
-      }
+      const res = await ws.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (res?.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
       return res?.result?.value;
     };
 
     const waitForText = async (needle, timeoutMs = 8000) => {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
-        const ok = await evalJs(
-          `document.body && document.body.innerText.includes(${JSON.stringify(needle)})`,
-        );
-        if (ok) return;
+        if (await evalJs(`document.body && document.body.innerText.includes(${JSON.stringify(needle)})`)) return;
         await sleep(100);
       }
       throw new Error(`Timed out waiting for text: ${needle}`);
@@ -1029,8 +868,8 @@ async function run() {
 
     const clickText = async (selector, textMatch) => {
       const box = await evalJs(`(() => {
-        const els = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
-        const target = els.find((el) => (el.textContent || "").includes(${JSON.stringify(textMatch)}));
+        const target = Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
+          .find((el) => (el.textContent || "").includes(${JSON.stringify(textMatch)}));
         if (!target) return null;
         target.scrollIntoView({ block: "center", inline: "center" });
         const r = target.getBoundingClientRect();
@@ -1042,127 +881,116 @@ async function run() {
       await ws.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x, y: box.y, button: "left", clickCount: 1 });
     };
 
+    const clickNav = (label) => clickText('header nav[aria-label="Primary Views"] button', label);
+    const dismissStatusBanner = async () => {
+      await evalJs(`(() => { const b = Array.from(document.querySelectorAll("button")).find((x) => (x.textContent || "").trim() === "Dismiss"); if (b) b.click(); })()`);
+      await sleep(80);
+    };
     const pressEscape = async () => {
       await ws.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await ws.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     };
-
     const capture = async (filename) => {
-      await sleep(250);
+      await evalJs(`if (document.activeElement instanceof HTMLElement) document.activeElement.blur();`);
+      await sleep(280);
       const { data } = await ws.send("Page.captureScreenshot", { format: "png" });
       const outPath = path.join(OUT_DIR, filename);
       fs.writeFileSync(outPath, Buffer.from(data, "base64"));
-      console.log(`[screenshot] ${outPath}`);
+      console.log(`[screenshot] ${outPath} (${(fs.statSync(outPath).size / 1024).toFixed(1)} KB)`);
       return outPath;
+    };
+    const selectTheme = async (themeLabel) => {
+      await clickNav("User Settings");
+      await waitForText("Appearance & Theme");
+      await clickText("aside button", "Appearance & Theme");
+      await waitForText(themeLabel);
+      await clickText("main button", themeLabel);
+      await sleep(200);
     };
 
     await waitForText("AI Threat Hunt");
-    await waitForText("ES-NOTABLE-4821");
+    await waitForText("ES-4821");
 
     const captured = [];
-    // 1. AI Threat Hunt
+
+    // 1. 02_ai_threat_hunt_dark.png — AI Threat Hunt (Alt+1)
+    await clickText("details summary", "Reasoning (3)");
+    await waitForText("splunk_es_list_notables");
     captured.push(await capture("02_ai_threat_hunt_dark.png"));
 
-    // 2. Queue & Closeout with Inspector open
-    await clickText("button", "Queue & Closeout");
+    // 2. 01_queue_closeout_dark.png — Unified Security Queue & Closeout (Alt+2) with Inspector open
+    await clickNav("Queue & Closeout");
     await waitForText("Encoded PowerShell Staging via WinWord");
-    await clickText("tr", "Encoded PowerShell Staging via WinWord");
-    await waitForText("Alert Details");
+    await clickText("tbody tr", "Encoded PowerShell Staging via WinWord");
+    await waitForText("Approve & Close in Splunk ES");
     captured.push(await capture("01_queue_closeout_dark.png"));
-
-    // Close drawer via Escape before switching
     await pressEscape();
-    await sleep(100);
+    await sleep(120);
 
-    // 3. Knowledge Base
-    await clickText("button", "Knowledge");
+    // 3. 03_knowledge_base_dark.png — Per-Tenant SOC Institutional Knowledge Base (Alt+6)
+    await clickNav("Knowledge");
     await waitForText("SOC Institutional Knowledge");
+    await waitForText("Authorized Vulnerability Scanner Baseline");
     captured.push(await capture("03_knowledge_base_dark.png"));
 
-    // 4. Admin Workbench (AI Policy & Tools)
-    await clickText("button", "Admin");
+    // 4. 04_sigma_studio_dark.png — Native Rust Sigma Studio (Admin -> 2. Detections & Sigma)
+    await clickNav("Admin");
     await waitForText("SOCLens Admin Workbench");
+    await clickText("button", "Convert Sigma");
+    await waitForText("Splunk ES savedsearches.conf");
+    await waitForText("SentinelOne S1QL");
+    await dismissStatusBanner();
+    captured.push(await capture("04_sigma_studio_dark.png"));
+
+    // 5. 05_admin_workbench_dark.png — Admin Workbench (Admin -> 4. AI Policy & Tools (DB))
     await clickText('[role="tab"]', "4. AI Policy & Tools (DB)");
     await waitForText("Allowlisted Read-Only Agent Tools");
-    captured.push(await capture("04_admin_workbench_dark.png"));
+    await waitForText("AI Kill Switch Engaged");
+    captured.push(await capture("05_admin_workbench_dark.png"));
 
-    // 4b. Admin Settings & DB Sync inside Admin window
-    await clickText('[role="tab"]', "5. Admin Settings & DB Sync");
-    await waitForText("Admin Settings & DB Sync");
-    await waitForText("Default AI Provider");
-    captured.push(await capture("04b_admin_settings_menu_dark.png"));
+    // 6. 06_settings_connectors_pam_dark.png — User Settings (Alt+3) Connector Health Strip + PAM (pam://)
+    await clickNav("User Settings");
+    await waitForText("STORE ENCRYPTED");
+    await clickText("aside button", "Secret Manager (PAM / Vault)");
+    await waitForText("PAM Reference Mapping (pam://)");
+    await dismissStatusBanner();
+    captured.push(await capture("06_settings_connectors_pam_dark.png"));
 
-    // 5. User Settings (Health Strip + AI dropdowns)
-    await clickText("button", "User Settings");
-    await waitForText("Recorded Future API Token");
-    await clickText("aside button", "AI & LLM");
-    await waitForText("AI Provider, Model & Reasoning Defaults");
-    // Exercise AI settings dropdowns + Refresh Models
-    await clickText('button[role="combobox"]', "OpenAI / OpenAI-Compatible");
-    await sleep(120);
-    await waitForText("Anthropic Claude");
-    await pressEscape();
-    await sleep(100);
-    await clickText("button", "Refresh Models");
-    await waitForText("Discovered 3 model(s) for openai");
-    captured.push(await capture("05_settings_policy_dark.png"));
-
-    // 5b. User Settings Database & DSN (switch to postgres, Test DB Connection, Save & Apply DSN)
-    await clickText("aside button", "Database");
-    await waitForText("Database Engine & PostgreSQL DSN");
-    // Open Radix Select for Database Backend and pick postgres
-    await clickText('button[role="combobox"]', "sqlite");
-    await sleep(150);
-    await clickText('[role="option"]', "postgres");
-    await waitForText("Dialect: postgres");
-    await evalJs(`(() => {
-      const input = document.querySelector('input[placeholder*="postgres://"]');
-      if (!input) return;
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-      setter.call(input, "postgres://soclens:demo-pass@db.example.com:5432/soclens");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-    await clickText("button", "Test DB Connection");
-    await waitForText("Connection Verified");
-    await clickText("button", "Save & Apply DSN");
-    await waitForText("PostgreSQL verified & saved");
-    captured.push(await capture("05b_settings_dsn_dark.png"));
-
-    // 6. Expanded Logs
-    await clickText("button", "Expanded Logs");
+    // 7. 07_forensic_logs_dark.png — Expanded Forensic Logs (Alt+5) with OCSF v1.3.0 mapping
+    await clickNav("Expanded Logs");
     await waitForText("Log & Audit Event Stream");
-    captured.push(await capture("06_forensic_logs_dark.png"));
+    await clickText('[role="tab"]', "2. Detail & Payload");
+    await waitForText("OCSF v1.3.0 Canonical Mapping");
+    captured.push(await capture("07_forensic_logs_dark.png"));
 
-    // 7. Retro Win98 on Queue & Closeout (with first row focused & Alert Details open)
-    await clickText("button", "User Settings");
-    await waitForText("Appearance & Theme");
-    await clickText("aside button", "Appearance & Theme");
-    await waitForText("Windows 98 Classic");
-    await clickText("button", "Windows 98 Classic");
-    await clickText("button", "Queue & Closeout");
+    // 8. 08_theme_light_modern.png — GitHub Light on Unified Queue & Closeout
+    await selectTheme("GitHub Light");
+    await clickNav("Queue & Closeout");
+    await waitForText("Unified Security Queue");
+    await dismissStatusBanner();
+    captured.push(await capture("08_theme_light_modern.png"));
+
+    // 9. 09_retro_win98.png — Windows 98 Classic on Unified Queue & Closeout with Inspector open
+    await selectTheme("Windows 98 Classic");
+    await clickNav("Queue & Closeout");
     await waitForText("Unified Security Queue");
     await clickText("tbody tr", "Encoded PowerShell Staging via WinWord");
-    await waitForText("Alert Details");
-    captured.push(await capture("07_retro_win98.png"));
+    await waitForText("Approve & Close in Splunk ES");
+    await dismissStatusBanner();
+    captured.push(await capture("09_retro_win98.png"));
     await pressEscape();
-    await sleep(100);
+    await sleep(120);
 
-    // 8. Retro Pip-Boy on Knowledge Base
-    await clickText("button", "User Settings");
-    await clickText("aside button", "Appearance & Theme");
-    await waitForText("Pip-Boy 3000");
-    await clickText("button", "Pip-Boy 3000");
-    await clickText("button", "Knowledge");
+    // 10. 10_retro_pipboy.png — Pip-Boy 3000 on Knowledge Base
+    await selectTheme("Pip-Boy 3000");
+    await clickNav("Knowledge");
     await waitForText("SOC Institutional Knowledge");
-    captured.push(await capture("08_retro_pipboy.png"));
+    await dismissStatusBanner();
+    captured.push(await capture("10_retro_pipboy.png"));
 
     const contractErrors = await evalJs(`window.__SOCLENS_CONTRACT_ERRORS__ || []`);
-    if (contractErrors.length > 0) {
-      throw new Error(`IPC Contract errors during flow: ${contractErrors.join("; ")}`);
-    }
-    if (runtimeErrors.length > 0) {
-      throw new Error(`Browser console/page errors during flow: ${runtimeErrors.join("; ")}`);
-    }
+    if (contractErrors.length > 0) throw new Error(`IPC Contract errors: ${contractErrors.join("; ")}`);
+    if (runtimeErrors.length > 0) throw new Error(`Browser console/page errors: ${runtimeErrors.join("; ")}`);
 
     console.log(`[ok] Captured ${captured.length} screenshots with 0 console/page/contract errors.`);
   } finally {
@@ -1173,7 +1001,4 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+run().catch((err) => { console.error(err); process.exit(1); });
