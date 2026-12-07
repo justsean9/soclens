@@ -32,7 +32,7 @@ const fn build_readonly_tool_catalog() -> [ToolDefinition; TOTAL_READONLY_TOOLS]
 static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
     build_readonly_tool_catalog();
 
-/// Canonical 69 allowlisted read-only SOC tools (35 core + 34 Top-25 integration tools)
+/// Canonical 73 allowlisted read-only SOC tools (35 core + 38 Top-25 integration tools)
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/views/admin/AiPolicyPanel.tsx`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
@@ -53,10 +53,10 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_contains_69_unique_readonly_tools() {
-        assert_eq!(READONLY_TOOL_CATALOG.len(), 69);
+    fn catalog_contains_73_unique_readonly_tools() {
+        assert_eq!(READONLY_TOOL_CATALOG.len(), 73);
         let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 69);
+        assert_eq!(names.len(), 73);
 
         // Existing core tools preserved
         assert!(is_known_readonly_tool("sigma_convert_rule"));
@@ -66,6 +66,10 @@ mod tests {
         // Representative new Top-25 tools present
         for expected in [
             "snow_search_incidents",
+            "snow_lookup_contacts",
+            "snow_lookup_products",
+            "snow_list_catalog_items",
+            "snow_search_cases_ritms",
             "xm_list_on_call",
             "slack_read_thread",
             "wazuh_search_vulns",

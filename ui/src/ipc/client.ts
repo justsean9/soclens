@@ -31,8 +31,13 @@ import type {
   ProposedLearningItem,
   ProviderDescriptor,
   QueueUiPrefs,
+  ServiceNowCatalogItemDetailResult,
+  ServiceNowEscalateAndCloseRequest,
+  ServiceNowEscalateAndCloseResult,
   ServiceNowEscalationRequest,
   ServiceNowEscalationResult,
+  ServiceNowHydrateOptionsResult,
+  ServiceNowHydrateRequest,
   ShareScope,
   SigmaConversionOutput,
   SigmaConversionProfile,
@@ -272,6 +277,52 @@ export const soclensApi = {
     if (args.impact !== undefined) payload.impact = args.impact;
     if (args.confirmed !== undefined) payload.confirmed = args.confirmed;
     return ipcInvoke<ServiceNowEscalationResult>("escalate_alert_to_servicenow", payload);
+  },
+  hydrateServiceNowOptions: (args?: ServiceNowHydrateRequest) => {
+    const payload: Record<string, unknown> = {};
+    if (args?.table !== undefined) payload.table = args.table;
+    if (args?.query !== undefined) payload.query = args.query;
+    if (args?.accountSysId !== undefined) payload.accountSysId = args.accountSysId;
+    if (args?.limit !== undefined) payload.limit = args.limit;
+    return ipcInvoke<ServiceNowHydrateOptionsResult>("hydrate_servicenow_options", payload);
+  },
+  getServiceNowCatalogItem: (catItemSysId: string) =>
+    ipcInvoke<ServiceNowCatalogItemDetailResult>("get_servicenow_catalog_item", { catItemSysId }),
+  escalateToServiceNowAndCloseSource: (args: ServiceNowEscalateAndCloseRequest) => {
+    const payload: Record<string, unknown> = {
+      alertId: args.alertId,
+      table: args.table,
+      shortDescription: args.shortDescription,
+      description: args.description,
+      closeSource: args.closeSource,
+    };
+    if (args.aiDescription !== undefined) payload.aiDescription = args.aiDescription;
+    if (args.workNotes !== undefined) payload.workNotes = args.workNotes;
+    if (args.accountSysId !== undefined) payload.accountSysId = args.accountSysId;
+    if (args.contactSysId !== undefined) payload.contactSysId = args.contactSysId;
+    if (args.callerSysId !== undefined) payload.callerSysId = args.callerSysId;
+    if (args.requestedForSysId !== undefined) payload.requestedForSysId = args.requestedForSysId;
+    if (args.productSysId !== undefined) payload.productSysId = args.productSysId;
+    if (args.cmdbCiSysId !== undefined) payload.cmdbCiSysId = args.cmdbCiSysId;
+    if (args.assignmentGroupSysId !== undefined) payload.assignmentGroupSysId = args.assignmentGroupSysId;
+    if (args.assignedToSysId !== undefined) payload.assignedToSysId = args.assignedToSysId;
+    if (args.category !== undefined) payload.category = args.category;
+    if (args.subcategory !== undefined) payload.subcategory = args.subcategory;
+    if (args.contactType !== undefined) payload.contactType = args.contactType;
+    if (args.urgency !== undefined) payload.urgency = args.urgency;
+    if (args.impact !== undefined) payload.impact = args.impact;
+    if (args.catItemSysId !== undefined) payload.catItemSysId = args.catItemSysId;
+    if (args.catalogVariables !== undefined) payload.catalogVariables = args.catalogVariables;
+    if (args.extraFields !== undefined) payload.extraFields = args.extraFields;
+    if (args.sourceActionId !== undefined) payload.sourceActionId = args.sourceActionId;
+    if (args.sourceStatus !== undefined) payload.sourceStatus = args.sourceStatus;
+    if (args.sourceDisposition !== undefined) payload.sourceDisposition = args.sourceDisposition;
+    if (args.confirmedSnow !== undefined) payload.confirmedSnow = args.confirmedSnow;
+    if (args.confirmedSource !== undefined) payload.confirmedSource = args.confirmedSource;
+    return ipcInvoke<ServiceNowEscalateAndCloseResult>(
+      "escalate_to_servicenow_and_close_source",
+      payload,
+    );
   },
   getXMattersOnCall: (group?: string) => {
     const payload: Record<string, unknown> = {};

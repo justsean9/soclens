@@ -86,12 +86,16 @@ export const READONLY_TOOL_GROUPS: ReadOnlyToolGroup[] = [
   },
   {
     id: "servicenow",
-    label: "ServiceNow ITSM / SIR",
+    label: "ServiceNow CSM / RITM / ITSM / SIR",
     tools: [
       { name: "snow_search_incidents", group: "servicenow", label: "ServiceNow Search Incidents", description: "Search ServiceNow ITSM (incident) or SecOps SIR (sn_si_incident) tickets via Table API." },
       { name: "snow_get_incident", group: "servicenow", label: "ServiceNow Get Incident", description: "Fetch a single ServiceNow incident record along with sys_journal_field notes history." },
       { name: "snow_lookup_ci", group: "servicenow", label: "ServiceNow Lookup CMDB CI", description: "Query ServiceNow CMDB configuration items (cmdb_ci) by hostname, IP, or FQDN." },
       { name: "snow_lookup_user", group: "servicenow", label: "ServiceNow Lookup User", description: "Look up user profile, department, and group metadata in ServiceNow sys_user." },
+      { name: "snow_lookup_contacts", group: "servicenow", label: "ServiceNow Lookup Contacts", description: "Look up ServiceNow CSM accounts (customer_account / core_company) and contacts (customer_contact)." },
+      { name: "snow_lookup_products", group: "servicenow", label: "ServiceNow Lookup Products", description: "Query ServiceNow CMDB product models (cmdb_model) by name, model number, or manufacturer." },
+      { name: "snow_list_catalog_items", group: "servicenow", label: "ServiceNow List Catalog Items", description: "List ServiceNow Service Catalog items (sc_cat_item) and variable schemas for RITM workflows." },
+      { name: "snow_search_cases_ritms", group: "servicenow", label: "ServiceNow Search Cases & RITMs", description: "Search ServiceNow CSM Cases (sn_customerservice_case) and Requested Items (sc_req_item) via Table API." },
     ],
   },
   {

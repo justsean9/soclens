@@ -16,6 +16,8 @@ pub(super) fn trio_and_free_provider_descriptors() -> Vec<ProviderDescriptor> {
                 act("resolve_incident", "Resolve Incident", "closeout", "safe", "resolved", "true_positive", ""),
                 act("close_false_positive", "Close as False Positive", "closeout", "safe", "closed", "false_positive", ""),
                 act("add_work_note", "Add Work Note", "triage", "safe", "in_progress", "undetermined", ""),
+                act("escalate_case", "Escalate to CSM Case", "remediation", "safe", "in_progress", "true_positive", ""),
+                act("escalate_ritm", "Escalate to Service Catalog RITM", "remediation", "safe", "in_progress", "true_positive", ""),
                 act("escalate_sir", "Escalate to SecOps SIR", "remediation", "moderate", "in_progress", "true_positive", "Creates or escalates a ServiceNow SecOps SIR (sn_si_incident) record."),
             ],
         ),

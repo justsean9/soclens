@@ -1,7 +1,12 @@
 use super::{auto_learn, choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 
 const SNOW_AUTH_MODES: &[&str] = &["basic", "oauth2_client_credentials", "oauth2_password"];
-const SNOW_TABLES: &[&str] = &["incident", "sn_si_incident"];
+const SNOW_TABLES: &[&str] = &[
+    "incident",
+    "sn_customerservice_case",
+    "sc_req_item",
+    "sn_si_incident",
+];
 const XM_AUTH_MODES: &[&str] = &["api_key", "basic", "oauth2"];
 
 /// Company trio (ServiceNow, xMatters, Slack) + self-hosted open SIEM / CTI / IR specs.
@@ -51,10 +56,24 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
     choice(
         "servicenow_table",
         "servicenow",
-        "ServiceNow Incident Table",
+        "ServiceNow Default Table",
         "incident",
-        "Target incident table (ITSM incident or SecOps sn_si_incident).",
+        "Default target table (incident, sn_customerservice_case, sc_req_item, or sn_si_incident).",
         SNOW_TABLES,
+    ),
+    text(
+        "servicenow_default_assignment_group",
+        "servicenow",
+        "ServiceNow Default Assignment Group",
+        "",
+        "Optional default assignment group sys_id or name for new ServiceNow tickets.",
+    ),
+    text(
+        "servicenow_default_category",
+        "servicenow",
+        "ServiceNow Default Category",
+        "",
+        "Optional default category value for new ServiceNow cases and incidents.",
     ),
     verify_ssl(
         "servicenow_verify_ssl",

@@ -1,6 +1,18 @@
+import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviderCatalog";
 import type {
   ConnectorHealthCard,
+  ServiceNowAccountOption,
+  ServiceNowAssigneeOption,
+  ServiceNowCatalogItemDetailResult,
+  ServiceNowCatalogItemOption,
+  ServiceNowChoiceOption,
+  ServiceNowCiOption,
+  ServiceNowContactOption,
+  ServiceNowEscalateAndCloseResult,
   ServiceNowEscalationResult,
+  ServiceNowGroupOption,
+  ServiceNowHydrateOptionsResult,
+  ServiceNowProductOption,
   SettingCategoryInfo,
   SlackChannelInfo,
   SlackChannelListResult,
@@ -54,6 +66,85 @@ export const DEV_PREVIEW_HEALTH_CARDS: ConnectorHealthCard[] = [
   { id: "slack", label: "Slack", status: "healthy", ok: true, detail: "slack-api.example", configured: true, latency_ms: 38 },
 ];
 
+const MOCK_ACCOUNTS: ServiceNowAccountOption[] = [
+  { sys_id: "acct_acme", name: "Acme Corporation", number: "ACCT0001042", source_table: "customer_account" },
+  { sys_id: "acct_globex", name: "Globex Europe Ltd", number: "ACCT0002088", source_table: "customer_account" },
+  { sys_id: "acct_fabrikam", name: "Fabrikam Financial", number: "ACCT0003015", source_table: "core_company" },
+];
+
+const MOCK_CONTACTS: ServiceNowContactOption[] = [
+  { sys_id: "cnt_jdoe", name: "Jordan Doe", email: "j.doe@acme.example", title: "Security Manager", phone: "+1-555-0101", account_sys_id: "acct_acme", account_name: "Acme Corporation", source_table: "customer_contact" },
+  { sys_id: "cnt_mchen", name: "Marcus Chen", email: "m.chen@acme.example", title: "SecOps Engineer", phone: "+1-555-0102", account_sys_id: "acct_acme", account_name: "Acme Corporation", source_table: "customer_contact" },
+  { sys_id: "cnt_hlind", name: "Hanna Lindholm", email: "h.lindholm@globex.example", title: "IT Infrastructure Lead", phone: "+46-555-0190", account_sys_id: "acct_globex", account_name: "Globex Europe Ltd", source_table: "customer_contact" },
+  { sys_id: "cnt_rsilva", name: "Rafael Silva", email: "r.silva@fabrikam.example", title: "SOC Liaison", phone: "+1-555-0144", account_sys_id: "acct_fabrikam", account_name: "Fabrikam Financial", source_table: "sys_user" },
+];
+
+const MOCK_PRODUCTS: ServiceNowProductOption[] = [
+  { sys_id: "prod_s1", name: "Managed EDR — SentinelOne", model_number: "MDR-S1-ENT", manufacturer: "SentinelOne", class_name: "cmdb_software_product_model" },
+  { sys_id: "prod_splunk", name: "Managed SIEM — Splunk ES", model_number: "MSIEM-SPL-ES", manufacturer: "Splunk", class_name: "cmdb_software_product_model" },
+  { sys_id: "prod_email", name: "Email Defense — Harmony", model_number: "MED-CP-HEC", manufacturer: "Check Point", class_name: "cmdb_software_product_model" },
+];
+
+const MOCK_GROUPS: ServiceNowGroupOption[] = [
+  { sys_id: "grp_soc_t2", name: "SOC Tier-2 Escalations", description: "Managed SOC escalation queue" },
+  { sys_id: "grp_ir", name: "Incident Response", description: "Major incident containment & forensics" },
+  { sys_id: "grp_iam", name: "Identity & Access Operations", description: "Account lockout & credential rotation" },
+];
+
+const MOCK_ASSIGNEES: ServiceNowAssigneeOption[] = [
+  { sys_id: "usr_elena", name: "Elena Vance", email: "evance@soc.example", title: "Senior IR Analyst" },
+  { sys_id: "usr_marcus", name: "Marcus Chen", email: "mchen@soc.example", title: "Tier-2 SOC Lead" },
+  { sys_id: "usr_priya", name: "Priya Patel", email: "ppatel@soc.example", title: "CSM Technical Lead" },
+];
+
+const MOCK_CIS: ServiceNowCiOption[] = [
+  { sys_id: "ci_ws_fin_042", name: "WS-FIN-042.example", fqdn: "ws-fin-042.acme.example", ip_address: "198.51.100.10", class_name: "cmdb_ci_computer" },
+  { sys_id: "ci_srv_app_19", name: "SRV-APP-19.example", fqdn: "srv-app-19.globex.example", ip_address: "198.51.100.19", class_name: "cmdb_ci_win_server" },
+];
+
+const MOCK_CATALOG_ITEMS: ServiceNowCatalogItemOption[] = [
+  { sys_id: "cat_host_iso", name: "Endpoint Containment & Remediation", short_description: "Isolate compromised endpoint and collect triage package.", category: "Security Operations" },
+  { sys_id: "cat_cred_rot", name: "Emergency Credential Rotation", short_description: "Revoke active sessions and rotate compromised account credentials.", category: "Identity & Access" },
+  { sys_id: "cat_fw_block", name: "Perimeter Firewall IOC Block", short_description: "Add malicious C2 IP/domain to egress block list.", category: "Network Security" },
+];
+
+const MOCK_CHOICES: Record<string, ServiceNowChoiceOption[]> = {
+  category: [
+    { value: "security", label: "Security", dependent_value: "" },
+    { value: "product", label: "Product", dependent_value: "" },
+    { value: "technical", label: "Technical", dependent_value: "" },
+    { value: "inquiry", label: "Inquiry", dependent_value: "" },
+  ],
+  subcategory: [
+    { value: "malware_c2", label: "Malware / C2", dependent_value: "security" },
+    { value: "phishing", label: "Phishing / BEC", dependent_value: "security" },
+    { value: "credential_access", label: "Credential Access", dependent_value: "security" },
+    { value: "agent_health", label: "Agent / Sensor Issue", dependent_value: "product" },
+    { value: "tuning_request", label: "Detection Tuning", dependent_value: "technical" },
+    { value: "general_question", label: "General Inquiry", dependent_value: "inquiry" },
+  ],
+  contact_type: [
+    { value: "alert", label: "Alert / SIEM", dependent_value: "" },
+    { value: "email", label: "Email", dependent_value: "" },
+    { value: "phone", label: "Phone", dependent_value: "" },
+    { value: "self-service", label: "Self-Service Portal", dependent_value: "" },
+  ],
+  urgency: [
+    { value: "1", label: "1 - Critical", dependent_value: "" },
+    { value: "2", label: "2 - High", dependent_value: "" },
+    { value: "3", label: "3 - Medium", dependent_value: "" },
+    { value: "4", label: "4 - Low", dependent_value: "" },
+    { value: "5", label: "5 - Planning", dependent_value: "" },
+  ],
+  impact: [
+    { value: "1", label: "1 - Enterprise", dependent_value: "" },
+    { value: "2", label: "2 - Site / Department", dependent_value: "" },
+    { value: "3", label: "3 - Single User / Host", dependent_value: "" },
+    { value: "4", label: "4 - Minor", dependent_value: "" },
+    { value: "5", label: "5 - Informational", dependent_value: "" },
+  ],
+};
+
 function sanitizeSlackSlug(raw: string): string {
   const cleaned = raw
     .toLowerCase()
@@ -62,10 +153,63 @@ function sanitizeSlackSlug(raw: string): string {
   return (cleaned || "inc-soc-alert").slice(0, 80);
 }
 
-export function buildTrioDevPreviewHandlers(): Record<
-  string,
-  (args: Record<string, unknown>) => unknown
-> {
+function matchesQuery(q: string, fields: string[]): boolean {
+  if (!q) return true;
+  return fields.some((f) => f.toLowerCase().includes(q));
+}
+
+function inferSourceForPreview(alertId: string, explicitSource?: string): string {
+  const s = (explicitSource ?? "").trim().toLowerCase();
+  if (s) return s;
+  const id = alertId.trim().toLowerCase();
+  if (id.startsWith("cp-email") || id.startsWith("alert_cp")) return "checkpoint_harmony_email";
+  if (id.startsWith("misp") || id.startsWith("alert_misp")) return "misp";
+  if (id.startsWith("wiz") || id.startsWith("alert_wiz")) return "wiz";
+  if (id.startsWith("kb4") || id.startsWith("alert_kb4")) return "knowbe4_phisher";
+  return "";
+}
+
+function previewSourceRequiresConfirm(
+  source: string,
+  actionId: string,
+  status: string,
+  disposition: string,
+): boolean {
+  const src = source.trim().toLowerCase();
+  const actId = actionId.trim().toLowerCase();
+  const st = status.trim().toLowerCase();
+  const disp = disposition.trim().toLowerCase();
+  if (src === "misp" && disp === "false_positive") return true;
+  if (src === "wiz" && st === "rejected") return true;
+  if (src === "checkpoint_harmony_email" && disp === "false_positive") return true;
+  const prov = src ? DEFAULT_BUILT_IN_PROVIDERS.find((p) => p.id === src) : undefined;
+  if (prov) {
+    const spec = prov.actions.find((x) => x.id === actId);
+    return Boolean(spec?.requires_confirmation || spec?.risk_level === "destructive");
+  }
+  return Boolean(
+    actId &&
+      DEFAULT_BUILT_IN_PROVIDERS.some((p) =>
+        p.actions.some((x) => x.id === actId && (x.requires_confirmation || x.risk_level === "destructive")),
+      ),
+  );
+}
+
+export interface TrioDevPreviewOptions {
+  getAlertSource?: (alertId: string) => string | undefined;
+  closeSourceAlert?: (args: {
+    alertId: string;
+    actionId: string;
+    status: string;
+    disposition: string;
+    comment: string;
+    confirmedSource: boolean;
+  }) => { closed: boolean; synced: boolean; message: string };
+}
+
+export function buildTrioDevPreviewHandlers(
+  options?: TrioDevPreviewOptions,
+): Record<string, (args: Record<string, unknown>) => unknown> {
   let snowCounter = 4100;
   let xmCounter = 810;
   const slackChannels: SlackChannelInfo[] = [
@@ -75,6 +219,158 @@ export function buildTrioDevPreviewHandlers(): Record<
   ];
 
   return {
+    hydrate_servicenow_options: (a): ServiceNowHydrateOptionsResult => {
+      const table = String(a.table || "sn_customerservice_case");
+      const q = String(a.query || "").trim().toLowerCase();
+      const accountSysId = String(a.accountSysId || "").trim();
+      const limit = typeof a.limit === "number" && a.limit > 0 ? a.limit : 50;
+
+      const accounts = MOCK_ACCOUNTS.filter((x) => matchesQuery(q, [x.name, x.number])).slice(0, limit);
+      const contacts = MOCK_CONTACTS.filter(
+        (x) =>
+          (!accountSysId || x.account_sys_id === accountSysId) &&
+          matchesQuery(q, [x.name, x.email, x.title, x.account_name]),
+      ).slice(0, limit);
+      const products = MOCK_PRODUCTS.filter((x) =>
+        matchesQuery(q, [x.name, x.model_number, x.manufacturer]),
+      ).slice(0, limit);
+      const groups = MOCK_GROUPS.filter((x) => matchesQuery(q, [x.name, x.description])).slice(0, limit);
+      const assignees = MOCK_ASSIGNEES.filter((x) => matchesQuery(q, [x.name, x.email, x.title])).slice(0, limit);
+      const cis = MOCK_CIS.filter((x) => matchesQuery(q, [x.name, x.fqdn, x.ip_address])).slice(0, limit);
+      const catalog_items = MOCK_CATALOG_ITEMS.filter((x) =>
+        matchesQuery(q, [x.name, x.short_description, x.category]),
+      ).slice(0, limit);
+
+      return {
+        ok: true,
+        table,
+        accounts,
+        contacts,
+        products,
+        groups,
+        assignees,
+        cis,
+        catalog_items,
+        choices: MOCK_CHOICES,
+        warnings: [],
+        message: `Hydrated ${accounts.length} account(s), ${contacts.length} contact(s), ${products.length} product(s), ${catalog_items.length} catalog item(s) for ${table}.`,
+      };
+    },
+    get_servicenow_catalog_item: (a): ServiceNowCatalogItemDetailResult => {
+      const catItemSysId = String(a.catItemSysId || "");
+      const item = MOCK_CATALOG_ITEMS.find((c) => c.sys_id === catItemSysId);
+      if (!item) {
+        return {
+          ok: false,
+          sys_id: catItemSysId,
+          name: "",
+          short_description: "",
+          variables: [],
+          message: `Catalog item '${catItemSysId}' not found.`,
+        };
+      }
+      if (catItemSysId === "cat_cred_rot") {
+        return {
+          ok: true,
+          sys_id: item.sys_id,
+          name: item.name,
+          short_description: item.short_description,
+          variables: [
+            { name: "affected_account", label: "Affected User / Service Account", field_type: "single_line_text", mandatory: true, default_value: "", reference: "sys_user", choices: [] },
+            { name: "revoke_mfa", label: "Revoke Active MFA Sessions", field_type: "select_box", mandatory: true, default_value: "yes", reference: "", choices: [{ value: "yes", label: "Yes — Immediate Revoke" }, { value: "no", label: "No — Password Only" }] },
+            { name: "justification", label: "SOC Escalation Context", field_type: "multi_line_text", mandatory: false, default_value: "", reference: "", choices: [] },
+          ],
+          message: `Loaded 3 variable(s) for ${item.name}.`,
+        };
+      }
+      return {
+        ok: true,
+        sys_id: item.sys_id,
+        name: item.name,
+        short_description: item.short_description,
+        variables: [
+          { name: "target_host", label: "Target Hostname / IP", field_type: "single_line_text", mandatory: true, default_value: "", reference: "cmdb_ci", choices: [] },
+          { name: "containment_action", label: "Containment Mode", field_type: "select_box", mandatory: true, default_value: "network_isolate", reference: "", choices: [{ value: "network_isolate", label: "Network Isolate Host" }, { value: "triage_only", label: "Collect Forensic Triage Only" }] },
+          { name: "notify_owner", label: "Notify Asset Owner", field_type: "checkbox", mandatory: false, default_value: "true", reference: "", choices: [] },
+        ],
+        message: `Loaded 3 variable(s) for ${item.name}.`,
+      };
+    },
+    escalate_to_servicenow_and_close_source: (a): ServiceNowEscalateAndCloseResult => {
+      const table = String(a.table || "sn_customerservice_case");
+      const deny = (message: string): ServiceNowEscalateAndCloseResult => ({
+        ok: false, snow_ok: false, snow_table: table, snow_sys_id: "", snow_number: "",
+        snow_request_number: "", snow_url: "", closing_note: "", source_closed: false,
+        source_synced: false, source_message: "", message,
+      });
+      if (table === "sn_si_incident" && a.confirmedSnow !== true) {
+        return deny("Explicit confirmation is required before escalating to ServiceNow SecOps SIR (sn_si_incident).");
+      }
+      const alertId = String(a.alertId ?? "");
+      const sourceActionId = String(a.sourceActionId ?? "close_true_positive");
+      const sourceStatus = String(a.sourceStatus ?? "closed");
+      const sourceDisposition = String(a.sourceDisposition ?? "true_positive");
+      if (a.closeSource === true) {
+        const src = inferSourceForPreview(alertId, options?.getAlertSource?.(alertId) ?? String(a.source ?? ""));
+        if (previewSourceRequiresConfirm(src, sourceActionId, sourceStatus, sourceDisposition) && a.confirmedSource !== true) {
+          return deny(`Explicit confirmation is required before closing source alert '${alertId}' (${src || sourceActionId}).`);
+        }
+      }
+      snowCounter += 1;
+      const prefix =
+        table === "sn_customerservice_case"
+          ? "CS"
+          : table === "sc_req_item"
+            ? "RITM"
+            : table === "sn_si_incident"
+              ? "SIR"
+              : "INC";
+      const number = `${prefix}00${snowCounter}`;
+      const reqNumber = table === "sc_req_item" ? `REQ00${snowCounter}` : "";
+      const sysId = `sys_${table}_${snowCounter}`;
+      const rawAi = String(a.aiDescription ?? a.shortDescription ?? "").trim().replace(/\.+$/, "");
+      const closingNote = rawAi ? `${rawAi}. Escalated via ${number}` : `Escalated via ${number}`;
+
+      let sourceClosed = false;
+      let sourceSynced = false;
+      let sourceMessage = "Source alert left open (closeSource=false).";
+      if (a.closeSource === true) {
+        if (options?.closeSourceAlert) {
+          const closedRes = options.closeSourceAlert({
+            alertId: String(a.alertId ?? ""),
+            actionId: String(a.sourceActionId ?? "close_true_positive"),
+            status: String(a.sourceStatus ?? "closed"),
+            disposition: String(a.sourceDisposition ?? "true_positive"),
+            comment: closingNote,
+            confirmedSource: a.confirmedSource === true,
+          });
+          sourceClosed = closedRes.closed;
+          sourceSynced = closedRes.synced;
+          sourceMessage = closedRes.message;
+        } else {
+          sourceClosed = true;
+          sourceSynced = true;
+          sourceMessage = `Closed alert ${String(a.alertId ?? "")} (${String(a.sourceStatus ?? "closed")}) with SNOW reference ${number}.`;
+        }
+      }
+
+      return {
+        ok: a.closeSource === true ? sourceClosed : true,
+        snow_ok: true,
+        snow_table: table,
+        snow_sys_id: sysId,
+        snow_number: number,
+        snow_request_number: reqNumber,
+        snow_url: `instance.service-now.example/nav_to.do?uri=${table}.do?sys_id=${sysId}`,
+        closing_note: closingNote,
+        source_closed: sourceClosed,
+        source_synced: sourceSynced,
+        source_message: sourceMessage,
+        message: reqNumber
+          ? `Created ServiceNow ${table} ${number} (Parent ${reqNumber}).`
+          : `Created ServiceNow ${table} ${number}.`,
+      };
+    },
     escalate_alert_to_servicenow: (a): ServiceNowEscalationResult => {
       const table = String(a.table || "incident");
       if (table === "sn_si_incident" && a.confirmed !== true) {

@@ -207,6 +207,8 @@ export const DEFAULT_BUILT_IN_PROVIDERS: ProviderDescriptor[] = [
       actSpec("resolve_incident", "Resolve Incident", "closeout", "safe", "resolved", "true_positive"),
       actSpec("close_false_positive", "Close as False Positive", "closeout", "safe", "closed", "false_positive"),
       actSpec("add_work_note", "Add Work Note", "triage", "safe", "in_progress", "undetermined"),
+      actSpec("escalate_case", "Escalate to CSM Case", "remediation", "safe", "in_progress", "true_positive"),
+      actSpec("escalate_ritm", "Escalate to RITM", "remediation", "safe", "in_progress", "true_positive"),
       actSpec("escalate_sir", "Escalate to SecOps SIR", "remediation", "moderate", "in_progress", "true_positive", "Creates or escalates a ServiceNow SecOps SIR (sn_si_incident) record."),
     ],
   ),

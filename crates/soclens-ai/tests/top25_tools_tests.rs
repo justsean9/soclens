@@ -22,9 +22,9 @@ use top25_support::{
 };
 
 #[tokio::test]
-async fn all_69_catalog_tools_have_declarations_and_live_dispatch() {
+async fn all_73_catalog_tools_have_declarations_and_live_dispatch() {
     let dir = TempDir::new().unwrap();
-    let engine = StorageEngine::connect_sqlite(&dir.path().join("all69.db"))
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("all73.db"))
         .await
         .unwrap();
     let ks = make_kill_switch(false);
@@ -36,8 +36,8 @@ async fn all_69_catalog_tools_have_declarations_and_live_dispatch() {
         .iter()
         .filter_map(|d| d.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(READONLY_TOOL_CATALOG.len(), 69);
-    assert_eq!(decl_names.len(), 69);
+    assert_eq!(READONLY_TOOL_CATALOG.len(), 73);
+    assert_eq!(decl_names.len(), 73);
 
     for tool in READONLY_TOOL_CATALOG {
         assert!(decl_names.contains(tool.name), "missing decl {}", tool.name);
@@ -75,7 +75,7 @@ async fn all_69_catalog_tools_have_declarations_and_live_dispatch() {
     let logs = audit_repo::list_audit_logs(&engine.pool, 200)
         .await
         .unwrap();
-    assert_eq!(logs.len(), 69);
+    assert_eq!(logs.len(), 73);
 }
 
 #[tokio::test]

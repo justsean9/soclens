@@ -21,6 +21,9 @@ pub mod studios;
 pub mod studios_knowledge;
 pub mod trio_actions;
 pub(crate) mod trio_actions_slack;
+pub mod trio_actions_snow;
+pub(crate) mod trio_actions_snow_hydrate;
+pub(crate) mod trio_actions_snow_types;
 pub(crate) mod trio_actions_xm;
 pub mod ui_prefs;
 
@@ -38,6 +41,8 @@ mod queue_v2_tests;
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
+#[cfg(test)]
+mod snow_workflow_tests;
 #[cfg(test)]
 mod top25_contract_tests;
 #[cfg(test)]

@@ -43,7 +43,7 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "jira_jql_filter",
         "jira_cloud",
         "Jira JQL Filter",
-        "ORDER BY updated DESC",
+        "updated >= -30d ORDER BY updated DESC",
         "Bounded JQL filter for /rest/api/3/search/jql queries.",
     ),
     verify_ssl("jira_verify_ssl", "jira_cloud", "Jira SSL Verification"),

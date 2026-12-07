@@ -1,17 +1,26 @@
 use super::handlers_external::connector_http_options;
 use super::helpers::{
-    arg_first_str, arg_limit, arg_opt_str, arg_u32, err_out, missing_arg_out, not_configured_out,
-    ok_out, secret_str, setting_or_default, setting_str, verify_ssl_flag,
+    arg_first_str, arg_limit, arg_opt_str, arg_u32, blocked_out, err_out, missing_arg_out,
+    not_configured_out, ok_out, secret_str, setting_or_default, setting_str, verify_ssl_flag,
 };
-use super::tenant_filter::{filter_snow_incidents_for_tenant, guard_snow_incident_detail};
+use super::tenant_filter::{
+    filter_snow_contacts_for_tenant, filter_snow_incidents_for_tenant, guard_snow_incident_detail,
+};
 use super::ToolExecutionOutput;
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
-use soclens_connectors::servicenow::{ServiceNowAuthMode, ServiceNowConfig, ServiceNowConnector};
+use soclens_connectors::servicenow::{
+    validate_servicenow_table, validate_snow_hex_sys_id, ServiceNowAuthMode, ServiceNowConfig,
+    ServiceNowConnector,
+};
 use soclens_connectors::slack::{SlackConfig, SlackConnector};
 use soclens_connectors::xmatters::{XMattersAuthMode, XMattersConfig, XMattersConnector};
 
 fn build_servicenow(params: &ChatTurnParams) -> Option<ServiceNowConnector> {
+    let enabled = setting_str(params, "servicenow_enabled");
+    if enabled.eq_ignore_ascii_case("false") || enabled == "0" {
+        return None;
+    }
     let instance_url = setting_str(params, "servicenow_instance_url");
     if instance_url.is_empty() {
         return None;
@@ -188,6 +197,89 @@ pub(crate) async fn execute_trio_tool(
                     json!(res),
                 ),
                 Err(e) => err_out("ServiceNow user lookup failed", e),
+            }
+        }
+        "snow_lookup_contacts" => {
+            let acct = match arg_opt_str(args, &["account_sys_id", "account", "company_sys_id"]) {
+                Some(raw) => match validate_snow_hex_sys_id(&raw) {
+                    Ok(valid) => Some(valid),
+                    Err(e) => return blocked_out("Invalid ServiceNow account_sys_id", e),
+                },
+                None => None,
+            };
+            let Some(c) = build_servicenow(params) else {
+                return not_configured_out("ServiceNow", "instance URL and credentials required");
+            };
+            let q = arg_first_str(args, &["query", "q", "name", "email", "contact"]);
+            let limit = arg_limit(args, 15);
+            match c.search_contacts(&q, acct.as_deref(), limit).await {
+                Ok(contacts) => {
+                    let filtered = filter_snow_contacts_for_tenant(contacts, &params.tenant_id);
+                    ok_out(
+                        format!("Found {} ServiceNow contact(s)", filtered.len()),
+                        json!({ "count": filtered.len(), "contacts": filtered }),
+                    )
+                }
+                Err(e) => err_out("ServiceNow contact lookup failed", e),
+            }
+        }
+        "snow_lookup_products" => {
+            let Some(c) = build_servicenow(params) else {
+                return not_configured_out("ServiceNow", "instance URL and credentials required");
+            };
+            let q = arg_first_str(args, &["query", "q", "name", "model"]);
+            let limit = arg_limit(args, 15);
+            match c.search_products(&q, limit).await {
+                Ok(products) => ok_out(
+                    format!("Found {} ServiceNow product(s)", products.len()),
+                    json!({ "count": products.len(), "products": products }),
+                ),
+                Err(e) => err_out("ServiceNow product lookup failed", e),
+            }
+        }
+        "snow_list_catalog_items" => {
+            let Some(c) = build_servicenow(params) else {
+                return not_configured_out("ServiceNow", "instance URL and credentials required");
+            };
+            let q = arg_first_str(args, &["query", "q", "name"]);
+            let limit = arg_limit(args, 15);
+            match c.list_catalog_items(&q, limit).await {
+                Ok(items) => ok_out(
+                    format!("Found {} ServiceNow catalog item(s)", items.len()),
+                    json!({ "count": items.len(), "catalog_items": items }),
+                ),
+                Err(e) => err_out("ServiceNow catalog item listing failed", e),
+            }
+        }
+        "snow_search_cases_ritms" => {
+            let valid_table = match arg_opt_str(args, &["table", "record_type"]) {
+                Some(raw) => match validate_servicenow_table(&raw) {
+                    Ok(t) => t,
+                    Err(e) => return blocked_out("Invalid ServiceNow table", e),
+                },
+                None => "sn_customerservice_case",
+            };
+            let Some(c) = build_servicenow(params) else {
+                return not_configured_out("ServiceNow", "instance URL and credentials required");
+            };
+            let q = arg_first_str(args, &["query", "q", "search"]);
+            let limit = arg_limit(args, 15);
+            match c.search_records(Some(valid_table), &q, limit).await {
+                Ok(rows) => {
+                    let filtered = filter_snow_incidents_for_tenant(rows, &params.tenant_id);
+                    ok_out(
+                        format!(
+                            "Found {} ServiceNow {valid_table} record(s)",
+                            filtered.len()
+                        ),
+                        json!({
+                            "table": valid_table,
+                            "count": filtered.len(),
+                            "records": filtered
+                        }),
+                    )
+                }
+                Err(e) => err_out("ServiceNow case/RITM search failed", e),
             }
         }
         "xm_list_on_call" => {

@@ -40,7 +40,7 @@
 
 | # | Tool | Category | Tier | Solo-Dev Cost | Live E2E Possible Without Paying? | Key Gotchas / Limits (2025–2026) |
 | :-: | :--- | :--- | :--- | :--- | :---: | :--- |
-| 1 | **ServiceNow** *(ITSM + SecOps SIR)* | ITSM / SOAR / CMDB | `Free Cloud/API` *(ITSM)* / `Paid/Enterprise Only` *(SIR)* | **$0** (PDI) | **Yes** *(ITSM)* / **No** *(SIR)* | Free PDI reclaimed & wiped after **10 days** without interactive portal/UI login (API polling does NOT reset clock). `incident`, `cmdb_ci`, `sys_user`, `attachment` are free; SIR `sn_si_incident` is a paid Store app. |
+| 1 | **ServiceNow** *(ITSM / CSM / RITM + SecOps SIR)* | ITSM / CSM / SOAR / CMDB | `Free Cloud/API` *(ITSM/CSM/RITM)* / `Paid/Enterprise Only` *(SIR)* | **$0** (PDI) | **Yes** *(ITSM/CSM/RITM)* / **No** *(SIR)* | Free PDI reclaimed & wiped after **10 days** without interactive portal/UI login (API polling does NOT reset clock). `incident`, `sc_req_item`, `cmdb_ci`, `sys_user`, `attachment` are free (`sn_customerservice_case` requires activating the free PDI CSM plugin); SIR `sn_si_incident` is a paid Store app. PDI Basic Auth uses the local PDI `admin` password from **Manage Instance Password**, not `signon.servicenow.com` SSO. |
 | 2 | **Everbridge xMatters** | On-Call / Alerting / Incident Mgmt | `Free Cloud/API` | **$0** | **Yes** | Free tier capped at **5 users**; **email + mobile push only** (no SMS/voice). On-call path is singular `GET /api/xm/1/on-call`. API key Basic auth username must be `x-api-key-<key>`. |
 | 3 | **Slack** *(Outbound Web API)* | ChatOps / Incident War Rooms | `Free Cloud/API` | **$0** | **Yes** | Free workspace has **90-day history** & **10-app cap**. Keep app **internal/single-workspace** to preserve Tier 3 rate limits (May 2025 policy throttles public non-Marketplace apps to 1 req/min). |
 | 4 | **Wazuh (4.x)** | SIEM / XDR / FIM / Vuln | `Free Self-Hosted Docker` | **$0** | **Yes** | Manager API (`:55000`, JWT 900s TTL) + Indexer (`:9200`). `GET /vulnerability/{agent_id}` **removed in 4.8+** — query Indexer `wazuh-states-vulnerabilities-*`. Needs `vm.max_map_count=262144` & 4–6 GB RAM. |
@@ -114,23 +114,24 @@ These three platforms form the core enterprise SOC collaboration, escalation, an
 #### Step 1: Request Your Free PDI
 1. Register a free ServiceNow ID at <https://developer.servicenow.com> and sign in.
 2. Click **Request Instance** and select a current release family (e.g., **Xanadu**, **Yokohama**, or **Zurich**).
-3. Wait 2–5 minutes for provisioning. Record your instance URL (`https://devXXXXX.service-now.com`), initial `admin` username, and password from **Manage -> Instance**.
+3. Wait 2–5 minutes for provisioning. Record your instance URL (`https://<instance>.service-now.com`), initial `admin` username, and local instance password from **`developer.servicenow.com` -> Manage Instance Password**.
 
 #### Step 2: Choose Authentication (OAuth 2.0 Recommended vs. Scoped Basic Auth)
 
 **Option A — OAuth 2.0 `client_credentials` (Recommended for SOCLens):**
-1. Open your PDI (`https://devXXXXX.service-now.com`) as `admin`.
+1. Open your PDI (`https://<instance>.service-now.com`) as `admin`.
 2. In the top filter navigator, type `sys_properties.list` and press Enter.
 3. Search for (or create) boolean system property:
    - **Name:** `glide.oauth.inbound.client.credential.grant_type.enabled`
    - **Type:** `true | false`
    - **Value:** `true`
-4. Create a dedicated least-privilege service user (`User Administration -> Users -> New`, e.g., `svc.soclens`), mark **Active = true** and **Web service access only = true**, and assign roles `itil` and `rest_api_explorer` (plus `cmdb_read` if restricting CMDB reads).
+4. Create a dedicated least-privilege service user (`User Administration -> Users -> New`, e.g., `svc.soclens`), mark **Active = true** and **Web service access only = true**, and assign roles `itil` and `rest_api_explorer` (plus `cmdb_read` if restricting CMDB reads, and `sn_customerservice_agent` if using CSM Cases).
 5. Navigate to **System OAuth -> Application Registry -> New -> Create an OAuth API endpoint for external clients**.
 6. Set a name (e.g., `SOCLens Connector`), bind **OAuth Application User** to `svc.soclens`, save, and copy the **Client ID** and **Client Secret**.
 
 **Option B — Scoped Service User with HTTP Basic Auth (Fastest Lab Setup):**
 1. Create `svc.soclens` as in Option A step 4, set a strong generated password, and assign `itil` + `rest_api_explorer` (or use `admin` only inside your disposable PDI).
+2. **CRITICAL PDI PASSWORD GOTCHA:** PDI REST Basic Auth (`admin` or any local PDI user) uses the **local PDI instance password** from **`developer.servicenow.com` -> Manage Instance Password** — **NOT** your `signon.servicenow.com` Developer Portal SSO password (which returns `401 Unauthorized` on `/api/now/table/*`).
 
 #### Step 3: Critical PDI Lifecycle & Licensing Rules
 > **WARNING — 10-Day Inactivity Reclamation Rule:**
@@ -138,10 +139,15 @@ These three platforms form the core enterprise SOC collaboration, escalation, an
 > - **Permanent Reclamation (10 Days):** After **10 consecutive days** without valid interactive developer activity, ServiceNow **permanently wipes and reclaims your PDI**.
 > - **CRITICAL TRAP:** Automated REST API polling or scheduled jobs **do NOT reliably reset the 10-day clock**. Log into <https://developer.servicenow.com> interactively at least once a week, and export any custom configurations via Update Sets or Source Control.
 
-> **IMPORTANT — ITSM `incident` (Free) vs. SecOps SIR `sn_si_incident` (Paid Store App):**
-> - Standard free PDIs include full live Table API access to **`incident`** (ITSM, states `"1"` New, `"2"` In Progress, `"3"` On Hold, `"6"` Resolved, `"7"` Closed), **`cmdb_ci`**, **`sys_user`**, **`sys_user_group`**, **`sys_journal_field`**, and **`/api/now/attachment`**.
-> - **Security Incident Response (`sn_si_incident`)** (NIST/SANS states `"10"` Draft, `"16"` Analysis, `"18"` Contain, `"19"` Eradicate, `"20"` Recover, `"100"` Review, `"3"` Closed, `"7"` Cancelled) is a **commercial ServiceNow Store application** and is **NOT entitled for free on PDIs**. Set `servicenow_table = "incident"` against your PDI; SOCLens validates `sn_si_incident` via Pure-Rust contract mocks (or against a licensed enterprise/partner sub-prod instance).
+> **IMPORTANT — Supported Tables (ITSM `incident`, CSM `sn_customerservice_case`, Catalog `sc_req_item`, Paid SIR `sn_si_incident`):**
+> - **ITSM Incident (`incident`) & Service Catalog RITM (`sc_req_item`):** Included out of the box on free PDIs alongside `cmdb_ci`, `sys_user`, `sys_user_group`, `sys_choice`, `sys_journal_field`, `sc_cat_item`, `item_option_new`, and `/api/now/attachment`.
+> - **Customer Service Management Case (`sn_customerservice_case`):** Full CSM Case creation, listing, updates, and notes are supported in SOCLens (`customer_account`, `customer_contact`, `cmdb_model` product links). On a PDI, activate the **Customer Service Management** plugin via **System Definition -> Plugins** if `sn_customerservice_case` is not yet installed.
+> - **Security Incident Response (`sn_si_incident`)** (NIST/SANS states `"10"` Draft, `"16"` Analysis, `"18"` Contain, `"19"` Eradicate, `"20"` Recover, `"100"` Review, `"3"` Closed, `"7"` Cancelled) is a **commercial ServiceNow Store application** and is **NOT entitled for free on PDIs**. Set `servicenow_table` to `incident`, `sn_customerservice_case`, or `sc_req_item` against your PDI; SOCLens validates `sn_si_incident` via Pure-Rust contract mocks (or against a licensed enterprise/partner sub-prod instance).
 > - **Journal Field Trap:** `work_notes` and `comments` always return `""` on `GET /api/now/table/incident` — SOCLens reads historical notes from `GET /api/now/table/sys_journal_field?sysparm_query=element_id={sys_id}^elementINwork_notes,comments^ORDERBYsys_created_on`.
+
+#### Live Hydration & One-Click Escalate to SNOW & Close Workflow
+- **Live SNOW Hydration:** The Queue escalation modal dynamically hydrates live reference data from your instance over the Table & Service Catalog APIs: **Accounts** (`customer_account` / `core_company`), **Contacts** (`customer_contact` / `sys_user`), **Products** (`cmdb_model`), **Assignment Groups** (`sys_user_group`), **Assignees** (`sys_user`), **Configuration Items** (`cmdb_ci`), **Service Catalog Items & Catalog Variables** (`sc_cat_item` / `item_option_new`), and table-scoped **`sys_choice` categories & subcategories** (including dependent subcategory choices).
+- **One-Click Escalate to SNOW & Close:** From any Queue alert, analysts can create a ServiceNow **Incident** (`incident`), **CSM Case** (`sn_customerservice_case`), or **Service Catalog RITM** (`sc_req_item`) and optionally close/dispose the source alert in one workflow. When source closeout is enabled, SOCLens formats the source closeout comment as `{AI Description}. Escalated via {NUMBER}` (enforcing explicit confirmation before ticket creation for high-impact dispositions such as MISP `false_positive`, Wiz `rejected`, or Check Point `false_positive`).
 
 #### Step 4: Verify Live Connectivity
 ```bash
@@ -163,13 +169,15 @@ curl -sS --user "${SOCLENS_E2E_SERVICENOW_USERNAME}:${SOCLENS_E2E_SERVICENOW_PAS
 
 | SOCLens Setting Key (`category: "servicenow"`) | Secret? | Example / Default | Live E2E Env Var (Opt-In) |
 | :--- | :---: | :--- | :--- |
-| `servicenow_instance_url` | No | `https://dev12345.service-now.com` | `SOCLENS_E2E_SERVICENOW_URL` |
+| `servicenow_instance_url` | No | `https://<instance>.service-now.com` | `SOCLENS_E2E_SERVICENOW_URL` |
 | `servicenow_auth_mode` | No | `oauth2_client_credentials` \| `basic` \| `oauth2_password` | `SOCLENS_E2E_SERVICENOW_AUTH_MODE` |
 | `servicenow_username` | No | `svc.soclens` | `SOCLENS_E2E_SERVICENOW_USERNAME` |
-| `servicenow_password` | **Yes** | *(OS Keyring / Local Vault)* | `SOCLENS_E2E_SERVICENOW_PASSWORD` |
+| `servicenow_password` | **Yes** | *(OS Keyring / Local Vault; for PDI Basic Auth use Manage Instance Password)* | `SOCLENS_E2E_SERVICENOW_PASSWORD` |
 | `servicenow_client_id` | No | `<oauth-client-id>` | `SOCLENS_E2E_SERVICENOW_CLIENT_ID` |
 | `servicenow_client_secret` | **Yes** | *(OS Keyring / Local Vault)* | `SOCLENS_E2E_SERVICENOW_CLIENT_SECRET` |
-| `servicenow_table` | No | `incident` *(PDI)* or `sn_si_incident` *(licensed SIR)* | `SOCLENS_E2E_SERVICENOW_TABLE` |
+| `servicenow_table` | No | `incident` \| `sn_customerservice_case` \| `sc_req_item` \| `sn_si_incident` | `SOCLENS_E2E_SERVICENOW_TABLE` |
+| `servicenow_default_assignment_group` | No | *(Optional default assignment group `sys_id` or name)* | — |
+| `servicenow_default_category` | No | *(Optional default category value for new cases/incidents)* | — |
 | `servicenow_verify_ssl` | No | `true` | `SOCLENS_E2E_SERVICENOW_VERIFY_SSL` |
 | `servicenow_enabled` | No | `true` *(default `false`)* | — |
 | `auto_servicenow_learning_enabled` | No | `false` *(opt-in background knowledge)* | — |
@@ -253,7 +261,7 @@ curl -sS --user "x-api-key-${SOCLENS_E2E_XMATTERS_API_KEY}:${SOCLENS_E2E_XMATTER
 - **Web API Methods Reference:** <https://docs.slack.dev/reference/methods>
 - **Solo-Dev Cost:** **$0** permanent Free workspace (no credit card required).
 
-> **SOCLens Zero-Webserver Architecture:** SOCLens uses Slack's **outbound Web API (`https://slack.com/api/*`) strictly over HTTPS** — no Slack Events API callback server, no Socket Mode inbound listener, and no open ports.
+> **SOCLens Zero-Webserver Architecture:** SOCLens uses Slack's **outbound Web API (`https://slack.com/api/*`) strictly over HTTPS** with a **Bot User OAuth Token (`xoxb-...`) only** — no `xoxp-` user OAuth token, no `xapp-` Socket Mode / app-level token, no Slack Events API callback server, and no open listening ports.
 
 #### Step 1: Create a Free Slack Workspace
 1. Open <https://slack.com/create> with any email address and create a dedicated dev workspace (e.g., `SOCLens Dev Lab`).
@@ -330,14 +338,14 @@ All services below provide permanent **$0** developer/free tiers usable directly
 - **Limits:** Permanent free tier for **up to 10 users**, 2 GB storage, no credit card required.
 
 #### Step-by-Step Setup
-1. Sign up at <https://www.atlassian.com/software/jira/free> to provision `https://<your-site>.atlassian.net`.
+1. Sign up at <https://www.atlassian.com/software/jira/free> to provision `https://<site>.atlassian.net`.
 2. Create a team-managed project (e.g., project key `SEC`, issue type `Task`).
 3. Visit <https://id.atlassian.com/manage-profile/security/api-tokens> -> **Create API token** -> copy the token immediately.
 4. Authenticate via HTTP Basic Auth (`<your-atlassian-email>:<api-token>`).
 
 #### Critical 2025–2026 Breaking Changes (`CHANGE-2046`)
 - **Legacy `/rest/api/3/search` REMOVED:** SOCLens uses **`POST /rest/api/3/search/jql`** (and `GET /rest/api/3/search/jql`).
-- **Bounded JQL Required:** Unbounded queries (empty JQL or bare `ORDER BY updated DESC` without a scope/project/date predicate) are rejected with `400 Bad Request` — always bound `jira_jql_filter` (e.g., `project = SEC AND status != Done ORDER BY updated DESC`).
+- **Bounded JQL Required:** `/rest/api/3/search/jql` rejects unbounded queries (empty JQL or bare `ORDER BY updated DESC` without a scope/project/date predicate) with `400 Bad Request`. SOCLens defaults `jira_jql_filter` to **`updated >= -30d ORDER BY updated DESC`** (or scope further, e.g. `project = SEC AND updated >= -30d ORDER BY updated DESC`).
 - **Explicit `fields` & Cursor Pagination:** `/search/jql` returns only IDs/keys unless `fields` is specified (`maxResults <= 100`), and paginates exclusively via `nextPageToken` + `isLast` (no `startAt` or `total`).
 - **ADF & Transitions:** Descriptions and comments require Atlassian Document Format (ADF) JSON; `POST /rest/api/3/issue/{key}/transitions` returns **`204 No Content`** (empty body).
 
@@ -347,7 +355,7 @@ curl -sS --user "${SOCLENS_E2E_JIRA_EMAIL}:${SOCLENS_E2E_JIRA_API_TOKEN}" \
   -H "Accept: application/json" \
   "${SOCLENS_E2E_JIRA_BASE_URL}/rest/api/3/myself"
 ```
-- **SOCLens Settings (`category: "jira_cloud"`):** `jira_base_url`, `jira_email`, `jira_api_token` *(secret)*, `jira_project_key` (`SEC`), `jira_issue_type` (`Task`), `jira_jql_filter` (`project = SEC ORDER BY updated DESC`), `jira_verify_ssl` (`true`), `jira_enabled`.
+- **SOCLens Settings (`category: "jira_cloud"`):** `jira_base_url` (`https://<site>.atlassian.net`), `jira_email`, `jira_api_token` *(secret)*, `jira_project_key` (`SEC`), `jira_issue_type` (`Task`), `jira_jql_filter` (`updated >= -30d ORDER BY updated DESC`), `jira_verify_ssl` (`true`), `jira_enabled`.
 
 ---
 

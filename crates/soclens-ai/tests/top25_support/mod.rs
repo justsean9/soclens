@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use serde_json::{json, Value};
 use soclens_ai::orchestrator::{ChatTurnParams, KillSwitchController};
 use soclens_ai::tool_exec::{execute_native_tool, ToolExecutionOutput};
@@ -8,6 +10,7 @@ use std::collections::HashMap;
 
 pub const UNCONFIGURED_TOOLS: &str = "\
 snow_search_incidents snow_get_incident snow_lookup_ci snow_lookup_user \
+snow_lookup_contacts snow_lookup_products snow_list_catalog_items snow_search_cases_ritms \
 xm_list_on_call xm_list_incidents xm_list_events xm_search_groups xm_search_people \
 slack_list_channels slack_read_channel_history slack_read_thread slack_lookup_user \
 wazuh_list_agents wazuh_search_alerts wazuh_search_vulns elastic_search_alerts \

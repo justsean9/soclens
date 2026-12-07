@@ -1,4 +1,5 @@
 mod declarations;
+mod declarations_integrations;
 mod handlers_comm7;
 mod handlers_core_extra;
 mod handlers_external;
@@ -11,10 +12,10 @@ mod tenant_filter;
 pub use declarations::build_native_tool_declarations;
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
-    check_iris_case_tenant, check_snow_incident_tenant, filter_crowdstrike_alerts_for_tenant,
-    filter_defender_incidents_for_tenant, filter_iris_cases_for_tenant,
-    filter_rf_alerts_for_tenant, filter_snow_incidents_for_tenant, filter_wiz_issues_for_tenant,
-    guard_snow_incident_detail,
+    check_iris_case_tenant, check_snow_contact_tenant, check_snow_incident_tenant,
+    filter_crowdstrike_alerts_for_tenant, filter_defender_incidents_for_tenant,
+    filter_iris_cases_for_tenant, filter_rf_alerts_for_tenant, filter_snow_contacts_for_tenant,
+    filter_snow_incidents_for_tenant, filter_wiz_issues_for_tenant, guard_snow_incident_detail,
 };
 
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
@@ -154,6 +155,10 @@ pub async fn execute_native_tool(
         | "snow_get_incident"
         | "snow_lookup_ci"
         | "snow_lookup_user"
+        | "snow_lookup_contacts"
+        | "snow_lookup_products"
+        | "snow_list_catalog_items"
+        | "snow_search_cases_ritms"
         | "xm_list_on_call"
         | "xm_list_incidents"
         | "xm_list_events"

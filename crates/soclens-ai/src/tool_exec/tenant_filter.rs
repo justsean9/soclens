@@ -3,7 +3,9 @@ use super::helpers::{blocked_out, ok_out};
 use super::{tenant_matches_scope, ToolExecutionOutput};
 use serde_json::{json, Value};
 use soclens_connectors::dfir_iris::IrisCase;
-use soclens_connectors::servicenow::{ServiceNowIncident, ServiceNowIncidentDetail};
+use soclens_connectors::servicenow::{
+    ServiceNowContact, ServiceNowIncident, ServiceNowIncidentDetail,
+};
 use soclens_core::AlertQueueItem;
 
 /// Fail-closed multi-candidate tenant scope check delegating to `tenant_matches_scope`.
@@ -40,7 +42,7 @@ fn json_field_str<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 pub fn check_snow_incident_tenant(inc: &ServiceNowIncident, active_tenant: &str) -> bool {
-    tenant_matches_scope(&inc.company, active_tenant)
+    candidates_match_tenant(&[inc.company.as_str(), inc.account.as_str()], active_tenant)
 }
 
 pub fn filter_snow_incidents_for_tenant(
@@ -50,6 +52,26 @@ pub fn filter_snow_incidents_for_tenant(
     incidents
         .into_iter()
         .filter(|inc| check_snow_incident_tenant(inc, active_tenant))
+        .collect()
+}
+
+pub fn check_snow_contact_tenant(contact: &ServiceNowContact, active_tenant: &str) -> bool {
+    candidates_match_tenant(
+        &[
+            contact.account_name.as_str(),
+            contact.account_sys_id.as_str(),
+        ],
+        active_tenant,
+    )
+}
+
+pub fn filter_snow_contacts_for_tenant(
+    contacts: Vec<ServiceNowContact>,
+    active_tenant: &str,
+) -> Vec<ServiceNowContact> {
+    contacts
+        .into_iter()
+        .filter(|c| check_snow_contact_tenant(c, active_tenant))
         .collect()
 }
 

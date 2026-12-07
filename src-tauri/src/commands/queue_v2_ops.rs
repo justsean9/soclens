@@ -734,3 +734,46 @@ pub(crate) async fn dispatch_add_alert_note(
         ),
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn close_queue_item_internal(
+    state: &AppState,
+    alert_id: String,
+    action_id: Option<String>,
+    status: Option<String>,
+    disposition: Option<String>,
+    comment: String,
+    confirmed_source: bool,
+) -> Result<soclens_core::CloseoutActionResult, String> {
+    let eff_action = action_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("close_true_positive")
+        .to_string();
+    let eff_status = status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("closed")
+        .to_string();
+    let eff_disp = disposition
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("true_positive")
+        .to_string();
+    let extra_params = confirmed_source
+        .then(|| serde_json::json!({ "confirmed": true, "confirm_destructive": true }));
+    crate::commands::queue_v2::execute_provider_action_inner(
+        state,
+        alert_id,
+        eff_action,
+        eff_status,
+        eff_disp,
+        comment,
+        Some(false),
+        extra_params,
+    )
+    .await
+}

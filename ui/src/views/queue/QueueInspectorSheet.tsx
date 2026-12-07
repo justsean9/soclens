@@ -66,6 +66,7 @@ export interface QueueInspectorSheetProps {
   onCloseCopilot: () => void;
   onOpenCopilot: () => void;
   onEscalateOpenCopilot?: () => void;
+  onQueueMutated?: () => void | Promise<void>;
 }
 
 function severityVariant(sev: string): "destructive" | "warn" | "default" | "secondary" {
@@ -97,6 +98,7 @@ export function QueueInspectorSheet({
   onRunAiTriage, onRefineNote, onApproveAndClose,
   onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onSelectSimilarAlert,
   onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
+  onQueueMutated,
 }: QueueInspectorSheetProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
@@ -311,10 +313,12 @@ export function QueueInspectorSheet({
               />
               <TrioEscalationBar
                 alert={alert}
+                provider={provider}
                 closeoutNote={closeoutNote}
                 onAppendNote={(line) =>
                   onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
                 }
+                onQueueMutated={onQueueMutated}
               />
             </div>
             <SourceEvidenceCard

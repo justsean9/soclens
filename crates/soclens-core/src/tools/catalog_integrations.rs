@@ -1,8 +1,8 @@
 use super::ToolDefinition;
 
-/// 34 strictly read-only AI tools covering the 20 new Top-25 cybersecurity integrations.
+/// 38 strictly read-only AI tools covering the 20 new Top-25 cybersecurity integrations.
 pub(super) const INTEGRATION_READONLY_TOOLS: &[ToolDefinition] = &[
-    // ServiceNow (4)
+    // ServiceNow (8)
     ToolDefinition {
         name: "snow_search_incidents",
         group: "servicenow",
@@ -26,6 +26,30 @@ pub(super) const INTEGRATION_READONLY_TOOLS: &[ToolDefinition] = &[
         group: "servicenow",
         label: "ServiceNow Lookup User",
         description: "Look up user profile, department, and group metadata in ServiceNow sys_user.",
+    },
+    ToolDefinition {
+        name: "snow_lookup_contacts",
+        group: "servicenow",
+        label: "ServiceNow Lookup Contacts & Accounts",
+        description: "Search ServiceNow CSM accounts (customer_account/core_company) and contacts (customer_contact/sys_user).",
+    },
+    ToolDefinition {
+        name: "snow_lookup_products",
+        group: "servicenow",
+        label: "ServiceNow Lookup Products",
+        description: "Search ServiceNow CSM product models (cmdb_model) by display name, model number, or manufacturer.",
+    },
+    ToolDefinition {
+        name: "snow_list_catalog_items",
+        group: "servicenow",
+        label: "ServiceNow List Catalog Items",
+        description: "Browse active ServiceNow Service Catalog items (sn_sc / sc_cat_item) and variable definitions.",
+    },
+    ToolDefinition {
+        name: "snow_search_cases_ritms",
+        group: "servicenow",
+        label: "ServiceNow Search Cases & RITMs",
+        description: "Search ServiceNow CSM Cases (sn_customerservice_case) and Requested Items (sc_req_item).",
     },
     // xMatters (5)
     ToolDefinition {

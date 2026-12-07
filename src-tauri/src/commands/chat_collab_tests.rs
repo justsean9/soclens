@@ -305,7 +305,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     let state = AppState::new_for_test(dir.0.clone()).await;
     let mut rx = state.storage.events_tx.subscribe();
 
-    assert_eq!(list_available_tools_inner().len(), 69);
+    assert_eq!(list_available_tools_inner().len(), 73);
 
     set_analyst(&state, "alice");
     let shared_group = create_chat_group_inner(

@@ -1021,7 +1021,27 @@ function installDevPreviewIpc(): void {
       settings: [], active_profile: "default", target_profile: "default", profiles: ["default"],
       settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite",
     }),
-    ...buildTrioDevPreviewHandlers(),
+    ...buildTrioDevPreviewHandlers({
+      getAlertSource: (alertId) => queueItems.find((q) => q.id === alertId)?.source,
+      closeSourceAlert: ({ alertId, actionId, status, disposition, comment, confirmedSource }) => {
+        const alert = queueItems.find((q) => q.id === alertId);
+        if (!alert) return { closed: false, synced: false, message: `Alert ${alertId} not found.` };
+        const prov = resolveProviderDescriptor(alert.source, getAllProviders());
+        const spec = prov.actions.find((x) => x.id === actionId);
+        const needsConfirm =
+          actionId === "restore" || actionId === "close_threat_phishrip" ||
+          (alert.source === "misp" && disposition === "false_positive") ||
+          (alert.source === "wiz" && status === "rejected") ||
+          (alert.source === "checkpoint_harmony_email" && disposition === "false_positive") ||
+          spec?.risk_level === "destructive" || Boolean(spec?.requires_confirmation);
+        if (needsConfirm && !confirmedSource) {
+          return { closed: false, synced: false, message: `Action '${actionId}' requires explicit confirmation.` };
+        }
+        const res = applyAlertCloseout(alert, status, disposition, comment, actionId, false);
+        emitSyncEvent("queue_updated", { scope_id: alert.id });
+        return { closed: true, synced: res.upstream_synced, message: res.upstream_message };
+      },
+    }),
     save_settings: () => bootstrap,
     save_structured_settings: () => bootstrap,
     switch_or_create_profile: () => bootstrap,

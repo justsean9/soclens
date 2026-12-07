@@ -955,4 +955,114 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["list_splunk_es_users", { refresh: true }, undefined],
     ]);
   });
+
+  it("invokes ServiceNow hydration, catalog item, and escalate-and-close IPCs with exact camelCase keys and omits undefined fields", async () => {
+    await soclensApi.hydrateServiceNowOptions({
+      table: "sn_customerservice_case",
+      query: "acme",
+      accountSysId: "acct_acme",
+      limit: 25,
+    });
+    await soclensApi.hydrateServiceNowOptions();
+    await soclensApi.getServiceNowCatalogItem("cat_host_iso");
+    await soclensApi.escalateToServiceNowAndCloseSource({
+      alertId: "alert_es_1",
+      table: "sc_req_item",
+      shortDescription: "[HIGH] Endpoint Containment",
+      description: "Isolate WS-FIN-042.example",
+      aiDescription: "Confirmed C2 beacon on WS-FIN-042.example",
+      workNotes: "SOC internal note",
+      accountSysId: "acct_acme",
+      requestedForSysId: "cnt_jdoe",
+      productSysId: "prod_s1",
+      cmdbCiSysId: "ci_ws_fin_042",
+      assignmentGroupSysId: "grp_ir",
+      assignedToSysId: "usr_elena",
+      category: "security",
+      subcategory: "malware_c2",
+      contactType: "alert",
+      urgency: "1",
+      impact: "2",
+      catItemSysId: "cat_host_iso",
+      catalogVariables: { target_host: "WS-FIN-042.example" },
+      extraFields: { u_soc_tenant: "acme-corp" },
+      closeSource: true,
+      sourceActionId: "close_true_positive",
+      sourceStatus: "closed",
+      sourceDisposition: "true_positive",
+      confirmedSnow: false,
+      confirmedSource: true,
+    });
+    await soclensApi.escalateToServiceNowAndCloseSource({
+      alertId: "alert_es_2",
+      table: "sn_customerservice_case",
+      shortDescription: "Minimal Case",
+      description: "Details",
+      closeSource: false,
+    });
+
+    expect(invokeSpy.mock.calls).toEqual([
+      [
+        "hydrate_servicenow_options",
+        {
+          table: "sn_customerservice_case",
+          query: "acme",
+          accountSysId: "acct_acme",
+          limit: 25,
+        },
+        undefined,
+      ],
+      ["hydrate_servicenow_options", {}, undefined],
+      ["get_servicenow_catalog_item", { catItemSysId: "cat_host_iso" }, undefined],
+      [
+        "escalate_to_servicenow_and_close_source",
+        {
+          alertId: "alert_es_1",
+          table: "sc_req_item",
+          shortDescription: "[HIGH] Endpoint Containment",
+          description: "Isolate WS-FIN-042.example",
+          aiDescription: "Confirmed C2 beacon on WS-FIN-042.example",
+          workNotes: "SOC internal note",
+          accountSysId: "acct_acme",
+          requestedForSysId: "cnt_jdoe",
+          productSysId: "prod_s1",
+          cmdbCiSysId: "ci_ws_fin_042",
+          assignmentGroupSysId: "grp_ir",
+          assignedToSysId: "usr_elena",
+          category: "security",
+          subcategory: "malware_c2",
+          contactType: "alert",
+          urgency: "1",
+          impact: "2",
+          catItemSysId: "cat_host_iso",
+          catalogVariables: { target_host: "WS-FIN-042.example" },
+          extraFields: { u_soc_tenant: "acme-corp" },
+          closeSource: true,
+          sourceActionId: "close_true_positive",
+          sourceStatus: "closed",
+          sourceDisposition: "true_positive",
+          confirmedSnow: false,
+          confirmedSource: true,
+        },
+        undefined,
+      ],
+      [
+        "escalate_to_servicenow_and_close_source",
+        {
+          alertId: "alert_es_2",
+          table: "sn_customerservice_case",
+          shortDescription: "Minimal Case",
+          description: "Details",
+          closeSource: false,
+        },
+        undefined,
+      ],
+    ]);
+
+    expect(invokeSpy.mock.calls[1][1]).not.toHaveProperty("table");
+    expect(invokeSpy.mock.calls[1][1]).not.toHaveProperty("accountSysId");
+    expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("accountSysId");
+    expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("catItemSysId");
+    expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("confirmedSnow");
+  });
 });

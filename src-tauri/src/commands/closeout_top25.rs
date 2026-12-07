@@ -15,7 +15,7 @@ use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::state::AppState;
 use serde_json::Value;
 use soclens_connectors::provider::CloseoutWritebackResult;
-use soclens_connectors::servicenow::{ServiceNowCloseoutRequest, ServiceNowCreateIncidentRequest};
+use soclens_connectors::servicenow::ServiceNowCloseoutRequest;
 use soclens_connectors::slack::SlackCloseoutRequest;
 use soclens_connectors::xmatters::XMattersCloseoutRequest;
 use soclens_connectors::ConnectorError;
@@ -293,34 +293,24 @@ async fn dispatch_snow(
     if !c.config.has_credentials() || !connector_not_disabled(s, "servicenow_enabled") {
         return (false, "Saved locally (ServiceNow not configured).".into());
     }
-    if act == "escalate_sir" {
-        if !confirmed {
+    if matches!(act, "escalate_sir" | "escalate_case" | "escalate_ritm") {
+        if act == "escalate_sir" && !confirmed {
             return need_confirm("ServiceNow SIR escalation");
         }
-        let req = ServiceNowCreateIncidentRequest {
-            short_description: redact_secrets(&alert.title),
-            description: if note.is_empty() {
-                redact_secrets(&alert.summary)
-            } else {
-                note.into()
-            },
-            table: Some("sn_si_incident".into()),
-            work_notes: (!note.is_empty()).then(|| note.into()),
-            ..ServiceNowCreateIncidentRequest::default()
+        let target_table = match act {
+            "escalate_case" => "sn_customerservice_case",
+            "escalate_ritm" => "sc_req_item",
+            _ => "sn_si_incident",
         };
-        return match c.create_incident(&req).await {
-            Ok(i) => (
-                true,
-                format!("Escalated to ServiceNow SIR {} ({}).", i.number, i.sys_id),
-            ),
-            Err(e) => (
-                false,
-                format!(
-                    "Saved locally; ServiceNow escalation failed: {}",
-                    redact_secrets(&e.to_string())
-                ),
-            ),
-        };
+        return crate::commands::trio_actions_snow::dispatch_snow_create_action(
+            &c,
+            s,
+            alert,
+            target_table,
+            note,
+            extra,
+        )
+        .await;
     }
     let ext = alert.external_id.trim();
     if ext.is_empty() {

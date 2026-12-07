@@ -863,6 +863,7 @@ export function QueueCloseoutView(
               onCloseCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false }); }}
               onOpenCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false }); }}
               onEscalateOpenCopilot={handleEscalateOpenCopilot}
+              onQueueMutated={onSynced}
             />
           </div>
         )}
@@ -896,6 +897,7 @@ export function QueueCloseoutView(
       <QueueCloseoutModal
         open={closeModalOpen} targets={closeTargets} providers={providers} messages={messages}
         onOpenChange={setCloseModalOpen}
+        onQueueMutated={onSynced}
         onConfirmCloseout={async (alertIds, status, disposition, comment, useAiDrafts) => {
           if (alertIds.length > 1 && onBulkCloseout) await onBulkCloseout({ alertIds, status, disposition, comment, useAiDrafts });
           else for (const id of alertIds) await onCloseout(id, status, disposition, comment);

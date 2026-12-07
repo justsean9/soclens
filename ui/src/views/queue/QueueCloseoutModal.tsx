@@ -33,6 +33,7 @@ interface QueueCloseoutModalProps {
     comment: string,
     useAiDrafts?: boolean,
   ) => Promise<void>;
+  onQueueMutated?: () => void | Promise<void>;
 }
 
 export function QueueCloseoutModal({
@@ -42,6 +43,7 @@ export function QueueCloseoutModal({
   messages,
   onOpenChange,
   onConfirmCloseout,
+  onQueueMutated,
 }: QueueCloseoutModalProps) {
   const primary = targets[0];
   const provider = resolveProviderDescriptor(primary?.source ?? "splunk_es", providers);
@@ -220,11 +222,13 @@ export function QueueCloseoutModal({
               {!isBulk && primary && (
                 <TrioEscalationBar
                   alert={primary}
+                  provider={provider}
                   closeoutNote={comment}
                   compact
                   onAppendNote={(line) =>
                     setComment((prev) => (prev.trim() ? `${prev.trim()}\n${line}` : line))
                   }
+                  onQueueMutated={onQueueMutated}
                 />
               )}
             </>

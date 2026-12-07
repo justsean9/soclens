@@ -1,31 +1,34 @@
 import { useState } from "react";
-import { BellRing, Hash, Ticket } from "lucide-react";
+import { BellRing, CheckCircle2, Hash, Ticket } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
-import type { AlertQueueItem } from "../../types";
-import {
-  ServiceNowEscalationDialog,
-  XMattersPageDialog,
-} from "./TrioSnowXmDialogs";
+import type { AlertQueueItem, ProviderDescriptor } from "../../types";
+import { ServiceNowCaseRitmDialog } from "./ServiceNowCaseRitmDialog";
 import { SlackEscalationDialog } from "./TrioSlackDialog";
+import { XMattersPageDialog } from "./TrioSnowXmDialogs";
 
 export interface TrioEscalationBarProps {
   alert: AlertQueueItem;
+  provider?: ProviderDescriptor;
   closeoutNote?: string;
   compact?: boolean;
   onAppendNote?: (line: string) => void;
   onEscalated?: (summary: string) => void;
+  onQueueMutated?: () => void | Promise<void>;
 }
 
 export function TrioEscalationBar({
   alert,
+  provider,
   closeoutNote,
   compact = false,
   onAppendNote,
   onEscalated,
+  onQueueMutated,
 }: TrioEscalationBarProps) {
   const [snowOpen, setSnowOpen] = useState(false);
+  const [snowCloseSource, setSnowCloseSource] = useState(true);
   const [xmOpen, setXmOpen] = useState(false);
   const [slackOpen, setSlackOpen] = useState(false);
   const [lastOutcome, setLastOutcome] = useState("");
@@ -63,9 +66,26 @@ export function TrioEscalationBar({
         <Button
           type="button"
           size="xs"
+          variant="ok"
+          onClick={() => {
+            setSnowCloseSource(true);
+            setSnowOpen(true);
+          }}
+          title="Create ServiceNow Case / RITM / Incident / SIR and close source alert with closing note"
+        >
+          <CheckCircle2 className="h-3 w-3" />
+          <span>Escalate to SNOW &amp; Close</span>
+        </Button>
+
+        <Button
+          type="button"
+          size="xs"
           variant="outline"
-          onClick={() => setSnowOpen(true)}
-          title="Create ServiceNow ITSM Incident or SecOps SIR record"
+          onClick={() => {
+            setSnowCloseSource(false);
+            setSnowOpen(true);
+          }}
+          title="Create ServiceNow CSM Case, RITM, ITSM Incident, or SecOps SIR record"
         >
           <Ticket className="h-3 w-3 text-ok-bright" />
           <span>Escalate to ServiceNow</span>
@@ -94,13 +114,16 @@ export function TrioEscalationBar({
         </Button>
       </div>
 
-      <ServiceNowEscalationDialog
+      <ServiceNowCaseRitmDialog
         open={snowOpen}
         alert={alert}
+        provider={provider}
         closeoutNote={closeoutNote}
+        defaultCloseSource={snowCloseSource}
         onOpenChange={setSnowOpen}
         onAppendNote={onAppendNote}
         onEscalated={handleEscalated}
+        onQueueMutated={onQueueMutated}
       />
 
       <XMattersPageDialog

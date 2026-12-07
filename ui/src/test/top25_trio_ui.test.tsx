@@ -205,7 +205,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(inferCategoryAndCard("tenable_sc")).toEqual({ category: "vuln_mgmt", card: "generic_kv" });
   });
 
-  it("exposes all 69 allowlisted read-only tools across 14 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
+  it("exposes all 73 allowlisted read-only tools across 14 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_available_tools") return [];
@@ -214,8 +214,8 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     });
 
     expect(READONLY_TOOL_GROUPS).toHaveLength(14);
-    expect(FALLBACK_TOOL_CATALOG).toHaveLength(69);
-    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(69);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(73);
+    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(73);
 
     const expectedNewGroups = [
       "servicenow",
@@ -240,8 +240,10 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
-    expect(screen.getByText(/69 \/ 69 Enabled/i)).toBeInTheDocument();
+    expect(screen.getByText(/73 \/ 73 Enabled/i)).toBeInTheDocument();
     expect(screen.getByText("snow_search_incidents")).toBeInTheDocument();
+    expect(screen.getByText("snow_lookup_contacts")).toBeInTheDocument();
+    expect(screen.getByText("snow_search_cases_ritms")).toBeInTheDocument();
     expect(screen.getByText("xm_list_on_call")).toBeInTheDocument();
     expect(screen.getByText("slack_read_thread")).toBeInTheDocument();
     expect(screen.getByText("sentinel_query_kql")).toBeInTheDocument();
@@ -275,12 +277,35 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     const appendedNotes: string[] = [];
 
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "escalate_alert_to_servicenow") {
+      if (cmd === "hydrate_servicenow_options") {
         return {
           ok: true,
-          sys_id: "sys_sir_9901",
-          number: "SIR009901",
-          url: "instance.service-now.example/sn_si_incident.do?sys_id=sys_sir_9901",
+          table: String(args?.table || "sn_customerservice_case"),
+          accounts: [],
+          contacts: [],
+          products: [],
+          groups: [],
+          assignees: [],
+          cis: [],
+          catalog_items: [],
+          choices: {},
+          warnings: [],
+          message: "Hydrated",
+        };
+      }
+      if (cmd === "escalate_to_servicenow_and_close_source") {
+        return {
+          ok: true,
+          snow_ok: true,
+          snow_table: String(args?.table || "sn_si_incident"),
+          snow_sys_id: "sys_sir_9901",
+          snow_number: "SIR009901",
+          snow_request_number: "",
+          snow_url: "instance.service-now.example/sn_si_incident.do?sys_id=sys_sir_9901",
+          closing_note: "Confirmed macro download cradle. Escalated via SIR009901",
+          source_closed: false,
+          source_synced: false,
+          source_message: "Source left open",
           message: `Created ${String(args?.table)} ticket SIR009901`,
         };
       }
@@ -335,14 +360,14 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
-    // 1. ServiceNow Escalation (SIR requires explicit confirmation gate and forwards confirmed: true)
+    // 1. ServiceNow Escalation (SIR requires explicit confirmation gate and forwards confirmedSnow: true)
     await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
     const snowDialog = await screen.findByRole("dialog");
-    await user.selectOptions(within(snowDialog).getByLabelText("ServiceNow Target Table"), "sn_si_incident");
+    await user.click(within(snowDialog).getByRole("tab", { name: /SecOps SIR/i }));
     await user.selectOptions(within(snowDialog).getByLabelText("ServiceNow Urgency"), "1");
-    const createSirBtn = within(snowDialog).getByRole("button", { name: /Create SIR/i });
+    const createSirBtn = within(snowDialog).getByRole("button", { name: /Create SecOps SIR/i });
     expect(createSirBtn).toBeDisabled();
-    expect(mockInvoke).not.toHaveBeenCalledWith("escalate_alert_to_servicenow", expect.anything());
+    expect(mockInvoke).not.toHaveBeenCalledWith("escalate_to_servicenow_and_close_source", expect.anything());
     await user.click(
       within(snowDialog).getByRole("checkbox", { name: /I confirm escalating this alert to a ServiceNow SecOps SIR/i }),
     );
@@ -351,19 +376,19 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
-        "escalate_alert_to_servicenow",
+        "escalate_to_servicenow_and_close_source",
         expect.objectContaining({
           alertId: "alert_es_4821",
           table: "sn_si_incident",
           urgency: "1",
-          confirmed: true,
+          closeSource: false,
+          confirmedSnow: true,
         }),
       );
       expect(within(snowDialog).getByText("SIR009901")).toBeInTheDocument();
     });
-    await user.click(within(snowDialog).getByRole("button", { name: /Append to Closeout Note/i }));
     expect(appendedNotes[0]).toContain("SIR009901");
-    await user.click(within(snowDialog).getByRole("button", { name: /^Cancel$/i }));
+    await user.click(within(snowDialog).getByRole("button", { name: /^Done$/i }));
 
     // 2. xMatters Page On-Call (fetches live roster first + enforces confirmation gate!)
     await user.click(screen.getByRole("button", { name: /Page On-Call \(xMatters\)/i }));
@@ -549,8 +574,37 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     const user = userEvent.setup();
     const alert = makeSampleAlert();
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "escalate_alert_to_servicenow") {
-        return { ok: false, sys_id: "", number: "", url: "", message: "ServiceNow auth failed (401)" };
+      if (cmd === "hydrate_servicenow_options") {
+        return {
+          ok: true,
+          table: "sn_customerservice_case",
+          accounts: [],
+          contacts: [],
+          products: [],
+          groups: [],
+          assignees: [],
+          cis: [],
+          catalog_items: [],
+          choices: {},
+          warnings: [],
+          message: "Hydrated",
+        };
+      }
+      if (cmd === "escalate_to_servicenow_and_close_source") {
+        return {
+          ok: false,
+          snow_ok: false,
+          snow_table: "sn_si_incident",
+          snow_sys_id: "",
+          snow_number: "",
+          snow_request_number: "",
+          snow_url: "",
+          closing_note: "",
+          source_closed: false,
+          source_synced: false,
+          source_message: "",
+          message: "ServiceNow auth failed (401)",
+        };
       }
       if (cmd === "list_slack_channels") {
         return { ok: false, channels: [], message: "Slack invalid_auth" };
@@ -562,10 +616,11 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
 
     await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
     const snowDialog = await screen.findByRole("dialog");
+    await user.click(within(snowDialog).getByRole("tab", { name: /SecOps SIR/i }));
     await user.click(
       within(snowDialog).getByRole("checkbox", { name: /I confirm escalating this alert to a ServiceNow SecOps SIR/i }),
     );
-    await user.click(within(snowDialog).getByRole("button", { name: /Create SIR/i }));
+    await user.click(within(snowDialog).getByRole("button", { name: /Create SecOps SIR/i }));
     expect(await within(snowDialog).findByRole("alert")).toHaveTextContent("ServiceNow auth failed (401)");
     await user.click(within(snowDialog).getByRole("button", { name: /^Cancel$/i }));
 
