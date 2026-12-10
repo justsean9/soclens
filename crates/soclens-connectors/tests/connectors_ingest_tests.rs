@@ -17,8 +17,8 @@ fn builtin_catalog_covers_all_required_providers() {
     let list = builtin_provider_descriptors();
     let ids: Vec<&str> = list.iter().map(|d| d.id.as_str()).collect();
     let uniq: std::collections::HashSet<&str> = ids.iter().copied().collect();
-    assert_eq!(ids.len(), 26, "expected 25 built-in SOC providers + demo");
-    assert_eq!(uniq.len(), 26, "duplicate built-in provider IDs detected");
+    assert_eq!(ids.len(), 27, "expected 26 built-in SOC providers + demo");
+    assert_eq!(uniq.len(), 27, "duplicate built-in provider IDs detected");
     for req in [
         "splunk_es",
         "sentinel_one",
@@ -46,6 +46,7 @@ fn builtin_catalog_covers_all_required_providers() {
         "wiz",
         "tenable_vm",
         "proofpoint_tap",
+        "grafana",
     ] {
         assert!(ids.contains(&req), "missing builtin provider {req}");
     }
@@ -73,6 +74,7 @@ fn builtin_catalog_covers_all_required_providers() {
         ("crowdstrike", "contain_host"),
         ("ms_defender_xdr", "isolate_machine"),
         ("cortex_xdr", "isolate_endpoint"),
+        ("grafana", "create_silence"),
     ] {
         let p = list.iter().find(|d| d.id == pid).unwrap();
         assert!(

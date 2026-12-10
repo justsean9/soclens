@@ -45,7 +45,9 @@ pub struct StructuredSettingsPayload {
     pub user_credentials: Vec<UserCredentialSummary>,
 }
 
-fn build_locked_value_map(db_rows: &[AdminControlledSettingRow]) -> HashMap<String, String> {
+pub(crate) fn build_locked_value_map(
+    db_rows: &[AdminControlledSettingRow],
+) -> HashMap<String, String> {
     let mut locked = HashMap::new();
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let key_lc = row.key.trim().to_ascii_lowercase();
@@ -115,7 +117,7 @@ fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Result<(), Str
     Ok(())
 }
 
-async fn reject_locked_overrides(
+pub(crate) async fn reject_locked_overrides(
     state: &AppState,
     actor: &str,
     action: &str,
@@ -313,6 +315,7 @@ pub async fn save_structured_settings_inner(
             }
         }
     }
+    let mut canonical_grafana_instances: Option<String> = None;
     for (k, v) in &updates {
         let key = k.trim();
         let trimmed = v.trim();
@@ -320,6 +323,12 @@ pub async fn save_structured_settings_inner(
             continue;
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
+        if key.eq_ignore_ascii_case("grafana_instances_json") && !trimmed.is_empty() {
+            let canonical =
+                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            canonical_grafana_instances = Some(canonical);
+        }
         if is_privileged_setting_key(key) {
             let cur = existing_profile.get(key).map(|s| s.trim()).unwrap_or("");
             if cur != trimmed {
@@ -362,6 +371,15 @@ pub async fn save_structured_settings_inner(
             if trimmed.is_empty() {
                 if candidate.remove(key).is_some() {
                     effective_cleared.push(key.to_string());
+                }
+            } else if key.eq_ignore_ascii_case("grafana_instances_json") {
+                let canonical = canonical_grafana_instances.as_deref().unwrap_or("").trim();
+                if canonical.is_empty() {
+                    if candidate.remove(key).is_some() {
+                        effective_cleared.push(key.to_string());
+                    }
+                } else {
+                    candidate.insert(key.to_string(), canonical.to_string());
                 }
             } else {
                 candidate.insert(key.to_string(), trimmed.to_string());

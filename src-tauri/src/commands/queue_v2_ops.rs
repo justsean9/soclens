@@ -449,6 +449,20 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
             .map(|r| (r.synced, r.message))
             .unwrap_or_else(|e| wb_err("KnowBe4 PhishER", e))
         }
+        AlertSource::Grafana => {
+            crate::commands::grafana::dispatch_grafana_writeback(
+                state,
+                &settings,
+                &secrets,
+                alert,
+                action_id,
+                status,
+                disposition,
+                clean_comment,
+                extra_params,
+            )
+            .await
+        }
         AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
         _ => {
             if let Some(res) = crate::commands::closeout_top25::dispatch_top25_writeback(

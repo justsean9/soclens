@@ -353,7 +353,8 @@ export function KnowledgeInspector({
               </span>{" "}
               • Auto-Learn: Splunk={policy.auto_splunk_learning_enabled ? "ON" : "OFF"} • S1=
               {policy.auto_s1_learning_enabled ? "ON" : "OFF"} • RF=
-              {policy.auto_rf_learning_enabled ? "ON" : "OFF"}
+              {policy.auto_rf_learning_enabled ? "ON" : "OFF"} • Grafana=
+              {policy.auto_grafana_learning_enabled ? "ON" : "OFF"}
             </div>
           </Card>
 

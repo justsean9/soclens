@@ -35,6 +35,8 @@ export function AiPolicyPanel({
 }: AiPolicyPanelProps) {
   const [draft, setDraft] = useState<AIPolicyConfig>(() => ({
     ...bootstrap.policy,
+    grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
+    auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
     disabled_tools: bootstrap.policy.disabled_tools ?? [],
     max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
     max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
@@ -65,6 +67,8 @@ export function AiPolicyPanel({
   useEffect(() => {
     setDraft({
       ...bootstrap.policy,
+      grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
+      auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
       disabled_tools: bootstrap.policy.disabled_tools ?? [],
       max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
       max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
@@ -331,6 +335,26 @@ export function AiPolicyPanel({
               checked={Boolean(draft.auto_slack_learning_enabled)}
               onCheckedChange={(v) => {
                 setDraft((p) => ({ ...p, auto_slack_learning_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs">
+            <span>Grafana AI Tools Enabled</span>
+            <Switch
+              checked={draft.grafana_enabled ?? true}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, grafana_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs">
+            <span>Background Learning: Grafana</span>
+            <Switch
+              checked={Boolean(draft.auto_grafana_learning_enabled)}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, auto_grafana_learning_enabled: v }));
                 setDirty(true);
               }}
             />

@@ -186,3 +186,64 @@ fn akeyless_setting_specs_have_official_default_url_and_dual_credential_help() {
     assert!(tok_spec.description.contains("p-...:<key>"));
     assert!(tok_spec.description.contains("t-..."));
 }
+
+#[test]
+fn grafana_setting_specs_enforce_tls_and_secret_classification() {
+    let ssl_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "grafana_verify_ssl")
+        .expect("grafana_verify_ssl spec");
+    assert_eq!(ssl_spec.category, "grafana");
+    assert_eq!(ssl_spec.default_val, "true");
+    assert_eq!(ssl_spec.choices, &["true"]);
+    assert!(validate_verify_ssl_setting_value("grafana_verify_ssl", "true").is_ok());
+    for rejected in ["false", "0", "FALSE", "no", "off"] {
+        assert!(
+            validate_verify_ssl_setting_value("grafana_verify_ssl", rejected).is_err(),
+            "grafana_verify_ssl must reject '{rejected}'"
+        );
+    }
+
+    let auth_mode_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "grafana_auth_mode")
+        .expect("grafana_auth_mode spec");
+    assert_eq!(auth_mode_spec.default_val, "bearer");
+    assert_eq!(auth_mode_spec.choices, &["bearer", "basic"]);
+
+    for secret_key in [
+        "grafana_api_token",
+        "grafana_password",
+        "grafana_instance_prod_api_token",
+        "grafana_instance_prod_password",
+    ] {
+        assert!(
+            is_secret_setting_key(secret_key),
+            "expected '{secret_key}' to be classified as secret"
+        );
+    }
+
+    for non_secret_key in [
+        "grafana_base_url",
+        "grafana_auth_mode",
+        "grafana_username",
+        "grafana_org_id",
+        "grafana_default_loki_uid",
+        "grafana_default_prom_uid",
+        "grafana_loki_direct_url",
+        "grafana_instances_json",
+        "grafana_verify_ssl",
+        "grafana_enabled",
+        "auto_grafana_learning_enabled",
+    ] {
+        assert!(
+            !is_secret_setting_key(non_secret_key),
+            "expected '{non_secret_key}' NOT to be classified as secret"
+        );
+        assert_eq!(
+            setting_category_for_key(non_secret_key),
+            "grafana",
+            "expected '{non_secret_key}' to belong to 'grafana' category"
+        );
+    }
+}

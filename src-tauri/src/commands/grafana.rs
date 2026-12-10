@@ -1,0 +1,483 @@
+//! Tauri v2 IPC commands for multi-instance Grafana (OSS, Enterprise, Cloud),
+//! Loki LogQL, PromQL, dashboard inspection, and trusted deep-link construction.
+
+pub use crate::commands::grafana_ops::{
+    dispatch_grafana_writeback, dispatch_grafana_writeback_with_transport,
+};
+pub use crate::commands::grafana_store::{
+    list_grafana_instances_inner, save_grafana_instances_inner,
+};
+
+use crate::commands::connectors::connector_not_disabled;
+use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use soclens_connectors::grafana::{
+    build_grafana_dashboard_url, build_grafana_explore_url, resolve_grafana_instances,
+    GrafanaClient, GrafanaConfig, GrafanaDashboardDetail, GrafanaDashboardSummary,
+    LokiQueryRequest, LokiQueryResult, PromQueryRequest, PromQueryResult,
+};
+use soclens_connectors::transport::HttpJsonTransport;
+use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::redact_url_userinfo;
+use soclens_core::{BootstrapState, ConnectorSettings};
+use soclens_storage::audit_repo;
+use std::collections::HashMap;
+use tauri::State;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrafanaInstanceSummary {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub auth_mode: String,
+    pub username: String,
+    pub org_id: String,
+    pub default_loki_uid: String,
+    pub default_prom_uid: String,
+    pub loki_direct_url: String,
+    pub enabled: bool,
+    pub has_token: bool,
+    pub has_password: bool,
+    pub secret_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrafanaInstanceInput {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub auth_mode: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub org_id: String,
+    #[serde(default)]
+    pub default_loki_uid: String,
+    #[serde(default)]
+    pub default_prom_uid: String,
+    #[serde(default)]
+    pub loki_direct_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GrafanaInstanceSecretInput {
+    #[serde(default)]
+    pub api_token: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub clear_token: bool,
+    #[serde(default)]
+    pub clear_password: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrafanaInstanceTestResult {
+    pub instance_id: String,
+    pub name: String,
+    pub base_url: String,
+    pub ok: bool,
+    pub detail: String,
+    pub error: Option<String>,
+    pub loki_datasources: usize,
+    pub prom_datasources: usize,
+    pub total_datasources: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrafanaConnectionTestReport {
+    pub ok: bool,
+    pub results: Vec<GrafanaInstanceTestResult>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub(crate) fn resolve_target_grafana_config(
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    instance_id: Option<&str>,
+) -> Result<GrafanaConfig, String> {
+    if !connector_not_disabled(settings, "grafana_enabled") {
+        return Err("Grafana connector is disabled in settings.".into());
+    }
+    let instances = resolve_grafana_instances(settings, secrets);
+    if let Some(wanted) = instance_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return instances
+            .into_iter()
+            .find(|g| g.instance_id.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| {
+                format!(
+                    "Grafana instance '{}' is not configured or disabled.",
+                    redact_secrets(wanted)
+                )
+            });
+    }
+    instances
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No enabled Grafana instance is configured.".into())
+}
+
+#[tauri::command]
+pub async fn list_grafana_instances(
+    state: State<'_, AppState>,
+) -> Result<Vec<GrafanaInstanceSummary>, String> {
+    list_grafana_instances_inner(&state)
+}
+
+#[tauri::command]
+pub async fn save_grafana_instances(
+    state: State<'_, AppState>,
+    profile: String,
+    instances: Vec<GrafanaInstanceInput>,
+    instance_secrets: Option<HashMap<String, GrafanaInstanceSecretInput>>,
+) -> Result<BootstrapState, String> {
+    save_grafana_instances_inner(&state, profile, instances, instance_secrets, true).await
+}
+
+pub async fn test_grafana_connection_with_transport(
+    state: &AppState,
+    instance_id: Option<String>,
+    tx_opt: Option<&dyn HttpJsonTransport>,
+) -> Result<GrafanaConnectionTestReport, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let all = resolve_grafana_instances(&settings, &secrets);
+    let targets: Vec<GrafanaConfig> = if let Some(wanted) = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let found: Vec<_> = all
+            .into_iter()
+            .filter(|g| g.instance_id.eq_ignore_ascii_case(wanted))
+            .collect();
+        if found.is_empty() {
+            return Err(format!(
+                "Grafana instance '{}' is not configured or disabled.",
+                redact_secrets(wanted)
+            ));
+        }
+        found
+    } else {
+        all
+    };
+
+    let mut results = Vec::with_capacity(targets.len());
+    for cfg in targets {
+        let iid = cfg.instance_id.clone();
+        let name = cfg.name.clone();
+        let safe_url = redact_secrets(&redact_url_userinfo(&cfg.base_url));
+        let client = GrafanaClient::new(cfg);
+        let conn_res = match tx_opt {
+            Some(tx) => client.check_connection_with_transport(tx).await,
+            None => client.check_connection().await,
+        };
+        let item = match conn_res {
+            Ok(detail) => {
+                let ds_list = match tx_opt {
+                    Some(tx) => client
+                        .list_datasources_with_transport(tx)
+                        .await
+                        .unwrap_or_default(),
+                    None => client.list_datasources().await.unwrap_or_default(),
+                };
+                let loki_datasources = ds_list
+                    .iter()
+                    .filter(|d| d.ds_type.to_ascii_lowercase().contains("loki"))
+                    .count();
+                let prom_datasources = ds_list
+                    .iter()
+                    .filter(|d| {
+                        let t = d.ds_type.to_ascii_lowercase();
+                        t.contains("prometheus") || t.contains("mimir")
+                    })
+                    .count();
+                GrafanaInstanceTestResult {
+                    instance_id: iid,
+                    name,
+                    base_url: safe_url,
+                    ok: true,
+                    detail: redact_secrets(&detail),
+                    error: None,
+                    loki_datasources,
+                    prom_datasources,
+                    total_datasources: ds_list.len(),
+                }
+            }
+            Err(err) => {
+                let msg = redact_secrets(&err.to_string());
+                GrafanaInstanceTestResult {
+                    instance_id: iid,
+                    name,
+                    base_url: safe_url,
+                    ok: false,
+                    detail: msg.clone(),
+                    error: Some(msg),
+                    loki_datasources: 0,
+                    prom_datasources: 0,
+                    total_datasources: 0,
+                }
+            }
+        };
+        results.push(item);
+    }
+
+    let ok = !results.is_empty() && results.iter().all(|r| r.ok);
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_connection_tested",
+            instance_id.as_deref().unwrap_or("all"),
+            if ok { "ok" } else { "error" },
+            &format!(
+                "Tested {} Grafana instance(s); {} healthy",
+                results.len(),
+                results.iter().filter(|r| r.ok).count()
+            ),
+        ),
+    )
+    .await;
+    Ok(GrafanaConnectionTestReport { ok, results })
+}
+
+#[tauri::command]
+pub async fn test_grafana_connection(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+) -> Result<GrafanaConnectionTestReport, String> {
+    test_grafana_connection_with_transport(&state, instance_id, None).await
+}
+
+#[tauri::command]
+pub async fn query_grafana_loki(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    query: String,
+    datasource_uid: Option<String>,
+    lookback_minutes: Option<u64>,
+    limit: Option<usize>,
+) -> Result<LokiQueryResult, String> {
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let target = cfg.instance_id.clone();
+    let req = LokiQueryRequest {
+        query: query.clone(),
+        datasource_uid,
+        lookback_minutes,
+        limit,
+        ..LokiQueryRequest::default()
+    };
+    let res = GrafanaClient::new(cfg)
+        .query_loki(&req)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()));
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_loki_query",
+            &target,
+            if res.is_ok() { "ok" } else { "error" },
+            &format!(
+                "Executed read-only LogQL query: {}",
+                query.chars().take(180).collect::<String>()
+            ),
+        ),
+    )
+    .await;
+    res
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn query_grafana_promql(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    query: String,
+    datasource_uid: Option<String>,
+    range_query: Option<bool>,
+    lookback_minutes: Option<u64>,
+    step_secs: Option<u64>,
+    baseline_offset_secs: Option<u64>,
+) -> Result<PromQueryResult, String> {
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let target = cfg.instance_id.clone();
+    let req = PromQueryRequest {
+        query: query.clone(),
+        datasource_uid,
+        range_query: range_query.unwrap_or(false),
+        lookback_minutes,
+        step_secs,
+        baseline_offset_secs,
+        ..PromQueryRequest::default()
+    };
+    let res = GrafanaClient::new(cfg)
+        .query_promql(&req)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()));
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_promql_query",
+            &target,
+            if res.is_ok() { "ok" } else { "error" },
+            &format!(
+                "Executed read-only PromQL query: {}",
+                query.chars().take(180).collect::<String>()
+            ),
+        ),
+    )
+    .await;
+    res
+}
+
+#[tauri::command]
+pub async fn search_grafana_dashboards(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    query: Option<String>,
+    tag: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<GrafanaDashboardSummary>, String> {
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let target = cfg.instance_id.clone();
+    let res = GrafanaClient::new(cfg)
+        .search_dashboards(query.as_deref(), tag.as_deref(), None, limit.unwrap_or(25))
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()));
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_search_dashboards",
+            &target,
+            if res.is_ok() { "ok" } else { "error" },
+            "Searched Grafana dashboards (read-only)",
+        ),
+    )
+    .await;
+    res
+}
+
+#[tauri::command]
+pub async fn get_grafana_dashboard(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    uid: String,
+) -> Result<GrafanaDashboardDetail, String> {
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let target = cfg.instance_id.clone();
+    let res = GrafanaClient::new(cfg)
+        .get_dashboard(&uid)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()));
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_get_dashboard",
+            &target,
+            if res.is_ok() { "ok" } else { "error" },
+            &format!("Fetched Grafana dashboard UID '{}'", uid.trim()),
+        ),
+    )
+    .await;
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_grafana_deep_link_inner(
+    state: &AppState,
+    instance_id: Option<String>,
+    kind: String,
+    target_uid: Option<String>,
+    expr: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    vars: Option<HashMap<String, String>>,
+) -> Result<String, String> {
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let base = cfg
+        .normalized_base_url()
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+    let org_id = cfg.org_id_opt();
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "dashboard" => {
+            let uid = target_uid.as_deref().unwrap_or("").trim();
+            let mut var_pairs: Vec<(String, String)> =
+                vars.unwrap_or_default().into_iter().collect();
+            var_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            build_grafana_dashboard_url(&base, uid, org_id, from_ms, to_ms, &var_pairs)
+                .map_err(|e| redact_secrets(&e.to_string()))
+        }
+        "explore" => {
+            let ds_uid = target_uid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    (!cfg.default_loki_uid.trim().is_empty()).then_some(cfg.default_loki_uid.trim())
+                })
+                .or_else(|| {
+                    (!cfg.default_prom_uid.trim().is_empty()).then_some(cfg.default_prom_uid.trim())
+                })
+                .unwrap_or("");
+            let query_expr = expr.as_deref().unwrap_or("").trim();
+            build_grafana_explore_url(&base, ds_uid, query_expr, org_id, from_ms, to_ms)
+                .map_err(|e| redact_secrets(&e.to_string()))
+        }
+        other => Err(format!(
+            "Unsupported Grafana deep-link kind '{}'; expected 'dashboard' or 'explore'.",
+            redact_secrets(other)
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn build_grafana_deep_link(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    kind: String,
+    target_uid: Option<String>,
+    expr: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    vars: Option<HashMap<String, String>>,
+) -> Result<String, String> {
+    build_grafana_deep_link_inner(
+        &state,
+        instance_id,
+        kind,
+        target_uid,
+        expr,
+        from_ms,
+        to_ms,
+        vars,
+    )
+}

@@ -336,6 +336,23 @@ export const DEFAULT_BUILT_IN_PROVIDERS: ProviderDescriptor[] = [
       actSpec("resolve_revoked", "Resolve Secret Alert (Revoked)", "closeout", "safe", "resolved", "true_positive"),
     ],
   ),
+  builtin(
+    "grafana", "Grafana", "GRAFANA", "observability", "siem_notable", "amber",
+    opts([
+      ["firing", "Firing"],
+      ["suppressed", "Suppressed"],
+      ["acknowledged", "Acknowledged"],
+      ["resolved", "Resolved"],
+      ["closed", "Closed"],
+    ]),
+    STD_DISPOSITIONS,
+    [
+      actSpec("acknowledge_annotation", "Post Acknowledgement Annotation", "triage", "safe", "acknowledged", "undetermined"),
+      actSpec("close_true_positive", "Close as True Positive", "closeout", "safe", "closed", "true_positive"),
+      actSpec("close_false_positive", "Close as False Positive", "closeout", "safe", "closed", "false_positive"),
+      actSpec("create_silence", "Create Alertmanager Silence", "remediation", "moderate", "suppressed", "false_positive", "Creates an upstream Grafana Alertmanager silence matching this alert's labels."),
+    ],
+  ),
 
   // Commercial Enterprise 7
   builtin(

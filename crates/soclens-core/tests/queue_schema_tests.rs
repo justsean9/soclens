@@ -83,6 +83,7 @@ fn alert_source_round_trip_builtin_aliases_and_custom() {
             "GitHub Security",
             "appsec",
         ),
+        (AlertSource::Grafana, "grafana", "Grafana", "observability"),
         (
             AlertSource::CrowdStrike,
             "crowdstrike",
@@ -159,6 +160,17 @@ fn alert_source_round_trip_builtin_aliases_and_custom() {
         AlertSource::from_str_lossy("ghas"),
         AlertSource::GitHubSecurity
     );
+    for alias in [
+        "grafana",
+        "grafana_alerting",
+        "grafana_alerts",
+        "grafana_loki",
+        "grafana_prometheus",
+        "grafana_mimir",
+        "Grafana-Alerting",
+    ] {
+        assert_eq!(AlertSource::from_str_lossy(alias), AlertSource::Grafana);
+    }
     assert_eq!(
         AlertSource::from_str_lossy("Acme-Email-GW"),
         AlertSource::Custom("acme_email_gw".into())
@@ -226,6 +238,8 @@ fn alert_queue_item_and_policy_backward_compatible_serde() {
     assert!(!policy.auto_servicenow_learning_enabled);
     assert!(!policy.auto_xmatters_learning_enabled);
     assert!(!policy.auto_slack_learning_enabled);
+    assert!(policy.grafana_enabled);
+    assert!(!policy.auto_grafana_learning_enabled);
 }
 
 #[test]
@@ -408,6 +422,7 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
         "okta",
         "cloudflare",
         "github_security",
+        "grafana",
         "crowdstrike",
         "ms_defender_xdr",
         "ms_sentinel",
@@ -471,6 +486,19 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
         "okta_domain_url",
         "cloudflare_api_token",
         "github_token",
+        "grafana_base_url",
+        "grafana_auth_mode",
+        "grafana_api_token",
+        "grafana_username",
+        "grafana_password",
+        "grafana_org_id",
+        "grafana_default_loki_uid",
+        "grafana_default_prom_uid",
+        "grafana_loki_direct_url",
+        "grafana_instances_json",
+        "grafana_verify_ssl",
+        "grafana_enabled",
+        "auto_grafana_learning_enabled",
         "crowdstrike_client_secret",
         "ms_defender_mde_scope",
         "ms_sentinel_workspace_id",

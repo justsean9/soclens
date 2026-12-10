@@ -4,6 +4,7 @@ mod handlers_comm7;
 mod handlers_core_extra;
 mod handlers_external;
 mod handlers_free10;
+mod handlers_grafana;
 mod handlers_local;
 mod handlers_trio;
 mod helpers;
@@ -12,18 +13,21 @@ mod tenant_filter;
 pub use declarations::build_native_tool_declarations;
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
-    check_iris_case_tenant, check_snow_contact_tenant, check_snow_incident_tenant,
-    filter_crowdstrike_alerts_for_tenant, filter_defender_incidents_for_tenant,
-    filter_iris_cases_for_tenant, filter_rf_alerts_for_tenant, filter_snow_contacts_for_tenant,
-    filter_snow_incidents_for_tenant, filter_wiz_issues_for_tenant, guard_snow_incident_detail,
+    check_grafana_alert_rule_tenant, check_iris_case_tenant, check_snow_contact_tenant,
+    check_snow_incident_tenant, filter_crowdstrike_alerts_for_tenant,
+    filter_defender_incidents_for_tenant, filter_grafana_alerts_for_tenant,
+    filter_grafana_annotations_for_tenant, filter_iris_cases_for_tenant,
+    filter_rf_alerts_for_tenant, filter_snow_contacts_for_tenant, filter_snow_incidents_for_tenant,
+    filter_wiz_issues_for_tenant, guard_grafana_alert_rule, guard_snow_incident_detail,
 };
 
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
 use crate::prompt_safety::wrap_untrusted_tool_json;
 use chrono::Utc;
 use serde_json::{json, Value};
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
-use soclens_core::tools::is_known_readonly_tool;
+use soclens_core::tools::{is_forbidden_mutating_method, is_known_readonly_tool};
 use soclens_core::{ChatToolConfig, ForensicAuditLog, SigmaEmbedCard};
 use soclens_storage::{audit_repo, StorageEngine};
 use uuid::Uuid;
@@ -94,12 +98,74 @@ pub async fn execute_native_tool(
     tool_name: &str,
     args: &Value,
 ) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        None,
+    )
+    .await
+}
+
+/// Execute a native tool with an injected pure-Rust `HttpJsonTransport` for
+/// offline Grafana tests (zero network sockets).
+pub async fn execute_grafana_tool_with_transport(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    tool_name: &str,
+    args: &Value,
+    tx: &dyn HttpJsonTransport,
+) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        Some(tx),
+    )
+    .await
+}
+
+async fn execute_native_tool_inner(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    tool_name: &str,
+    args: &Value,
+    grafana_tx: Option<&dyn HttpJsonTransport>,
+) -> ToolExecutionOutput {
     if kill_switch.is_engaged() {
         let out = ToolExecutionOutput {
             summary: "Blocked by AI Kill Switch".into(),
             result_json: wrap_untrusted_tool_json(
                 tool_name,
                 json!({ "error": "AI Kill Switch is engaged." }),
+                MAX_TOOL_JSON_BYTES,
+            ),
+            status: "blocked".into(),
+            matched_findings: vec![],
+            sigma_card: None,
+        };
+        record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
+        return out;
+    }
+    if is_forbidden_mutating_method(tool_name) {
+        let clean = redact_secrets(&format!(
+            "Mutating method `{tool_name}` is strictly forbidden for AI execution."
+        ));
+        let out = ToolExecutionOutput {
+            summary: clean.clone(),
+            result_json: wrap_untrusted_tool_json(
+                tool_name,
+                json!({ "error": clean }),
                 MAX_TOOL_JSON_BYTES,
             ),
             status: "blocked".into(),
@@ -193,6 +259,22 @@ pub async fn execute_native_tool(
         | "proofpoint_get_siem_events" => {
             handlers_comm7::execute_comm7_tool(params, tool_name, args).await
         }
+        "grafana_list_alerts"
+        | "grafana_get_alert_rule"
+        | "grafana_list_annotations"
+        | "grafana_list_datasources"
+        | "grafana_search_dashboards"
+        | "grafana_get_dashboard"
+        | "grafana_loki_query"
+        | "grafana_loki_labels"
+        | "grafana_promql_query"
+        | "grafana_promql_labels" => match grafana_tx {
+            Some(tx) => {
+                handlers_grafana::execute_grafana_tool_with_transport(params, tool_name, args, tx)
+                    .await
+            }
+            None => handlers_grafana::execute_grafana_tool(params, tool_name, args).await,
+        },
         "splunk_list_saved_searches"
         | "splunk_es_list_notables"
         | "splunk_es_get_finding"

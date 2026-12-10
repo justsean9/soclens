@@ -180,5 +180,19 @@ pub(super) fn trio_and_free_provider_descriptors() -> Vec<ProviderDescriptor> {
                 act("resolve_revoked", "Resolve Secret Alert (Revoked)", "closeout", "safe", "resolved", "true_positive", ""),
             ],
         ),
+        builtin_desc(
+            "grafana", "Grafana", "GRAFANA", "observability", "siem_notable", "amber", true,
+            opts(&[
+                ("firing", "Firing"), ("suppressed", "Suppressed"),
+                ("acknowledged", "Acknowledged"), ("resolved", "Resolved"), ("closed", "Closed"),
+            ]),
+            std_disps(),
+            vec![
+                act("acknowledge_annotation", "Acknowledge (Post Annotation)", "triage", "safe", "acknowledged", "undetermined", ""),
+                act("close_true_positive", "Close as True Positive", "closeout", "safe", "closed", "true_positive", ""),
+                act("close_false_positive", "Close as False Positive", "closeout", "safe", "closed", "false_positive", ""),
+                act("create_silence", "Create Alertmanager Silence", "remediation", "moderate", "suppressed", "false_positive", "Creates a time-bounded Alertmanager silence in Grafana suppressing matching firing alerts."),
+            ],
+        ),
     ]
 }

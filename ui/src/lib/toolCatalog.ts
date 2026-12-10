@@ -164,6 +164,22 @@ export const READONLY_TOOL_GROUPS: ReadOnlyToolGroup[] = [
       { name: "proofpoint_get_siem_events", group: "enterprise_xdr_cnapp", label: "Proofpoint TAP SIEM Events", description: "Query Proofpoint TAP v2 SIEM delivered/blocked email threats and URL click telemetry." },
     ],
   },
+  {
+    id: "grafana",
+    label: "Grafana (Alerting, Loki & PromQL)",
+    tools: [
+      { name: "grafana_list_alerts", group: "grafana", label: "Grafana List Alerts", description: "List active Grafana Unified Alerting firing alerts with tenant scoping." },
+      { name: "grafana_get_alert_rule", group: "grafana", label: "Grafana Get Alert Rule", description: "Retrieve a Grafana alerting rule definition, conditions, and annotations by UID or name." },
+      { name: "grafana_list_annotations", group: "grafana", label: "Grafana List Annotations", description: "Query Grafana timeline annotations and deployment markers across dashboards." },
+      { name: "grafana_list_datasources", group: "grafana", label: "Grafana List Datasources", description: "Enumerate configured Grafana datasources including Loki, Prometheus, and Mimir UIDs." },
+      { name: "grafana_search_dashboards", group: "grafana", label: "Grafana Search Dashboards", description: "Search Grafana dashboards and folders by title or tag (read-only)." },
+      { name: "grafana_get_dashboard", group: "grafana", label: "Grafana Get Dashboard", description: "Inspect Grafana dashboard panels, queries, template variables, and Explore deep-links." },
+      { name: "grafana_loki_query", group: "grafana", label: "Grafana Loki LogQL Query", description: "Execute a bounded read-only LogQL query against a configured Grafana Loki datasource." },
+      { name: "grafana_loki_labels", group: "grafana", label: "Grafana Loki Labels", description: "List available Loki stream label names or values for bounded log scoping." },
+      { name: "grafana_promql_query", group: "grafana", label: "Grafana PromQL Query", description: "Execute a bounded read-only PromQL instant or range query with optional baseline comparison." },
+      { name: "grafana_promql_labels", group: "grafana", label: "Grafana PromQL Labels", description: "List available Prometheus/Mimir metric label names or values for telemetry scoping." },
+    ],
+  },
 ];
 
 export const FALLBACK_TOOL_CATALOG: ToolDefinition[] = READONLY_TOOL_GROUPS.flatMap(

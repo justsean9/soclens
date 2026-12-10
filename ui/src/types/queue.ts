@@ -15,6 +15,7 @@ export type AlertCategory =
   | "appsec"
   | "cloud"
   | "vuln_mgmt"
+  | "observability"
   | "demo"
   | "custom"
   | string;

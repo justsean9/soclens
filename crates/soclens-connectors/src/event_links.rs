@@ -391,6 +391,98 @@ fn build_query_event_url(
     })
 }
 
+fn build_grafana_alert_url(
+    alert: &AlertQueueItem,
+    settings: &ConnectorSettings,
+) -> Result<String, ConnectorError> {
+    let clean_id = validate_external_id_general(&alert.external_id)?;
+    let instance_id = alert
+        .raw_json
+        .get("grafana_instance_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let (raw_base, raw_org) = if let Some(ref inst_id) = instance_id {
+        if inst_id != "default" {
+            let raw_json = non_empty_custom(settings, "grafana_instances_json").unwrap_or("");
+            let metas = crate::grafana::validate_grafana_instances_json(raw_json)?;
+            let matched = metas
+                .into_iter()
+                .find(|m| m.enabled && m.id == *inst_id)
+                .ok_or_else(|| {
+                    ConnectorError::NotConfigured(format!(
+                        "Grafana instance '{inst_id}' is not configured."
+                    ))
+                })?;
+            (matched.base_url, matched.org_id)
+        } else {
+            let base = non_empty_custom(settings, "grafana_base_url")
+                .ok_or_else(|| {
+                    ConnectorError::NotConfigured("Grafana base URL is not configured.".into())
+                })?
+                .to_string();
+            let org = non_empty_custom(settings, "grafana_org_id")
+                .unwrap_or("")
+                .to_string();
+            (base, org)
+        }
+    } else if let Some(base) = non_empty_custom(settings, "grafana_base_url") {
+        let org = non_empty_custom(settings, "grafana_org_id")
+            .unwrap_or("")
+            .to_string();
+        (base.to_string(), org)
+    } else if let Some(raw_json) = non_empty_custom(settings, "grafana_instances_json") {
+        let metas = crate::grafana::validate_grafana_instances_json(raw_json)?;
+        let first = metas.into_iter().find(|m| m.enabled).ok_or_else(|| {
+            ConnectorError::NotConfigured("Grafana base URL is not configured.".into())
+        })?;
+        (first.base_url, first.org_id)
+    } else {
+        return Err(ConnectorError::NotConfigured(
+            "Grafana base URL is not configured.".into(),
+        ));
+    };
+
+    let (scheme, host, port) = parse_trusted_origin(&raw_base)?;
+    let origin = format_origin(&scheme, &host, port);
+    let org_id = crate::grafana::validate_org_id(&raw_org).ok().flatten();
+
+    let safe_rule_uid = alert
+        .raw_json
+        .get("rule_uid")
+        .or_else(|| alert.raw_json.pointer("/labels/__alert_rule_uid__"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+
+    let url = if let Some(rule_uid) = safe_rule_uid {
+        let encoded_uid = encode_path_segment(rule_uid);
+        if let Some(org) = org_id {
+            let q = form_urlencoded::Serializer::new(String::new())
+                .append_pair("orgId", &org)
+                .finish();
+            format!("{origin}/alerting/grafana/{encoded_uid}/view?{q}")
+        } else {
+            format!("{origin}/alerting/grafana/{encoded_uid}/view")
+        }
+    } else {
+        let mut ser = form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("search", clean_id);
+        if let Some(org) = org_id {
+            ser.append_pair("orgId", &org);
+        }
+        format!("{origin}/alerting/list?{}", ser.finish())
+    };
+    validate_event_deep_link(&url)
+}
+
 /// Construct a verified, canonical end-system deep-link URL for a queue alert strictly
 /// from trusted configured connector settings.
 pub fn build_alert_event_url(
@@ -485,6 +577,7 @@ pub fn build_alert_event_url(
             "/",
             "event_id",
         ),
+        AlertSource::Grafana => build_grafana_alert_url(alert, settings),
         AlertSource::Slack
         | AlertSource::Cloudflare
         | AlertSource::GitHubSecurity
@@ -761,5 +854,68 @@ mod tests {
             build_alert_event_url(&rf_pb_bad_cat, &settings, &[]).unwrap(),
             "https://rf.example.com/live/sc/playbook-alerts/task%3Aabc"
         );
+    }
+
+    #[test]
+    fn security_grafana_deep_link_ignores_untrusted_generator_and_panel_urls() {
+        let mut settings = base_settings();
+        settings.custom_fields.insert(
+            "grafana_base_url".into(),
+            "https://grafana.sim-corp.test".into(),
+        );
+        settings
+            .custom_fields
+            .insert("grafana_org_id".into(), "2".into());
+        settings.custom_fields.insert(
+            "grafana_instances_json".into(),
+            json!([{
+                "id": "prod_eu",
+                "name": "Grafana EU",
+                "base_url": "https://eu-grafana.sim-corp.test",
+                "org_id": "9",
+                "enabled": true
+            }])
+            .to_string(),
+        );
+
+        let alert = AlertQueueItem {
+            id: "grafana_default_fp1".into(),
+            source: AlertSource::Grafana,
+            external_id: "fp-acme-001".into(),
+            raw_json: json!({
+                "grafana_instance_id": "default",
+                "rule_uid": "rule-auth-01",
+                "generatorURL": "https://evil.example/phish",
+                "panelURL": "javascript:alert(1)",
+                "silenceURL": "file:///etc/passwd"
+            }),
+            ..AlertQueueItem::default()
+        };
+        let url = build_alert_event_url(&alert, &settings, &[]).unwrap();
+        assert_eq!(
+            url,
+            "https://grafana.sim-corp.test/alerting/grafana/rule-auth-01/view?orgId=2"
+        );
+        assert!(!url.contains("evil.example"));
+        assert!(!url.contains("javascript:"));
+
+        // Multi-instance routing selects configured origin only
+        let eu_alert = AlertQueueItem {
+            id: "grafana_prod_eu_fp2".into(),
+            source: AlertSource::Grafana,
+            external_id: "fp-eu-002".into(),
+            raw_json: json!({
+                "grafana_instance_id": "prod_eu",
+                "rule_uid": "../../evil?redirect=1",
+                "generatorURL": "https://evil.example/steal"
+            }),
+            ..AlertQueueItem::default()
+        };
+        let eu_url = build_alert_event_url(&eu_alert, &settings, &[]).unwrap();
+        assert_eq!(
+            eu_url,
+            "https://eu-grafana.sim-corp.test/alerting/list?search=fp-eu-002&orgId=9"
+        );
+        assert!(!eu_url.contains("evil"));
     }
 }

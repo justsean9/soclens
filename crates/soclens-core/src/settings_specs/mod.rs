@@ -2,6 +2,7 @@
 mod settings_specs_tests;
 mod specs_commercial;
 mod specs_core;
+mod specs_grafana;
 mod specs_integrations;
 mod specs_platform;
 
@@ -68,6 +69,7 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
     ("okta", "Okta Identity"),
     ("cloudflare", "Cloudflare WAF / Edge"),
     ("github_security", "GitHub Security (GHAS)"),
+    ("grafana", "Grafana (Alerting, Loki & Prometheus)"),
     // Commercial Top-25 integrations
     ("crowdstrike", "CrowdStrike Falcon"),
     ("ms_defender_xdr", "Microsoft Defender XDR"),
@@ -261,6 +263,7 @@ pub(super) const fn choice(
 const TOTAL_SETTING_SPECS: usize = specs_core::CORE_SETTING_SPECS.len()
     + specs_platform::PLATFORM_SETTING_SPECS.len()
     + specs_integrations::INTEGRATION_SETTING_SPECS.len()
+    + specs_grafana::GRAFANA_SETTING_SPECS.len()
     + specs_commercial::COMMERCIAL_SETTING_SPECS.len();
 
 const fn copy_slice<const N: usize>(
@@ -285,6 +288,8 @@ const fn build_all_setting_specs() -> [SettingSpec; TOTAL_SETTING_SPECS] {
     off += specs_platform::PLATFORM_SETTING_SPECS.len();
     out = copy_slice(out, specs_integrations::INTEGRATION_SETTING_SPECS, off);
     off += specs_integrations::INTEGRATION_SETTING_SPECS.len();
+    out = copy_slice(out, specs_grafana::GRAFANA_SETTING_SPECS, off);
+    off += specs_grafana::GRAFANA_SETTING_SPECS.len();
     copy_slice(out, specs_commercial::COMMERCIAL_SETTING_SPECS, off)
 }
 

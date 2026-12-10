@@ -1,4 +1,4 @@
-use crate::hydration::SECRET_KEY_PAIRS;
+use crate::hydration::{is_grafana_instance_secret_key, SECRET_KEY_PAIRS};
 use serde_json::Value;
 use soclens_connectors::generic_ingest::{
     validate_custom_auth_header as crate_validate_auth_header,
@@ -49,6 +49,11 @@ const RESERVED_PROVIDER_ALIASES: &[&str] = &[
     "tenable",
     "proofpoint",
     "tap",
+    "grafana_alerting",
+    "grafana_alerts",
+    "grafana_loki",
+    "grafana_prometheus",
+    "grafana_mimir",
     "email",
     "eml",
     "generic",
@@ -126,6 +131,7 @@ pub(crate) fn validate_custom_auth_secret_key(
     }
     let is_builtin_secret = trimmed == "llm_api_key"
         || trimmed == "db_dsn"
+        || is_grafana_instance_secret_key(trimmed)
         || SECRET_KEY_PAIRS
             .iter()
             .any(|(a, b)| *a == trimmed || *b == trimmed)

@@ -125,7 +125,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     mockInvoke.mockReset();
   });
 
-  it("includes all 26 built-in alert providers matching Rust descriptors with confirmation gates and accurate category inference", () => {
+  it("includes all 27 built-in alert providers matching Rust descriptors with confirmation gates and accurate category inference", () => {
     const expectedIds = [
       "splunk_es",
       "sentinel_one",
@@ -145,6 +145,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       "okta",
       "cloudflare",
       "github_security",
+      "grafana",
       "crowdstrike",
       "ms_defender_xdr",
       "ms_sentinel",
@@ -154,9 +155,9 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       "proofpoint_tap",
       "demo",
     ];
-    expect(DEFAULT_BUILT_IN_PROVIDERS).toHaveLength(26);
+    expect(DEFAULT_BUILT_IN_PROVIDERS).toHaveLength(27);
     const actualIds = DEFAULT_BUILT_IN_PROVIDERS.map((p) => p.id);
-    expect(new Set(actualIds).size).toBe(26);
+    expect(new Set(actualIds).size).toBe(27);
     for (const id of expectedIds) {
       expect(actualIds).toContain(id);
     }
@@ -174,6 +175,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       ["okta", "suspend_user"],
       ["cloudflare", "block_ip"],
       ["github_security", "dismiss_tolerable_risk"],
+      ["grafana", "create_silence"],
       ["crowdstrike", "contain_host"],
       ["ms_defender_xdr", "isolate_machine"],
       ["cortex_xdr", "isolate_endpoint"],
@@ -203,9 +205,10 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(inferCategoryAndCard("slack_alerts")).toEqual({ category: "collaboration", card: "generic_kv" });
     expect(inferCategoryAndCard("wiz_cnapp")).toEqual({ category: "cloud", card: "generic_kv" });
     expect(inferCategoryAndCard("tenable_sc")).toEqual({ category: "vuln_mgmt", card: "generic_kv" });
+    expect(inferCategoryAndCard("grafana")).toEqual({ category: "observability", card: "siem_notable" });
   });
 
-  it("exposes all 73 allowlisted read-only tools across 14 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
+  it("exposes all 83 allowlisted read-only tools across 15 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_available_tools") return [];
@@ -213,9 +216,9 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       return null;
     });
 
-    expect(READONLY_TOOL_GROUPS).toHaveLength(14);
-    expect(FALLBACK_TOOL_CATALOG).toHaveLength(73);
-    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(73);
+    expect(READONLY_TOOL_GROUPS).toHaveLength(15);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(83);
+    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(83);
 
     const expectedNewGroups = [
       "servicenow",
@@ -225,6 +228,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       "cti_ir",
       "identity_edge",
       "enterprise_xdr_cnapp",
+      "grafana",
     ];
     for (const gid of expectedNewGroups) {
       expect(READONLY_TOOL_GROUPS.some((g) => g.id === gid)).toBe(true);
@@ -240,7 +244,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
-    expect(screen.getByText(/73 \/ 73 Enabled/i)).toBeInTheDocument();
+    expect(screen.getByText(/83 \/ 83 Enabled/i)).toBeInTheDocument();
     expect(screen.getByText("snow_search_incidents")).toBeInTheDocument();
     expect(screen.getByText("snow_lookup_contacts")).toBeInTheDocument();
     expect(screen.getByText("snow_search_cases_ritms")).toBeInTheDocument();
@@ -477,7 +481,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(screen.getByRole("button", { name: /Escalate to ServiceNow/i })).toBeInTheDocument();
   });
 
-  it("renders all 31 settings categories in grouped sidebar with category search and maps all Top-25 health cards", async () => {
+  it("renders all 32 settings categories in grouped sidebar with category search and maps all Top-25 health cards", async () => {
     const user = userEvent.setup();
     const bootstrap = makeSampleBootstrap();
     const payload: StructuredSettingsPayload = {
@@ -528,10 +532,12 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       return null;
     });
 
-    expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(31);
+    expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(32);
     expect(cardCategory("servicenow")).toBe("servicenow");
     expect(cardCategory("xmatters")).toBe("xmatters");
     expect(cardCategory("slack")).toBe("slack");
+    expect(cardCategory("grafana")).toBe("grafana");
+    expect(cardCategory("grafana:prod-eu")).toBe("grafana");
     expect(cardCategory("crowdstrike")).toBe("crowdstrike");
     expect(cardCategory("ms_defender_xdr")).toBe("ms_defender_xdr");
     expect(cardCategory("proofpoint_tap")).toBe("proofpoint_tap");

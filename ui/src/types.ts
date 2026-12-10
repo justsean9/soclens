@@ -287,6 +287,8 @@ export interface AIPolicyConfig {
   auto_servicenow_learning_enabled?: boolean;
   auto_xmatters_learning_enabled?: boolean;
   auto_slack_learning_enabled?: boolean;
+  grafana_enabled?: boolean;
+  auto_grafana_learning_enabled?: boolean;
   disabled_tools?: string[];
   max_identical_tool_calls?: number;
   max_same_tool_failures?: number;
@@ -533,6 +535,59 @@ export interface SlackEscalateResult {
   channel_name: string;
   ts: string;
   message: string;
+}
+
+export interface GrafanaInstanceSummary {
+  id: string;
+  name: string;
+  base_url: string;
+  auth_mode: "bearer" | "basic" | string;
+  username: string;
+  org_id: string;
+  default_loki_uid: string;
+  default_prom_uid: string;
+  loki_direct_url: string;
+  enabled: boolean;
+  has_token: boolean;
+  has_password: boolean;
+  secret_source: string;
+}
+
+export interface GrafanaInstanceInput {
+  id: string;
+  name: string;
+  base_url: string;
+  auth_mode: "bearer" | "basic" | string;
+  username: string;
+  org_id: string;
+  default_loki_uid: string;
+  default_prom_uid: string;
+  loki_direct_url: string;
+  enabled: boolean;
+}
+
+export interface GrafanaInstanceSecretInput {
+  api_token?: string;
+  password?: string;
+  clear_token?: boolean;
+  clear_password?: boolean;
+}
+
+export interface GrafanaInstanceTestResult {
+  instance_id: string;
+  name: string;
+  base_url: string;
+  ok: boolean;
+  detail: string;
+  error?: string | null;
+  loki_datasources: number;
+  prom_datasources: number;
+  total_datasources: number;
+}
+
+export interface GrafanaConnectionTestReport {
+  ok: boolean;
+  results: GrafanaInstanceTestResult[];
 }
 
 export interface BootstrapState {

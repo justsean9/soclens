@@ -309,6 +309,18 @@ pub fn check_tool_allowed(
     if params.policy.kill_switch_engaged {
         return Err("AI Kill Switch is engaged: tool execution halted.".into());
     }
+    if soclens_core::tools::is_forbidden_mutating_method(tool_name) {
+        return Err(format!("Mutating method `{tool_name}` is forbidden."));
+    }
+    let is_grafana = tool_name
+        .trim()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("grafana_"));
+    if !params.policy.grafana_enabled && is_grafana {
+        return Err(format!(
+            "Grafana AI tools disabled by AI Policy (`grafana_enabled = false`); `{tool_name}` blocked."
+        ));
+    }
     if !params.enable_tools || !effective_cfg.tools_enabled {
         return Err(format!(
             "Ask-Only mode is enabled: tool `{tool_name}` execution was skipped."
