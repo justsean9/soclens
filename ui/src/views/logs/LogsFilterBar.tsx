@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import { Download, RefreshCw, RotateCcw, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -34,6 +35,8 @@ interface LogsFilterBarProps {
   eventTypes: string[];
   modules: string[];
   runIdFilter?: string;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  activeFilterCount?: number;
   onStreamChange: (s: LogStreamKind) => void;
   onToggleExpandAll: () => void;
   onToggleLiveStream: () => void;
@@ -63,6 +66,8 @@ export function LogsFilterBar({
   eventTypes,
   modules,
   runIdFilter,
+  searchInputRef,
+  activeFilterCount,
   onStreamChange,
   onToggleExpandAll,
   onToggleLiveStream,
@@ -77,18 +82,34 @@ export function LogsFilterBar({
   onClearRunFilter,
   onReset,
 }: LogsFilterBarProps) {
+  const computedFilterCount =
+    (activeStream !== "ALL" ? 1 : 0) +
+    (levelFilter !== "ALL" ? 1 : 0) +
+    (eventFilter !== "ALL" ? 1 : 0) +
+    (moduleFilter !== "ALL" ? 1 : 0) +
+    (searchText.trim().length > 0 ? 1 : 0) +
+    (blockedOnly ? 1 : 0) +
+    (runIdFilter ? 1 : 0);
+  const effectiveActiveFilterCount = activeFilterCount ?? computedFilterCount;
+
   return (
     <div className="shrink-0 space-y-2 border-b border-border bg-bar px-3.5 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div
+          role="group"
+          aria-label="Log stream filters"
+          className="flex flex-wrap items-center gap-1.5"
+        >
           {LOG_STREAMS.map((st) => {
             const active = activeStream === st.id;
             const count = streamCounts[st.id] ?? 0;
             return (
               <Button
                 key={st.id}
+                type="button"
                 size="xs"
                 variant={active ? "default" : "outline"}
+                aria-pressed={active}
                 className="sl-win98-btn rounded-full"
                 onClick={() => onStreamChange(st.id)}
               >
@@ -100,50 +121,95 @@ export function LogsFilterBar({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
+            type="button"
             size="xs"
             variant={allExpanded ? "default" : "outline"}
+            aria-pressed={allExpanded}
             className="sl-win98-btn"
             onClick={onToggleExpandAll}
           >
             {allExpanded ? "Collapse Inline Rows" : "Expand All Rows Inline"}
           </Button>
           <Button
+            type="button"
             size="xs"
             variant={liveStream ? "ok" : "ghost"}
+            aria-pressed={liveStream}
             className="sl-win98-btn"
             onClick={onToggleLiveStream}
           >
             Live Stream: {liveStream ? "ON" : "PAUSED"}
           </Button>
           <Button
+            type="button"
             size="xs"
             variant="secondary"
             className="sl-win98-btn"
             disabled={loading}
             onClick={onRefresh}
           >
-            <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+            <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} aria-hidden="true" />
             Refresh
           </Button>
-          <Button size="xs" variant="outline" className="sl-win98-btn" onClick={onExportJsonl}>
-            <Download className="h-3 w-3" />
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="sl-win98-btn"
+            onClick={onExportJsonl}
+          >
+            <Download className="h-3 w-3" aria-hidden="true" />
             Export .jsonl
           </Button>
-          <Button size="xs" variant="cyan" className="sl-win98-btn" onClick={onExportOcsf}>
-            <Download className="h-3 w-3" />
+          <Button
+            type="button"
+            size="xs"
+            variant="cyan"
+            className="sl-win98-btn"
+            onClick={onExportOcsf}
+          >
+            <Download className="h-3 w-3" aria-hidden="true" />
             Export OCSF
           </Button>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          value={searchText}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search run_id, actor, action, target, detail..."
-          className="h-7 min-w-[220px] flex-1 text-[11px]"
-        />
+        <div className="relative flex min-w-[220px] flex-1 items-center">
+          <Input
+            ref={searchInputRef}
+            type="search"
+            aria-label="Search forensic logs"
+            value={searchText}
+            onChange={(e) => onSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchText.length > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                onSearchChange("");
+              }
+            }}
+            placeholder="Search run_id, actor, action, target, detail..."
+            className={
+              searchText
+                ? "h-7 w-full pr-7 text-[11px] [&::-webkit-search-cancel-button]:hidden"
+                : "h-7 w-full text-[11px] [&::-webkit-search-cancel-button]:hidden"
+            }
+          />
+          {searchText.length > 0 && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                onSearchChange("");
+                searchInputRef?.current?.focus();
+              }}
+              className="absolute right-0.5 inline-flex h-6 w-6 items-center justify-center rounded text-dim hover:bg-accent hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
         <select
           aria-label="Level"
@@ -204,17 +270,24 @@ export function LogsFilterBar({
                 type="button"
                 aria-label="Clear run filter"
                 onClick={onClearRunFilter}
-                className="ml-0.5 rounded-full hover:text-bright"
+                className="ml-0.5 rounded-full hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <X className="h-3 w-3" />
+                <X className="h-3 w-3" aria-hidden="true" />
               </button>
             )}
           </Badge>
         )}
 
-        <Button size="xs" variant="ghost" onClick={onReset}>
-          <RotateCcw className="h-3 w-3" />
-          Reset
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="sl-win98-btn"
+          disabled={effectiveActiveFilterCount === 0}
+          onClick={onReset}
+        >
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+          {effectiveActiveFilterCount > 0 ? `Reset (${effectiveActiveFilterCount})` : "Reset"}
         </Button>
       </div>
     </div>
