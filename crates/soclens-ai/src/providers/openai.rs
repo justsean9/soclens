@@ -54,7 +54,11 @@ pub fn normalize_openai_compat_base_url(raw: &str) -> String {
         if let Some(stripped) = strip_suffix_ascii_ci(base, "/chat/completions")
             .or_else(|| strip_suffix_ascii_ci(base, "/models"))
         {
-            base = stripped.trim_end_matches('/');
+            let candidate = stripped.trim_end_matches('/');
+            if candidate.is_empty() {
+                return trimmed.to_string();
+            }
+            base = candidate;
         }
     }
     if let Ok(parsed) = reqwest::Url::parse(base) {
@@ -74,7 +78,7 @@ pub fn normalize_openai_compat_base_url(raw: &str) -> String {
 /// `http://` and rejects embedded userinfo, query strings, fragments, backslashes, and control chars.
 pub fn validate_openai_compat_base_url(raw: &str) -> Result<reqwest::Url, AiError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || raw.contains('\\') || raw.chars().any(char::is_control) {
         return Err(AiError::Provider(
             "OpenAI-compatible base URL cannot be empty or contain backslashes/control characters."
                 .into(),
@@ -197,7 +201,7 @@ fn push_tool_rejection(
     let clean_name = redact_secrets(tool_name);
     let clean_id = redact_secrets(tool_call_id);
     let clean_reason = redact_secrets(reason);
-    let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
+    let _ = delta_tx.send(StreamDelta::GuardRejection(ToolTrace {
         tool_name: clean_name,
         summary: clean_reason.clone(),
         status: status.to_string(),
@@ -348,7 +352,7 @@ pub async fn dispatch_openai_tool_calls(
             "Executing tool `{safe_name}`...\n"
         )));
         let t0 = Instant::now();
-        let out = exec(tc.name.clone(), args).await;
+        let out = exec(norm_name.clone(), args).await;
         loop_guard.record_outcome(&norm_name, &out.status);
         let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
             tool_name: safe_name,
@@ -379,7 +383,11 @@ pub(super) async fn stream_openai_compat_with_tools(
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
     let base = normalize_openai_compat_base_url(&req.base_url);
-    validate_openai_compat_base_url(&base)?;
+    let validated = validate_openai_compat_base_url(&base)?;
+    let endpoint = format!(
+        "{}/chat/completions",
+        validated.as_str().trim_end_matches('/')
+    );
     let model = if req.model.trim().is_empty() {
         DEFAULT_OPENAI_MODEL
     } else {
@@ -419,8 +427,8 @@ pub(super) async fn stream_openai_compat_with_tools(
             effective_response_format,
         );
         let resp = client
-            .post(format!("{base}/chat/completions"))
-            .bearer_auth(&req.api_key)
+            .post(&endpoint)
+            .bearer_auth(req.api_key.trim())
             .json(&body)
             .send()
             .await

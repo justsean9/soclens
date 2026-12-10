@@ -25,18 +25,64 @@ use uuid::Uuid;
 
 const MAX_CHAT_TURN_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 
-fn is_pre_exec_guard_rejection(trace: &soclens_core::ToolTrace) -> bool {
-    trace.duration_ms == 0
-        && (trace.status == "blocked" || trace.status == "error")
-        && (trace.summary.contains("circuit breaker")
-            || trace.summary.contains("loop breaker")
-            || trace.summary.contains("Circuit breaker already tripped")
-            || trace.summary.contains("Invalid JSON arguments")
-            || trace.summary.contains("arguments must be a JSON object")
-            || trace.summary.contains("empty function name")
-            || trace
-                .summary
-                .contains("not in the active declared tool set"))
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn apply_stream_delta_audit(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    tenant_id: &str,
+    delta: StreamDelta,
+    live: &mut LiveChatState,
+    tool_calls: &mut Vec<soclens_core::ToolTrace>,
+    matched_findings: &mut Vec<String>,
+    sigma_card: &mut Option<SigmaEmbedCard>,
+) -> bool {
+    match delta {
+        StreamDelta::ToolTrace(mut trace) => {
+            trace.tool_name = redact_secrets(&trace.tool_name);
+            trace.summary = redact_secrets(&trace.summary);
+            live.tool_events.push(trace.clone());
+            tool_calls.push(trace);
+            true
+        }
+        StreamDelta::GuardRejection(mut trace) => {
+            trace.tool_name = redact_secrets(&trace.tool_name);
+            trace.summary = redact_secrets(&trace.summary);
+            let _ = audit_repo::append_audit_log(
+                &storage.pool,
+                &ForensicAuditLog {
+                    id: format!("aud_{}", Uuid::new_v4().simple()),
+                    actor: redact_secrets(&params.analyst),
+                    action: "ai_tool_call".into(),
+                    target: redact_secrets(&format!(
+                        "{}:{}:{}:{}",
+                        params.scope_type, params.scope_id, params.sub_id, trace.tool_name
+                    )),
+                    status: trace.status.clone(),
+                    detail: redact_secrets(&format!(
+                        "tool={} tenant={} summary={}",
+                        trace.tool_name, tenant_id, trace.summary
+                    )),
+                    created_at: Utc::now(),
+                },
+            )
+            .await;
+            live.tool_events.push(trace.clone());
+            tool_calls.push(trace);
+            true
+        }
+        StreamDelta::MatchedFinding(mf) => {
+            let clean_mf = redact_secrets(&mf);
+            if !matched_findings.contains(&clean_mf) {
+                matched_findings.push(clean_mf);
+            }
+            false
+        }
+        StreamDelta::SigmaCard(card) => {
+            *sigma_card = Some(card);
+            false
+        }
+        StreamDelta::Thinking(_) | StreamDelta::Token(_) => false,
+    }
 }
 
 pub(super) async fn maybe_auto_name_chat(
@@ -237,6 +283,8 @@ pub(super) async fn run_inner_turn(
             let mut redactor = StreamingSecretRedactor::default();
             let mut thinking_redactor = StreamingSecretRedactor::default();
             let mut last_flush = Instant::now();
+            let mut thinking_truncated = false;
+            let mut content_truncated = false;
             let mut first_think = true;
             let mut first_tok = true;
 
@@ -252,8 +300,12 @@ pub(super) async fn run_inner_turn(
                         match delta {
                             StreamDelta::Thinking(t) => {
                                 let clean = thinking_redactor.push(&t);
-                                if thinking_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
-                                    thinking_buf.push_str(&clean);
+                                if !thinking_truncated {
+                                    if thinking_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
+                                        thinking_buf.push_str(&clean);
+                                    } else {
+                                        thinking_truncated = true;
+                                    }
                                 }
                                 if first_think {
                                     first_think = false;
@@ -262,50 +314,30 @@ pub(super) async fn run_inner_turn(
                             }
                             StreamDelta::Token(tok) => {
                                 let clean = redactor.push(&tok);
-                                if content_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
-                                    content_buf.push_str(&clean);
+                                if !content_truncated {
+                                    if content_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
+                                        content_buf.push_str(&clean);
+                                    } else {
+                                        content_truncated = true;
+                                    }
                                 }
                                 if first_tok {
                                     first_tok = false;
                                     force_flush = true;
                                 }
                             }
-                            StreamDelta::ToolTrace(mut trace) => {
-                                trace.tool_name = redact_secrets(&trace.tool_name);
-                                trace.summary = redact_secrets(&trace.summary);
-                                if is_pre_exec_guard_rejection(&trace) {
-                                    let _ = audit_repo::append_audit_log(
-                                        &storage.pool,
-                                        &ForensicAuditLog {
-                                            id: format!("aud_{}", Uuid::new_v4().simple()),
-                                            actor: redact_secrets(&params.analyst),
-                                            action: "ai_tool_call".into(),
-                                            target: redact_secrets(&format!(
-                                                "{}:{}:{}:{}",
-                                                params.scope_type, params.scope_id, params.sub_id, trace.tool_name
-                                            )),
-                                            status: trace.status.clone(),
-                                            detail: redact_secrets(&format!(
-                                                "tool={} tenant={} summary={}",
-                                                trace.tool_name, bound_params.tenant_id, trace.summary
-                                            )),
-                                            created_at: Utc::now(),
-                                        },
-                                    )
-                                    .await;
-                                }
-                                live.tool_events.push(trace.clone());
-                                tool_calls.push(trace);
-                                force_flush = true;
-                            }
-                            StreamDelta::MatchedFinding(mf) => {
-                                let clean_mf = redact_secrets(&mf);
-                                if !matched_findings.contains(&clean_mf) {
-                                    matched_findings.push(clean_mf);
-                                }
-                            }
-                            StreamDelta::SigmaCard(card) => {
-                                sigma_card = Some(card);
+                            other => {
+                                force_flush = apply_stream_delta_audit(
+                                    storage,
+                                    params,
+                                    &bound_params.tenant_id,
+                                    other,
+                                    live,
+                                    &mut tool_calls,
+                                    &mut matched_findings,
+                                    &mut sigma_card,
+                                )
+                                .await;
                             }
                         }
                         if force_flush || last_flush.elapsed() >= Duration::from_millis(250) {
@@ -320,8 +352,19 @@ pub(super) async fn run_inner_turn(
                     }
                 }
             }
-            thinking_buf.push_str(&thinking_redactor.finish());
-            content_buf.push_str(&redactor.finish());
+            let think_tail = thinking_redactor.finish();
+            if !thinking_truncated
+                && thinking_buf.len().saturating_add(think_tail.len()) <= MAX_CHAT_TURN_BUFFER_BYTES
+            {
+                thinking_buf.push_str(&think_tail);
+            }
+            let content_tail = redactor.finish();
+            if !content_truncated
+                && content_buf.len().saturating_add(content_tail.len())
+                    <= MAX_CHAT_TURN_BUFFER_BYTES
+            {
+                content_buf.push_str(&content_tail);
+            }
             let stream_err = match handle.await {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some(e.to_string()),
@@ -549,6 +592,61 @@ mod tests {
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].run_id.as_deref(), Some("run_live_42"));
+
+        // GuardRejection writes a redacted ai_tool_call forensic audit entry; ToolTrace does not double-log.
+        let secret = ["sk-proj-", "GuardAuditCanarySecret123456"].concat();
+        let mut traces = Vec::new();
+        let mut findings = Vec::new();
+        let mut card = None;
+        apply_stream_delta_audit(
+            &engine,
+            &params,
+            "tenant-alpha",
+            StreamDelta::ToolTrace(soclens_core::ToolTrace {
+                tool_name: "local_search_soc_knowledge".into(),
+                summary: "executed tool".into(),
+                status: "error".into(),
+                duration_ms: 0,
+            }),
+            &mut live,
+            &mut traces,
+            &mut findings,
+            &mut card,
+        )
+        .await;
+        let logs_after_exec = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
+        assert!(
+            !logs_after_exec.iter().any(|l| l.action == "ai_tool_call"),
+            "StreamDelta::ToolTrace must not double-log ai_tool_call"
+        );
+
+        apply_stream_delta_audit(
+            &engine,
+            &params,
+            "tenant-alpha",
+            StreamDelta::GuardRejection(soclens_core::ToolTrace {
+                tool_name: secret.clone(),
+                summary: format!("Blocked undeclared tool with {secret}"),
+                status: "blocked".into(),
+                duration_ms: 0,
+            }),
+            &mut live,
+            &mut traces,
+            &mut findings,
+            &mut card,
+        )
+        .await;
+        let logs_after_guard = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
+        let guard_logs: Vec<_> = logs_after_guard
+            .iter()
+            .filter(|l| l.action == "ai_tool_call")
+            .collect();
+        assert_eq!(guard_logs.len(), 1);
+        assert_eq!(guard_logs[0].status, "blocked");
+        assert!(!guard_logs[0].target.contains(&secret));
+        assert!(!guard_logs[0].detail.contains(&secret));
+        assert!(traces.iter().all(|t| !t.tool_name.contains(&secret)));
+
         let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
     }
 }

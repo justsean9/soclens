@@ -144,6 +144,9 @@ pub fn sanitize_llm_triage_assessment(
     };
     parsed.confidence = parsed.confidence.min(100);
     parsed.executive_summary = redact_secrets(&parsed.executive_summary);
+    if parsed.executive_summary.trim().is_empty() {
+        parsed.executive_summary = redact_secrets(&baseline.executive_summary);
+    }
     parsed.draft_closeout_note = redact_secrets(&parsed.draft_closeout_note);
     for st in &mut parsed.reasoning_steps {
         st.label = redact_secrets(&st.label);
@@ -255,6 +258,20 @@ pub fn sanitize_llm_triage_assessment(
             parsed.recommended_action_id = None;
             parsed.recommended_actions.clear();
         }
+    }
+
+    if parsed.draft_closeout_note.trim().is_empty() {
+        let fallback_disp = if parsed.recommended_disposition.trim().is_empty() {
+            parsed.verdict.as_str()
+        } else {
+            parsed.recommended_disposition.as_str()
+        };
+        let synthesized = build_draft_note(alert, fallback_disp, &parsed.executive_summary);
+        parsed.draft_closeout_note = if synthesized.trim().is_empty() {
+            redact_secrets(&baseline.draft_closeout_note)
+        } else {
+            redact_secrets(&synthesized)
+        };
     }
 
     parsed.triaged_at = Some(Utc::now());
@@ -892,5 +909,68 @@ mod tests {
         );
         assert!(!san.recommended_status.contains(&secret));
         assert!(!san.recommended_disposition.contains(&secret));
+    }
+
+    #[test]
+    fn sanitize_llm_triage_assessment_backfills_empty_summary_and_draft_closeout_note() {
+        let secret = ["sk-proj-", "TriageFallbackCanarySecret987654"].concat();
+        let alert = AlertQueueItem {
+            id: "splunk_backfill_1".into(),
+            source: AlertSource::SplunkEs,
+            tenant_id: "tenant-lab".into(),
+            title: "Suspicious PowerShell EncodedCommand".into(),
+            summary: format!("Host host-01.example.test executed encoded PS {secret}"),
+            severity: "high".into(),
+            status: "new".into(),
+            disposition: "undetermined".into(),
+            ..AlertQueueItem::default()
+        };
+        let baseline = analyze_alert_deterministic(&alert, &[], &[]);
+        assert!(!baseline.executive_summary.trim().is_empty());
+
+        // Case 1: LLM omits both `executive_summary` and `draft_closeout_note`.
+        let both_empty = sanitize_llm_triage_assessment(
+            AiTriageAssessment {
+                verdict: "true_positive".into(),
+                confidence: 86,
+                executive_summary: "   ".into(),
+                draft_closeout_note: "".into(),
+                ..AiTriageAssessment::default()
+            },
+            &alert,
+            &baseline,
+        );
+        assert_eq!(
+            both_empty.executive_summary,
+            redact_secrets(&baseline.executive_summary)
+        );
+        assert!(!both_empty.executive_summary.trim().is_empty());
+        assert!(!both_empty.draft_closeout_note.trim().is_empty());
+        assert!(both_empty.draft_closeout_note.contains("true_positive"));
+        assert!(!both_empty.executive_summary.contains(&secret));
+        assert!(!both_empty.draft_closeout_note.contains(&secret));
+
+        // Case 2: LLM returns a non-empty `executive_summary` but omits `draft_closeout_note`
+        // (common with json_object mode when optional fields are skipped).
+        let note_only_empty = sanitize_llm_triage_assessment(
+            AiTriageAssessment {
+                verdict: "suspicious".into(),
+                confidence: 72,
+                executive_summary: format!("Observed encoded PowerShell with token {secret}"),
+                draft_closeout_note: " \n\t ".into(),
+                ..AiTriageAssessment::default()
+            },
+            &alert,
+            &baseline,
+        );
+        assert!(note_only_empty
+            .executive_summary
+            .contains("Observed encoded PowerShell"));
+        assert!(!note_only_empty.executive_summary.contains(&secret));
+        assert!(!note_only_empty.draft_closeout_note.trim().is_empty());
+        assert!(note_only_empty
+            .draft_closeout_note
+            .contains("Observed encoded PowerShell"));
+        assert!(!note_only_empty.draft_closeout_note.contains(&secret));
     }
 }

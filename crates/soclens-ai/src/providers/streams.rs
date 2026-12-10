@@ -336,10 +336,11 @@ pub(super) async fn stream_gemini_with_tools(
         for fc in parsed.function_calls {
             if let Err(reason) = loop_guard.check_before_call(&fc.name, &fc.args) {
                 breaker_tripped = true;
-                let _ = delta_tx.send(StreamDelta::Thinking(format!("{reason}\n")));
-                let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
-                    tool_name: fc.name.clone(),
-                    summary: reason.clone(),
+                let clean_reason = redact_secrets(&reason);
+                let _ = delta_tx.send(StreamDelta::Thinking(format!("{clean_reason}\n")));
+                let _ = delta_tx.send(StreamDelta::GuardRejection(ToolTrace {
+                    tool_name: redact_secrets(&fc.name),
+                    summary: clean_reason.clone(),
                     status: "blocked".into(),
                     duration_ms: 0,
                 }));

@@ -1,5 +1,6 @@
 use super::{normalize_openai_compat_base_url, validate_openai_compat_base_url};
 use crate::AiError;
+use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
 use std::collections::HashMap;
 use std::fmt;
@@ -29,7 +30,7 @@ pub struct LocalByoLlmDevConfig {
 impl fmt::Debug for LocalByoLlmDevConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalByoLlmDevConfig")
-            .field("base_url", &self.base_url)
+            .field("base_url", &redact_secrets(&self.base_url))
             .field("api_key", &"[REDACTED]")
             .field("model", &self.model)
             .field("reasoning_effort", &self.reasoning_effort)

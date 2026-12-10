@@ -46,7 +46,35 @@ pub struct AccumulatedToolCall {
     pub extra_content: Option<serde_json::Value>,
 }
 
-/// Recursively redact secrets in all JSON strings and object keys with bounded recursion depth.
+fn is_sensitive_json_key(key: &str) -> bool {
+    let norm = key.trim().to_ascii_lowercase().replace('-', "_");
+    matches!(
+        norm.as_str(),
+        "api_key"
+            | "apikey"
+            | "access_token"
+            | "refresh_token"
+            | "client_secret"
+            | "secret_key"
+            | "private_key"
+            | "password"
+            | "passwd"
+            | "auth_token"
+            | "vault_token"
+            | "bearer_token"
+            | "session_token"
+            | "authorization"
+            | "proxy_authorization"
+            | "secret"
+            | "token"
+    ) || norm.ends_with("_api_key")
+        || norm.ends_with("_secret")
+        || norm.ends_with("_password")
+        || norm.ends_with("_token")
+}
+
+/// Recursively redact secrets in all JSON strings, object keys, and sensitive key-value fields
+/// with bounded recursion depth.
 pub fn redact_json_value(value: &serde_json::Value) -> serde_json::Value {
     redact_json_value_inner(value, 0)
 }
@@ -66,7 +94,18 @@ fn redact_json_value_inner(value: &serde_json::Value, depth: usize) -> serde_jso
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                out.insert(redact_secrets(k), redact_json_value_inner(v, depth + 1));
+                let clean_k = redact_secrets(k);
+                let clean_v = if is_sensitive_json_key(k) {
+                    match v {
+                        serde_json::Value::String(s) if s.trim().len() >= 4 => {
+                            serde_json::Value::String("[REDACTED]".into())
+                        }
+                        other => redact_json_value_inner(other, depth + 1),
+                    }
+                } else {
+                    redact_json_value_inner(v, depth + 1)
+                };
+                out.insert(clean_k, clean_v);
             }
             serde_json::Value::Object(out)
         }
@@ -162,8 +201,8 @@ impl OpenAiToolCallAssembler {
 }
 
 /// Stateful incremental OpenAI SSE stream decoder using raw byte buffering so multi-byte
-/// UTF-8 sequences split across TCP chunks are preserved and invalid UTF-8 cannot expand
-/// past `MAX_SSE_BUFFER_BYTES`, alongside a strict per-turn `MAX_SSE_STREAM_BYTES` cap.
+/// UTF-8 sequences split across TCP chunks are preserved and raw per-line buffering is strictly
+/// bounded at `MAX_SSE_BUFFER_BYTES`, alongside a strict per-turn `MAX_SSE_STREAM_BYTES` cap.
 #[derive(Debug, Default)]
 pub struct OpenAiSseStreamDecoder {
     raw_buf: Vec<u8>,

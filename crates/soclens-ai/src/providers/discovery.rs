@@ -53,10 +53,10 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 }
 
 fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
-    let trimmed = raw_url.trim();
-    if trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+    if raw_url.contains('\\') || raw_url.chars().any(char::is_control) {
         return None;
     }
+    let trimmed = raw_url.trim();
     let parsed = Url::parse(trimmed).ok()?;
     if !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -71,9 +71,11 @@ fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// Verify that `target_base_url` matches either the built-in official HTTPS origin
-/// for `provider` or the explicitly saved `settings.llm_base_url` origin for that provider.
-/// Never attach stored API keys to an arbitrary caller-supplied `base_url`.
+/// Verify that `target_base_url` matches the explicitly saved `settings.llm_base_url`
+/// origin when a custom base URL is configured for `provider`, or the built-in official
+/// HTTPS origin for `provider` when no custom `llm_base_url` is configured for it.
+/// Never attach stored API keys to an arbitrary caller-supplied `base_url` or leak a
+/// custom-endpoint bearer token to the official vendor origin.
 pub fn can_attach_provider_key(
     provider: &str,
     target_base_url: &str,
@@ -87,20 +89,16 @@ pub fn can_attach_provider_key(
         return false;
     }
 
+    let saved_provider = settings.llm_provider.trim();
+    let saved_base = settings.llm_base_url.trim();
+    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
+        return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
+    }
+
     let official = default_base_url_for_provider(provider);
     if !official.is_empty() {
         if let Some(official_origin) = normalized_origin(official) {
             if official_origin.0 == "https" && target_origin == official_origin {
-                return true;
-            }
-        }
-    }
-
-    let saved_provider = settings.llm_provider.trim();
-    let saved_base = settings.llm_base_url.trim();
-    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
-        if let Some(saved_origin) = normalized_origin(saved_base) {
-            if target_origin == saved_origin {
                 return true;
             }
         }
@@ -221,7 +219,28 @@ pub async fn discover_ai_models(
         } else {
             raw_base.trim_end_matches('/').to_string()
         };
-        let api_key = resolve_llm_api_key(prov, secrets);
+        let pick_secret = |key: &str| {
+            secrets
+                .get(key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let api_key = if prov != default_provider {
+            match prov {
+                "gemini" => pick_secret("gemini_api_key").unwrap_or_default(),
+                "anthropic" => pick_secret("anthropic_api_key").unwrap_or_default(),
+                "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
+                    pick_secret("ms_copilot_bearer_token")
+                        .or_else(|| pick_secret("ms_copilot_client_secret"))
+                        .or_else(|| pick_secret("ms_copilot_directline_secret"))
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
+            }
+        } else {
+            resolve_llm_api_key(prov, secrets)
+        };
         let configured = !api_key.is_empty() || prov == "ollama";
         let mut ok = true;
         let mut error = serde_json::Value::Null;

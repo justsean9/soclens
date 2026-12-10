@@ -39,6 +39,7 @@ pub enum StreamDelta {
     Thinking(String),
     Token(String),
     ToolTrace(ToolTrace),
+    GuardRejection(ToolTrace),
     MatchedFinding(String),
     SigmaCard(SigmaEmbedCard),
 }
@@ -61,18 +62,19 @@ pub struct LlmStreamRequest {
 
 impl std::fmt::Debug for LlmStreamRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clean_proxy = self.https_proxy.as_deref().map(redact_secrets);
         f.debug_struct("LlmStreamRequest")
             .field("provider", &self.provider)
-            .field("base_url", &self.base_url)
+            .field("base_url", &redact_secrets(&self.base_url))
             .field("api_key", &"[REDACTED]")
             .field("model", &self.model)
-            .field("system_prompt", &self.system_prompt)
-            .field("user_prompt", &self.user_prompt)
+            .field("system_prompt", &redact_secrets(&self.system_prompt))
+            .field("user_prompt", &redact_secrets(&self.user_prompt))
             .field("reasoning_effort", &self.reasoning_effort)
             .field("response_format", &self.response_format)
             .field("verify_ssl", &self.verify_ssl)
             .field("ca_bundle", &self.ca_bundle)
-            .field("https_proxy", &self.https_proxy)
+            .field("https_proxy", &clean_proxy)
             .field("tools_count", &self.tools.len())
             .finish()
     }

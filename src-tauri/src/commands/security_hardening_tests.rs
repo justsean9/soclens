@@ -682,6 +682,8 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
     )
     .await
     .is_err());
+    // When a custom base URL is saved for `openai`, official `api.openai.com` is rejected
+    // so custom-gateway credentials cannot leak to the official vendor origin.
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
@@ -689,11 +691,32 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
         Some(false),
     )
     .await
-    .is_ok());
+    .is_err());
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
         Some("https://llm-gateway.example.com/v1".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+    assert!(list_ai_models_inner(
+        &state,
+        Some("anthropic".into()),
+        Some("https://api.anthropic.com/v1".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+    // When no custom base URL is configured for `openai`, its official HTTPS origin is permitted.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.llm_base_url.clear();
+    }
+    assert!(list_ai_models_inner(
+        &state,
+        Some("openai".into()),
+        Some("https://api.openai.com/v1".into()),
         Some(false),
     )
     .await
