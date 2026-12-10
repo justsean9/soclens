@@ -36,7 +36,7 @@ static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
-/// Mutating Grafana method names strictly forbidden from AI tool execution.
+/// Mutating integration method names strictly forbidden from AI tool execution.
 pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "grafana_create_alert_rule",
     "grafana_update_alert_rule",
@@ -58,6 +58,21 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "grafana_create_service_account_token",
     "grafana_delete_service_account_token",
     "grafana_acknowledge_alert",
+    // Slack & Microsoft Teams outbound notification methods (strictly analyst-initiated)
+    "slack_send_notification",
+    "slack_post_message",
+    "slack_post_webhook",
+    "slack_post_alert_escalation",
+    "slack_create_war_room",
+    "slack_add_reaction",
+    "slack_send_test_notification",
+    "teams_send_notification",
+    "teams_post_webhook",
+    "teams_post_channel_message",
+    "teams_send_test_notification",
+    "send_slack_notification",
+    "send_teams_notification",
+    "send_test_notification",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[

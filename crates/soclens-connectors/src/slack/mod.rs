@@ -2,9 +2,11 @@
 
 mod client;
 mod models;
+mod notifications;
 
 pub use client::*;
 pub use models::*;
+pub use notifications::*;
 
 use crate::email_util::redact_json_value;
 use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};

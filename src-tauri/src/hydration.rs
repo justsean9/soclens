@@ -78,7 +78,42 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ("proofpoint_tap_secret", "proofpoint_tap_secret"),
     ("grafana_api_token", "grafana_api_token"),
     ("grafana_password", "grafana_password"),
+    ("teams_webhook_url", "teams_webhook_url"),
+    ("teams_graph_access_token", "teams_graph_access_token"),
 ];
+
+fn is_valid_dynamic_slug(slug: &str) -> bool {
+    if slug.is_empty() || slug.len() > 32 {
+        return false;
+    }
+    let bytes = slug.as_bytes();
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+/// Return `true` when `key` is a dynamic per-target Slack or Teams notification secret key.
+pub fn is_notification_target_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if let Some(rest) = trimmed.strip_prefix("slack_target_") {
+        let slug = rest
+            .strip_suffix("_webhook_url")
+            .or_else(|| rest.strip_suffix("_bot_token"));
+        return slug.is_some_and(is_valid_dynamic_slug);
+    }
+    if let Some(rest) = trimmed.strip_prefix("teams_target_") {
+        let slug = rest
+            .strip_suffix("_webhook_url")
+            .or_else(|| rest.strip_suffix("_graph_token"));
+        return slug.is_some_and(is_valid_dynamic_slug);
+    }
+    false
+}
+
+fn is_dynamic_secret_key(key: &str) -> bool {
+    is_grafana_instance_secret_key(key) || is_notification_target_secret_key(key)
+}
 
 /// Return `true` when `key` is a dynamic per-instance Grafana secret key
 /// (`grafana_instance_<slug>_api_token` or `grafana_instance_<slug>_password`).
@@ -226,7 +261,7 @@ pub fn build_effective_profile(
         let key = k.trim();
         let val = v.trim();
         if val.is_empty()
-            || !is_grafana_instance_secret_key(key)
+            || !is_dynamic_secret_key(key)
             || view.locked_keys.contains(key)
             || view.values.contains_key(key)
         {
@@ -299,7 +334,7 @@ pub fn summarize_configured_secrets(
     for (k, v) in secrets {
         let key = k.trim();
         if !v.trim().is_empty()
-            && is_grafana_instance_secret_key(key)
+            && is_dynamic_secret_key(key)
             && !keys.iter().any(|existing| existing == key)
         {
             keys.push(key.to_string());
@@ -312,7 +347,7 @@ pub fn summarize_configured_secrets(
     }
     for (k, src) in secret_sources {
         let key = k.trim();
-        if is_grafana_instance_secret_key(key) && !keys.iter().any(|existing| existing == key) {
+        if is_dynamic_secret_key(key) && !keys.iter().any(|existing| existing == key) {
             keys.push(key.to_string());
             sources.insert(key.to_string(), src.clone());
         }
@@ -339,7 +374,7 @@ pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<
         }
     }
     for (k, src) in &view.sources {
-        if is_grafana_instance_secret_key(k)
+        if is_dynamic_secret_key(k)
             && view
                 .values
                 .get(k)

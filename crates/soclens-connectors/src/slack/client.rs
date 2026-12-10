@@ -260,26 +260,16 @@ impl SlackConnector {
         Ok(parse_user(user_obj))
     }
 
-    pub async fn post_alert_escalation_with(
+    pub(crate) async fn post_blocks_via_bot_with(
         &self,
         tx: &dyn HttpJsonTransport,
-        req: &SlackAlertEscalationRequest,
+        channel_id: Option<&str>,
+        fallback_text: &str,
+        blocks: Value,
+        thread_ts: Option<&str>,
     ) -> Result<SlackPostedMessage, ConnectorError> {
-        if req.alert_title.trim().is_empty() && req.summary.trim().is_empty() {
-            return Err(ConnectorError::GuardBlocked(
-                "Slack escalation requires alert_title or summary.".into(),
-            ));
-        }
-        let (fallback_text, blocks) = build_alert_blocks(req);
-        if !self.config.has_bot_token() && self.config.has_webhook() {
-            return self
-                .post_webhook_message_with(tx, &fallback_text, Some(blocks))
-                .await;
-        }
         let base = self.config.validated_api_base_url()?;
-        let raw_ch = req
-            .channel_id
-            .as_deref()
+        let raw_ch = channel_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| {
@@ -300,12 +290,7 @@ impl SlackConnector {
         payload.insert("channel".into(), json!(ch));
         payload.insert("text".into(), json!(fallback_text));
         payload.insert("blocks".into(), blocks);
-        if let Some(ts) = req
-            .thread_ts
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(ts) = thread_ts.map(str::trim).filter(|s| !s.is_empty()) {
             payload.insert("thread_ts".into(), json!(validate_slack_ts(ts)?));
         }
         let body = self
@@ -323,6 +308,32 @@ impl SlackConnector {
             ts: jstr(&body, "ts"),
             used_webhook: false,
         })
+    }
+
+    pub async fn post_alert_escalation_with(
+        &self,
+        tx: &dyn HttpJsonTransport,
+        req: &SlackAlertEscalationRequest,
+    ) -> Result<SlackPostedMessage, ConnectorError> {
+        if req.alert_title.trim().is_empty() && req.summary.trim().is_empty() {
+            return Err(ConnectorError::GuardBlocked(
+                "Slack escalation requires alert_title or summary.".into(),
+            ));
+        }
+        let (fallback_text, blocks) = build_alert_blocks(req);
+        if !self.config.has_bot_token() && self.config.has_webhook() {
+            return self
+                .post_webhook_message_with(tx, &fallback_text, Some(blocks))
+                .await;
+        }
+        self.post_blocks_via_bot_with(
+            tx,
+            req.channel_id.as_deref(),
+            &fallback_text,
+            blocks,
+            req.thread_ts.as_deref(),
+        )
+        .await
     }
 
     pub async fn post_webhook_message_with(
@@ -348,11 +359,21 @@ impl SlackConnector {
         }
         let mut req = TransportRequest::post(url).header("Content-Type", "application/json");
         req.body = Some(TransportBody::Json(Value::Object(payload)));
-        let res = tx
-            .execute(req)
-            .await
-            .and_then(|r| r.ensure_success())
-            .map_err(|e| self.scrub_err(e))?;
+        let raw_res = tx.execute(req).await.map_err(|e| self.scrub_err(e))?;
+        if raw_res.status == 429 {
+            let retry = raw_res
+                .headers
+                .get("retry-after")
+                .map(String::as_str)
+                .unwrap_or("unknown");
+            return Err(self.scrub_err(ConnectorError::Upstream {
+                status: 429,
+                detail: redact_secrets(&format!(
+                    "Slack webhook rate limited (Retry-After: {retry}s)"
+                )),
+            }));
+        }
+        let res = raw_res.ensure_success().map_err(|e| self.scrub_err(e))?;
         let body_trim = res.body.trim();
         if !body_trim.eq_ignore_ascii_case("ok") {
             return Err(self.scrub_err(ConnectorError::Upstream {

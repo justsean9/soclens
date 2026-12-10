@@ -31,6 +31,7 @@ pub mod sentinelone;
 pub mod servicenow;
 pub mod slack;
 pub mod splunk;
+pub mod teams;
 pub mod tenable;
 pub mod transport;
 pub mod wazuh;
