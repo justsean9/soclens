@@ -9,6 +9,10 @@ pub mod connectors_top25;
 pub(crate) mod connectors_top25_health;
 pub(crate) mod connectors_top25_sync;
 pub mod fs_guard;
+pub mod grafana;
+pub(crate) mod grafana_ops;
+pub(crate) mod grafana_store;
+pub(crate) mod grafana_sync;
 pub mod queue_event_link;
 pub mod queue_v2;
 pub(crate) mod queue_v2_ops;
@@ -33,6 +37,8 @@ mod chat_collab_tests;
 mod contract_runtime_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod grafana_tests;
 #[cfg(test)]
 mod hydration_tests;
 #[cfg(test)]

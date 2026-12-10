@@ -11,6 +11,10 @@ pub(super) fn ip(desc: &str) -> Value {
     json!({ "type": "INTEGER", "description": desc })
 }
 
+pub(super) fn bp(desc: &str) -> Value {
+    json!({ "type": "BOOLEAN", "description": desc })
+}
+
 pub(super) fn d(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,

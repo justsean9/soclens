@@ -116,6 +116,14 @@ pub fn run() {
             commands::settings_store::save_ui_prefs,
             commands::settings_store::get_ui_prefs,
             commands::settings_store::save_queue_ui_prefs,
+            commands::grafana::list_grafana_instances,
+            commands::grafana::save_grafana_instances,
+            commands::grafana::test_grafana_connection,
+            commands::grafana::query_grafana_loki,
+            commands::grafana::query_grafana_promql,
+            commands::grafana::search_grafana_dashboards,
+            commands::grafana::get_grafana_dashboard,
+            commands::grafana::build_grafana_deep_link,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

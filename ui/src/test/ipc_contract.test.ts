@@ -1065,4 +1065,29 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("catItemSysId");
     expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("confirmedSnow");
   });
+
+  it("invokes all 8 Grafana IPC commands with exact camelCase keys", async () => {
+    const inst = { id: "prod-eu", name: "EU Grafana", base_url: "grafana.example.invalid", auth_mode: "bearer", username: "", org_id: "2", default_loki_uid: "loki-eu", default_prom_uid: "prom-eu", loki_direct_url: "", enabled: true };
+    const sec = { "prod-eu": { api_token: "mock-graf-token" } };
+    await soclensApi.listGrafanaInstances();
+    await soclensApi.saveGrafanaInstances("prod", [inst], sec);
+    await soclensApi.testGrafanaConnection("prod-eu");
+    await soclensApi.testGrafanaConnection();
+    await soclensApi.queryGrafanaLoki({ instanceId: "prod-eu", query: '{app="auth"}', datasourceUid: "loki-eu", lookbackMinutes: 60, limit: 100 });
+    await soclensApi.queryGrafanaPromql({ instanceId: "prod-eu", query: "up", datasourceUid: "prom-eu", rangeQuery: true, lookbackMinutes: 30, stepSecs: 60, baselineOffsetSecs: 86400 });
+    await soclensApi.searchGrafanaDashboards({ instanceId: "prod-eu", query: "auth", tag: "soc", limit: 20 });
+    await soclensApi.getGrafanaDashboard("dash-uid-1", "prod-eu");
+    await soclensApi.buildGrafanaDeepLink({ instanceId: "prod-eu", kind: "explore", targetUid: "loki-eu", expr: '{app="auth"}', fromMs: 1000, toMs: 2000, vars: { env: "prod" } });
+    expect(invokeSpy.mock.calls).toEqual([
+      ["list_grafana_instances", {}, undefined],
+      ["save_grafana_instances", { profile: "prod", instances: [inst], instanceSecrets: sec }, undefined],
+      ["test_grafana_connection", { instanceId: "prod-eu" }, undefined],
+      ["test_grafana_connection", {}, undefined],
+      ["query_grafana_loki", { instanceId: "prod-eu", query: '{app="auth"}', datasourceUid: "loki-eu", lookbackMinutes: 60, limit: 100 }, undefined],
+      ["query_grafana_promql", { instanceId: "prod-eu", query: "up", datasourceUid: "prom-eu", rangeQuery: true, lookbackMinutes: 30, stepSecs: 60, baselineOffsetSecs: 86400 }, undefined],
+      ["search_grafana_dashboards", { instanceId: "prod-eu", query: "auth", tag: "soc", limit: 20 }, undefined],
+      ["get_grafana_dashboard", { uid: "dash-uid-1", instanceId: "prod-eu" }, undefined],
+      ["build_grafana_deep_link", { instanceId: "prod-eu", kind: "explore", targetUid: "loki-eu", expr: '{app="auth"}', fromMs: 1000, toMs: 2000, vars: { env: "prod" } }, undefined],
+    ]);
+  });
 });

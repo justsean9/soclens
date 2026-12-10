@@ -36,6 +36,7 @@ export const SETTINGS_CATEGORY_GROUPS: readonly SettingsCategoryGroupDef[] = [
       "okta",
       "cloudflare",
       "github_security",
+      "grafana",
     ],
   },
   {
@@ -77,6 +78,7 @@ export const INTEGRATION_CATEGORY_IDS = new Set<string>([
   "okta",
   "cloudflare",
   "github_security",
+  "grafana",
   "crowdstrike",
   "ms_defender_xdr",
   "ms_sentinel",

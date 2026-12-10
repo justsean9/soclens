@@ -1,12 +1,13 @@
-use super::declarations::{d, ip, sp};
+use super::declarations::{bp, d, ip, sp};
 use serde_json::{json, Value};
 
-/// Build Gemini-compatible `functionDeclarations` for the 38 integration read-only tools
-/// (ServiceNow 8, xMatters 5, Slack 4, Open SIEM 5, CTI & IR 5, Identity/Edge 4, Enterprise XDR 7).
+/// Build Gemini-compatible `functionDeclarations` for the 48 integration read-only tools
+/// (ServiceNow 8, xMatters 5, Slack 4, Open SIEM 5, CTI & IR 5, Identity/Edge 4, Enterprise XDR 7, Grafana 10).
 pub(super) fn integration_tool_declarations() -> Vec<Value> {
     let lim = || json!({ "limit": ip("Max rows (default 15, max 50)") });
     let qlim =
         || json!({ "query": sp("Search filter"), "limit": ip("Max rows (default 15, max 50)") });
+    let graf_inst = || sp("Optional Grafana instance ID (defaults to primary configured instance)");
 
     vec![
         // ServiceNow (8)
@@ -250,6 +251,123 @@ pub(super) fn integration_tool_declarations() -> Vec<Value> {
             "proofpoint_get_siem_events",
             "Fetch Proofpoint TAP v2 SIEM email threat and click telemetry.",
             json!({ "since_seconds": ip("Lookback seconds (60..=3600, default 3600)") }),
+            &[],
+        ),
+        // Grafana Alerting, Loki & Prometheus (10)
+        d(
+            "grafana_list_alerts",
+            "List active Grafana Alertmanager alerts scoped to the active tenant (read-only).",
+            json!({
+                "limit": ip("Max alerts (default 25, max 50)"),
+                "instance_id": graf_inst()
+            }),
+            &[],
+        ),
+        d(
+            "grafana_get_alert_rule",
+            "Fetch a Grafana Alerting rule definition, query expressions, and labels by UID or title.",
+            json!({
+                "uid_or_name": sp("Grafana alert rule UID or exact rule name"),
+                "instance_id": graf_inst()
+            }),
+            &["uid_or_name"],
+        ),
+        d(
+            "grafana_list_annotations",
+            "List Grafana annotations within a time range scoped to the active tenant (read-only).",
+            json!({
+                "from_ms": ip("Optional start timestamp in Unix milliseconds"),
+                "to_ms": ip("Optional end timestamp in Unix milliseconds"),
+                "lookback_minutes": ip("Optional lookback minutes when from_ms/to_ms omitted (default 60)"),
+                "tags": sp("Optional comma-separated annotation tags"),
+                "limit": ip("Max annotations (default 25, max 50)"),
+                "instance_id": graf_inst()
+            }),
+            &[],
+        ),
+        d(
+            "grafana_list_datasources",
+            "List configured Grafana datasources (Loki, Prometheus, Mimir) and their UIDs.",
+            json!({
+                "instance_id": graf_inst()
+            }),
+            &[],
+        ),
+        d(
+            "grafana_search_dashboards",
+            "Search Grafana dashboards by title query, tag, or folder UID (read-only).",
+            json!({
+                "query": sp("Optional dashboard search query"),
+                "tag": sp("Optional dashboard tag filter"),
+                "folder_uid": sp("Optional folder UID filter"),
+                "limit": ip("Max dashboards (default 20, max 50)"),
+                "instance_id": graf_inst()
+            }),
+            &[],
+        ),
+        d(
+            "grafana_get_dashboard",
+            "Inspect a Grafana dashboard definition, panels, targets, and template variables by UID.",
+            json!({
+                "uid": sp("Grafana dashboard UID"),
+                "instance_id": graf_inst()
+            }),
+            &["uid"],
+        ),
+        d(
+            "grafana_loki_query",
+            "Run a validated bounded read-only LogQL query via Grafana Loki datasource proxy or direct Loki.",
+            json!({
+                "query": sp("Bounded read-only LogQL expression with stream selector"),
+                "datasource_uid": sp("Optional Loki datasource UID (auto-resolved if omitted)"),
+                "lookback_minutes": ip("Optional lookback window in minutes (default 60)"),
+                "start_secs": ip("Optional Unix start timestamp in seconds"),
+                "end_secs": ip("Optional Unix end timestamp in seconds"),
+                "limit": ip("Max log lines (default 100)"),
+                "direction": sp("Optional direction: backward (default) or forward"),
+                "instance_id": graf_inst()
+            }),
+            &["query"],
+        ),
+        d(
+            "grafana_loki_labels",
+            "List Loki stream label names or label values for schema discovery (read-only).",
+            json!({
+                "datasource_uid": sp("Optional Loki datasource UID"),
+                "label_name": sp("Optional label name to list values for; omit for label names"),
+                "start_secs": ip("Optional Unix start timestamp in seconds"),
+                "end_secs": ip("Optional Unix end timestamp in seconds"),
+                "instance_id": graf_inst()
+            }),
+            &[],
+        ),
+        d(
+            "grafana_promql_query",
+            "Run a validated bounded read-only PromQL instant or range query with optional trailing baseline comparison.",
+            json!({
+                "query": sp("Bounded read-only PromQL expression"),
+                "datasource_uid": sp("Optional Prometheus/Mimir datasource UID (auto-resolved if omitted)"),
+                "range_query": bp("True for query_range time-series, false for instant query (default false)"),
+                "lookback_minutes": ip("Optional lookback window in minutes for range queries (default 60)"),
+                "start_secs": ip("Optional Unix start timestamp in seconds"),
+                "end_secs": ip("Optional Unix end timestamp in seconds"),
+                "step_secs": ip("Optional range query step interval in seconds"),
+                "baseline_offset_secs": ip("Optional trailing baseline offset in seconds (e.g. 86400 or 604800)"),
+                "compare_baseline": sp("Optional shorthand baseline window: '24h' or '7d'"),
+                "instance_id": graf_inst()
+            }),
+            &["query"],
+        ),
+        d(
+            "grafana_promql_labels",
+            "List Prometheus or Mimir label names or label values for metric discovery (read-only).",
+            json!({
+                "datasource_uid": sp("Optional Prometheus/Mimir datasource UID"),
+                "label_name": sp("Optional label name to list values for; omit for label names"),
+                "start_secs": ip("Optional Unix start timestamp in seconds"),
+                "end_secs": ip("Optional Unix end timestamp in seconds"),
+                "instance_id": graf_inst()
+            }),
             &[],
         ),
     ]

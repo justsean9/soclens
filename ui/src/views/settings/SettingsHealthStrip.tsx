@@ -46,6 +46,7 @@ const HEALTH_CARD_TO_CATEGORY: Record<string, string> = {
   okta: "okta",
   cloudflare: "cloudflare",
   github_security: "github_security",
+  grafana: "grafana",
   crowdstrike: "crowdstrike",
   ms_defender_xdr: "ms_defender_xdr",
   ms_sentinel: "ms_sentinel",
@@ -61,6 +62,7 @@ const HEALTH_CARD_TO_CATEGORY: Record<string, string> = {
 
 export function cardCategory(id: string): string {
   const key = id.trim().toLowerCase();
+  if (key === "grafana" || key.startsWith("grafana:")) return "grafana";
   return HEALTH_CARD_TO_CATEGORY[key] ?? "recorded_future";
 }
 

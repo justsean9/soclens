@@ -23,6 +23,10 @@ import type {
   DatabaseConnectionTestResult,
   DiscoveredTenant,
   ForensicAuditLog,
+  GrafanaConnectionTestReport,
+  GrafanaInstanceInput,
+  GrafanaInstanceSecretInput,
+  GrafanaInstanceSummary,
   KnowledgeDiscoveryReport,
   LearningProposalCard,
   LiveChatState,
@@ -490,4 +494,88 @@ export const soclensApi = {
     }>("get_ui_prefs"),
   saveQueueUiPrefs: (prefs: Partial<QueueUiPrefs>) =>
     ipcInvoke<Record<string, unknown>>("save_queue_ui_prefs", { prefs }),
+  listGrafanaInstances: () =>
+    ipcInvoke<GrafanaInstanceSummary[]>("list_grafana_instances"),
+  saveGrafanaInstances: (
+    profile: string,
+    instances: GrafanaInstanceInput[],
+    instanceSecrets?: Record<string, GrafanaInstanceSecretInput>,
+  ) => {
+    const payload: Record<string, unknown> = { profile, instances };
+    if (instanceSecrets !== undefined) payload.instanceSecrets = instanceSecrets;
+    return ipcInvoke<BootstrapState>("save_grafana_instances", payload);
+  },
+  testGrafanaConnection: (instanceId?: string) => {
+    const payload: Record<string, unknown> = {};
+    if (instanceId !== undefined) payload.instanceId = instanceId;
+    return ipcInvoke<GrafanaConnectionTestReport>("test_grafana_connection", payload);
+  },
+  queryGrafanaLoki: (args: {
+    query: string;
+    instanceId?: string;
+    datasourceUid?: string;
+    lookbackMinutes?: number;
+    limit?: number;
+  }) => {
+    const payload: Record<string, unknown> = { query: args.query };
+    if (args.instanceId !== undefined) payload.instanceId = args.instanceId;
+    if (args.datasourceUid !== undefined) payload.datasourceUid = args.datasourceUid;
+    if (args.lookbackMinutes !== undefined) payload.lookbackMinutes = args.lookbackMinutes;
+    if (args.limit !== undefined) payload.limit = args.limit;
+    return ipcInvoke<Record<string, unknown>>("query_grafana_loki", payload);
+  },
+  queryGrafanaPromql: (args: {
+    query: string;
+    instanceId?: string;
+    datasourceUid?: string;
+    rangeQuery?: boolean;
+    lookbackMinutes?: number;
+    stepSecs?: number;
+    baselineOffsetSecs?: number;
+  }) => {
+    const payload: Record<string, unknown> = { query: args.query };
+    if (args.instanceId !== undefined) payload.instanceId = args.instanceId;
+    if (args.datasourceUid !== undefined) payload.datasourceUid = args.datasourceUid;
+    if (args.rangeQuery !== undefined) payload.rangeQuery = args.rangeQuery;
+    if (args.lookbackMinutes !== undefined) payload.lookbackMinutes = args.lookbackMinutes;
+    if (args.stepSecs !== undefined) payload.stepSecs = args.stepSecs;
+    if (args.baselineOffsetSecs !== undefined) payload.baselineOffsetSecs = args.baselineOffsetSecs;
+    return ipcInvoke<Record<string, unknown>>("query_grafana_promql", payload);
+  },
+  searchGrafanaDashboards: (args?: {
+    instanceId?: string;
+    query?: string;
+    tag?: string;
+    limit?: number;
+  }) => {
+    const payload: Record<string, unknown> = {};
+    if (args?.instanceId !== undefined) payload.instanceId = args.instanceId;
+    if (args?.query !== undefined) payload.query = args.query;
+    if (args?.tag !== undefined) payload.tag = args.tag;
+    if (args?.limit !== undefined) payload.limit = args.limit;
+    return ipcInvoke<Array<Record<string, unknown>>>("search_grafana_dashboards", payload);
+  },
+  getGrafanaDashboard: (uid: string, instanceId?: string) => {
+    const payload: Record<string, unknown> = { uid };
+    if (instanceId !== undefined) payload.instanceId = instanceId;
+    return ipcInvoke<Record<string, unknown>>("get_grafana_dashboard", payload);
+  },
+  buildGrafanaDeepLink: (args: {
+    kind: "dashboard" | "explore" | string;
+    instanceId?: string;
+    targetUid?: string;
+    expr?: string;
+    fromMs?: number;
+    toMs?: number;
+    vars?: Record<string, string>;
+  }) => {
+    const payload: Record<string, unknown> = { kind: args.kind };
+    if (args.instanceId !== undefined) payload.instanceId = args.instanceId;
+    if (args.targetUid !== undefined) payload.targetUid = args.targetUid;
+    if (args.expr !== undefined) payload.expr = args.expr;
+    if (args.fromMs !== undefined) payload.fromMs = args.fromMs;
+    if (args.toMs !== undefined) payload.toMs = args.toMs;
+    if (args.vars !== undefined) payload.vars = args.vars;
+    return ipcInvoke<string>("build_grafana_deep_link", payload);
+  },
 };

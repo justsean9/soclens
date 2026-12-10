@@ -1,6 +1,10 @@
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviderCatalog";
 import type {
   ConnectorHealthCard,
+  GrafanaConnectionTestReport,
+  GrafanaInstanceInput,
+  GrafanaInstanceSecretInput,
+  GrafanaInstanceSummary,
   ServiceNowAccountOption,
   ServiceNowAssigneeOption,
   ServiceNowCatalogItemDetailResult,
@@ -40,6 +44,7 @@ export const DEV_PREVIEW_SETTINGS_CATEGORIES: SettingCategoryInfo[] = [
   { id: "okta", label: "Okta Identity" },
   { id: "cloudflare", label: "Cloudflare WAF / Edge" },
   { id: "github_security", label: "GitHub Security (GHAS)" },
+  { id: "grafana", label: "Grafana (Alerting, Loki & Prometheus)" },
   { id: "crowdstrike", label: "CrowdStrike Falcon" },
   { id: "ms_defender_xdr", label: "Microsoft Defender XDR" },
   { id: "ms_sentinel", label: "Microsoft Sentinel" },
@@ -64,6 +69,7 @@ export const DEV_PREVIEW_HEALTH_CARDS: ConnectorHealthCard[] = [
   { id: "servicenow", label: "ServiceNow", status: "healthy", ok: true, detail: "instance.service-now.example", configured: true, latency_ms: 49 },
   { id: "xmatters", label: "xMatters", status: "healthy", ok: true, detail: "soc-org.xmatters.example", configured: true, latency_ms: 53 },
   { id: "slack", label: "Slack", status: "healthy", ok: true, detail: "slack-api.example", configured: true, latency_ms: 38 },
+  { id: "grafana", label: "Grafana", status: "healthy", ok: true, detail: "grafana.example.invalid", configured: true, latency_ms: 44 },
 ];
 
 const MOCK_ACCOUNTS: ServiceNowAccountOption[] = [
@@ -216,6 +222,23 @@ export function buildTrioDevPreviewHandlers(
     { id: "C01SOCALERT", name: "soc-alerts", is_private: false },
     { id: "C02IRESC", name: "ir-escalations", is_private: true },
     { id: "C03THREATHUNT", name: "threat-hunting", is_private: false },
+  ];
+  let grafanaInstances: GrafanaInstanceSummary[] = [
+    {
+      id: "default",
+      name: "Primary SOC Grafana",
+      base_url: "grafana.example.invalid",
+      auth_mode: "bearer",
+      username: "",
+      org_id: "1",
+      default_loki_uid: "loki-prod",
+      default_prom_uid: "prom-prod",
+      loki_direct_url: "",
+      enabled: true,
+      has_token: true,
+      has_password: false,
+      secret_source: "local_vault",
+    },
   ];
 
   return {
@@ -467,6 +490,72 @@ export function buildTrioDevPreviewHandlers(
         ts,
         message: `Posted Block Kit alert escalation to #${target.name}.`,
       };
+    },
+    list_grafana_instances: (): GrafanaInstanceSummary[] =>
+      grafanaInstances.map((g) => ({ ...g })),
+    save_grafana_instances: (a) => {
+      const incoming = (a.instances as GrafanaInstanceInput[] | undefined) ?? [];
+      const secretsMap = (a.instanceSecrets as Record<string, GrafanaInstanceSecretInput> | undefined) ?? {};
+      const prevById = new Map(grafanaInstances.map((g) => [g.id, g]));
+      grafanaInstances = incoming.map((inst) => {
+        const prev = prevById.get(inst.id);
+        const sec = secretsMap[inst.id];
+        const hasToken = sec?.clear_token ? false : Boolean(sec?.api_token || prev?.has_token);
+        const hasPassword = sec?.clear_password ? false : Boolean(sec?.password || prev?.has_password);
+        return {
+          ...inst,
+          has_token: hasToken,
+          has_password: hasPassword,
+          secret_source: hasToken || hasPassword ? "local_vault" : "unset",
+        };
+      });
+      return null;
+    },
+    test_grafana_connection: (a): GrafanaConnectionTestReport => {
+      const targetId = String(a.instanceId ?? "").trim();
+      const targets = targetId
+        ? grafanaInstances.filter((g) => g.id === targetId)
+        : grafanaInstances;
+      const results = targets.map((g) => ({
+        instance_id: g.id,
+        name: g.name,
+        base_url: g.base_url,
+        ok: Boolean(g.base_url),
+        detail: g.base_url ? `Org #${g.org_id || "1"} reachable (preview)` : "Base URL unset",
+        error: g.base_url ? null : "Base URL is required",
+        loki_datasources: 1,
+        prom_datasources: 1,
+        total_datasources: 2,
+      }));
+      return { ok: results.length > 0 && results.every((r) => r.ok), results };
+    },
+    query_grafana_loki: (a) => ({
+      instance_id: String(a.instanceId ?? "default"),
+      query: String(a.query ?? ""),
+      entries: [],
+      explore_url: "grafana.example.invalid/explore",
+    }),
+    query_grafana_promql: (a) => ({
+      instance_id: String(a.instanceId ?? "default"),
+      query: String(a.query ?? ""),
+      series: [],
+      explore_url: "grafana.example.invalid/explore",
+    }),
+    search_grafana_dashboards: () => [
+      { uid: "soc-auth-overview", title: "SOC Auth & Ingress Telemetry", folder_title: "Security", tags: ["soc"] },
+    ],
+    get_grafana_dashboard: (a) => ({
+      uid: String(a.uid ?? "soc-auth-overview"),
+      title: "SOC Auth & Ingress Telemetry",
+      panels: [],
+      variables: [],
+      url: `grafana.example.invalid/d/${encodeURIComponent(String(a.uid ?? "soc-auth-overview"))}`,
+    }),
+    build_grafana_deep_link: (a) => {
+      const uid = encodeURIComponent(String(a.targetUid ?? "soc-auth-overview"));
+      return a.kind === "explore"
+        ? `grafana.example.invalid/explore?left=${uid}`
+        : `grafana.example.invalid/d/${uid}`;
     },
   };
 }

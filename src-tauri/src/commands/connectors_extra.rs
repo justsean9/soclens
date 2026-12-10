@@ -142,6 +142,13 @@ pub(crate) fn configured_builtin_provider_ids(
     configured.extend(
         crate::commands::connectors_top25::configured_top25_provider_ids(settings, secrets),
     );
+    if connector_not_disabled(settings, "grafana_enabled")
+        && soclens_connectors::grafana::resolve_grafana_instances(settings, secrets)
+            .iter()
+            .any(|g| !g.base_url.trim().is_empty() && g.has_credentials())
+    {
+        configured.insert("grafana".to_string());
+    }
     configured
 }
 
@@ -228,6 +235,14 @@ pub(crate) async fn append_extended_health_cards(
     }
 
     crate::commands::connectors_top25::append_top25_health_cards(
+        settings,
+        secrets,
+        secret_sources,
+        live,
+        cards,
+    )
+    .await;
+    crate::commands::grafana_sync::append_grafana_health_cards(
         settings,
         secrets,
         secret_sources,

@@ -76,7 +76,33 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ("tenable_access_key", "tenable_access_key"),
     ("tenable_secret_key", "tenable_secret_key"),
     ("proofpoint_tap_secret", "proofpoint_tap_secret"),
+    ("grafana_api_token", "grafana_api_token"),
+    ("grafana_password", "grafana_password"),
 ];
+
+/// Return `true` when `key` is a dynamic per-instance Grafana secret key
+/// (`grafana_instance_<slug>_api_token` or `grafana_instance_<slug>_password`).
+pub fn is_grafana_instance_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    let Some(rest) = trimmed.strip_prefix("grafana_instance_") else {
+        return false;
+    };
+    let slug = if let Some(s) = rest.strip_suffix("_api_token") {
+        s
+    } else if let Some(s) = rest.strip_suffix("_password") {
+        s
+    } else {
+        return false;
+    };
+    if slug.is_empty() || slug.len() > 32 {
+        return false;
+    }
+    let bytes = slug.as_bytes();
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct EffectiveProfileView {
@@ -195,6 +221,24 @@ pub fn build_effective_profile(
             view.sources.insert((*spec_key).to_string(), src);
         }
     }
+    // Also fill dynamic per-instance Grafana secret keys from vault/PAM, respecting locks.
+    for (k, v) in vault_secrets {
+        let key = k.trim();
+        let val = v.trim();
+        if val.is_empty()
+            || !is_grafana_instance_secret_key(key)
+            || view.locked_keys.contains(key)
+            || view.values.contains_key(key)
+        {
+            continue;
+        }
+        view.values.insert(key.to_string(), val.to_string());
+        let src = existing_secret_sources
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "vault".to_string());
+        view.sources.insert(key.to_string(), src);
+    }
 
     view
 }
@@ -251,6 +295,28 @@ pub fn summarize_configured_secrets(
             sources.insert("db_dsn".to_string(), src.clone());
         }
     }
+    // Also surface dynamic per-instance Grafana secret keys (masked, never raw values).
+    for (k, v) in secrets {
+        let key = k.trim();
+        if !v.trim().is_empty()
+            && is_grafana_instance_secret_key(key)
+            && !keys.iter().any(|existing| existing == key)
+        {
+            keys.push(key.to_string());
+            let src = secret_sources
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "vault".to_string());
+            sources.insert(key.to_string(), src);
+        }
+    }
+    for (k, src) in secret_sources {
+        let key = k.trim();
+        if is_grafana_instance_secret_key(key) && !keys.iter().any(|existing| existing == key) {
+            keys.push(key.to_string());
+            sources.insert(key.to_string(), src.clone());
+        }
+    }
     keys.sort();
     (keys, sources)
 }
@@ -270,6 +336,17 @@ pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<
                     out.insert(spec.key.to_string(), src.clone());
                 }
             }
+        }
+    }
+    for (k, src) in &view.sources {
+        if is_grafana_instance_secret_key(k)
+            && view
+                .values
+                .get(k)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+        {
+            out.insert(k.clone(), src.clone());
         }
     }
     out
@@ -325,6 +402,10 @@ pub fn merge_tenant_fields_into_policy(
         (
             "auto_slack_learning_enabled",
             &mut policy.auto_slack_learning_enabled,
+        ),
+        (
+            "auto_grafana_learning_enabled",
+            &mut policy.auto_grafana_learning_enabled,
         ),
     ] {
         if let Some(val) = effective_values.get(key) {

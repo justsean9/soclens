@@ -1,6 +1,6 @@
 use super::ToolDefinition;
 
-/// 38 strictly read-only AI tools covering the 20 new Top-25 cybersecurity integrations.
+/// 48 strictly read-only AI tools covering Top-25 cybersecurity and Grafana observability integrations.
 pub(super) const INTEGRATION_READONLY_TOOLS: &[ToolDefinition] = &[
     // ServiceNow (8)
     ToolDefinition {
@@ -236,5 +236,66 @@ pub(super) const INTEGRATION_READONLY_TOOLS: &[ToolDefinition] = &[
         group: "enterprise_xdr_cnapp",
         label: "Proofpoint TAP SIEM Events",
         description: "Query Proofpoint TAP v2 SIEM delivered/blocked email threats and URL click telemetry.",
+    },
+    // Grafana Alerting, Loki & Prometheus (10)
+    ToolDefinition {
+        name: "grafana_list_alerts",
+        group: "grafana",
+        label: "Grafana List Active Alerts",
+        description: "List active firing or suppressed Grafana Alertmanager alerts (read-only).",
+    },
+    ToolDefinition {
+        name: "grafana_get_alert_rule",
+        group: "grafana",
+        label: "Grafana Get Alert Rule",
+        description: "Fetch a Grafana Alerting rule definition, expressions, and labels by UID or name.",
+    },
+    ToolDefinition {
+        name: "grafana_list_annotations",
+        group: "grafana",
+        label: "Grafana List Annotations",
+        description: "List Grafana dashboard and deployment annotations within a bounded time range.",
+    },
+    ToolDefinition {
+        name: "grafana_list_datasources",
+        group: "grafana",
+        label: "Grafana List Datasources",
+        description: "List configured Grafana datasources (Loki, Prometheus, Mimir, etc.) and their UIDs.",
+    },
+    ToolDefinition {
+        name: "grafana_search_dashboards",
+        group: "grafana",
+        label: "Grafana Search Dashboards",
+        description: "Search Grafana dashboards by query text, tag, or folder UID (read-only).",
+    },
+    ToolDefinition {
+        name: "grafana_get_dashboard",
+        group: "grafana",
+        label: "Grafana Get Dashboard",
+        description: "Inspect a Grafana dashboard definition, panels, queries, and template variables by UID.",
+    },
+    ToolDefinition {
+        name: "grafana_loki_query",
+        group: "grafana",
+        label: "Grafana Loki LogQL Query",
+        description: "Execute a bounded read-only LogQL query via Grafana datasource proxy or direct Loki.",
+    },
+    ToolDefinition {
+        name: "grafana_loki_labels",
+        group: "grafana",
+        label: "Grafana Loki Labels",
+        description: "List Loki stream label names or label values for schema discovery (read-only).",
+    },
+    ToolDefinition {
+        name: "grafana_promql_query",
+        group: "grafana",
+        label: "Grafana PromQL Query",
+        description: "Execute a bounded read-only instant or range PromQL query with optional baseline comparison.",
+    },
+    ToolDefinition {
+        name: "grafana_promql_labels",
+        group: "grafana",
+        label: "Grafana PromQL Labels",
+        description: "List Prometheus or Mimir label names or label values for metric discovery (read-only).",
     },
 ];

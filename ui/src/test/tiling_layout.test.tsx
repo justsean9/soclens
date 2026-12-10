@@ -382,7 +382,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
 
     // Per-thread Tools button available to regular analyst + unified Investigation Mode
     const toolsBtn = within(sheet).getByRole("button", { name: "Queue Thread Tools" });
-    expect(toolsBtn).toHaveTextContent("Tools (73/73)");
+    expect(toolsBtn).toHaveTextContent("Tools (83/83)");
     const modeSelect = within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement;
     expect(modeSelect.value).toBe("full");
 
@@ -399,21 +399,21 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
         }),
       );
       expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Ask-Only (0/73)",
+        "Ask-Only (0/83)",
       );
     });
 
     // Open per-thread ChatToolPickerModal and switch back to All Tools
     await user.click(within(sheet).getByRole("button", { name: "Queue Thread Tools" }));
     const picker = await screen.findByRole("dialog", { name: /Per-Chat Tools/i });
-    await user.click(within(picker).getByRole("button", { name: "All Tools (73)" }));
+    await user.click(within(picker).getByRole("button", { name: "All Tools (83)" }));
     await user.click(within(picker).getByRole("button", { name: "Save Chat Tools" }));
     await waitFor(() => {
       expect((within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement).value).toBe(
         "full",
       );
       expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Tools (73/73)",
+        "Tools (83/83)",
       );
     });
 

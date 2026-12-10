@@ -127,6 +127,83 @@ pub fn can_run_background_env_scan(platform: &str, policy: &AIPolicyConfig) -> b
         "servicenow" | "service_now" | "snow" => policy.auto_servicenow_learning_enabled,
         "xmatters" | "x_matters" | "xm" => policy.auto_xmatters_learning_enabled,
         "slack" | "slack_web_api" => policy.auto_slack_learning_enabled,
+        "grafana" | "grafana_alerting" | "grafana_alerts" | "grafana_loki"
+        | "grafana_prometheus" | "grafana_mimir" | "loki" | "prometheus" => {
+            policy.auto_grafana_learning_enabled
+        }
         _ => false,
     }
+}
+
+/// Combine Grafana organization name, alert/dashboard folder title, and alert/metric
+/// label keys to extract the active tenant tuple `(tenant_id, tenant_field, tenant_scope)`
+/// alongside any unmapped tenant-like label keys for analyst review.
+pub fn discover_grafana_tenant_and_unmapped_labels(
+    org_name: Option<&str>,
+    folder_title: Option<&str>,
+    labels: &serde_json::Map<String, serde_json::Value>,
+    configured_fields: &[String],
+) -> (String, String, String, Vec<String>) {
+    let mut combined = labels.clone();
+    let mut key_set: BTreeSet<String> = labels.keys().cloned().collect();
+
+    if let Some(org) = org_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let has_org = combined
+            .get("org")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_org {
+            combined.insert(
+                "org".to_string(),
+                serde_json::Value::String(org.to_string()),
+            );
+        }
+        key_set.insert("org".to_string());
+        for alias in ["org_name", "grafana_org"] {
+            if configured_fields
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(alias))
+                && !combined.contains_key(alias)
+            {
+                combined.insert(
+                    alias.to_string(),
+                    serde_json::Value::String(org.to_string()),
+                );
+            }
+        }
+    }
+
+    if let Some(folder) = folder_title.map(str::trim).filter(|s| !s.is_empty()) {
+        let has_folder = combined
+            .get("folder")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_folder {
+            combined.insert(
+                "folder".to_string(),
+                serde_json::Value::String(folder.to_string()),
+            );
+        }
+        key_set.insert("folder".to_string());
+        for alias in ["folder_title", "grafana_folder"] {
+            if configured_fields
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(alias))
+                && !combined.contains_key(alias)
+            {
+                combined.insert(
+                    alias.to_string(),
+                    serde_json::Value::String(folder.to_string()),
+                );
+            }
+        }
+    }
+
+    let (tenant_id, tenant_field, tenant_scope) =
+        extract_tenant_from_json(&serde_json::Value::Object(combined), configured_fields);
+    let keys: Vec<String> = key_set.into_iter().collect();
+    let unmapped = detect_unmapped_fields(&keys, configured_fields);
+    (tenant_id, tenant_field, tenant_scope, unmapped)
 }

@@ -19,7 +19,10 @@ iris_search_cases jira_search_issues github_list_security_alerts \
 okta_search_logs okta_get_user cloudflare_list_security_events \
 tenable_list_vulns crowdstrike_search_alerts crowdstrike_get_device \
 defender_list_incidents sentinel_query_kql cortex_list_incidents \
-wiz_search_issues proofpoint_get_siem_events";
+wiz_search_issues proofpoint_get_siem_events \
+grafana_list_alerts grafana_get_alert_rule grafana_list_annotations \
+grafana_list_datasources grafana_search_dashboards grafana_get_dashboard \
+grafana_loki_query grafana_loki_labels grafana_promql_query grafana_promql_labels";
 
 pub fn make_kill_switch(engaged: bool) -> KillSwitchController {
     let ks = KillSwitchController::default();
@@ -95,6 +98,10 @@ pub fn safe_offline_args(tool_name: &str) -> Value {
         "okta_get_user" => json!({ "user_id": "00u123456" }),
         "crowdstrike_get_device" => json!({ "device_id": "aid-001" }),
         "sentinel_query_kql" => json!({ "kql": "SecurityAlert | take 5" }),
+        "grafana_get_alert_rule" => json!({ "uid_or_name": "rule-cpu-01" }),
+        "grafana_get_dashboard" => json!({ "uid": "dash-soc-01" }),
+        "grafana_loki_query" => json!({ "query": "{app=\"api\"} |= \"error\"" }),
+        "grafana_promql_query" => json!({ "query": "up{job=\"api\"}" }),
         _ => json!({}),
     }
 }

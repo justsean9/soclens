@@ -297,7 +297,7 @@ export function KnowledgeView({
               className="sl-win98-btn"
               disabled={scanning}
               onClick={() => void handleRunDiscovery()}
-              title="Discover tenants and stage baselines from configured Splunk, SentinelOne, and RF connectors"
+              title="Discover tenants and stage baselines from configured Splunk, SentinelOne, RF, and Grafana connectors"
             >
               <Radar className={scanning ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
               {scanning ? "Scanning..." : "Scan Platforms"}
@@ -352,6 +352,19 @@ export function KnowledgeView({
               }
             />
             <span>Auto-Learn RF</span>
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+            <input
+              type="checkbox"
+              checked={Boolean(policy.auto_grafana_learning_enabled)}
+              onChange={(e) =>
+                void onUpdatePolicy({
+                  ...policy,
+                  auto_grafana_learning_enabled: e.target.checked,
+                })
+              }
+            />
+            <span>Auto-Learn Grafana</span>
           </label>
 
           <div className="flex items-center gap-1.5">

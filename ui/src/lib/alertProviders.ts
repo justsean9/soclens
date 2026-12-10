@@ -171,6 +171,9 @@ export function inferCategoryAndCard(sourceId: string): { category: AlertCategor
   if (/tenable|qualys|rapid7|vuln/.test(id)) {
     return { category: "vuln_mgmt", card: "generic_kv" };
   }
+  if (/grafana|loki|promql|prometheus|mimir|alertmanager/.test(id)) {
+    return { category: "observability", card: "siem_notable" };
+  }
   return { category: "custom", card: "generic_kv" };
 }
 

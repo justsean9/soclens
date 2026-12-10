@@ -398,6 +398,16 @@ pub async fn sync_connectors_detailed_inner(
         &mut sources,
     )
     .await;
+    crate::commands::grafana_sync::sync_grafana_connectors(
+        pool,
+        &settings,
+        &secrets,
+        &tenant_fields,
+        &mut total_synced,
+        &mut discovered_set,
+        &mut sources,
+    )
+    .await;
 
     let http_cfg = build_http_client_config(&settings, 20);
     for cfg in load_custom_providers(pool).await {
@@ -870,6 +880,7 @@ pub async fn run_knowledge_discovery_inner(
         .unwrap_or_else(|| "tenant".into());
 
     let mut tenants_discovered = 0usize;
+    let mut learnings_staged = 0usize;
     let mut sources = Vec::new();
     let pool = &state.storage.pool;
 
@@ -1003,13 +1014,24 @@ pub async fn run_knowledge_discovery_inner(
         &mut sources,
     )
     .await;
+    crate::commands::grafana_sync::run_grafana_knowledge_discovery(
+        pool,
+        &settings,
+        &secrets,
+        &policy,
+        &tenant_fields,
+        &mut tenants_discovered,
+        &mut learnings_staged,
+        &mut sources,
+    )
+    .await;
 
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", "ws_default", "default");
     Ok(KnowledgeDiscoveryReport {
         tenants_discovered,
-        learnings_staged: 0,
+        learnings_staged,
         sources,
     })
 }

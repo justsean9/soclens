@@ -24,6 +24,7 @@ import type {
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
+import { GrafanaSettingsSection } from "./GrafanaSettingsSection";
 import { INTEGRATION_CATEGORY_IDS } from "./SettingsCategorySidebar";
 import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 import { UserProfileSection } from "./UserProfileSection";
@@ -69,6 +70,9 @@ function matchingHealthCards(categoryId: string, cards: ConnectorHealthCard[]): 
   }
   if (categoryId === "knowbe4") {
     return cards.filter((c) => c.id === "knowbe4" || c.id === "knowbe4_phisher");
+  }
+  if (categoryId === "grafana") {
+    return cards.filter((c) => c.id === "grafana" || c.id.startsWith("grafana:"));
   }
   return cards.filter((c) => c.id === categoryId);
 }
@@ -193,6 +197,17 @@ export function SettingsCategoryPanel({
   const catHealth = !q ? matchingHealthCards(selectedCat, healthCards) : [];
 
   return (
+    <div className="space-y-3">
+      {!q && selectedCat === "grafana" && (
+        <GrafanaSettingsSection
+          targetProfile={data.target_profile}
+          items={visibleItems}
+          showSecrets={showSecrets}
+          allowLocked={allowLocked}
+          onApplied={onAppliedBootstrap}
+          onStatus={onStatus}
+        />
+      )}
     <Card className="sl-card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
         <strong className="text-xs text-bright">
@@ -363,5 +378,6 @@ export function SettingsCategoryPanel({
         </Button>
       </div>
     </Card>
+    </div>
   );
 }

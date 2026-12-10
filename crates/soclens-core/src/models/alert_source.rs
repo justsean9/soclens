@@ -42,6 +42,7 @@ pub enum AlertSource {
     Okta,
     Cloudflare,
     GitHubSecurity,
+    Grafana,
     // Commercial Top-25 integrations (7)
     CrowdStrike,
     MicrosoftDefenderXdr,
@@ -77,6 +78,7 @@ impl AlertSource {
             Self::Okta => "okta",
             Self::Cloudflare => "cloudflare",
             Self::GitHubSecurity => "github_security",
+            Self::Grafana => "grafana",
             Self::CrowdStrike => "crowdstrike",
             Self::MicrosoftDefenderXdr => "ms_defender_xdr",
             Self::MicrosoftSentinel => "ms_sentinel",
@@ -116,6 +118,8 @@ impl AlertSource {
             "okta" | "okta_oie" => Self::Okta,
             "cloudflare" | "cloudflare_waf" => Self::Cloudflare,
             "github_security" | "github" | "ghas" => Self::GitHubSecurity,
+            "grafana" | "grafana_alerting" | "grafana_alerts" | "grafana_loki"
+            | "grafana_prometheus" | "grafana_mimir" => Self::Grafana,
             "crowdstrike" | "crowdstrike_falcon" | "falcon" => Self::CrowdStrike,
             "ms_defender_xdr"
             | "microsoft_defender_xdr"
@@ -163,6 +167,7 @@ impl AlertSource {
             Self::Okta => "Okta".to_string(),
             Self::Cloudflare => "Cloudflare".to_string(),
             Self::GitHubSecurity => "GitHub Security".to_string(),
+            Self::Grafana => "Grafana".to_string(),
             Self::CrowdStrike => "CrowdStrike Falcon".to_string(),
             Self::MicrosoftDefenderXdr => "Microsoft Defender XDR".to_string(),
             Self::MicrosoftSentinel => "Microsoft Sentinel".to_string(),
@@ -215,6 +220,7 @@ impl AlertSource {
             Self::Okta => "identity",
             Self::Cloudflare => "network_edge",
             Self::GitHubSecurity => "appsec",
+            Self::Grafana => "observability",
             Self::Wiz => "cloud",
             Self::TenableVm => "vuln_mgmt",
             Self::Demo => "demo",
