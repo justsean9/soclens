@@ -1,7 +1,23 @@
 mod discovery;
+mod local_dev;
+mod openai;
+mod openai_sse;
 mod streams;
 
 pub use discovery::{can_attach_provider_key, curated_models_for_provider, discover_ai_models};
+pub use local_dev::{
+    LocalByoLlmDevConfig, HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL,
+    HERMES_PROXY_DEFAULT_DEV_MODEL, HERMES_PROXY_DEFAULT_REASONING_EFFORT,
+};
+pub use openai::{
+    build_openai_assistant_tool_call_message, build_openai_chat_request_body,
+    dispatch_openai_tool_calls, normalize_openai_compat_base_url, parse_openai_sse_line,
+    parse_tool_call_arguments, validate_openai_compat_base_url, OpenAiSseDelta, OpenAiSseEvent,
+    OpenAiToolCallAssembler, OpenAiToolCallDelta, DEFAULT_OPENAI_BASE_URL,
+};
+pub use openai_sse::{
+    redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder, MAX_SSE_STREAM_BYTES,
+};
 pub use streams::{
     append_bounded_stream_chunk, build_gemini_generate_url, ToolLoopGuard, ToolLoopPolicy,
     MAX_SSE_BUFFER_BYTES,
@@ -27,7 +43,7 @@ pub enum StreamDelta {
     SigmaCard(SigmaEmbedCard),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LlmStreamRequest {
     pub provider: String,
     pub base_url: String,
@@ -36,10 +52,30 @@ pub struct LlmStreamRequest {
     pub system_prompt: String,
     pub user_prompt: String,
     pub reasoning_effort: Option<String>,
+    pub response_format: Option<serde_json::Value>,
     pub verify_ssl: bool,
     pub ca_bundle: Option<String>,
     pub https_proxy: Option<String>,
     pub tools: Vec<serde_json::Value>,
+}
+
+impl std::fmt::Debug for LlmStreamRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmStreamRequest")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("system_prompt", &self.system_prompt)
+            .field("user_prompt", &self.user_prompt)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("response_format", &self.response_format)
+            .field("verify_ssl", &self.verify_ssl)
+            .field("ca_bundle", &self.ca_bundle)
+            .field("https_proxy", &self.https_proxy)
+            .field("tools_count", &self.tools.len())
+            .finish()
+    }
 }
 
 pub type NativeToolExecutor = Box<
@@ -150,6 +186,15 @@ pub async fn stream_llm_completion_with_policy(
             .await
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
-        _ => streams::stream_openai_compat(&client, &safe_req, delta_tx).await,
+        _ => {
+            openai::stream_openai_compat_with_tools(
+                &client,
+                &safe_req,
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
     }
 }

@@ -443,7 +443,10 @@ pub fn resolve_effective_llm_request_with_tools(
         .cloned()
         .filter(|s| !s.trim().is_empty());
 
-    let tools = if eff_provider.eq_ignore_ascii_case("gemini") {
+    let tools = if matches!(
+        eff_provider.to_ascii_lowercase().as_str(),
+        "gemini" | "openai"
+    ) {
         build_native_tool_declarations(params, effective_cfg)
     } else {
         Vec::new()
@@ -490,6 +493,7 @@ pub fn resolve_effective_llm_request_with_tools(
         system_prompt: redact_secrets(&system_prompt),
         user_prompt: redact_secrets(&params.prompt),
         reasoning_effort: eff_reasoning,
+        response_format: None,
         verify_ssl,
         ca_bundle,
         https_proxy,

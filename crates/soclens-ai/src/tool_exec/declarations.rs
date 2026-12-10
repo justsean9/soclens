@@ -264,3 +264,70 @@ pub fn build_native_tool_declarations(
         })
         .collect()
 }
+
+const MAX_SCHEMA_DEPTH: usize = 32;
+
+fn lowercase_schema_types(value: &Value, depth: usize) -> Value {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return value.clone();
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "type" {
+                    if let Value::String(s) = v {
+                        out.insert(k.clone(), Value::String(s.to_ascii_lowercase()));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), lowercase_schema_types(v, depth + 1));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| lowercase_schema_types(v, depth + 1))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Convert canonical read-only SOCLens tool declarations into standard OpenAI Chat Completions
+/// `tools` definitions (`{"type": "function", "function": {...}}`) with lowercase JSON Schema types.
+pub fn convert_declarations_to_openai_tools(decls: &[Value]) -> Vec<Value> {
+    decls
+        .iter()
+        .filter_map(|decl| {
+            let fn_src = if decl.get("type").and_then(Value::as_str) == Some("function") {
+                decl.get("function")?
+            } else {
+                decl
+            };
+            let name = fn_src
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let description = fn_src
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let parameters = fn_src
+                .get("parameters")
+                .map(|p| lowercase_schema_types(p, 0))
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {}, "required": [] }));
+            Some(json!({
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": description,
+                    "parameters": parameters,
+                }
+            }))
+        })
+        .collect()
+}

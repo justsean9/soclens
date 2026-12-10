@@ -10,7 +10,7 @@ mod handlers_trio;
 mod helpers;
 mod tenant_filter;
 
-pub use declarations::build_native_tool_declarations;
+pub use declarations::{build_native_tool_declarations, convert_declarations_to_openai_tools};
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
     check_grafana_alert_rule_tenant, check_iris_case_tenant, check_snow_contact_tenant,

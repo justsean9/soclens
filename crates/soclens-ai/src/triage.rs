@@ -545,7 +545,11 @@ pub async fn build_queue_alert_context_block(
     Some(out)
 }
 
-fn build_llm_request(cfg: &TriageLlmConfig, sys: String, usr: String) -> Option<LlmStreamRequest> {
+pub fn build_llm_request(
+    cfg: &TriageLlmConfig,
+    sys: String,
+    usr: String,
+) -> Option<LlmStreamRequest> {
     let prov = cfg.settings.llm_provider.trim().to_string();
     if prov.is_empty() {
         return None;
@@ -554,6 +558,12 @@ fn build_llm_request(cfg: &TriageLlmConfig, sys: String, usr: String) -> Option<
     if key.is_empty() && !prov.eq_ignore_ascii_case("ollama") {
         return None;
     }
+    let reasoning_effort = cfg
+        .settings
+        .custom_fields
+        .get("rf_llm_reasoning_effort")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let verify_ssl = cfg
         .settings
         .custom_fields
@@ -584,7 +594,8 @@ fn build_llm_request(cfg: &TriageLlmConfig, sys: String, usr: String) -> Option<
         model: cfg.settings.llm_model.clone(),
         system_prompt: redact_secrets(&sys),
         user_prompt: redact_secrets(&usr),
-        reasoning_effort: None,
+        reasoning_effort,
+        response_format: None,
         verify_ssl,
         ca_bundle,
         https_proxy,
@@ -661,10 +672,14 @@ async fn try_llm_triage(
     cfg: &TriageLlmConfig,
 ) -> Option<AiTriageAssessment> {
     let (sys, usr) = build_triage_llm_prompts(alert, learnings, similar);
-    let req = build_llm_request(cfg, sys, usr)?;
+    let mut req = build_llm_request(cfg, sys, usr)?;
+    req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     let raw = run_one_shot_llm(req).await?;
     let start = raw.find('{')?;
     let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
     let parsed: AiTriageAssessment = serde_json::from_str(&raw[start..=end]).ok()?;
     Some(sanitize_llm_triage_assessment(parsed, alert, baseline))
 }

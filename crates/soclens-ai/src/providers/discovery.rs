@@ -1,4 +1,4 @@
-use super::resolve_llm_api_key;
+use super::{normalize_openai_compat_base_url, resolve_llm_api_key};
 use reqwest::Url;
 use soclens_connectors::http_client::{
     build_http_client_with_options, is_loopback_host, read_bounded_json, validate_outbound_url,
@@ -53,7 +53,11 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 }
 
 fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
+    let trimmed = raw_url.trim();
+    if trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
@@ -205,16 +209,17 @@ pub async fn discover_ai_models(
             .into_iter()
             .map(str::to_string)
             .collect();
-        let eff_base = if let Some(b) = custom_base {
-            b.trim_end_matches('/').to_string()
+        let raw_base = if let Some(b) = custom_base {
+            b.trim().to_string()
         } else if prov == default_provider && !settings.llm_base_url.trim().is_empty() {
-            settings
-                .llm_base_url
-                .trim()
-                .trim_end_matches('/')
-                .to_string()
+            settings.llm_base_url.trim().to_string()
         } else {
             default_base_url_for_provider(prov).to_string()
+        };
+        let eff_base = if prov == "openai" {
+            normalize_openai_compat_base_url(&raw_base)
+        } else {
+            raw_base.trim_end_matches('/').to_string()
         };
         let api_key = resolve_llm_api_key(prov, secrets);
         let configured = !api_key.is_empty() || prov == "ollama";

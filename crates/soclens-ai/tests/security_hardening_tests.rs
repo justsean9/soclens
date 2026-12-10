@@ -74,6 +74,7 @@ async fn redacts_prompts_at_orchestrator_and_provider_boundaries_across_both_sco
         system_prompt: format!("Bearer {sys_canary} {secret_canary}"),
         user_prompt: format!("Prompt token {secret_canary}"),
         reasoning_effort: None,
+        response_format: None,
         verify_ssl: true,
         ca_bundle: None,
         https_proxy: None,

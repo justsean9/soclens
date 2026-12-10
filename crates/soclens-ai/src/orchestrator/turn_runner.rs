@@ -23,6 +23,22 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+const MAX_CHAT_TURN_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_pre_exec_guard_rejection(trace: &soclens_core::ToolTrace) -> bool {
+    trace.duration_ms == 0
+        && (trace.status == "blocked" || trace.status == "error")
+        && (trace.summary.contains("circuit breaker")
+            || trace.summary.contains("loop breaker")
+            || trace.summary.contains("Circuit breaker already tripped")
+            || trace.summary.contains("Invalid JSON arguments")
+            || trace.summary.contains("arguments must be a JSON object")
+            || trace.summary.contains("empty function name")
+            || trace
+                .summary
+                .contains("not in the active declared tool set"))
+}
+
 pub(super) async fn maybe_auto_name_chat(
     storage: &StorageEngine,
     params: &ChatTurnParams,
@@ -235,27 +251,57 @@ pub(super) async fn run_inner_turn(
                         let mut force_flush = false;
                         match delta {
                             StreamDelta::Thinking(t) => {
-                                thinking_buf.push_str(&thinking_redactor.push(&t));
+                                let clean = thinking_redactor.push(&t);
+                                if thinking_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
+                                    thinking_buf.push_str(&clean);
+                                }
                                 if first_think {
                                     first_think = false;
                                     force_flush = true;
                                 }
                             }
                             StreamDelta::Token(tok) => {
-                                content_buf.push_str(&redactor.push(&tok));
+                                let clean = redactor.push(&tok);
+                                if content_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
+                                    content_buf.push_str(&clean);
+                                }
                                 if first_tok {
                                     first_tok = false;
                                     force_flush = true;
                                 }
                             }
-                            StreamDelta::ToolTrace(trace) => {
+                            StreamDelta::ToolTrace(mut trace) => {
+                                trace.tool_name = redact_secrets(&trace.tool_name);
+                                trace.summary = redact_secrets(&trace.summary);
+                                if is_pre_exec_guard_rejection(&trace) {
+                                    let _ = audit_repo::append_audit_log(
+                                        &storage.pool,
+                                        &ForensicAuditLog {
+                                            id: format!("aud_{}", Uuid::new_v4().simple()),
+                                            actor: redact_secrets(&params.analyst),
+                                            action: "ai_tool_call".into(),
+                                            target: redact_secrets(&format!(
+                                                "{}:{}:{}:{}",
+                                                params.scope_type, params.scope_id, params.sub_id, trace.tool_name
+                                            )),
+                                            status: trace.status.clone(),
+                                            detail: redact_secrets(&format!(
+                                                "tool={} tenant={} summary={}",
+                                                trace.tool_name, bound_params.tenant_id, trace.summary
+                                            )),
+                                            created_at: Utc::now(),
+                                        },
+                                    )
+                                    .await;
+                                }
                                 live.tool_events.push(trace.clone());
                                 tool_calls.push(trace);
                                 force_flush = true;
                             }
                             StreamDelta::MatchedFinding(mf) => {
-                                if !matched_findings.contains(&mf) {
-                                    matched_findings.push(mf);
+                                let clean_mf = redact_secrets(&mf);
+                                if !matched_findings.contains(&clean_mf) {
+                                    matched_findings.push(clean_mf);
                                 }
                             }
                             StreamDelta::SigmaCard(card) => {

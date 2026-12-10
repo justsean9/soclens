@@ -57,7 +57,8 @@ impl ToolLoopGuard {
         tool_name: &str,
         args: &serde_json::Value,
     ) -> Result<(), String> {
-        let failures = self.failure_counts.get(tool_name).copied().unwrap_or(0);
+        let norm_name = tool_name.trim().to_ascii_lowercase();
+        let failures = self.failure_counts.get(&norm_name).copied().unwrap_or(0);
         if failures >= self.policy.max_same_tool_failures {
             return Err(format!(
                 "Tool failure circuit breaker tripped for `{tool_name}` ({failures} failed attempts)."
@@ -66,7 +67,7 @@ impl ToolLoopGuard {
         let canonical_args = serde_json::to_string(args).unwrap_or_default();
         let entry = self
             .identical_counts
-            .entry((tool_name.to_string(), canonical_args))
+            .entry((norm_name, canonical_args))
             .or_insert(0);
         *entry += 1;
         if *entry > self.policy.max_identical_tool_calls {
@@ -80,10 +81,8 @@ impl ToolLoopGuard {
 
     pub fn record_outcome(&mut self, tool_name: &str, status: &str) {
         if status.eq_ignore_ascii_case("error") || status.eq_ignore_ascii_case("blocked") {
-            *self
-                .failure_counts
-                .entry(tool_name.to_string())
-                .or_insert(0) += 1;
+            let norm_name = tool_name.trim().to_ascii_lowercase();
+            *self.failure_counts.entry(norm_name).or_insert(0) += 1;
         }
     }
 }
@@ -99,7 +98,13 @@ pub fn append_bounded_stream_chunk(
             "Streaming response line buffer exceeded maximum limit ({max_bytes} bytes)."
         )));
     }
-    buf.push_str(&String::from_utf8_lossy(bytes));
+    let decoded = String::from_utf8_lossy(bytes);
+    if buf.len().saturating_add(decoded.len()) > max_bytes {
+        return Err(AiError::Provider(format!(
+            "Streaming response line buffer exceeded maximum limit ({max_bytes} bytes)."
+        )));
+    }
+    buf.push_str(&decoded);
     Ok(())
 }
 
@@ -120,7 +125,10 @@ pub fn build_gemini_generate_url(base_url: &str, model: &str) -> Result<String, 
     Ok(format!("{base}/models/{encoded_model}:generateContent"))
 }
 
-async fn read_bounded_body(resp: reqwest::Response, max_bytes: usize) -> Result<String, AiError> {
+pub(super) async fn read_bounded_body(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, AiError> {
     let mut stream = resp.bytes_stream();
     let mut out = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -133,108 +141,6 @@ async fn read_bounded_body(resp: reqwest::Response, max_bytes: usize) -> Result<
         out.extend_from_slice(&bytes);
     }
     Ok(String::from_utf8_lossy(&out).to_string())
-}
-
-pub(super) async fn stream_openai_compat(
-    client: &reqwest::Client,
-    req: &LlmStreamRequest,
-    delta_tx: mpsc::UnboundedSender<StreamDelta>,
-) -> Result<(), AiError> {
-    let base = if req.base_url.trim().is_empty() {
-        "https://api.openai.com/v1"
-    } else {
-        req.base_url.trim_end_matches('/')
-    };
-    validate_outbound_url(base).map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    let model = if req.model.trim().is_empty() {
-        "gpt-4o-mini"
-    } else {
-        req.model.trim()
-    };
-    let mut body = serde_json::json!({
-        "model": model,
-        "stream": true,
-        "messages": [
-            {"role": "system", "content": redact_secrets(&req.system_prompt)},
-            {"role": "user", "content": redact_secrets(&req.user_prompt)}
-        ]
-    });
-    if let Some(eff) = req
-        .reasoning_effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("reasoning_effort".into(), serde_json::json!(eff));
-        }
-    }
-    let resp = client
-        .post(format!("{base}/chat/completions"))
-        .bearer_auth(&req.api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
-        return Err(AiError::Provider(extract_provider_error(status, &text)));
-    }
-
-    let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
-    let mut emitted_text = false;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-        append_bounded_stream_chunk(&mut buf, &bytes, MAX_SSE_BUFFER_BYTES)?;
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            let Some(data) = line.strip_prefix("data: ") else {
-                continue;
-            };
-            if data == "[DONE]" {
-                if !emitted_text {
-                    return Err(AiError::Provider(
-                        "OpenAI-compatible provider returned an empty response.".into(),
-                    ));
-                }
-                return Ok(());
-            }
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                if let Some(err_msg) = json
-                    .pointer("/error/message")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Err(AiError::Provider(redact_secrets(err_msg)));
-                }
-                if let Some(reason) = json
-                    .pointer("/choices/0/delta/reasoning_content")
-                    .and_then(|v| v.as_str())
-                {
-                    let _ = delta_tx.send(StreamDelta::Thinking(reason.to_string()));
-                }
-                if let Some(tok) = json
-                    .pointer("/choices/0/delta/content")
-                    .and_then(|v| v.as_str())
-                {
-                    if !tok.is_empty() {
-                        emitted_text = true;
-                    }
-                    let _ = delta_tx.send(StreamDelta::Token(tok.to_string()));
-                }
-            }
-        }
-    }
-    if !emitted_text {
-        return Err(AiError::Provider(
-            "OpenAI-compatible provider returned an empty response.".into(),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) async fn stream_anthropic(
