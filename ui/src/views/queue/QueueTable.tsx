@@ -50,17 +50,17 @@ export interface QueueTableProps {
   onOpenView: (v: ViewId) => void;
 }
 
-function severityVariant(sev: string): "destructive" | "warn" | "default" | "secondary" {
+function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
   const s = sev.toLowerCase();
   if (s === "critical") return "destructive";
-  if (s === "high") return "warn";
+  if (s === "high") return "sevHigh";
   if (s === "medium") return "default";
-  return "secondary";
+  return "meta";
 }
 
 function verdictPillInfo(item: AlertQueueItem): {
   label: string;
-  variant: "destructive" | "ok" | "warn" | "secondary";
+  variant: "destructive" | "ok" | "warn" | "benign" | "meta";
 } {
   const ai = item.ai_triage;
   if (ai?.status === "ready") {
@@ -68,8 +68,8 @@ function verdictPillInfo(item: AlertQueueItem): {
     const pct = `${Math.round(ai.confidence)}%`;
     if (v === "true_positive" || v === "threat") return { label: `TP ${pct}`, variant: "destructive" };
     if (v === "false_positive" || v === "clean") return { label: `FP ${pct}`, variant: "ok" };
-    if (v === "benign_positive" || v === "spam") {
-      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "warn" };
+    if (v === "benign_positive" || v === "spam" || v === "benign") {
+      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "benign" };
     }
     if (v === "suspicious") return { label: `SUSP ${pct}`, variant: "warn" };
   }
@@ -80,10 +80,10 @@ function verdictPillInfo(item: AlertQueueItem): {
   if (disp === "false_positive" || disp === "clean" || disp === "disposition:3" || disp === "disposition:4") {
     return { label: "FP", variant: "ok" };
   }
-  if (disp === "benign_positive" || disp === "spam" || disp === "disposition:2") {
-    return { label: "BENIGN", variant: "warn" };
+  if (disp === "benign_positive" || disp === "spam" || disp === "benign" || disp === "disposition:2") {
+    return { label: disp === "spam" ? "SPAM" : "BENIGN", variant: "benign" };
   }
-  return { label: "Untriaged", variant: "secondary" };
+  return { label: "Untriaged", variant: "meta" };
 }
 
 function formatAgeCompact(iso: string): string {
@@ -188,14 +188,14 @@ export function QueueTable({
     colKey: QueueColKey,
     item: AlertQueueItem,
     prov: ProviderDescriptor,
-    vp: { label: string; variant: "destructive" | "ok" | "warn" | "secondary" },
+    vp: { label: string; variant: "destructive" | "ok" | "warn" | "benign" | "meta" },
     draftPreview: string,
   ): ReactNode {
     switch (colKey) {
       case "source":
         return (
           <TableCell key="source" className={cellPad}>
-            <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
+            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
               {prov.short_badge}
             </Badge>
           </TableCell>
@@ -271,7 +271,7 @@ export function QueueTable({
           <TableCell key="entities" className={rowPadding}>
             <div className="flex flex-wrap gap-1">
               {item.entities.slice(0, 2).map((e) => (
-                <Badge key={e} variant="secondary" className="font-mono text-[9.5px]">{e}</Badge>
+                <Badge key={e} variant="meta" className="font-mono text-[9.5px]">{e}</Badge>
               ))}
             </div>
           </TableCell>

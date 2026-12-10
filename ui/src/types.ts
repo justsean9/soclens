@@ -551,6 +551,7 @@ export interface BootstrapState {
   secret_sources?: Record<string, string>;
   db_controlled_count?: number;
   discovered_tenants?: DiscoveredTenant[];
+  is_admin?: boolean;
 }
 
 export type ViewId = "free-chat" | "queue-chat" | "settings" | "admin" | "logs" | "knowledge";

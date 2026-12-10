@@ -90,6 +90,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
+    let is_admin = crate::commands::rbac::is_caller_admin(state).unwrap_or(false);
 
     Ok(BootstrapState {
         workspaces,
@@ -110,6 +111,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         secret_sources,
         db_controlled_count,
         discovered_tenants,
+        is_admin,
     })
 }
 

@@ -66,7 +66,7 @@ function renderCleanInlineText(raw: string): ReactNode[] {
   });
 }
 
-function verdictStyle(verdict?: string): { label: string; badge: "destructive" | "ok" | "warn" | "secondary"; bar: string; ring: string } {
+function verdictStyle(verdict?: string): { label: string; badge: "destructive" | "ok" | "warn" | "benign" | "meta"; bar: string; ring: string } {
   const v = (verdict || "").toLowerCase();
   if (v === "true_positive" || v === "threat" || v === "malicious") {
     return { label: v === "threat" ? "THREAT" : "TRUE POSITIVE", badge: "destructive", bar: "bg-destructive", ring: "border-destructive/40 bg-destructive-bg/20" };
@@ -75,10 +75,10 @@ function verdictStyle(verdict?: string): { label: string; badge: "destructive" |
     return { label: v === "clean" ? "CLEAN" : "FALSE POSITIVE", badge: "ok", bar: "bg-ok", ring: "border-ok/40 bg-ok-bg/20" };
   }
   if (v === "benign_positive" || v === "spam" || v === "benign") {
-    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
+    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "benign", bar: "bg-benign", ring: "border-benign-border bg-benign-bg" };
   }
   if (v === "suspicious") return { label: "SUSPICIOUS", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
-  return { label: "UNTRIAGED", badge: "secondary", bar: "bg-muted-foreground", ring: "border-border bg-deep/60" };
+  return { label: "UNTRIAGED", badge: "meta", bar: "bg-muted-foreground", ring: "border-border bg-deep" };
 }
 
 function StepIcon({ outcome }: { outcome: TriageReasoningStep["outcome"] }) {
@@ -230,7 +230,7 @@ export function AiTriageCloseoutCard({
               <History className="h-3.5 w-3.5" />Tenant Memory &amp; Similar Alerts
             </span>
             <div className="flex items-center gap-1.5">
-              <Badge variant="outline" className="font-mono text-[10px]">tenant: {alert.tenant_id || "global"}</Badge>
+              <Badge variant="meta" className="font-mono text-[10px]">tenant: {alert.tenant_id || "global"}</Badge>
               {matchedMemoryCount > 0 && <Badge variant="cyan" className="text-[10px]">{matchedMemoryCount} SOC Memory Match{matchedMemoryCount === 1 ? "" : "es"}</Badge>}
             </div>
           </div>
@@ -243,7 +243,7 @@ export function AiTriageCloseoutCard({
                     <span className="mr-1.5 font-mono text-[10px] text-dim">{sim.external_id}</span>{sim.title}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    <Badge variant="secondary" className="px-1.5 py-0 text-[9.5px]">{(sim.disposition_label || sim.disposition || sim.status_label || sim.status).replace(/_/g, " ")}</Badge>
+                    <Badge variant="meta" className="px-1.5 py-0 text-[9.5px]">{(sim.disposition_label || sim.disposition || sim.status_label || sim.status).replace(/_/g, " ")}</Badge>
                     <span className="text-[10px] text-dim">{formatAgeShort(sim.occurred_at)}</span>
                   </span>
                 </button>
@@ -258,11 +258,11 @@ export function AiTriageCloseoutCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <strong className="text-xs text-bright">Closeout &amp; Sign-Off</strong>
-            <Badge variant="outline" className="font-mono text-[10px]">{provider.short_badge}</Badge>
+            <Badge variant="meta" className="font-mono text-[10px]">{provider.short_badge}</Badge>
             {isClosed && (
               <>
                 <Badge variant="ok" className="text-[10px]" data-testid="closed-status-badge">{statusDisplayLabel}</Badge>
-                {alert.disposition && <Badge variant="secondary" className="text-[10px]" data-testid="closed-disposition-badge">{dispositionDisplayLabel}</Badge>}
+                {alert.disposition && <Badge variant="meta" className="text-[10px]" data-testid="closed-disposition-badge">{dispositionDisplayLabel}</Badge>}
               </>
             )}
           </div>
@@ -379,7 +379,7 @@ export function AiTriageCloseoutCard({
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-dim">
                     <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
                     <span className="flex items-center gap-1.5">
-                      {n.kind && <Badge variant="secondary" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
+                      {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
                       <span title={n.created_at}>{formatAgeShort(n.created_at) || n.created_at}</span>
                     </span>
                   </div>

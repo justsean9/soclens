@@ -387,9 +387,9 @@ export function KnowledgeView({
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
             <strong className="text-xs text-bright">Per-Tenant Knowledge Overview</strong>
             <Badge variant="cyan">Tenants: {stats.tenantCards.length}</Badge>
-            <Badge variant="secondary">Total: {entries.length}</Badge>
+            <Badge variant="meta">Total: {entries.length}</Badge>
             <Badge variant="ok">Mapped: {stats.mappedPct}%</Badge>
-            <Badge variant="secondary">Global: {stats.globalCount}</Badge>
+            <Badge variant="meta">Global: {stats.globalCount}</Badge>
             <Badge variant="warn">Pending: {stats.pending}</Badge>
           </div>
           <Button
@@ -560,7 +560,7 @@ export function KnowledgeView({
           <div className="flex items-center justify-between border-b border-border bg-header px-3.5 py-2">
             <div className="flex items-center gap-2">
               <strong className="text-xs text-bright">Knowledge Entries</strong>
-              <Badge variant="default" className="font-mono text-[10px]">
+              <Badge variant="meta" className="font-mono text-[10px]">
                 {filtered.length} Visible
               </Badge>
             </div>
@@ -602,10 +602,10 @@ export function KnowledgeView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="outline" className="font-mono text-[10px]">
+                          <Badge variant="meta" className="font-mono text-[10px]">
                             {item.category}
                           </Badge>
-                          <Badge variant="cyan" className="font-mono text-[10px]">
+                          <Badge variant="meta" className="font-mono text-[10px]">
                             {item.tenant_id || "global"}
                           </Badge>
                           <strong className="text-xs text-bright">{item.title}</strong>
@@ -629,7 +629,7 @@ export function KnowledgeView({
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="text-[10.5px] text-dim">{item.source}</span>
                         {item.tags.map((tag) => (
-                          <Badge key={tag} variant="secondary" className="font-mono text-[9.5px]">
+                          <Badge key={tag} variant="subtle" className="font-mono text-[9.5px]">
                             {tag}
                           </Badge>
                         ))}

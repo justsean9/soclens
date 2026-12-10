@@ -366,9 +366,9 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border/80 bg-header/75 px-2.5 py-1.5 text-[11px]">
         {alert ? (
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Badge variant="default" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{sourceBadge}</Badge>
+            <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{sourceBadge}</Badge>
             <span className="truncate font-medium text-bright" title={`${alert.title} (${alert.external_id})`}>{alert.title}</span>
-            {alert.tenant_id && <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px] text-dim">{alert.tenant_id}</Badge>}
+            {alert.tenant_id && <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{alert.tenant_id}</Badge>}
           </div>
         ) : (
           <span className="text-[11px] text-muted-foreground">Select an alert in the queue to focus AI triage context.</span>

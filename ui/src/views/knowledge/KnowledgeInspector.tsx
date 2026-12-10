@@ -206,7 +206,7 @@ export function KnowledgeInspector({
                 {selectedEntry.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-1">
                     {selectedEntry.tags.map((tag) => (
-                      <Badge key={tag} variant="secondary" className="font-mono text-[10px]">
+                      <Badge key={tag} variant="subtle" className="font-mono text-[10px]">
                         {tag}
                       </Badge>
                     ))}
@@ -312,7 +312,7 @@ export function KnowledgeInspector({
                   <div key={e.id} className="rounded border border-border bg-deep p-2 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-bright">{e.title}</strong>
-                      <Badge variant="outline" className="font-mono text-[9.5px]">
+                      <Badge variant="meta" className="font-mono text-[9.5px]">
                         {e.tenant_id || "global"}
                       </Badge>
                     </div>
@@ -333,7 +333,7 @@ export function KnowledgeInspector({
                 {simResults.blockedCrossTenant.map((e) => (
                   <div key={e.id} className="flex items-center justify-between rounded border border-border bg-deep px-2 py-1">
                     <span className="truncate">{e.title}</span>
-                    <Badge variant="secondary" className="font-mono text-[9.5px]">
+                    <Badge variant="meta" className="font-mono text-[9.5px]">
                       {e.tenant_id}
                     </Badge>
                   </div>

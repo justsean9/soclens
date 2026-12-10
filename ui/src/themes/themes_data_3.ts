@@ -338,7 +338,7 @@ export const THEMES_PART_3: ThemeDef[] = [
       "--warn-bright": "#ffc770",
       "--warn-bg": "rgba(255, 179, 64, 0.16)",
       "--danger": "#ff94b1",
-      "--danger-bright": "#ffb0c7",
+      "--danger-bright": "#ffc2d4",
       "--danger-bg": "rgba(255, 148, 177, 0.16)",
       "--purple": "#fcabff",
       "--purple-bg": "rgba(252, 171, 255, 0.15)",
