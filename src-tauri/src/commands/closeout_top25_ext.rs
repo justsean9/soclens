@@ -1,5 +1,6 @@
 //! Open SIEM, CTI/IR, Identity/Edge/AppSec, and Commercial-7 upstream closeout writebacks.
 
+use crate::commands::closeout_containment::execute_provider_containment_with_transport;
 use crate::commands::closeout_top25::{
     extra_str, find_agent_id, json_ptr_str, need_confirm, wb_res,
 };
@@ -13,6 +14,7 @@ use crate::commands::connectors_top25::{
     dfir_iris_has_creds, elastic_has_auth, misp_has_creds, ms_sentinel_has_arm,
     opensearch_has_creds,
 };
+use crate::state::AppState;
 use serde_json::Value;
 use soclens_connectors::misp::{MISP_SIGHTING_FALSE_POSITIVE, MISP_SIGHTING_POSITIVE};
 use soclens_core::{AlertQueueItem, AlertSource, ConnectorSettings};
@@ -262,6 +264,7 @@ pub(crate) async fn dispatch_okta(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_cloudflare(
+    state: &AppState,
     s: &ConnectorSettings,
     sec: &HashMap<String, String>,
     alert: &AlertQueueItem,
@@ -270,34 +273,24 @@ pub(crate) async fn dispatch_cloudflare(
     note: &str,
     extra: Option<&Value>,
     confirmed: bool,
+    actor: &str,
 ) -> (bool, String) {
     let eff = match act {
-        "block_ip" | "close_true_positive" | "close_false_positive" => act,
+        "block_ip" | "unblock_ip" | "close_true_positive" | "close_false_positive" => act,
         _ if disp == "false_positive" => "close_false_positive",
         _ => "close_true_positive",
     };
-    if eff == "block_ip" && !confirmed {
-        return need_confirm("Cloudflare IP block");
+    if matches!(eff, "block_ip" | "unblock_ip") {
+        return execute_provider_containment_with_transport(
+            state, s, sec, alert, eff, note, extra, confirmed, actor, None,
+        )
+        .await;
     }
     let c = build_cloudflare_connector(s, sec);
     if !c.config.has_credentials() || !connector_not_disabled(s, "cloudflare_enabled") {
         return not_cfg("Cloudflare");
     }
-    let ip = extra_str(extra, "ip")
-        .or_else(|| {
-            alert
-                .evidence
-                .as_ref()?
-                .network
-                .as_ref()
-                .map(|n| n.src_ip.trim().to_string())
-                .filter(|v| !v.is_empty())
-        })
-        .or_else(|| json_ptr_str(&alert.raw_json, "/clientIP"));
-    wb_res(
-        "Cloudflare",
-        c.writeback_closeout(eff, ip.as_deref(), note).await,
-    )
+    wb_res("Cloudflare", c.writeback_closeout(eff, None, note).await)
 }
 
 pub(crate) async fn dispatch_github(
@@ -329,6 +322,7 @@ pub(crate) async fn dispatch_github(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_commercial(
+    state: &AppState,
     s: &ConnectorSettings,
     sec: &HashMap<String, String>,
     alert: &AlertQueueItem,
@@ -338,6 +332,7 @@ pub(crate) async fn dispatch_commercial(
     note: &str,
     extra: Option<&Value>,
     confirmed: bool,
+    actor: &str,
 ) -> (bool, String) {
     let ext = alert.external_id.trim();
     let opt = (!note.is_empty()).then_some(note);
@@ -368,6 +363,12 @@ pub(crate) async fn dispatch_commercial(
             }
         }
         AlertSource::MicrosoftDefenderXdr => {
+            if matches!(act, "block_email_sender" | "unblock_email_sender") {
+                return execute_provider_containment_with_transport(
+                    state, s, sec, alert, act, note, extra, confirmed, actor, None,
+                )
+                .await;
+            }
             let c = build_ms_defender_xdr_connector(s, sec);
             if !c.config.has_credentials() || !connector_not_disabled(s, "ms_defender_enabled") {
                 return not_cfg("Microsoft Defender XDR");

@@ -84,6 +84,22 @@ pub fn normalize_snow_status(table: &str, state: &str, label: &str) -> String {
                 _ => "in_progress",
             },
         },
+        "change_request" => match st {
+            "-5" => "new",
+            "-4" | "-2" | "-1" => "in_progress",
+            "-3" => "on_hold",
+            "0" => "resolved",
+            "3" => "closed",
+            "4" => "cancelled",
+            _ => match lbl.as_str() {
+                "new" | "draft" => "new",
+                "authorize" | "on hold" => "on_hold",
+                "review" => "resolved",
+                "closed" => "closed",
+                "cancelled" | "canceled" => "cancelled",
+                _ => "in_progress",
+            },
+        },
         _ => match st {
             "1" => "new",
             "2" => "in_progress",
@@ -139,13 +155,16 @@ pub fn parse_servicenow_incident(row: &Value, table: &str, base_url: &str) -> Se
     };
     let contact = snow_disp(row, "contact");
     let requested_for = snow_disp(row, "requested_for");
+    let requested_by = snow_disp(row, "requested_by");
     let raw_caller = snow_disp(row, "caller_id");
     let caller_id = if !raw_caller.is_empty() {
         raw_caller
     } else if !contact.is_empty() {
         contact.clone()
-    } else {
+    } else if !requested_for.is_empty() {
         requested_for.clone()
+    } else {
+        requested_by
     };
     let resolution_code = snow_disp(row, "resolution_code");
     let raw_close = snow_disp(row, "close_code");
@@ -153,6 +172,12 @@ pub fn parse_servicenow_incident(row: &Value, table: &str, base_url: &str) -> Se
         raw_close
     } else {
         resolution_code.clone()
+    };
+    let raw_change_type = snow_val(row, "type");
+    let change_type = if !raw_change_type.is_empty() {
+        raw_change_type
+    } else {
+        snow_val(row, "change_type")
     };
     ServiceNowIncident {
         sys_id,
@@ -183,6 +208,12 @@ pub fn parse_servicenow_incident(row: &Value, table: &str, base_url: &str) -> Se
         cat_item: snow_disp(row, "cat_item"),
         requested_for,
         stage: snow_disp(row, "stage"),
+        change_type,
+        justification: redact_secrets(&snow_disp(row, "justification")),
+        backout_plan: redact_secrets(&snow_disp(row, "backout_plan")),
+        implementation_plan: redact_secrets(&snow_disp(row, "implementation_plan")),
+        test_plan: redact_secrets(&snow_disp(row, "test_plan")),
+        risk_impact_analysis: redact_secrets(&snow_disp(row, "risk_impact_analysis")),
         created_on: snow_val(row, "sys_created_on"),
         updated_on: snow_val(row, "sys_updated_on"),
         url,
@@ -273,6 +304,7 @@ pub fn parse_servicenow_incident_to_alert(
         ("Product", &inc.product, "asset"),
         ("Catalog Item", &inc.cat_item, "itsm"),
         ("Parent Request", &inc.request_number, "itsm"),
+        ("Change Type", &inc.change_type, "itsm"),
         ("CMDB CI", &inc.cmdb_ci, "asset"),
         ("Ticket URL", &inc.url, "itsm"),
     ] {

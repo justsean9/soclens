@@ -19,6 +19,7 @@ pub(super) fn trio_and_free_provider_descriptors() -> Vec<ProviderDescriptor> {
                 act("escalate_case", "Escalate to CSM Case", "remediation", "safe", "in_progress", "true_positive", ""),
                 act("escalate_ritm", "Escalate to Service Catalog RITM", "remediation", "safe", "in_progress", "true_positive", ""),
                 act("escalate_sir", "Escalate to SecOps SIR", "remediation", "moderate", "in_progress", "true_positive", "Creates or escalates a ServiceNow SecOps SIR (sn_si_incident) record."),
+                act("escalate_change", "Escalate to Change Request", "remediation", "moderate", "in_progress", "true_positive", "Creates a ServiceNow Change Request (change_request) record for controlled remediation."),
             ],
         ),
         builtin_desc(
@@ -165,6 +166,7 @@ pub(super) fn trio_and_free_provider_descriptors() -> Vec<ProviderDescriptor> {
                 act("close_true_positive", "Close as True Positive", "closeout", "safe", "closed", "true_positive", ""),
                 act("close_false_positive", "Close as False Positive", "closeout", "safe", "closed", "false_positive", ""),
                 act("block_ip", "Block IP in Cloudflare", "remediation", "destructive", "resolved", "true_positive", "Creates a Cloudflare IP Access Rule (mode='block') for the offending IP."),
+                act("unblock_ip", "Unblock IP in Cloudflare", "remediation", "moderate", "resolved", "true_positive", "Deletes an active Cloudflare IP Access Rule by rule_id."),
             ],
         ),
         builtin_desc(

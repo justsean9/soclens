@@ -270,3 +270,129 @@ detection:
         "ORIGINAL_CONTENT"
     );
 }
+
+#[test]
+fn converts_all_starter_rules_across_all_four_backends_and_sysmon_pipelines() {
+    let starters = list_starter_rules();
+    assert!(
+        starters.len() >= 9,
+        "expected >= 9 starter rules after legacy migration, got {}",
+        starters.len()
+    );
+
+    let default_profile = SigmaConversionProfile::default();
+    let sysmon_profile = SigmaConversionProfile {
+        pipeline: "splunk_windows_sysmon".into(),
+        ..Default::default()
+    };
+
+    for entry in &starters {
+        for profile in [&default_profile, &sysmon_profile] {
+            let results = convert_sigma_yaml(&entry.yaml, profile)
+                .unwrap_or_else(|e| panic!("failed to convert {}: {e}", entry.source_path));
+            assert_eq!(results.len(), 1);
+            let out = &results[0];
+            assert!(!out.spl.is_empty(), "empty SPL for {}", entry.source_path);
+            assert!(
+                !out.cim_tstats.is_empty(),
+                "empty CIM tstats for {}",
+                entry.source_path
+            );
+            assert!(
+                !out.savedsearch_stanza.is_empty(),
+                "empty savedsearch for {}",
+                entry.source_path
+            );
+            assert!(!out.s1ql.is_empty(), "empty S1QL for {}", entry.source_path);
+        }
+    }
+
+    // Verify specific Sysmon EventCode, CIM Registry, Linux auditd, and AWS CloudTrail routing.
+    let ps = starters
+        .iter()
+        .find(|s| s.source_path == "starter://powershell_encoded.yml")
+        .unwrap();
+    let ps_out = &convert_sigma_yaml(&ps.yaml, &sysmon_profile).unwrap()[0];
+    assert!(ps_out.spl.contains("EventCode=1"));
+    assert!(ps_out.spl.contains("OriginalFileName"));
+    assert!(ps_out.spl.contains("/ec "));
+
+    let auditd = starters
+        .iter()
+        .find(|s| s.source_path == "starter://linux_auditd_cron_persistence.yml")
+        .unwrap();
+    let auditd_out = &convert_sigma_yaml(&auditd.yaml, &default_profile).unwrap()[0];
+    assert!(auditd_out.spl.contains("index=auditd"));
+
+    let ct = starters
+        .iter()
+        .find(|s| s.source_path == "starter://aws_cloudtrail_stop_logging.yml")
+        .unwrap();
+    assert!(ct.mitre_tags.iter().any(|t| t == "attack.t1562.008"));
+    let ct_out = &convert_sigma_yaml(&ct.yaml, &default_profile).unwrap()[0];
+    assert!(ct_out.spl.contains("index=aws"));
+
+    let def = starters
+        .iter()
+        .find(|s| s.source_path == "starter://windows_defender_firewall_tampering.yml")
+        .unwrap();
+    let def_out = &convert_sigma_yaml(&def.yaml, &sysmon_profile).unwrap()[0];
+    assert!(def_out
+        .spl
+        .contains("(EventCode=12 OR EventCode=13 OR EventCode=14)"));
+    assert!(def_out.cim_tstats.contains("datamodel=Endpoint.Registry"));
+    assert!(def_out.cim_tstats.contains("Registry.registry_path"));
+    assert!(def_out.s1ql.contains("registry.keyPath"));
+
+    let lolbin = starters
+        .iter()
+        .find(|s| s.source_path == "starter://lolbin_outbound_network.yml")
+        .unwrap();
+    let lolbin_out = &convert_sigma_yaml(&lolbin.yaml, &sysmon_profile).unwrap()[0];
+    assert!(lolbin_out.spl.contains("EventCode=3"));
+    assert!(lolbin_out
+        .cim_tstats
+        .contains("datamodel=Network_Traffic.All_Traffic"));
+}
+
+#[test]
+fn injects_sysmon_eventcodes_for_extended_categories_and_sourcetype() {
+    let sysmon_profile = SigmaConversionProfile {
+        pipeline: "splunk_windows_sysmon".into(),
+        ..Default::default()
+    };
+    let cases = [
+        ("process_termination", "EventCode=5"),
+        ("driver_load", "EventCode=6"),
+        ("image_load", "EventCode=7"),
+        ("create_remote_thread", "EventCode=8"),
+        ("process_access", "EventCode=10"),
+        ("file_event", "EventCode=11"),
+        ("create_stream_hash", "EventCode=15"),
+        ("pipe_created", "(EventCode=17 OR EventCode=18)"),
+        (
+            "wmi_event",
+            "(EventCode=19 OR EventCode=20 OR EventCode=21)",
+        ),
+        ("dns_query", "EventCode=22"),
+        ("file_delete", "(EventCode=23 OR EventCode=26)"),
+        ("process_tampering", "EventCode=25"),
+    ];
+    for (category, expected_ec) in cases {
+        let yaml = format!(
+            "title: Test {category}\nlevel: medium\nlogsource:\n  product: windows\n  service: sysmon\n  category: {category}\ndetection:\n  sel:\n    Image|endswith: '\\\\cmd.exe'\n  condition: sel\n"
+        );
+        let out = &convert_sigma_yaml(&yaml, &sysmon_profile).unwrap()[0];
+        assert!(
+            out.spl.contains(expected_ec),
+            "expected {expected_ec} for {category}, got: {}",
+            out.spl
+        );
+        assert!(
+            out.spl
+                .contains("sourcetype=\"XmlWinEventLog:Microsoft-Windows-Sysmon/Operational\""),
+            "expected sysmon sourcetype for {category}, got: {}",
+            out.spl
+        );
+    }
+}

@@ -32,6 +32,12 @@ pub struct ServiceNowCreateRecordRequest {
     pub comments: Option<String>,
     pub cat_item: Option<String>,
     pub quantity: Option<u32>,
+    pub change_type: Option<String>,
+    pub justification: Option<String>,
+    pub backout_plan: Option<String>,
+    pub implementation_plan: Option<String>,
+    pub test_plan: Option<String>,
+    pub risk_impact_analysis: Option<String>,
     pub catalog_variables: BTreeMap<String, String>,
     pub extra_fields: BTreeMap<String, String>,
 }

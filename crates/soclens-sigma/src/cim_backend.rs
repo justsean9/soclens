@@ -31,9 +31,19 @@ pub fn render_cim_tstats(
             "Network_Resolution.DNS",
             vec!["DNS.src", "DNS.query", "DNS.answer"],
         ),
-        "file_event" | "file_change" => (
+        "file_event" | "file_change" | "file_delete" => (
             "Endpoint.Filesystem",
             vec!["Filesystem.dest", "Filesystem.user", "Filesystem.file_path"],
+        ),
+        "registry_event" | "registry_add" | "registry_delete" | "registry_set"
+        | "registry_rename" => (
+            "Endpoint.Registry",
+            vec![
+                "Registry.dest",
+                "Registry.user",
+                "Registry.registry_path",
+                "Registry.registry_value_data",
+            ],
         ),
         _ => (
             "Endpoint.Processes",

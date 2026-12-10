@@ -29,8 +29,17 @@ impl Default for SigmaConversionProfile {
         index_map.insert("windows:security".into(), "wineventlog".into());
         index_map.insert("windows:sysmon".into(), "sysmon".into());
         index_map.insert("windows:powershell".into(), "powershell".into());
+        index_map.insert("linux:auditd".into(), "auditd".into());
         index_map.insert("linux".into(), "linux".into());
+        index_map.insert("aws:cloudtrail".into(), "aws".into());
+        index_map.insert("cloudtrail".into(), "aws".into());
         index_map.insert("default".into(), "*".into());
+
+        let mut sourcetype_map = BTreeMap::new();
+        sourcetype_map.insert(
+            "windows:sysmon".into(),
+            "XmlWinEventLog:Microsoft-Windows-Sysmon/Operational".into(),
+        );
 
         Self {
             name: "default".into(),
@@ -38,7 +47,7 @@ impl Default for SigmaConversionProfile {
             index_map,
             default_index: None,
             index_override: None,
-            sourcetype_map: BTreeMap::new(),
+            sourcetype_map,
             field_map: BTreeMap::new(),
             table_fields: vec![
                 "_time".into(),
@@ -199,12 +208,21 @@ pub fn map_field_for_pipeline(
             "DestinationPort" => "All_Traffic.dest_port".into(),
             "SourceIp" => "All_Traffic.src_ip".into(),
             "QueryName" => "DNS.query".into(),
+            "QueryResults" => "DNS.answer".into(),
             "TargetFilename" => "Filesystem.file_path".into(),
+            "TargetObject" => "Registry.registry_path".into(),
+            "Details" => "Registry.registry_value_data".into(),
+            "SourceImage" => "Processes.parent_process_path".into(),
+            "TargetImage" => "Processes.process_path".into(),
+            "ImageLoaded" => "Processes.process_path".into(),
+            "PipeName" => "Filesystem.file_name".into(),
+            "Hashes" => "Processes.process_hash".into(),
             _ => field.to_string(),
         },
         "sentinelone_dv" => match field {
             "CommandLine" => "tgt.process.cmdline".into(),
             "Image" => "tgt.process.image.path".into(),
+            "OriginalFileName" => "tgt.process.name".into(),
             "ParentImage" => "src.process.image.path".into(),
             "ParentCommandLine" => "src.process.cmdline".into(),
             "User" => "tgt.process.user".into(),
@@ -212,6 +230,14 @@ pub fn map_field_for_pipeline(
             "DestinationIp" => "dst.ip.address".into(),
             "DestinationPort" => "dst.port.number".into(),
             "QueryName" => "event.dns.request".into(),
+            "QueryResults" => "event.dns.response".into(),
+            "TargetObject" => "registry.keyPath".into(),
+            "Details" => "registry.value".into(),
+            "SourceImage" => "src.process.image.path".into(),
+            "TargetImage" => "tgt.process.image.path".into(),
+            "ImageLoaded" => "module.path".into(),
+            "PipeName" => "namedPipe.name".into(),
+            "Hashes" => "tgt.file.sha256".into(),
             "ComputerName" | "Hostname" => "endpoint.name".into(),
             _ => field.to_string(),
         },

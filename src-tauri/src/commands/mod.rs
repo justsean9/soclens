@@ -1,6 +1,7 @@
 pub mod admin_settings;
 pub mod chat_collab;
 pub mod chat_core;
+pub(crate) mod closeout_containment;
 pub(crate) mod closeout_top25;
 pub(crate) mod closeout_top25_ext;
 pub mod connectors;
@@ -33,6 +34,8 @@ pub mod ui_prefs;
 
 #[cfg(test)]
 mod chat_collab_tests;
+#[cfg(test)]
+mod containment_snow_tests;
 #[cfg(test)]
 mod contract_runtime_tests;
 #[cfg(test)]

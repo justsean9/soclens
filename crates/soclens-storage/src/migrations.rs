@@ -166,6 +166,23 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         updated_at TEXT NOT NULL,
         PRIMARY KEY (scope_type, scope_id, sub_id)
     )",
+    "CREATE TABLE IF NOT EXISTS containment_blocks (
+        id TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        target TEXT NOT NULL,
+        external_rule_id TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        ticket_number TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        status TEXT NOT NULL DEFAULT 'active'
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_status ON containment_blocks (status)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_provider_target ON containment_blocks (provider, target)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_rule_id ON containment_blocks (provider, external_rule_id)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_expires ON containment_blocks (expires_at)",
 ];
 
 const SQLITE_ALTER_COLUMNS: &[&str] = &[

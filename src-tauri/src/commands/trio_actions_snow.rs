@@ -66,8 +66,17 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
         None => None,
     };
 
-    if valid_table == "sn_si_incident" && input.confirmed_snow != Some(true) {
-        let msg = "Confirmation required: ServiceNow SecOps SIR (sn_si_incident) escalation requires explicit confirmation.".to_string();
+    if matches!(valid_table, "sn_si_incident" | "change_request")
+        && input.confirmed_snow != Some(true)
+    {
+        let label = if valid_table == "change_request" {
+            "Change Request (change_request)"
+        } else {
+            "SecOps SIR (sn_si_incident)"
+        };
+        let msg = format!(
+            "Confirmation required: ServiceNow {label} escalation requires explicit confirmation."
+        );
         log_trio_audit(
             state,
             &actor,
@@ -176,6 +185,12 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
         correlation_display: Some("SOCLens".into()),
         work_notes,
         cat_item: clean_cat_item,
+        change_type: opt_redacted(input.change_type),
+        justification: opt_redacted(input.justification),
+        backout_plan: opt_redacted(input.backout_plan),
+        implementation_plan: opt_redacted(input.implementation_plan),
+        test_plan: opt_redacted(input.test_plan),
+        risk_impact_analysis: opt_redacted(input.risk_impact_analysis),
         catalog_variables: clean_vars,
         extra_fields: clean_extra,
         ..ServiceNowCreateRecordRequest::default()
@@ -387,6 +402,12 @@ pub async fn escalate_to_servicenow_and_close_source(
     source_disposition: Option<String>,
     confirmed_snow: Option<bool>,
     confirmed_source: Option<bool>,
+    change_type: Option<String>,
+    justification: Option<String>,
+    backout_plan: Option<String>,
+    implementation_plan: Option<String>,
+    test_plan: Option<String>,
+    risk_impact_analysis: Option<String>,
 ) -> Result<ServiceNowEscalateAndCloseResult, String> {
     let input = SnowEscalateAndCloseInput {
         alert_id,
@@ -409,6 +430,12 @@ pub async fn escalate_to_servicenow_and_close_source(
         urgency,
         impact,
         cat_item_sys_id,
+        change_type,
+        justification,
+        backout_plan,
+        implementation_plan,
+        test_plan,
+        risk_impact_analysis,
         catalog_variables,
         extra_fields,
         close_source,

@@ -6,6 +6,7 @@ pub mod admin_pg_meta;
 pub mod admin_settings_repo;
 pub mod audit_repo;
 pub mod channels_repo;
+pub mod containment_blocks_repo;
 pub mod fs_perms;
 pub mod groups_repo;
 pub mod knowledge_repo;

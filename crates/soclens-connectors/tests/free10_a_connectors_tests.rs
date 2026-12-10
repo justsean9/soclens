@@ -133,17 +133,48 @@ async fn wazuh_contract_jwt_indexer_vulns_active_response_and_security() {
     let reqs = mock.recorded_requests();
     assert!(reqs.iter().all(|r| !r.url.contains("/vulnerability/")));
 
-    let al_arg = Some(json!({"data": {"srcip": "203.0.113.45"}}));
+    let al_arg = Some(json!({"data": {"srcip": "1.1.1.1"}}));
     let wb = c.trigger_active_response_with_transport("001", "!firewall-drop", al_arg, &mock);
     let wb = wb.await.unwrap();
     assert!(wb.synced && wb.upstream_action == "active_response_block");
     assert_eq!(ar.lock().unwrap().len(), 1);
 
-    // Negative security: traversal, control chars, error redaction, remote http://
+    // Negative security: traversal, control chars, non-public/protected IPs, missing IP, error redaction, remote http://
     let b1 = c.trigger_active_response_with_transport("../001", "!drop", None, &mock);
     let b2 = c.trigger_active_response_with_transport("001", "cmd\nwhoami", None, &mock);
     let b3 = c.search_vulns_with_transport(Some("001/../../etc"), 5, &mock);
-    assert!(guard(b1.await) && guard(b2.await) && guard(b3.await));
+    let prot_cidr = ["1.1.1.0/24".to_string()];
+    let bad_ip = Some(json!({"data": {"srcip": "203.0.113.45"}}));
+    let prot_ip = Some(json!({"data": {"srcip": "1.1.1.1"}}));
+    let b4 = c.trigger_active_response_with_guard_and_transport(
+        "001",
+        "!firewall-drop",
+        bad_ip,
+        &[],
+        &mock,
+    );
+    let b5 = c.trigger_active_response_with_guard_and_transport(
+        "001",
+        "!firewall-drop",
+        prot_ip,
+        &prot_cidr,
+        &mock,
+    );
+    let b6 = c.trigger_active_response_with_guard_and_transport(
+        "001",
+        "!firewall-drop",
+        None,
+        &[],
+        &mock,
+    );
+    assert!(
+        guard(b1.await)
+            && guard(b2.await)
+            && guard(b3.await)
+            && guard(b4.await)
+            && guard(b5.await)
+            && guard(b6.await)
+    );
     mock.inject_fault(MockResponse::Status(401, "bad mgr-mock-pass-0001".into()));
     let r = c.check_connection_with_transport(&mock).await;
     assert!(!err_s(r).contains("mgr-mock-pass-0001"));

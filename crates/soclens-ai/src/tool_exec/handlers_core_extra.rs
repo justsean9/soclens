@@ -1,17 +1,22 @@
 use super::handlers_external::{
-    connector_http_options, filter_threats_for_tenant, infer_rf_entity_type, rf_connector,
-    s1_connector, splunk_connector,
+    connector_http_options, filter_threats_for_tenant, infer_rf_entity_type,
+    resolve_s1_tenant_site_ids, rf_connector, s1_connector, s1_map_err, s1_reqwest_transport,
+    splunk_connector,
 };
 use super::helpers::{
-    arg_first_str, arg_limit, blocked_out, err_out, missing_arg_out, not_configured_out, ok_out,
+    arg_first_str, arg_limit, arg_opt_str, blocked_out, err_out, missing_arg_out,
+    not_configured_out, ok_out,
 };
 use super::tenant_filter::filter_rf_alerts_for_tenant;
 use super::ToolExecutionOutput;
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
+use soclens_connectors::sentinelone::{
+    validate_s1_dv_query, S1ActivityFilter, S1AgentFilter, S1DvOptions,
+};
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::ioc::refang_text;
-use std::collections::HashMap;
 
 fn sanitize_spl_literal(raw: &str) -> String {
     raw.trim()
@@ -47,10 +52,269 @@ async fn run_splunk_helper(
     }
 }
 
+pub(crate) fn s1_empty_out(summary: &str, result_json: Value) -> ToolExecutionOutput {
+    ok_out(summary, result_json)
+}
+
+async fn run_s1_core_tool(
+    params: &ChatTurnParams,
+    tool_name: &str,
+    args: &Value,
+    s1_tx_override: Option<&dyn HttpJsonTransport>,
+) -> ToolExecutionOutput {
+    let raw_dv_query = if tool_name == "s1_dv_query" {
+        let Some(raw) = args
+            .get("query")
+            .or_else(|| args.get("s1ql"))
+            .and_then(Value::as_str)
+        else {
+            return missing_arg_out(tool_name, "query");
+        };
+        match validate_s1_dv_query(raw) {
+            Ok(q) => Some(q),
+            Err(e) => return blocked_out(format!("Blocked invalid S1QL query: {e}"), e),
+        }
+    } else {
+        None
+    };
+
+    let agent_needle = if tool_name == "s1_get_agent" {
+        let raw = arg_first_str(args, &["agent_id", "hostname", "computer_name", "id"]);
+        if raw.is_empty() {
+            return missing_arg_out(tool_name, "agent_id");
+        }
+        if raw.chars().any(char::is_control) {
+            return blocked_out(
+                "Blocked invalid SentinelOne agent_id",
+                "control characters rejected",
+            );
+        }
+        raw
+    } else {
+        String::new()
+    };
+
+    let Some(c) = s1_connector(params) else {
+        return not_configured_out("SentinelOne", "console URL and API token required");
+    };
+    let default_tx = s1_reqwest_transport(params, &c);
+    let tx: &dyn HttpJsonTransport = s1_tx_override.unwrap_or(&default_tx);
+    let scope = match resolve_s1_tenant_site_ids(&c, &params.tenant_id, tx).await {
+        Ok(s) => s,
+        Err(e) => return s1_map_err(&format!("SentinelOne {tool_name} failed"), e),
+    };
+
+    match tool_name {
+        "s1_dv_query" => {
+            let clean_q = raw_dv_query.unwrap_or_default();
+            if scope.no_matching_sites {
+                return s1_empty_out(
+                    "SentinelOne DV query returned 0 event(s)",
+                    json!({ "query": clean_q, "count": 0, "events": [] }),
+                );
+            }
+            let dv_limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 100))
+                .unwrap_or(50);
+            let opts = S1DvOptions {
+                from_date: arg_opt_str(args, &["from_date", "fromDate"]),
+                to_date: arg_opt_str(args, &["to_date", "toDate"]),
+                limit: dv_limit,
+                site_ids: scope.site_ids.clone(),
+                ..S1DvOptions::default()
+            };
+            match c
+                .run_deep_visibility_query_with_transport(&clean_q, &opts, tx)
+                .await
+            {
+                Ok(res) => {
+                    let events = scope.filter_dv_events(&params.tenant_id, res.events);
+                    ok_out(
+                        format!("SentinelOne DV query returned {} event(s)", events.len()),
+                        json!({ "query_id": res.query_id, "query": res.query, "status": res.status, "count": events.len(), "events": events }),
+                    )
+                }
+                Err(e) => s1_map_err("SentinelOne s1_dv_query failed", e),
+            }
+        }
+        "s1_list_agents" => {
+            if scope.no_matching_sites {
+                return s1_empty_out(
+                    "Listed 0 SentinelOne agent(s)",
+                    json!({ "count": 0, "agents": [] }),
+                );
+            }
+            let q = arg_first_str(
+                args,
+                &["query", "q", "hostname", "computer_name", "computerName"],
+            );
+            if q.chars().any(char::is_control) {
+                return blocked_out(
+                    "Blocked invalid SentinelOne agent query",
+                    "control characters rejected",
+                );
+            }
+            let limit = arg_limit(args, 20);
+            let filter = S1AgentFilter {
+                ids: Vec::new(),
+                computer_name_contains: (!q.is_empty()).then_some(q),
+                site_ids: scope.site_ids.clone(),
+                limit: Some(limit),
+            };
+            match c.fetch_agents_with_transport(&filter, tx).await {
+                Ok(raw) => {
+                    let agents = scope.filter_agents(&params.tenant_id, raw);
+                    ok_out(
+                        format!("Listed {} SentinelOne agent(s)", agents.len()),
+                        json!({ "count": agents.len(), "agents": agents }),
+                    )
+                }
+                Err(e) => s1_map_err("SentinelOne list agents failed", e),
+            }
+        }
+        "s1_get_agent" => {
+            if scope.no_matching_sites {
+                return s1_empty_out(
+                    "SentinelOne agent lookup: 0 matching agent(s)",
+                    json!({ "count": 0, "agent": Value::Null, "agents": [] }),
+                );
+            }
+            let has_id = args
+                .get("agent_id")
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let mut raw = if has_id {
+                let by_id = S1AgentFilter {
+                    ids: vec![agent_needle.clone()],
+                    computer_name_contains: None,
+                    site_ids: scope.site_ids.clone(),
+                    limit: Some(5),
+                };
+                match c.fetch_agents_with_transport(&by_id, tx).await {
+                    Ok(v) => v,
+                    Err(e) => return s1_map_err("SentinelOne get agent failed", e),
+                }
+            } else {
+                Vec::new()
+            };
+            if raw.is_empty() && (!has_id || args.get("hostname").is_none()) {
+                let by_name = S1AgentFilter {
+                    ids: Vec::new(),
+                    computer_name_contains: Some(agent_needle.clone()),
+                    site_ids: scope.site_ids.clone(),
+                    limit: Some(5),
+                };
+                match c.fetch_agents_with_transport(&by_name, tx).await {
+                    Ok(v) => raw = v,
+                    Err(e) => return s1_map_err("SentinelOne get agent failed", e),
+                }
+            }
+            let had_rows = !raw.is_empty();
+            let agents = scope.filter_agents(&params.tenant_id, raw);
+            if had_rows && agents.is_empty() {
+                return blocked_out(
+                    "Blocked cross-tenant SentinelOne agent access",
+                    "Requested agent is outside the active tenant scope.",
+                );
+            }
+            ok_out(
+                format!("Fetched {} SentinelOne agent(s)", agents.len()),
+                json!({ "count": agents.len(), "agent": agents.first().cloned(), "agents": agents }),
+            )
+        }
+        "s1_list_activities" => {
+            if scope.no_matching_sites {
+                return s1_empty_out(
+                    "Listed 0 SentinelOne activity item(s)",
+                    json!({ "count": 0, "activities": [] }),
+                );
+            }
+            let tid = arg_first_str(args, &["threat_id", "id"]);
+            if tid.chars().any(char::is_control) {
+                return blocked_out(
+                    "Blocked invalid SentinelOne threat_id",
+                    "control characters rejected",
+                );
+            }
+            let limit = arg_limit(args, 20);
+            let filter = S1ActivityFilter {
+                threat_ids: if tid.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![tid.clone()]
+                },
+                site_ids: scope.site_ids.clone(),
+                activity_types: Vec::new(),
+                limit: Some(limit),
+            };
+            match c.fetch_activities_with_transport(&filter, tx).await {
+                Ok(raw) => {
+                    let activities = scope.filter_activities(&params.tenant_id, raw);
+                    ok_out(
+                        format!("Listed {} SentinelOne activity item(s)", activities.len()),
+                        json!({ "count": activities.len(), "threat_id": (!tid.is_empty()).then_some(tid), "activities": activities }),
+                    )
+                }
+                Err(e) => s1_map_err("SentinelOne list activities failed", e),
+            }
+        }
+        _ => {
+            if scope.no_matching_sites {
+                return s1_empty_out(
+                    &format!("SentinelOne {tool_name}: 0 item(s)"),
+                    json!({ "count": 0, "items": [] }),
+                );
+            }
+            let limit = arg_limit(args, 15);
+            match c
+                .fetch_threats_for_sites_with_transport(
+                    "ws_default",
+                    limit,
+                    &scope.site_ids,
+                    &scope.site_tenant_map,
+                    tx,
+                )
+                .await
+            {
+                Ok(raw) => {
+                    let items = filter_threats_for_tenant(raw, &params.tenant_id);
+                    ok_out(
+                        format!("SentinelOne {tool_name}: {} item(s)", items.len()),
+                        json!({ "count": items.len(), "items": items }),
+                    )
+                }
+                Err(e) => s1_map_err(&format!("SentinelOne {tool_name} failed"), e),
+            }
+        }
+    }
+}
+
 pub(crate) async fn execute_core_extra_tool(
     params: &ChatTurnParams,
     tool_name: &str,
     args: &Value,
+) -> ToolExecutionOutput {
+    execute_core_extra_tool_inner(params, tool_name, args, None).await
+}
+
+#[allow(dead_code)]
+pub(crate) async fn execute_core_extra_tool_with_s1_transport(
+    params: &ChatTurnParams,
+    tool_name: &str,
+    args: &Value,
+    s1_tx: &dyn HttpJsonTransport,
+) -> ToolExecutionOutput {
+    execute_core_extra_tool_inner(params, tool_name, args, Some(s1_tx)).await
+}
+
+async fn execute_core_extra_tool_inner(
+    params: &ChatTurnParams,
+    tool_name: &str,
+    args: &Value,
+    s1_tx_override: Option<&dyn HttpJsonTransport>,
 ) -> ToolExecutionOutput {
     let (ca_bundle, https_proxy) = connector_http_options(params);
     match tool_name {
@@ -212,95 +476,16 @@ pub(crate) async fn execute_core_extra_tool(
                 Err(e) => err_out(format!("Recorded Future {tool_name} failed"), e),
             }
         }
-        "s1_list_threats" | "s1_list_cloud_alerts" | "s1_get_agent" | "s1_dv_query" => {
-            if tool_name == "s1_dv_query" {
-                let q = arg_first_str(args, &["query", "s1ql"]);
-                if q.is_empty() {
-                    return missing_arg_out(tool_name, "query");
-                }
-                if q.chars().any(char::is_control) {
-                    return blocked_out("Blocked invalid S1QL query", "control characters rejected");
-                }
-            }
-            if tool_name == "s1_get_agent" && arg_first_str(args, &["agent_id", "hostname"]).is_empty() {
-                return missing_arg_out(tool_name, "agent_id");
-            }
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let limit = arg_limit(args, 15);
-            match c
-                .fetch_threats_with_site_map_and_http_options(
-                    "ws_default",
-                    limit,
-                    &HashMap::new(),
-                    ca_bundle,
-                    https_proxy,
-                )
-                .await
-            {
-                Ok(raw) => {
-                    let items = filter_threats_for_tenant(raw, &params.tenant_id);
-                    ok_out(
-                        format!("SentinelOne {tool_name}: {} item(s)", items.len()),
-                        json!({ "count": items.len(), "items": items }),
-                    )
-                }
-                Err(e) => err_out(format!("SentinelOne {tool_name} failed"), e),
-            }
-        }
-        "s1_list_agents" => {
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let limit = arg_limit(args, 20);
-            match c.fetch_sites_with_http_options(limit, ca_bundle, https_proxy).await {
-                Ok(sites) => ok_out(
-                    format!("Listed {} SentinelOne site/agent group(s)", sites.len()),
-                    json!({ "count": sites.len(), "sites": sites }),
-                ),
-                Err(e) => err_out("SentinelOne list agents failed", e),
-            }
-        }
-        "s1_list_activities" => {
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let tid = arg_first_str(args, &["threat_id", "id"]);
-            if !tid.is_empty() {
-                match c
-                    .list_threat_notes_with_http_options(&tid, ca_bundle, https_proxy)
-                    .await
-                {
-                    Ok(notes) => ok_out(
-                        format!("Listed {} SentinelOne activity note(s)", notes.len()),
-                        json!({ "threat_id": tid, "activities": notes }),
-                    ),
-                    Err(e) => err_out("SentinelOne list activities failed", e),
-                }
-            } else {
-                let limit = arg_limit(args, 15);
-                match c
-                    .fetch_threats_with_site_map_and_http_options(
-                        "ws_default",
-                        limit,
-                        &HashMap::new(),
-                        ca_bundle,
-                        https_proxy,
-                    )
-                    .await
-                {
-                    Ok(raw) => {
-                        let items = filter_threats_for_tenant(raw, &params.tenant_id);
-                        ok_out(
-                            format!("Listed {} SentinelOne threat activity item(s)", items.len()),
-                            json!({ "count": items.len(), "activities": items }),
-                        )
-                    }
-                    Err(e) => err_out("SentinelOne list activities failed", e),
-                }
-            }
-        }
+        "s1_list_threats"
+        | "s1_list_cloud_alerts"
+        | "s1_get_agent"
+        | "s1_dv_query"
+        | "s1_list_agents"
+        | "s1_list_activities" => run_s1_core_tool(params, tool_name, args, s1_tx_override).await,
         other => err_out(format!("Unknown core tool `{other}`"), "not implemented"),
     }
 }
+
+#[cfg(test)]
+#[path = "s1_tool_tests.rs"]
+mod s1_tool_tests;

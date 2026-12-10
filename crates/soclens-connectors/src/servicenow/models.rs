@@ -57,6 +57,8 @@ pub enum ServiceNowRecordType {
     Ritm,
     #[serde(rename = "sn_si_incident")]
     SecOpsSir,
+    #[serde(rename = "change_request")]
+    ChangeRequest,
 }
 
 impl ServiceNowRecordType {
@@ -66,6 +68,7 @@ impl ServiceNowRecordType {
             Self::CsmCase => "sn_customerservice_case",
             Self::Ritm => "sc_req_item",
             Self::SecOpsSir => "sn_si_incident",
+            Self::ChangeRequest => "change_request",
         }
     }
 
@@ -75,6 +78,7 @@ impl ServiceNowRecordType {
             Self::CsmCase => "CSM Case",
             Self::Ritm => "Service Catalog RITM",
             Self::SecOpsSir => "SecOps SIR",
+            Self::ChangeRequest => "Change Request",
         }
     }
 
@@ -83,7 +87,40 @@ impl ServiceNowRecordType {
             "sn_customerservice_case" => Ok(Self::CsmCase),
             "sc_req_item" => Ok(Self::Ritm),
             "sn_si_incident" => Ok(Self::SecOpsSir),
+            "change_request" => Ok(Self::ChangeRequest),
             _ => Ok(Self::Incident),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChangeType {
+    #[serde(rename = "standard")]
+    Standard,
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "emergency")]
+    Emergency,
+}
+
+impl ChangeType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Normal => "normal",
+            Self::Emergency => "emergency",
+        }
+    }
+
+    pub fn parse_strict(raw: &str) -> Result<Self, ConnectorError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "normal" => Ok(Self::Normal),
+            "standard" => Ok(Self::Standard),
+            "emergency" => Ok(Self::Emergency),
+            other => Err(ConnectorError::GuardBlocked(format!(
+                "Unsupported ServiceNow change_type '{other}'; expected standard, normal, or emergency."
+            ))),
         }
     }
 }
@@ -234,6 +271,18 @@ pub struct ServiceNowIncident {
     pub requested_for: String,
     #[serde(default)]
     pub stage: String,
+    #[serde(default)]
+    pub change_type: String,
+    #[serde(default)]
+    pub justification: String,
+    #[serde(default)]
+    pub backout_plan: String,
+    #[serde(default)]
+    pub implementation_plan: String,
+    #[serde(default)]
+    pub test_plan: String,
+    #[serde(default)]
+    pub risk_impact_analysis: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -335,6 +384,35 @@ pub struct ServiceNowCloseoutRequest {
     pub work_notes: String,
     pub close_code: Option<String>,
     pub close_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceNowCreateChangeRequest {
+    pub short_description: String,
+    pub description: String,
+    #[serde(alias = "type")]
+    pub change_type: ChangeType,
+    pub category: Option<String>,
+    pub state: Option<String>,
+    pub impact: Option<String>,
+    pub urgency: Option<String>,
+    pub priority: Option<String>,
+    pub risk: Option<String>,
+    pub assignment_group: Option<String>,
+    pub assigned_to: Option<String>,
+    pub cmdb_ci: Option<String>,
+    pub requested_by: Option<String>,
+    pub company: Option<String>,
+    pub justification: Option<String>,
+    pub backout_plan: Option<String>,
+    pub implementation_plan: Option<String>,
+    pub test_plan: Option<String>,
+    pub risk_impact_analysis: Option<String>,
+    pub work_notes: Option<String>,
+    pub correlation_id: Option<String>,
+    pub correlation_display: Option<String>,
+    pub extra_fields: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -11,6 +11,7 @@ pub const SNOW_RECORD_TABLES: &[&str] = &[
     "sn_customerservice_case",
     "sc_req_item",
     "sn_si_incident",
+    "change_request",
 ];
 
 pub const SNOW_REFERENCE_TABLES: &[&str] = &[
@@ -38,8 +39,9 @@ pub fn validate_servicenow_table(raw: &str) -> Result<&'static str, ConnectorErr
         "sn_customerservice_case" => Ok("sn_customerservice_case"),
         "sc_req_item" => Ok("sc_req_item"),
         "sn_si_incident" => Ok("sn_si_incident"),
+        "change_request" => Ok("change_request"),
         other => Err(ConnectorError::GuardBlocked(format!(
-            "Unsupported ServiceNow table '{other}'; allowed: incident, sn_customerservice_case, sc_req_item, sn_si_incident."
+            "Unsupported ServiceNow table '{other}'; allowed: incident, sn_customerservice_case, sc_req_item, sn_si_incident, change_request."
         ))),
     }
 }

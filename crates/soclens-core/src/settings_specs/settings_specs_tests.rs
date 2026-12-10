@@ -247,3 +247,28 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
         );
     }
 }
+
+#[test]
+fn containment_allowlist_and_duration_specs_are_workspace_non_secret_with_defaults() {
+    for (key, expected_default) in [
+        ("protected_blocklist_cidrs", ""),
+        ("protected_email_domains", ""),
+        ("max_ip_block_duration_days", "30"),
+    ] {
+        let spec = SETTING_SPECS
+            .iter()
+            .find(|s| s.key == key)
+            .unwrap_or_else(|| panic!("missing setting spec '{key}'"));
+        assert_eq!(spec.category, "workspace");
+        assert!(!spec.secret);
+        assert!(!is_secret_setting_key(key));
+        assert_eq!(spec.default_val, expected_default);
+    }
+    let sanitized = sanitize_profile_settings(&HashMap::new());
+    let max_days = sanitized
+        .into_iter()
+        .find(|i| i.key == "max_ip_block_duration_days")
+        .expect("max_ip_block_duration_days item");
+    assert_eq!(max_days.value, "30");
+    assert_eq!(max_days.source, "default");
+}

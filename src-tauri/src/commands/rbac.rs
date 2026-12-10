@@ -41,6 +41,9 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "kill_switch_engaged"
             | "ai_kill_switch_active"
             | "disabled_tools"
+            | "protected_blocklist_cidrs"
+            | "protected_email_domains"
+            | "max_ip_block_duration_days"
     )
 }
 
@@ -302,9 +305,24 @@ fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     out
 }
 
+async fn deny_save_setting(
+    state: &AppState,
+    actor: &str,
+    target: &str,
+    detail: &str,
+    err: String,
+) -> String {
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(actor, "save_settings", target, "denied", detail),
+    )
+    .await;
+    err
+}
+
 /// Verify authorization for `save_settings`:
-/// - Non-admins may never modify `policy` (including kill switch), `branding`, or any
-///   key governed by a locked `admin_controlled_settings` row.
+/// - Non-admins may never modify `policy` (including kill switch), `branding`, any
+///   `is_privileged_setting_key` in `custom_fields`, or any locked `admin_controlled_settings` row.
 ///
 /// Returns `(actor, is_admin)`.
 pub async fn enforce_save_settings_rbac(
@@ -313,9 +331,9 @@ pub async fn enforce_save_settings_rbac(
     db_rows: &[AdminControlledSettingRow],
 ) -> Result<(String, bool), String> {
     let identity = resolve_verified_identity(state)?;
-    let is_admin = is_caller_admin(state)?;
-    if is_admin {
-        return Ok((identity.analyst_id, true));
+    let actor = identity.analyst_id.clone();
+    if is_caller_admin(state)? {
+        return Ok((actor, true));
     }
 
     let current_policy = state
@@ -323,24 +341,18 @@ pub async fn enforce_save_settings_rbac(
         .lock()
         .map_err(|_| "Policy state unavailable".to_string())?
         .clone();
-    let cur_pol_val = serde_json::to_value(&current_policy).map_err(|e| e.to_string())?;
-    let new_pol_val = serde_json::to_value(&payload.policy).map_err(|e| e.to_string())?;
-    if cur_pol_val != new_pol_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ai_policy",
-                "denied",
-                "Non-admin attempted to modify AI policy via save_settings",
-            ),
-        )
-        .await;
-        return Err(
+    if serde_json::to_value(&current_policy).map_err(|e| e.to_string())?
+        != serde_json::to_value(&payload.policy).map_err(|e| e.to_string())?
+    {
+        return Err(deny_save_setting(
+            state,
+            &actor,
+            "ai_policy",
+            "Non-admin attempted to modify AI policy via save_settings",
             "Permission denied: administrator role is required to modify AI policy settings."
                 .into(),
-        );
+        )
+        .await);
     }
 
     let current_branding = state
@@ -348,24 +360,18 @@ pub async fn enforce_save_settings_rbac(
         .lock()
         .map_err(|_| "Branding state unavailable".to_string())?
         .clone();
-    let cur_brand_val = serde_json::to_value(&current_branding).map_err(|e| e.to_string())?;
-    let new_brand_val = serde_json::to_value(&payload.branding).map_err(|e| e.to_string())?;
-    if cur_brand_val != new_brand_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ui_branding",
-                "denied",
-                "Non-admin attempted to modify workspace branding via save_settings",
-            ),
-        )
-        .await;
-        return Err(
+    if serde_json::to_value(&current_branding).map_err(|e| e.to_string())?
+        != serde_json::to_value(&payload.branding).map_err(|e| e.to_string())?
+    {
+        return Err(deny_save_setting(
+            state,
+            &actor,
+            "ui_branding",
+            "Non-admin attempted to modify workspace branding via save_settings",
             "Permission denied: administrator role is required to modify workspace branding."
                 .into(),
-        );
+        )
+        .await);
     }
 
     let current_settings = state
@@ -379,86 +385,98 @@ pub async fn enforce_save_settings_rbac(
         .map_err(|_| "Preferences state unavailable".to_string())?
         .clone();
 
+    let priv_keys: HashSet<String> = current_settings
+        .custom_fields
+        .keys()
+        .chain(payload.settings.custom_fields.keys())
+        .filter(|k| is_privileged_setting_key(k))
+        .map(|k| k.trim().to_ascii_lowercase())
+        .collect();
+    fn lookup_cf<'a>(
+        map: &'a std::collections::HashMap<String, String>,
+        lc_key: &str,
+    ) -> Option<&'a str> {
+        map.iter()
+            .find(|(k, _)| k.trim().to_ascii_lowercase() == lc_key)
+            .map(|(_, v)| v.trim())
+    }
+    for priv_key in priv_keys {
+        if lookup_cf(&current_settings.custom_fields, &priv_key)
+            != lookup_cf(&payload.settings.custom_fields, &priv_key)
+        {
+            return Err(deny_save_setting(
+                state,
+                &actor,
+                &priv_key,
+                &format!("Non-admin attempted to modify privileged setting `{priv_key}`"),
+                format!(
+                    "Permission denied: administrator role is required to modify `{priv_key}`."
+                ),
+            )
+            .await);
+        }
+    }
+
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let key = row.key.trim();
         if key.is_empty() {
             continue;
         }
         let locked_val = row.value_text.trim();
-
-        // Reject attempts to overwrite locked secrets via `payload.secrets`.
         if let Some(ref incoming_secrets) = payload.secrets {
             let aliases = secret_key_aliases(key);
             for (k, v) in incoming_secrets {
-                let k_trim = k.trim();
-                let v_trim = v.trim();
-                if v_trim.is_empty() || v_trim == "********" {
-                    continue;
-                }
-                if k_trim.eq_ignore_ascii_case(key)
-                    || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a))
+                let (k_trim, v_trim) = (k.trim(), v.trim());
+                if !v_trim.is_empty()
+                    && v_trim != "********"
+                    && (k_trim.eq_ignore_ascii_case(key)
+                        || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a)))
                 {
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &identity.analyst_id,
-                            "save_settings",
-                            key,
-                            "denied",
-                            &format!("Non-admin attempted to overwrite locked secret `{key}`"),
+                    return Err(deny_save_setting(
+                        state,
+                        &actor,
+                        key,
+                        &format!("Non-admin attempted to overwrite locked secret `{key}`"),
+                        format!(
+                            "Permission denied: setting `{key}` is locked by administrator policy."
                         ),
                     )
-                    .await;
-                    return Err(format!(
-                        "Permission denied: setting `{key}` is locked by administrator policy."
-                    ));
+                    .await);
                 }
             }
         }
-
         if key == "soclens_timezone"
             && payload.preferences.timezone.trim() != locked_val
             && payload.preferences.timezone.trim() != current_prefs.timezone.trim()
         {
-            let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
-                &redacted_audit_log(
-                    &identity.analyst_id,
-                    "save_settings",
-                    key,
-                    "denied",
-                    &format!("Non-admin attempted to overwrite locked setting `{key}`"),
-                ),
+            return Err(deny_save_setting(
+                state,
+                &actor,
+                key,
+                &format!("Non-admin attempted to overwrite locked setting `{key}`"),
+                format!("Permission denied: setting `{key}` is locked by administrator policy."),
             )
-            .await;
-            return Err(format!(
-                "Permission denied: setting `{key}` is locked by administrator policy."
-            ));
+            .await);
         }
-
         if !row.is_sensitive {
-            let cur_val = setting_value_in_connector_settings(&current_settings, key);
-            let new_val = setting_value_in_connector_settings(&payload.settings, key);
-            let cur_str = cur_val.as_deref().unwrap_or("");
-            let new_str = new_val.as_deref().unwrap_or("");
-            if new_str != cur_str && new_str != locked_val {
-                let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
-                    &redacted_audit_log(
-                        &identity.analyst_id,
-                        "save_settings",
-                        key,
-                        "denied",
-                        &format!("Non-admin attempted to overwrite locked setting `{key}`"),
+            let cur = setting_value_in_connector_settings(&current_settings, key);
+            let new = setting_value_in_connector_settings(&payload.settings, key);
+            if new.as_deref().unwrap_or("") != cur.as_deref().unwrap_or("")
+                && new.as_deref().unwrap_or("") != locked_val
+            {
+                return Err(deny_save_setting(
+                    state,
+                    &actor,
+                    key,
+                    &format!("Non-admin attempted to overwrite locked setting `{key}`"),
+                    format!(
+                        "Permission denied: setting `{key}` is locked by administrator policy."
                     ),
                 )
-                .await;
-                return Err(format!(
-                    "Permission denied: setting `{key}` is locked by administrator policy."
-                ));
+                .await);
             }
         }
     }
 
-    Ok((identity.analyst_id, false))
+    Ok((actor, false))
 }
