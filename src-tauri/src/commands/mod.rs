@@ -44,6 +44,8 @@ mod hydration_tests;
 #[cfg(test)]
 mod queue_v2_tests;
 #[cfg(test)]
+mod rbac_settings_hardening_tests;
+#[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
