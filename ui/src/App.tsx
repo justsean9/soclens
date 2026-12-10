@@ -635,6 +635,8 @@ export function App() {
     try {
       await soclensApi.stopAiRun(runId);
       setStatusBanner(`Stop signal sent for AI run ${runId.slice(0, 12)}.`);
+    } catch (err) {
+      setStatusBanner(`Failed to stop AI run ${runId.slice(0, 12)}: ${String(err)}`);
     } finally {
       await refreshActiveRuns();
       setSyncRevision((v) => v + 1);

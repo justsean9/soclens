@@ -25,14 +25,25 @@ export function ActiveRunsPopover({
   onJumpToRun,
   onSelectView,
 }: ActiveRunsPopoverProps) {
-  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const [stoppingRunIds, setStoppingRunIds] = useState<ReadonlySet<string>>(() => new Set());
 
   async function handleStopClick(runId: string) {
-    setStoppingRunId(runId);
+    setStoppingRunIds((prev) => {
+      const next = new Set(prev);
+      next.add(runId);
+      return next;
+    });
     try {
       await onStopRun(runId);
+    } catch {
+      /* App-level status banner reports IPC stop errors */
     } finally {
-      setStoppingRunId((prev) => (prev === runId ? null : prev));
+      setStoppingRunIds((prev) => {
+        if (!prev.has(runId)) return prev;
+        const next = new Set(prev);
+        next.delete(runId);
+        return next;
+      });
     }
   }
 
@@ -53,7 +64,7 @@ export function ActiveRunsPopover({
       </div>
       <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {activeRuns.map((run) => {
-          const isStopping = stoppingRunId === run.run_id;
+          const isStopping = stoppingRunIds.has(run.run_id);
           const scopeLabel = run.scope_type === "queue" ? "Queue" : "Hunt";
           return (
             <div

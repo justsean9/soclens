@@ -883,7 +883,7 @@ export function QueueCloseoutView(
         <div
           role={toastMsg.isError ? "alert" : "status"}
           className={cn(
-            "fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
+            "fixed bottom-9 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
             toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright",
           )}
         >

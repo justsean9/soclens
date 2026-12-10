@@ -293,7 +293,7 @@
   border: 1px solid #404040;
 }
 
-[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]),
+[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]):not([role="menuitem"]),
 [data-theme="retro-win98"] .sl-card,
 [data-theme="retro-win98"] .theme-preview-frame {
   border-top: 2px solid #ffffff;
@@ -319,16 +319,23 @@
   border-bottom: 2px solid #404040;
 }
 
-[data-theme="retro-win98"] [role="menu"] [role="menuitem"] {
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"] {
   background: transparent;
   color: #000000;
   border: 0;
   border-radius: 0;
 }
 
-[data-theme="retro-win98"] [role="menu"] [role="menuitem"]:hover {
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover {
   background: #000080;
   color: #ffffff;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover svg,
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover kbd {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.7);
+  background: transparent;
 }
 
 [data-theme="retro-win98"] .sl-statusbar {
@@ -343,7 +350,6 @@
 [data-theme="retro-win98"] .sl-statusbar .sl-status-pane,
 [data-theme="retro-win98"] .sl-statusbar button.sl-status-pane {
   background: #d4d0c8;
-  color: #111111;
   border-top: 1px solid #808080;
   border-left: 1px solid #808080;
   border-right: 1px solid #ffffff;
@@ -354,12 +360,16 @@
   line-height: 18px;
 }
 
-[data-theme="retro-win98"] .sl-statusbar .text-warn-bright {
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-warn-bright {
   color: #7c3f00;
 }
 
-[data-theme="retro-win98"] .sl-statusbar .text-ok-bright {
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-ok-bright {
   color: #005c1f;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-cyan-bright {
+  color: #003d3d;
 }
 
 [data-theme="retro-win98"] .sl-statusbar button.sl-status-pane:hover {
@@ -512,7 +522,7 @@
 }
 
 /* Light-Mode Contrast & Surface Polish */
-[data-theme-mode="light"] .sl-statusbar {
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-statusbar {
   background: var(--bg-header);
   border-top-color: var(--border);
 }

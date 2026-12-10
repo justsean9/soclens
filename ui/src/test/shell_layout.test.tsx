@@ -5,6 +5,12 @@ import App from "../App";
 import { StatusBar } from "../components/shell/StatusBar";
 import { Topbar } from "../components/shell/Topbar";
 import type { ActiveRunInfo, AnalystIdentity, UiBranding, WorkspaceProfile } from "../types";
+import {
+  clampFloatingRect,
+  computeExpandedFloatingRect,
+  FLOATING_BOTTOM_MARGIN,
+  FLOATING_TOP_MARGIN,
+} from "../views/queue/QueueCopilotControls";
 
 const mockInvoke = vi.fn();
 
@@ -297,8 +303,13 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
 
     await user.click(userTrigger);
     expect(screen.getByRole("menu", { name: "Analyst menu" })).toBeInTheDocument();
+    // Focus enters first menuitem and ArrowDown moves focus to next menuitem
+    expect(screen.getByRole("menuitem", { name: /Analyst Identity/i })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: /Display Timezone/i })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu", { name: "Analyst menu" })).toBeNull();
+    expect(userTrigger).toHaveFocus();
 
     await user.click(userTrigger);
     const menu = screen.getByRole("menu", { name: "Analyst menu" });
@@ -626,5 +637,124 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
     fireEvent.keyDown(window, { key: "0", ctrlKey: true });
     await waitFor(() => expect(document.documentElement.style.zoom).toBe("1"));
+  });
+
+  it("elevates Topbar and StatusBar stacking context to z-[45] when popovers or menus open", async () => {
+    const user = userEvent.setup();
+    const baseTopbarProps = {
+      activeView: "queue-chat" as const,
+      navLayout: "vertical" as const,
+      branding: SAMPLE_BRANDING,
+      identity: SAMPLE_IDENTITY,
+      queueCount: 2,
+      pendingKnowledgeCount: 1,
+      killSwitchEngaged: false,
+      activeRuns: [SAMPLE_RUN],
+      onSelectView: vi.fn(),
+      onToggleNavOrientation: vi.fn(),
+      onToggleVerticalMenu: vi.fn(),
+      onToggleKillSwitch: vi.fn(),
+      onStopRun: vi.fn(),
+      onJumpToRun: vi.fn(),
+      onOpenCommandPalette: vi.fn(),
+      onOpenShortcuts: vi.fn(),
+      onOpenAnalystDialog: vi.fn(),
+      onOpenTimezoneDialog: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <>
+        <Topbar {...baseTopbarProps} verticalNavOpen={false} />
+        <StatusBar
+          workspace={SAMPLE_WORKSPACE}
+          timezone="UTC"
+          navLayout="vertical"
+          activeRuns={[SAMPLE_RUN]}
+          keysConfigured={true}
+          configuredSecretsCount={3}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+          onStopRun={vi.fn()}
+          onJumpToRun={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+
+    const header = screen.getByRole("banner");
+    const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
+
+    expect(header.className).toContain("z-30");
+    expect(header.className).not.toContain("z-[45]");
+    expect(footer.className).toContain("z-30");
+    expect(footer.className).not.toContain("z-[45]");
+
+    // User menu opens -> header elevates above z-40 floating Copilot
+    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    expect(header.className).toContain("z-[45]");
+    await user.keyboard("{Escape}");
+    expect(header.className).toContain("z-30");
+
+    // Active AI popover opens -> header elevates to z-[45]
+    await user.click(within(header).getByRole("button", { name: /AI Active \(1\)/i }));
+    expect(header.className).toContain("z-[45]");
+    await user.keyboard("{Escape}");
+    expect(header.className).toContain("z-30");
+
+    // Vertical nav menu opens -> header elevates to z-[45]
+    rerender(
+      <>
+        <Topbar {...baseTopbarProps} verticalNavOpen={true} />
+        <StatusBar
+          workspace={SAMPLE_WORKSPACE}
+          timezone="UTC"
+          navLayout="vertical"
+          activeRuns={[SAMPLE_RUN]}
+          keysConfigured={true}
+          configuredSecretsCount={3}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+          onStopRun={vi.fn()}
+          onJumpToRun={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+    expect(header.className).toContain("z-[45]");
+
+    // StatusBar Display popover opens -> footer elevates to z-[45] (stays below z-50 modals)
+    await user.click(within(footer).getByTitle(/Display zoom, text size/i));
+    expect(footer.className).toContain("z-[45]");
+    expect(footer.className).not.toContain("z-50");
+    await user.keyboard("{Escape}");
+    expect(footer.className).toContain("z-30");
+  });
+
+  it("clamps floating Queue AI Copilot above the 26px StatusBar across viewport heights", () => {
+    expect(FLOATING_BOTTOM_MARGIN).toBe(34);
+
+    // Dragged past bottom edge at 1280x800
+    const clamped = clampFloatingRect({ x: 800, y: 500, width: 440, height: 580 }, 1280, 800);
+    expect(clamped.y).toBeGreaterThanOrEqual(FLOATING_TOP_MARGIN);
+    expect(clamped.y + clamped.height).toBeLessThanOrEqual(800 - FLOATING_BOTTOM_MARGIN);
+
+    // Tall height request gets capped between Topbar and StatusBar
+    const tall = clampFloatingRect({ x: 100, y: 0, width: 440, height: 900 }, 1280, 800);
+    expect(tall.y).toBe(FLOATING_TOP_MARGIN);
+    expect(tall.height).toBe(800 - FLOATING_TOP_MARGIN - FLOATING_BOTTOM_MARGIN);
+    expect(tall.y + tall.height).toBe(800 - FLOATING_BOTTOM_MARGIN);
+
+    // Expanded floating Copilot respects top & bottom margins at 1280x800, 1280x600, and 1440x900
+    for (const [vw, vh] of [
+      [1280, 800],
+      [1280, 600],
+      [1440, 900],
+    ] as const) {
+      const expanded = computeExpandedFloatingRect(vw, vh);
+      expect(expanded.y).toBeGreaterThanOrEqual(FLOATING_TOP_MARGIN);
+      expect(expanded.y + expanded.height).toBeLessThanOrEqual(vh - FLOATING_BOTTOM_MARGIN);
+    }
   });
 });

@@ -60,6 +60,7 @@ export function ShellDialogs({
             }}
           >
             <Input
+              aria-label="Analyst ID"
               value={analystInput}
               onChange={(e) => setAnalystInput(e.target.value)}
               placeholder="Analyst ID..."
@@ -99,6 +100,7 @@ export function ShellDialogs({
             }}
           >
             <Input
+              aria-label="Display Timezone"
               value={tzInput}
               onChange={(e) => setTzInput(e.target.value)}
               placeholder="America/New_York, UTC, local"

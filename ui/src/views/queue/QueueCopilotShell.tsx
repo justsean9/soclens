@@ -296,7 +296,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   if (mode !== "embedded" && !open) {
     return mode === "floating" && hasActiveStream ? (
-      <button type="button" onClick={props.onOpen} data-testid="copilot-minimized-pill" className="sl-floating-pill fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold text-bright">
+      <button type="button" onClick={props.onOpen} data-testid="copilot-minimized-pill" className="sl-floating-pill fixed bottom-9 right-4 z-40 inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold text-bright">
         <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-bright" /><Sparkles className="h-3.5 w-3.5 text-accent-bright" /><span>AI Copilot</span>
         {alert && <span className="font-mono text-[10.5px] text-cyan-bright">{alert.external_id}</span>}
       </button>
@@ -305,7 +305,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   if (mode === "floating" && minimized) {
     return (
-      <div role="region" aria-label="Queue AI Copilot Minimized" data-testid="copilot-minimized-pill" className="sl-floating-pill fixed bottom-4 right-4 z-40 flex items-center gap-1.5 rounded-full py-1.5 pl-3 pr-1.5 text-xs">
+      <div role="region" aria-label="Queue AI Copilot Minimized" data-testid="copilot-minimized-pill" className="sl-floating-pill fixed bottom-9 right-4 z-40 flex items-center gap-1.5 rounded-full py-1.5 pl-3 pr-1.5 text-xs">
         <button type="button" onClick={props.onToggleMinimized} className="flex min-w-0 items-center gap-2 text-left text-bright" title="Restore hovering AI Copilot">
           {hasActiveStream && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-bright" />}
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" /><span className="font-semibold">AI Copilot</span>

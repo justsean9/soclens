@@ -1,24 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown,
-  Clock,
-  Keyboard,
-  PanelLeft,
-  PanelTop,
-  Search,
-  Settings,
-  Shield,
-  ShieldAlert,
-  User,
+  ChevronDown, Clock, Keyboard, PanelLeft, PanelTop,
+  Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
-import type {
-  ActiveRunInfo,
-  AnalystIdentity,
-  FocusedQueueContext,
-  UiBranding,
-  ViewId,
-} from "../../types";
+import type { ActiveRunInfo, AnalystIdentity, FocusedQueueContext, UiBranding, ViewId } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { ActiveRunsPopover } from "./ActiveRunsPopover";
@@ -87,6 +73,10 @@ export function Topbar({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const aiPopoverRef = useRef<HTMLDivElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const verticalNavRef = useRef<HTMLDivElement | null>(null);
+  const verticalMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (activeRuns.length === 0) {
@@ -95,7 +85,13 @@ export function Topbar({
   }, [activeRuns.length]);
 
   useEffect(() => {
-    if (!aiPopoverOpen && !userMenuOpen) return;
+    if (!userMenuOpen) return;
+    const first = userMenuPanelRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    first?.focus();
+  }, [userMenuOpen]);
+
+  useEffect(() => {
+    if (!aiPopoverOpen && !userMenuOpen && !verticalNavOpen) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as Node;
       if (aiPopoverOpen && aiPopoverRef.current && !aiPopoverRef.current.contains(target)) {
@@ -104,11 +100,23 @@ export function Topbar({
       if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(target)) {
         setUserMenuOpen(false);
       }
+      if (
+        verticalNavOpen &&
+        verticalNavRef.current &&
+        !verticalNavRef.current.contains(target) &&
+        !verticalMenuBtnRef.current?.contains(target)
+      ) {
+        onToggleVerticalMenu();
+      }
     }
     function onDocKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        e.stopPropagation();
+        const restoreUserFocus = userMenuOpen;
         setAiPopoverOpen(false);
         setUserMenuOpen(false);
+        if (verticalNavOpen) onToggleVerticalMenu();
+        if (restoreUserFocus) userMenuTriggerRef.current?.focus();
       }
     }
     document.addEventListener("mousedown", onDocClick);
@@ -117,7 +125,32 @@ export function Topbar({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onDocKey);
     };
-  }, [aiPopoverOpen, userMenuOpen]);
+  }, [aiPopoverOpen, userMenuOpen, verticalNavOpen, onToggleVerticalMenu]);
+
+  function handleUserMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key === "Tab") {
+      setUserMenuOpen(false);
+      return;
+    }
+    const items = Array.from(
+      userMenuPanelRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
 
   const navItems: {
     id: ViewId;
@@ -178,14 +211,24 @@ export function Topbar({
       );
     });
 
+  const anyMenuOpen = aiPopoverOpen || userMenuOpen || verticalNavOpen;
+
   return (
-    <header className="sl-topbar relative z-30 flex h-11 min-h-[40px] max-h-[44px] flex-nowrap items-center justify-between gap-2 border-b border-border bg-header px-3">
+    <header
+      className={cn(
+        "sl-topbar relative flex h-11 min-h-[40px] max-h-[44px] flex-nowrap items-center justify-between gap-2 border-b border-border bg-header px-3",
+        anyMenuOpen ? "z-[45]" : "z-30",
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2">
         {navLayout === "vertical" && (
           <Button
+            ref={verticalMenuBtnRef}
             type="button"
             variant="secondary"
             size="xs"
+            aria-expanded={verticalNavOpen}
+            aria-controls="topbarVerticalNav"
             className="sl-win98-btn shrink-0"
             onClick={onToggleVerticalMenu}
           >
@@ -219,7 +262,7 @@ export function Topbar({
         {navLayout === "horizontal" && (
           <nav
             aria-label="Primary Views"
-            className="flex min-w-0 flex-nowrap items-center gap-0.5 pl-1"
+            className="sl-scroll-thin flex min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto pl-1"
           >
             {renderNavButtons()}
           </nav>
@@ -250,12 +293,15 @@ export function Topbar({
       </div>
 
       {navLayout === "vertical" && verticalNavOpen && (
-        <nav
-          aria-label="Primary Views"
-          className="sl-popover absolute left-3 top-11 z-40 flex w-64 flex-col gap-1 rounded-lg border border-border-strong bg-popover p-2 shadow-2xl"
-        >
-          {renderNavButtons()}
-        </nav>
+        <div ref={verticalNavRef} className="absolute left-3 top-11 z-40">
+          <nav
+            id="topbarVerticalNav"
+            aria-label="Primary Views"
+            className="sl-popover flex w-64 flex-col gap-1 rounded-lg border border-border-strong bg-popover p-2 shadow-2xl"
+          >
+            {renderNavButtons()}
+          </nav>
+        </div>
       )}
 
       <div className="flex shrink-0 items-center gap-1.5">
@@ -345,6 +391,7 @@ export function Topbar({
 
         <div className="relative" ref={userMenuRef}>
           <Button
+            ref={userMenuTriggerRef}
             type="button"
             variant="ghost"
             size="xs"
@@ -376,113 +423,63 @@ export function Topbar({
 
           {userMenuOpen && (
             <div
+              ref={userMenuPanelRef}
               id="topbarUserMenu"
               role="menu"
               aria-label="Analyst menu"
+              onKeyDown={handleUserMenuKeyDown}
               className="sl-popover absolute right-0 top-full z-50 mt-1.5 flex w-60 flex-col rounded-lg border border-border-strong bg-popover p-1.5 shadow-2xl"
             >
               <div className="border-b border-border px-2 py-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-bright">
-                    {identity.display_name}
-                  </span>
+                  <span className="truncate text-xs font-semibold text-bright">{identity.display_name}</span>
                   <span className="shrink-0 rounded bg-bar px-1.5 py-0.5 font-mono text-[9px] uppercase text-muted-foreground">
                     {identity.source}
                   </span>
                 </div>
-                <div className="truncate font-mono text-[10.5px] text-dim">
-                  {identity.analyst_id}
-                </div>
+                <div className="truncate font-mono text-[10.5px] text-dim">{identity.analyst_id}</div>
               </div>
 
               <div className="flex flex-col gap-0.5 py-1">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onOpenAnalystDialog();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <User className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>Analyst Identity...</span>
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onOpenTimezoneDialog();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Clock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>Display Timezone...</span>
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onOpenShortcuts();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Keyboard className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>Keyboard Shortcuts</span>
-                  </span>
-                  <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                    ?
-                  </kbd>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onSelectView("settings");
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Settings className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>User Settings</span>
-                  </span>
-                  <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                    Alt+3
-                  </kbd>
-                </button>
+                {[
+                  { label: "Analyst Identity...", icon: User, onClick: onOpenAnalystDialog },
+                  { label: "Display Timezone...", icon: Clock, onClick: onOpenTimezoneDialog },
+                  { label: "Keyboard Shortcuts", icon: Keyboard, kbd: "?", onClick: onOpenShortcuts },
+                  { label: "User Settings", icon: Settings, kbd: "Alt+3", onClick: () => onSelectView("settings") },
+                ].map(({ label, icon: Icon, kbd, onClick }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setUserMenuOpen(false); onClick(); }}
+                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{label}</span>
+                    </span>
+                    {kbd && (
+                      <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {kbd}
+                      </kbd>
+                    )}
+                  </button>
+                ))}
               </div>
 
               <div className="border-t border-border pt-1">
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onToggleNavOrientation();
-                  }}
-                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright"
+                  onClick={() => { setUserMenuOpen(false); onToggleNavOrientation(); }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
                 >
                   {navLayout === "horizontal" ? (
                     <PanelLeft className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   ) : (
                     <PanelTop className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   )}
-                  <span>
-                    {navLayout === "horizontal"
-                      ? "Switch to Vertical Nav"
-                      : "Switch to Horizontal Nav"}
-                  </span>
+                  <span>{navLayout === "horizontal" ? "Switch to Vertical Nav" : "Switch to Horizontal Nav"}</span>
                 </button>
               </div>
             </div>

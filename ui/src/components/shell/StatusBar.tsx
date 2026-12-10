@@ -98,6 +98,7 @@ export function StatusBar({
     }
     function onDocKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        e.stopPropagation();
         setAiPopoverOpen(false);
         setDisplayPopoverOpen(false);
       }
@@ -110,7 +111,7 @@ export function StatusBar({
     };
   }, [aiPopoverOpen, displayPopoverOpen]);
 
-  let formattedTime = now.toLocaleTimeString();
+  let formattedTime = "";
   let tzAbbr = timezone;
   try {
     formattedTime = now.toLocaleTimeString("en-US", {
@@ -125,6 +126,12 @@ export function StatusBar({
     }).formatToParts(now);
     tzAbbr = parts.find((p) => p.type === "timeZoneName")?.value ?? timezone;
   } catch {
+    formattedTime = now.toLocaleTimeString("en-US", {
+      timeZone: "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
     tzAbbr = "UTC";
   }
 
@@ -136,10 +143,15 @@ export function StatusBar({
       ? "Keys Setup (0)"
       : "Keys Setup";
 
+  const anyPopoverOpen = aiPopoverOpen || displayPopoverOpen;
+
   return (
     <footer
       aria-label="Workspace Status Bar"
-      className="sl-statusbar relative z-20 flex h-[26px] shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-header px-2.5 text-[11px] text-muted-foreground"
+      className={cn(
+        "sl-statusbar relative flex h-[26px] shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-header px-2.5 text-[11px] text-muted-foreground",
+        anyPopoverOpen ? "z-[45]" : "z-30",
+      )}
     >
       <div className="flex min-w-0 items-center gap-2">
         <span
@@ -285,6 +297,7 @@ export function StatusBar({
                     variant="outline"
                     size="xs"
                     className="min-w-[48px] font-mono"
+                    title="Reset UI zoom to 100%"
                     onClick={() => onChangeUiZoom?.(DEFAULT_UI_ZOOM)}
                   >
                     {formatZoomPercent(uiZoom)}
@@ -311,13 +324,14 @@ export function StatusBar({
                       <button
                         key={preset.id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => onChangeTextScale?.(preset.scale)}
                         title={`${preset.label} (${Math.round(preset.scale * 100)}%)`}
                         className={cn(
                           "rounded border py-1 text-center text-[10px] font-semibold transition-colors",
                           active
                             ? "border-accent-brand bg-accent-active text-bright"
-                            : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
+                            : "border-border bg-deep text-muted-foreground hover:bg-accent hover:text-bright",
                         )}
                       >
                         {preset.shortLabel}
@@ -334,6 +348,7 @@ export function StatusBar({
                     type="button"
                     variant={navLayout === "horizontal" ? "default" : "outline"}
                     size="xs"
+                    aria-pressed={navLayout === "horizontal"}
                     onClick={() => {
                       if (navLayout !== "horizontal") onToggleNavOrientation();
                     }}
@@ -344,6 +359,7 @@ export function StatusBar({
                     type="button"
                     variant={navLayout === "vertical" ? "default" : "outline"}
                     size="xs"
+                    aria-pressed={navLayout === "vertical"}
                     onClick={() => {
                       if (navLayout !== "vertical") onToggleNavOrientation();
                     }}
