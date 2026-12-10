@@ -1,0 +1,630 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { StatusBar } from "../components/shell/StatusBar";
+import { Topbar } from "../components/shell/Topbar";
+import type { ActiveRunInfo, AnalystIdentity, UiBranding, WorkspaceProfile } from "../types";
+
+const mockInvoke = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: unknown) => mockInvoke(cmd, args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+const NOW_ISO = new Date().toISOString();
+
+const SAMPLE_BRANDING: UiBranding = {
+  app_title: "SOCLens",
+  subtitle: "Native",
+  logo_text: "SL",
+  accent_color: "#549cff",
+  banner_text: "",
+  banner_tone: "info",
+};
+
+const SAMPLE_IDENTITY: AnalystIdentity = {
+  analyst_id: "alice.soc",
+  display_name: "alice",
+  source: "os_auto",
+};
+
+const SAMPLE_WORKSPACE: WorkspaceProfile = {
+  id: "ws_default",
+  name: "Default SOC",
+  slug: "default",
+  backend: "sqlite",
+  description: "",
+};
+
+const SAMPLE_RUN: ActiveRunInfo = {
+  run_id: "run_abc123456789",
+  scope_type: "queue",
+  scope_id: "alert_42",
+  sub_id: "default",
+  analyst: "alice",
+};
+
+function makeAppMocks(opts?: {
+  activeRuns?: ActiveRunInfo[];
+  killSwitch?: boolean;
+  configuredSecrets?: string[];
+}) {
+  let killSwitchEngaged = opts?.killSwitch ?? false;
+  let activeRuns = [...(opts?.activeRuns ?? [])];
+  const configuredSecrets = opts?.configuredSecrets ?? [
+    "llm_api_key",
+    "splunk_token",
+    "s1_api_token",
+    "rf_api_token",
+  ];
+  let prefs = {
+    minimize_to_tray: true,
+    quit_on_close: false,
+    desktop_notifications: true,
+    timezone: "UTC",
+    manual_analyst_id: "",
+    show_thinking: true,
+    show_tools: true,
+    show_matched_findings: true,
+  };
+  let identity = { ...SAMPLE_IDENTITY };
+
+  const makeBootstrap = () => ({
+    workspaces: [SAMPLE_WORKSPACE],
+    active_workspace: SAMPLE_WORKSPACE,
+    channels: [
+      {
+        id: "ch_hunt_1",
+        workspace_id: "ws_default",
+        slug: "general-hunt",
+        name: "general-hunt",
+        kind: "hunt_channel",
+        is_shared: true,
+        owner: "system",
+        topic: "Threat hunting",
+        unread_count: 0,
+      },
+    ],
+    queue_items: [
+      {
+        id: "alert_42",
+        workspace_id: "ws_default",
+        source: "splunk_es",
+        external_id: "ES-NOTABLE-42",
+        title: "Suspicious Script Execution",
+        severity: "high",
+        status: "new",
+        disposition: "undetermined",
+        assignee: "",
+        tenant_id: "tenant-alpha",
+        entities: ["host-01.example"],
+        summary: "Encoded command line observed",
+        raw_json: {},
+        occurred_at: NOW_ISO,
+        updated_at: NOW_ISO,
+        unread: true,
+      },
+    ],
+    identity,
+    policy: {
+      kill_switch_engaged: killSwitchEngaged,
+      max_tool_steps: 10,
+      learning_mode: "manual",
+      env_tenant_fields: ["tenant"],
+      auto_splunk_learning_enabled: true,
+      auto_s1_learning_enabled: true,
+      auto_rf_learning_enabled: true,
+    },
+    preferences: prefs,
+    branding: SAMPLE_BRANDING,
+    settings: {
+      splunk_base_url: "https://splunk.example.com:8089",
+      splunk_verify_ssl: true,
+      splunk_ca_bundle: "",
+      s1_base_url: "",
+      s1_verify_ssl: true,
+      rf_base_url: "",
+      llm_provider: "openai",
+      llm_base_url: "",
+      llm_model: "gpt-4o",
+      copilot_transport: "entra_device_code",
+      copilot_tenant_id: "",
+      copilot_client_id: "",
+      pam_provider: "none",
+      pam_url: "",
+      pam_mount: "secret",
+      custom_fields: {},
+    },
+    active_runs: activeRuns,
+    configured_secrets: configuredSecrets,
+    secret_sources: {},
+    db_controlled_count: 0,
+    discovered_tenants: [],
+  });
+
+  mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    switch (cmd) {
+      case "get_bootstrap_state":
+      case "rehydrate_settings":
+        return makeBootstrap();
+      case "get_ui_prefs":
+        return {
+          analyst_theme: "default",
+          nav_layout: "horizontal",
+          ui_zoom: 1.0,
+          text_scale: 1.0,
+        };
+      case "save_ui_prefs":
+      case "mark_channel_read":
+        return true;
+      case "list_personas":
+      case "list_chat_skills":
+      case "get_chat_messages":
+      case "get_live_chat_states":
+      case "get_alert_threads":
+      case "list_audit_logs":
+      case "list_discovered_tenants":
+      case "list_alert_providers":
+        return [];
+      case "list_active_runs":
+        return activeRuns;
+      case "list_knowledge":
+        return [
+          {
+            id: "k_pending_1",
+            tenant_id: "global",
+            tenant_field: "tenant",
+            tenant_scope: "global",
+            category: "takeaway",
+            title: "Pending rule",
+            lesson: "Verify signed binaries.",
+            status: "pending",
+            source: "analyst",
+            tags: [],
+            created_at: NOW_ISO,
+          },
+        ];
+      case "get_structured_settings":
+        return {
+          categories: [{ id: "ai", label: "AI & LLM" }],
+          settings: [],
+          active_profile: "default",
+          target_profile: "default",
+          profiles: ["default"],
+          settings_path: "/home/analyst/.config/soclens/settings.json",
+          encryption_summary: "AES-256-GCM-SIV",
+          migrated_from_legacy: false,
+        };
+      case "get_connector_health_summary":
+        return [];
+      case "sync_connectors_detailed":
+        return { total_synced: 0, tenants_discovered: 0, sources: [] };
+      case "set_kill_switch":
+        killSwitchEngaged = Boolean(args?.engaged);
+        return true;
+      case "stop_ai_run":
+        activeRuns = activeRuns.filter((r) => r.run_id !== String(args?.runId ?? ""));
+        return true;
+      case "save_settings": {
+        const payload = (args?.payload ?? args ?? {}) as { preferences?: Partial<typeof prefs> };
+        const nextPrefs = payload.preferences ?? {};
+        prefs = { ...prefs, ...nextPrefs };
+        if (nextPrefs.manual_analyst_id) {
+          identity = {
+            analyst_id: nextPrefs.manual_analyst_id,
+            display_name: nextPrefs.manual_analyst_id,
+            source: "manual",
+          };
+        } else {
+          identity = { ...SAMPLE_IDENTITY };
+        }
+        return makeBootstrap();
+      }
+      default:
+        return null;
+    }
+  });
+}
+
+describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.documentElement.style.zoom = "";
+    document.documentElement.style.fontSize = "";
+  });
+
+  it("renders a strictly single-row Topbar and slim bottom StatusBar with cleanly separated responsibilities", async () => {
+    makeAppMocks();
+    render(<App />);
+
+    const header = await screen.findByRole("banner");
+    const footer = await screen.findByRole("contentinfo", { name: "Workspace Status Bar" });
+
+    // Topbar enforces single-row nowrap and <= 44px height constraints
+    expect(header.className).toContain("flex-nowrap");
+    expect(header.className).not.toContain("flex-wrap");
+    expect(header.className).toContain("h-11");
+    expect(header.className).toContain("max-h-[44px]");
+
+    const nav = within(header).getByRole("navigation", { name: "Primary Views" });
+    expect(nav.className).toContain("flex-nowrap");
+    expect(nav.className).not.toContain("flex-wrap");
+
+    // Brand + 6 views + right controls in Topbar
+    expect(within(header).getByText("SL")).toBeInTheDocument();
+    expect(within(header).getByText("SOCLens")).toBeInTheDocument();
+    expect(within(header).getByTitle("AI Threat Hunt (Alt+1)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Queue & Closeout (Alt+2)")).toBeInTheDocument();
+    expect(within(header).getByTitle("User Settings (Alt+3)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Admin (Alt+4)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Expanded Logs (Alt+5)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Knowledge (Alt+6)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Open Command Palette (Ctrl/Cmd+K)")).toBeInTheDocument();
+    expect(within(header).getByTitle("AI Kill Switch: OFF — click to engage")).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: /alice/i })).toBeInTheDocument();
+
+    // Removed items must NOT be in Topbar
+    expect(within(header).queryByText("v4.0")).toBeNull();
+    expect(within(header).queryByText(/default · sqlite/i)).toBeNull();
+    expect(within(header).queryByText(/Keys Ready/i)).toBeNull();
+    expect(within(header).queryByRole("button", { name: /^Refresh$/i })).toBeNull();
+    expect(within(header).queryByTitle(/Keyboard Shortcuts/i)).toBeNull();
+    expect(within(header).queryByText(/AI Active/i)).toBeNull();
+
+    // StatusBar hosts workspace/storage, keys, AI idle, clock, zoom, version, global Refresh
+    expect(footer.className).toContain("h-[26px]");
+    expect(within(footer).getByText("default · sqlite")).toBeInTheDocument();
+    expect(within(footer).getByText("Keys Ready (4)")).toBeInTheDocument();
+    expect(within(footer).getByText("AI: Idle")).toBeInTheDocument();
+    expect(within(footer).getByTitle("Active display timezone — click to configure")).toBeInTheDocument();
+    expect(within(footer).getByTitle(/Display zoom, text size/i)).toBeInTheDocument();
+    expect(within(footer).getByText("v4.0")).toBeInTheDocument();
+    expect(within(footer).getByRole("button", { name: /^Refresh$/i })).toBeInTheDocument();
+  });
+
+  it("opens User dropdown, closes on Escape, and triggers Analyst Identity & Timezone dialogs", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const header = await screen.findByRole("banner");
+    const userTrigger = within(header).getByRole("button", { name: /alice/i });
+
+    await user.click(userTrigger);
+    expect(screen.getByRole("menu", { name: "Analyst menu" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "Analyst menu" })).toBeNull();
+
+    await user.click(userTrigger);
+    const menu = screen.getByRole("menu", { name: "Analyst menu" });
+    expect(within(menu).getByText("alice.soc")).toBeInTheDocument();
+    await user.click(within(menu).getByRole("menuitem", { name: /Analyst Identity/i }));
+
+    const analystDialog = await screen.findByRole("dialog", { name: "Analyst Identity" });
+    fireEvent.change(within(analystDialog).getByPlaceholderText("Analyst ID..."), {
+      target: { value: "dana.soc" },
+    });
+    await user.click(within(analystDialog).getByRole("button", { name: "Save ID" }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_settings",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            preferences: expect.objectContaining({ manual_analyst_id: "dana.soc" }),
+          }),
+        }),
+      );
+    });
+
+    await user.click(within(header).getByRole("button", { name: /dana\.soc/i }));
+    await user.click(screen.getByRole("menuitem", { name: /Display Timezone/i }));
+    const tzDialog = await screen.findByRole("dialog", { name: "Display Timezone" });
+    await user.click(within(tzDialog).getByRole("button", { name: "US Eastern" }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_settings",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            preferences: expect.objectContaining({ timezone: "America/New_York" }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("triggers Keyboard Shortcuts, User Settings, and Nav toggle from User dropdown", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const header = await screen.findByRole("banner");
+
+    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    await user.click(screen.getByRole("menuitem", { name: /Keyboard Shortcuts/i }));
+    expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    await user.click(screen.getByRole("menuitem", { name: /User Settings/i }));
+    await waitFor(() => {
+      expect(within(header).getByTitle("User Settings (Alt+3)")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    });
+
+    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    await user.click(screen.getByRole("menuitem", { name: /Switch to Vertical Nav/i }));
+    expect(within(header).getByRole("button", { name: "Menu" })).toBeInTheDocument();
+  });
+
+  it("wires StatusBar keys link, live clock timezone dialog, upward Display & Zoom popover, and global Refresh", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const footer = await screen.findByRole("contentinfo", { name: "Workspace Status Bar" });
+
+    // Keys Ready navigates to User Settings
+    await user.click(within(footer).getByText("Keys Ready (4)"));
+    await waitFor(() => {
+      expect(screen.getByTitle("User Settings (Alt+3)")).toHaveAttribute("aria-current", "page");
+    });
+
+    // Live clock opens shared Display Timezone dialog
+    await user.click(within(footer).getByTitle("Active display timezone — click to configure"));
+    const tzDialog = await screen.findByRole("dialog", { name: "Display Timezone" });
+    expect(tzDialog).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Upward Display & Zoom popover controls zoom, text size, and nav layout
+    await user.click(within(footer).getByTitle(/Display zoom, text size/i));
+    const displayPop = await screen.findByRole("dialog", { name: "Display & Zoom" });
+    expect(displayPop.id).toBe("statusbarDisplayPopover");
+    expect(displayPop.className).toContain("bottom-full");
+
+    await user.click(within(displayPop).getByRole("button", { name: "Zoom in" }));
+    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
+
+    await user.click(within(displayPop).getByRole("button", { name: "XL" }));
+    await waitFor(() => expect(document.documentElement.style.fontSize).toBe("19.2px"));
+
+    await user.click(within(displayPop).getByRole("button", { name: "Vertical" }));
+    expect(screen.getByRole("button", { name: "Menu" })).toBeInTheDocument();
+
+    // Global Refresh triggers rehydrate_settings
+    await user.click(within(footer).getByRole("button", { name: /^Refresh$/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("rehydrate_settings", { profile: undefined });
+    });
+  });
+
+  it("shows Active AI Runs pill in Topbar only when runs are active and supports popovers in both Topbar and StatusBar", async () => {
+    const user = userEvent.setup();
+    const onStopRun = vi.fn();
+    const onJumpToRun = vi.fn();
+
+    const { rerender } = render(
+      <>
+        <Topbar
+          activeView="free-chat"
+          navLayout="horizontal"
+          verticalNavOpen={false}
+          branding={SAMPLE_BRANDING}
+          identity={SAMPLE_IDENTITY}
+          queueCount={2}
+          pendingKnowledgeCount={1}
+          killSwitchEngaged={false}
+          activeRuns={[]}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onToggleVerticalMenu={vi.fn()}
+          onToggleKillSwitch={vi.fn()}
+          onStopRun={onStopRun}
+          onJumpToRun={onJumpToRun}
+          onOpenCommandPalette={vi.fn()}
+          onOpenShortcuts={vi.fn()}
+          onOpenAnalystDialog={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+        />
+        <StatusBar
+          workspace={SAMPLE_WORKSPACE}
+          timezone="UTC"
+          navLayout="horizontal"
+          activeRuns={[]}
+          keysConfigured={true}
+          configuredSecretsCount={3}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+          onStopRun={onStopRun}
+          onJumpToRun={onJumpToRun}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+
+    const header = screen.getByRole("banner");
+    const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
+    expect(within(header).queryByText(/AI Active/i)).toBeNull();
+    expect(within(footer).getByText("AI: Idle")).toBeInTheDocument();
+
+    rerender(
+      <>
+        <Topbar
+          activeView="free-chat"
+          navLayout="horizontal"
+          verticalNavOpen={false}
+          branding={SAMPLE_BRANDING}
+          identity={SAMPLE_IDENTITY}
+          queueCount={2}
+          pendingKnowledgeCount={1}
+          killSwitchEngaged={false}
+          activeRuns={[SAMPLE_RUN]}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onToggleVerticalMenu={vi.fn()}
+          onToggleKillSwitch={vi.fn()}
+          onStopRun={onStopRun}
+          onJumpToRun={onJumpToRun}
+          onOpenCommandPalette={vi.fn()}
+          onOpenShortcuts={vi.fn()}
+          onOpenAnalystDialog={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+        />
+        <StatusBar
+          workspace={SAMPLE_WORKSPACE}
+          timezone="UTC"
+          navLayout="horizontal"
+          activeRuns={[SAMPLE_RUN]}
+          keysConfigured={true}
+          configuredSecretsCount={3}
+          onSelectView={vi.fn()}
+          onToggleNavOrientation={vi.fn()}
+          onOpenTimezoneDialog={vi.fn()}
+          onStopRun={onStopRun}
+          onJumpToRun={onJumpToRun}
+          onRefresh={vi.fn()}
+        />
+      </>,
+    );
+
+    // Topbar active AI popover (downward)
+    await user.click(within(header).getByRole("button", { name: /AI Active \(1\)/i }));
+    const topPop = screen.getByRole("dialog", { name: "Active AI Sessions" });
+    expect(topPop.id).toBe("topbarActiveAiPopover");
+    expect(topPop.className).toContain("top-full");
+    await user.click(within(topPop).getByRole("button", { name: "Open →" }));
+    expect(onJumpToRun).toHaveBeenCalledWith(SAMPLE_RUN);
+
+    // StatusBar active AI popover (upward)
+    await user.click(within(footer).getByRole("button", { name: /AI: 1 running/i }));
+    const bottomPop = screen.getByRole("dialog", { name: "Active AI Sessions" });
+    expect(bottomPop.id).toBe("statusbarActiveAiPopover");
+    expect(bottomPop.className).toContain("bottom-full");
+    await user.click(within(bottomPop).getByRole("button", { name: /^Stop$/i }));
+    expect(onStopRun).toHaveBeenCalledWith(SAMPLE_RUN.run_id);
+  });
+
+  it("keeps Kill Switch non-red when OFF, high-visibility red when ON, and enforces canToggleKillSwitch", async () => {
+    const user = userEvent.setup();
+    const onToggleKillSwitch = vi.fn();
+    const baseProps = {
+      activeView: "free-chat" as const,
+      navLayout: "horizontal" as const,
+      verticalNavOpen: false,
+      branding: SAMPLE_BRANDING,
+      identity: SAMPLE_IDENTITY,
+      queueCount: 0,
+      pendingKnowledgeCount: 0,
+      activeRuns: [],
+      onSelectView: vi.fn(),
+      onToggleNavOrientation: vi.fn(),
+      onToggleVerticalMenu: vi.fn(),
+      onToggleKillSwitch,
+      onStopRun: vi.fn(),
+      onOpenCommandPalette: vi.fn(),
+      onOpenShortcuts: vi.fn(),
+      onOpenAnalystDialog: vi.fn(),
+      onOpenTimezoneDialog: vi.fn(),
+    };
+
+    // 1) OFF + toggleable -> calm non-red button
+    const { rerender } = render(
+      <Topbar {...baseProps} killSwitchEngaged={false} canToggleKillSwitch={true} />,
+    );
+    const offBtn = screen.getByRole("button", { name: /Kill Switch/i });
+    expect(offBtn.className).not.toContain("sl-btn-danger");
+    expect(offBtn.className).not.toContain("destructive");
+    await user.click(offBtn);
+    expect(onToggleKillSwitch).toHaveBeenCalledTimes(1);
+
+    // 2) ON + toggleable -> high-visibility red destructive button
+    rerender(<Topbar {...baseProps} killSwitchEngaged={true} canToggleKillSwitch={true} />);
+    const onBtn = screen.getByRole("button", { name: /AI Kill Switch: ON/i });
+    expect(onBtn.className).toContain("sl-btn-danger");
+    expect(onBtn.className).toContain("destructive");
+    await user.click(onBtn);
+    expect(onToggleKillSwitch).toHaveBeenCalledTimes(2);
+
+    // 3) OFF + non-toggleable -> hidden completely
+    rerender(<Topbar {...baseProps} killSwitchEngaged={false} canToggleKillSwitch={false} />);
+    expect(screen.queryByText(/Kill Switch/i)).toBeNull();
+
+    // 4) ON + non-toggleable -> read-only red badge (NOT a clickable toggle button)
+    rerender(<Topbar {...baseProps} killSwitchEngaged={true} canToggleKillSwitch={false} />);
+    expect(screen.queryByRole("button", { name: /Kill Switch/i })).toBeNull();
+    const statusBadge = screen.getByRole("status");
+    expect(statusBadge).toHaveTextContent("AI Kill Switch: ON");
+    expect(statusBadge.className).toContain("sl-btn-danger");
+  });
+
+  it("preserves Alt+1..6, Ctrl+K, Ctrl+/-/0, ? shortcuts and clarifies scoped Refresh tooltips", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const header = await screen.findByRole("banner");
+    const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
+
+    // Alt+1..6 view navigation
+    const viewChecks: Array<[string, string]> = [
+      ["2", "Queue & Closeout (Alt+2)"],
+      ["3", "User Settings (Alt+3)"],
+      ["4", "Admin (Alt+4)"],
+      ["5", "Expanded Logs (Alt+5)"],
+      ["6", "Knowledge (Alt+6)"],
+      ["1", "AI Threat Hunt (Alt+1)"],
+    ];
+    for (const [key, title] of viewChecks) {
+      fireEvent.keyDown(window, { key, altKey: true });
+      await waitFor(() => {
+        expect(within(header).getByTitle(title)).toHaveAttribute("aria-current", "page");
+      });
+    }
+
+    // Scoped Refresh tooltips on Queue, Logs, and Knowledge
+    expect(within(footer).getByRole("button", { name: /^Refresh$/i })).toHaveAttribute(
+      "title",
+      "Workspace Sync — re-hydrate DB settings and pull live alerts from configured connectors",
+    );
+    fireEvent.keyDown(window, { key: "2", altKey: true });
+    expect(
+      await screen.findByTitle("Reload Queue alerts from configured connectors"),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "5", altKey: true });
+    expect(await screen.findByTitle("Reload forensic audit log stream")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "6", altKey: true });
+    expect(
+      await screen.findByTitle("Reload SOC Knowledge entries from storage"),
+    ).toBeInTheDocument();
+
+    // Ctrl+K Command Palette + global workspace refresh action
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Command Palette" })).toBeInTheDocument();
+    await user.click(screen.getByText("Action: Refresh Workspace & Re-hydrate Settings"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("rehydrate_settings", { profile: undefined });
+    });
+
+    // ? Shortcuts modal
+    fireEvent.keyDown(window, { key: "?" });
+    expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Ctrl+= / Ctrl+- / Ctrl+0 zoom shortcuts
+    fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
+    fireEvent.keyDown(window, { key: "-", ctrlKey: true });
+    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1"));
+    fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
+    fireEvent.keyDown(window, { key: "0", ctrlKey: true });
+    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1"));
+  });
+});

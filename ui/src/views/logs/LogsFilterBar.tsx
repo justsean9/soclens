@@ -121,6 +121,7 @@ export function LogsFilterBar({
             className="sl-win98-btn"
             disabled={loading}
             onClick={onRefresh}
+            title="Reload forensic audit log stream"
           >
             <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
             Refresh

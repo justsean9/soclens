@@ -306,7 +306,13 @@ export function KnowledgeView({
               <Download className="h-3 w-3" />
               Export JSON
             </Button>
-            <Button size="xs" variant="secondary" className="sl-win98-btn" onClick={() => void refresh()}>
+            <Button
+              size="xs"
+              variant="secondary"
+              className="sl-win98-btn"
+              onClick={() => void refresh()}
+              title="Reload SOC Knowledge entries from storage"
+            >
               <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
               Refresh
             </Button>

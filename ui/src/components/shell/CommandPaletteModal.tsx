@@ -18,6 +18,7 @@ interface Props {
   onSelectTheme: (themeId: string) => void;
   onToggleKillSwitch: () => void;
   onSyncQueue: () => void;
+  onRefreshWorkspace?: () => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomReset?: () => void;
@@ -32,6 +33,7 @@ export function CommandPaletteModal({
   onSelectTheme,
   onToggleKillSwitch,
   onSyncQueue,
+  onRefreshWorkspace,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -83,6 +85,11 @@ export function CommandPaletteModal({
           <CommandItem onSelect={() => runAndClose(onSyncQueue)}>
             <span>Action: Sync Connectors Queue Now</span>
           </CommandItem>
+          {onRefreshWorkspace && (
+            <CommandItem onSelect={() => runAndClose(onRefreshWorkspace)}>
+              <span>Action: Refresh Workspace &amp; Re-hydrate Settings</span>
+            </CommandItem>
+          )}
           {onZoomIn && (
             <CommandItem onSelect={() => runAndClose(onZoomIn)}>
               <span>Display: Zoom In</span>

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandPaletteModal } from "./components/shell/CommandPaletteModal";
+import { ShellDialogs } from "./components/shell/ShellDialogs";
 import { ShortcutsModal } from "./components/shell/ShortcutsModal";
+import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
 import { useQueueActions } from "./hooks/useQueueActions";
@@ -60,6 +62,8 @@ export function App() {
   const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
+  const [timezoneDialogOpen, setTimezoneDialogOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState("");
   const [bootstrapError, setBootstrapError] = useState("");
   const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
@@ -809,22 +813,11 @@ export function App() {
         navLayout={navLayout}
         verticalNavOpen={verticalNavOpen}
         branding={bootstrap.branding}
-        workspace={bootstrap.active_workspace}
         identity={bootstrap.identity}
-        timezone={bootstrap.preferences.timezone}
         queueCount={bootstrap.queue_items.length}
         pendingKnowledgeCount={pendingKnowledgeCount}
         killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
         activeRuns={activeRuns}
-        keysConfigured={keyReadiness.keysReady}
-        configuredSecretsCount={keyReadiness.configuredSecretCount}
-        keysTooltip={keyReadiness.tooltip}
-        refreshing={refreshingWorkspace}
-        uiZoom={uiZoom}
-        textScale={textScale}
-        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-        onChangeTextScale={(s) => void handleChangeTextScale(s)}
-        onResetDisplayScale={() => void handleResetDisplayScale()}
         focusedQueueContext={focusedQueueContext}
         onReturnToQueue={() => handleReturnToQueue()}
         onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
@@ -835,9 +828,8 @@ export function App() {
         onJumpToRun={handleJumpToRun}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
-        onRefresh={() => void handleWorkspaceRefresh()}
-        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
-        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+        onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
+        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
       />
 
       {bootstrap.policy.kill_switch_engaged && (
@@ -1025,6 +1017,28 @@ export function App() {
         )}
       </main>
 
+      <StatusBar
+        workspace={bootstrap.active_workspace}
+        timezone={bootstrap.preferences.timezone}
+        navLayout={navLayout}
+        activeRuns={activeRuns}
+        keysConfigured={keyReadiness.keysReady}
+        configuredSecretsCount={keyReadiness.configuredSecretCount}
+        keysTooltip={keyReadiness.tooltip}
+        refreshing={refreshingWorkspace}
+        uiZoom={uiZoom}
+        textScale={textScale}
+        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+        onChangeTextScale={(s) => void handleChangeTextScale(s)}
+        onResetDisplayScale={() => void handleResetDisplayScale()}
+        onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
+        onToggleNavOrientation={() => void handleToggleNavOrientation()}
+        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+        onStopRun={handleStopRun}
+        onJumpToRun={handleJumpToRun}
+        onRefresh={() => void handleWorkspaceRefresh()}
+      />
+
       <CommandPaletteModal
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
@@ -1032,6 +1046,7 @@ export function App() {
         onSelectTheme={(id) => void handleSelectTheme(id)}
         onToggleKillSwitch={() => void handleToggleKillSwitch()}
         onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
+        onRefreshWorkspace={() => void handleWorkspaceRefresh()}
         onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
         onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
         onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
@@ -1040,6 +1055,17 @@ export function App() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ShellDialogs
+        analystOpen={analystDialogOpen}
+        onAnalystOpenChange={setAnalystDialogOpen}
+        identity={bootstrap.identity}
+        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
+        timezoneOpen={timezoneDialogOpen}
+        onTimezoneOpenChange={setTimezoneDialogOpen}
+        timezone={bootstrap.preferences.timezone}
+        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+      />
     </div>
   );
 }

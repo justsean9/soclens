@@ -221,12 +221,34 @@
   font-weight: 700;
 }
 
+/* Shell Status Bar (Default Dark + Light Modern) */
+.sl-statusbar {
+  background: var(--bg-header);
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-statusbar .sl-status-item {
+  border: 1px solid transparent;
+}
+
+.sl-statusbar .sl-status-item:hover {
+  background: var(--bg-hover);
+}
+
 /* Windows 98 Classic Retro Theme */
 [data-theme="retro-win98"] .sl-topbar,
 [data-theme="retro-win98"] .theme-preview-head {
   background: linear-gradient(90deg, #000080, #1084d0);
   color: #ffffff;
   border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-topbar {
+  flex-wrap: nowrap;
+  height: 44px;
+  min-height: 40px;
+  max-height: 44px;
 }
 
 [data-theme="retro-win98"] .sl-topbar .sl-brand-title {
@@ -287,13 +309,65 @@
   color: #ffffff;
 }
 
-[data-theme="retro-win98"] .sl-btn-danger {
+[data-theme="retro-win98"] .sl-btn-danger,
+[data-theme="retro-win98"] .sl-topbar .sl-btn-danger {
   background: #a80000;
   color: #ffffff;
   border-top: 2px solid #ffffff;
   border-left: 2px solid #ffffff;
   border-right: 2px solid #404040;
   border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] [role="menu"] [role="menuitem"] {
+  background: transparent;
+  color: #000000;
+  border: 0;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] [role="menu"] [role="menuitem"]:hover {
+  background: #000080;
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-statusbar {
+  background: #d4d0c8;
+  color: #111111;
+  border-top: 1px solid #808080;
+  box-shadow: inset 0 1px 0 #ffffff;
+  padding: 0 6px;
+  gap: 4px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-pane,
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane {
+  background: #d4d0c8;
+  color: #111111;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #ffffff;
+  border-bottom: 1px solid #ffffff;
+  border-radius: 0;
+  padding: 0 6px;
+  height: 20px;
+  line-height: 18px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .text-warn-bright {
+  color: #7c3f00;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .text-ok-bright {
+  color: #005c1f;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane:hover {
+  background: #e4e1da;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-divider {
+  display: none;
 }
 
 [data-theme="retro-win98"] input:not([type="checkbox"]),
@@ -411,7 +485,37 @@
   padding: 0.5px 3.5px;
 }
 
+[data-theme="retro-green-crt"] .sl-statusbar,
+[data-theme="retro-amber-crt"] .sl-statusbar,
+[data-theme="retro-dos-blue"] .sl-statusbar,
+[data-theme="retro-c64"] .sl-statusbar,
+[data-theme="retro-pipboy"] .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border-strong);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding: 0 8px;
+  gap: 6px;
+}
+
+[data-theme="retro-green-crt"] .sl-statusbar .sl-status-item,
+[data-theme="retro-amber-crt"] .sl-statusbar .sl-status-item,
+[data-theme="retro-dos-blue"] .sl-statusbar .sl-status-item,
+[data-theme="retro-c64"] .sl-statusbar .sl-status-item,
+[data-theme="retro-pipboy"] .sl-statusbar .sl-status-item {
+  border-radius: 0;
+}
+
+[data-theme="retro-pipboy"] .sl-statusbar {
+  border-top-color: #1bff80;
+  box-shadow: 0 -1px 8px rgba(27, 255, 128, 0.14);
+}
+
 /* Light-Mode Contrast & Surface Polish */
+[data-theme-mode="light"] .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border);
+}
 [data-theme-mode="light"] input:not([type="checkbox"]),
 [data-theme-mode="light"] textarea,
 [data-theme-mode="light"] select,
