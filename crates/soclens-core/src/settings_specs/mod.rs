@@ -5,6 +5,7 @@ mod specs_core;
 mod specs_grafana;
 mod specs_integrations;
 mod specs_platform;
+mod specs_webhooks;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,7 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
     // Full-featured company trio
     ("servicenow", "ServiceNow ITSM / SecOps SIR"),
     ("xmatters", "Everbridge xMatters"),
+    ("webhooks", "Outbound Webhooks & Notifications"),
     ("slack", "Slack (Outbound Web API)"),
     // Free-testable Top-25 integrations
     ("wazuh", "Wazuh SIEM / XDR"),
@@ -264,6 +266,7 @@ const TOTAL_SETTING_SPECS: usize = specs_core::CORE_SETTING_SPECS.len()
     + specs_platform::PLATFORM_SETTING_SPECS.len()
     + specs_integrations::INTEGRATION_SETTING_SPECS.len()
     + specs_grafana::GRAFANA_SETTING_SPECS.len()
+    + specs_webhooks::WEBHOOK_SETTING_SPECS.len()
     + specs_commercial::COMMERCIAL_SETTING_SPECS.len();
 
 const fn copy_slice<const N: usize>(
@@ -290,6 +293,8 @@ const fn build_all_setting_specs() -> [SettingSpec; TOTAL_SETTING_SPECS] {
     off += specs_integrations::INTEGRATION_SETTING_SPECS.len();
     out = copy_slice(out, specs_grafana::GRAFANA_SETTING_SPECS, off);
     off += specs_grafana::GRAFANA_SETTING_SPECS.len();
+    out = copy_slice(out, specs_webhooks::WEBHOOK_SETTING_SPECS, off);
+    off += specs_webhooks::WEBHOOK_SETTING_SPECS.len();
     copy_slice(out, specs_commercial::COMMERCIAL_SETTING_SPECS, off)
 }
 

@@ -128,13 +128,30 @@ pub(crate) fn build_flow_payload(req: &XMattersFlowTriggerRequest, default_group
     if recipients.is_empty() && !default_group.trim().is_empty() {
         recipients.push(default_group.trim().to_string());
     }
+    let sev = req.severity.trim().to_ascii_uppercase();
+    let priority = crate::webhooks::map_severity_to_xmatters_priority(&sev);
+    let clean_summary = redact_secrets(req.summary.trim());
+    let clean_desc = redact_secrets(req.description.trim());
+    let clean_alert_id = req
+        .alert_id
+        .as_deref()
+        .map(redact_secrets)
+        .unwrap_or_default();
     json!({
         "source": "SOCLens",
-        "summary": redact_secrets(req.summary.trim()),
-        "description": redact_secrets(req.description.trim()),
-        "severity": req.severity.trim().to_ascii_uppercase(),
+        "priority": priority,
+        "summary": clean_summary,
+        "description": clean_desc,
+        "severity": sev,
         "recipients": recipients,
-        "alert_id": req.alert_id.as_deref().map(redact_secrets).unwrap_or_default(),
+        "alert_id": clean_alert_id,
+        "properties": {
+            "source": "SOCLens",
+            "summary": clean_summary,
+            "description": clean_desc,
+            "severity": sev,
+            "alert_id": clean_alert_id,
+        },
     })
 }
 

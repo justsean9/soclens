@@ -1,0 +1,504 @@
+//! Multi-target Webhook & xMatters settings persistence, sanitized listing,
+//! RBAC guards, and admin-only policy-gated notification rule storage.
+
+use crate::commands::get_bootstrap_state_inner;
+use crate::commands::rbac::{
+    is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
+};
+use crate::commands::settings_store::{build_locked_value_map, reject_locked_overrides};
+use crate::commands::webhooks::{
+    WebhookTargetInput, WebhookTargetSecretInput, WebhookTargetSummary,
+};
+use crate::hydration::apply_effective_to_runtime;
+use crate::state::{persist_runtime_settings_kv, AppState};
+use soclens_connectors::webhooks::{
+    validate_notification_rules_json, validate_webhook_target_slug, validate_webhook_targets_json,
+    validate_webhook_url, webhook_target_auth_secret_key, webhook_target_password_secret_key,
+    webhook_target_signing_secret_key, webhook_target_url_secret_key, NotificationRule,
+    WebhookAuthMode, WebhookMethod, WebhookTargetKind, WebhookTargetMeta,
+};
+use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::redact_url_userinfo;
+use soclens_core::{BootstrapState, ConnectorSettings};
+use soclens_secrets::legacy_settings::save_original_settings_store;
+use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
+use soclens_storage::audit_repo;
+use std::collections::{HashMap, HashSet};
+
+fn cf(settings: &ConnectorSettings, key: &str) -> String {
+    settings
+        .custom_fields
+        .get(key)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn sanitize_target_url(raw: &str, auth_mode: WebhookAuthMode) -> String {
+    if matches!(auth_mode, WebhookAuthMode::SignedUrl) {
+        if raw.trim().is_empty() {
+            String::new()
+        } else {
+            "[REDACTED_SIGNED_URL]".to_string()
+        }
+    } else {
+        redact_secrets(&redact_url_userinfo(raw))
+    }
+}
+
+fn resolve_secret_source(
+    sources: &HashMap<String, String>,
+    keys: &[String],
+    has_any: bool,
+) -> String {
+    for k in keys {
+        if let Some(src) = sources.get(k) {
+            return src.clone();
+        }
+    }
+    if has_any {
+        "vault".to_string()
+    } else {
+        "unset".to_string()
+    }
+}
+
+pub fn list_webhook_targets_inner(state: &AppState) -> Result<Vec<WebhookTargetSummary>, String> {
+    let _ = resolve_verified_identity(state)?;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let secret_sources = state.effective_secret_sources_snapshot()?;
+    let raw_json = cf(&settings, "webhook_targets_json");
+    let mut out = Vec::new();
+
+    for meta in validate_webhook_targets_json(&raw_json).unwrap_or_default() {
+        let auth_key = webhook_target_auth_secret_key(&meta.id);
+        let pwd_key = webhook_target_password_secret_key(&meta.id);
+        let sig_key = webhook_target_signing_secret_key(&meta.id);
+        let url_key = webhook_target_url_secret_key(&meta.id);
+        let has_auth_token = secrets.get(&auth_key).is_some_and(|v| !v.trim().is_empty());
+        let has_password = secrets.get(&pwd_key).is_some_and(|v| !v.trim().is_empty());
+        let has_signing_secret = secrets.get(&sig_key).is_some_and(|v| !v.trim().is_empty());
+        let has_vault_url = secrets.get(&url_key).is_some_and(|v| !v.trim().is_empty());
+        let display_url = if has_vault_url {
+            "[REDACTED_SIGNED_URL]".to_string()
+        } else {
+            sanitize_target_url(&meta.url, meta.auth_mode)
+        };
+        let source_keys = vec![auth_key, pwd_key, sig_key, url_key];
+        let has_any = has_auth_token || has_password || has_signing_secret || has_vault_url;
+        out.push(WebhookTargetSummary {
+            id: meta.id,
+            name: meta.name,
+            kind: meta.kind.as_str().to_string(),
+            url: display_url,
+            method: meta.method.as_str().to_string(),
+            auth_mode: meta.auth_mode.as_str().to_string(),
+            auth_header_name: meta.auth_header_name,
+            username: meta.username,
+            signature_header: meta.signature_header,
+            custom_headers: meta.custom_headers,
+            payload_template: meta.payload_template,
+            default_recipients: meta.default_recipients,
+            allow_private_network: meta.allow_private_network,
+            allow_insecure_http: meta.allow_insecure_http,
+            timeout_secs: meta.timeout_secs,
+            max_retries: meta.max_retries,
+            enabled: meta.enabled,
+            has_auth_token,
+            has_password,
+            has_signing_secret,
+            has_signed_url: has_vault_url,
+            secret_source: resolve_secret_source(&secret_sources, &source_keys, has_any),
+        });
+    }
+    Ok(out)
+}
+
+pub async fn save_webhook_targets_inner(
+    state: &AppState,
+    profile: String,
+    targets: Vec<WebhookTargetInput>,
+    target_secrets: Option<HashMap<String, WebhookTargetSecretInput>>,
+    persist_settings_file: bool,
+) -> Result<BootstrapState, String> {
+    let target_profile = if profile.trim().is_empty() {
+        "default".to_string()
+    } else {
+        profile.trim().to_string()
+    };
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let is_admin = is_caller_admin(state)?;
+
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_rows_with_key(
+        &state.storage.pool,
+        Some(&target_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap_or_default();
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.clone();
+    }
+    let locked_map = build_locked_value_map(&db_rows);
+    let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
+    let existing_profile = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        store
+            .profiles
+            .get(&target_profile)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let mut metas = Vec::with_capacity(targets.len());
+    let mut secret_url_updates: HashMap<String, String> = HashMap::new();
+    for t in &targets {
+        let id_clean =
+            validate_webhook_target_slug(&t.id).map_err(|e| format!("Validation error: {e}"))?;
+        let kind = WebhookTargetKind::from_str_strict(&t.kind)
+            .map_err(|e| format!("Validation error: {e}"))?;
+        let method = WebhookMethod::from_str_strict(&t.method)
+            .map_err(|e| format!("Validation error: {e}"))?;
+        let auth_mode = WebhookAuthMode::from_str_strict(&t.auth_mode)
+            .map_err(|e| format!("Validation error: {e}"))?;
+        if (t.allow_private_network || t.allow_insecure_http) && !is_admin {
+            let msg = "Permission denied: administrator role is required to enable allow_private_network or allow_insecure_http on webhook targets.".to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(&actor, "save_webhook_targets", &id_clean, "denied", &msg),
+            )
+            .await;
+            return Err(msg);
+        }
+        let raw_url = t.url.trim();
+        let meta_url = if matches!(auth_mode, WebhookAuthMode::SignedUrl) {
+            if !raw_url.is_empty() && raw_url != "********" && raw_url != "[REDACTED_SIGNED_URL]" {
+                validate_webhook_url(raw_url, t.allow_private_network, t.allow_insecure_http)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+                secret_url_updates.insert(
+                    webhook_target_url_secret_key(&id_clean),
+                    raw_url.to_string(),
+                );
+            }
+            String::new()
+        } else {
+            if !raw_url.is_empty() {
+                validate_webhook_url(raw_url, t.allow_private_network, t.allow_insecure_http)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            }
+            raw_url.to_string()
+        };
+        metas.push(WebhookTargetMeta {
+            id: id_clean,
+            name: t.name.trim().to_string(),
+            kind,
+            url: meta_url,
+            method,
+            auth_mode,
+            auth_header_name: t.auth_header_name.trim().to_string(),
+            username: t.username.trim().to_string(),
+            signature_header: t.signature_header.trim().to_string(),
+            custom_headers: t.custom_headers.clone(),
+            payload_template: t.payload_template.clone().filter(|s| !s.trim().is_empty()),
+            default_recipients: t.default_recipients.trim().to_string(),
+            allow_private_network: t.allow_private_network,
+            allow_insecure_http: t.allow_insecure_http,
+            timeout_secs: t.timeout_secs,
+            max_retries: t.max_retries,
+            enabled: t.enabled,
+        });
+    }
+
+    let serialized = if metas.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&metas).map_err(|e| e.to_string())?
+    };
+    let validated =
+        validate_webhook_targets_json(&serialized).map_err(|e| format!("Validation error: {e}"))?;
+    let valid_ids: HashSet<String> = validated.iter().map(|m| m.id.clone()).collect();
+    let canonical_json = if validated.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&validated).map_err(|e| e.to_string())?
+    };
+
+    let mut updates: HashMap<String, String> = HashMap::new();
+    let mut clear_keys: Vec<String> = Vec::new();
+    for (k, v) in secret_url_updates {
+        updates.insert(k, v);
+    }
+    if canonical_json.is_empty() {
+        clear_keys.push("webhook_targets_json".into());
+    } else {
+        updates.insert("webhook_targets_json".into(), canonical_json);
+        if existing_profile
+            .get("webhooks_enabled")
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            updates.insert("webhooks_enabled".into(), "true".into());
+        }
+    }
+
+    if let Some(prev_raw) = existing_profile.get("webhook_targets_json") {
+        for prev in validate_webhook_targets_json(prev_raw).unwrap_or_default() {
+            if !valid_ids.contains(&prev.id) {
+                clear_keys.push(webhook_target_auth_secret_key(&prev.id));
+                clear_keys.push(webhook_target_password_secret_key(&prev.id));
+                clear_keys.push(webhook_target_signing_secret_key(&prev.id));
+                clear_keys.push(webhook_target_url_secret_key(&prev.id));
+            }
+        }
+    }
+
+    if let Some(sec_map) = target_secrets {
+        for (raw_id, sec_in) in sec_map {
+            let id = validate_webhook_target_slug(&raw_id)
+                .map_err(|e| format!("Validation error: {e}"))?;
+            if !valid_ids.contains(&id) {
+                return Err(format!(
+                    "Validation error: unknown webhook target ID '{}' in target_secrets.",
+                    redact_secrets(&id)
+                ));
+            }
+            let meta = validated.iter().find(|m| m.id == id);
+            let mut apply_sec = |clear: bool, val: Option<&str>, key: String| {
+                if clear {
+                    clear_keys.push(key);
+                } else if let Some(v) = val
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "********" && *s != "[REDACTED_SIGNED_URL]")
+                {
+                    updates.insert(key, v.to_string());
+                }
+            };
+            apply_sec(
+                sec_in.clear_auth_token,
+                sec_in.auth_token.as_deref(),
+                webhook_target_auth_secret_key(&id),
+            );
+            apply_sec(
+                sec_in.clear_password,
+                sec_in.password.as_deref(),
+                webhook_target_password_secret_key(&id),
+            );
+            apply_sec(
+                sec_in.clear_signing_secret,
+                sec_in.signing_secret.as_deref(),
+                webhook_target_signing_secret_key(&id),
+            );
+            if sec_in.clear_signed_url {
+                clear_keys.push(webhook_target_url_secret_key(&id));
+            } else if let Some(u) = sec_in
+                .signed_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "********" && *s != "[REDACTED_SIGNED_URL]")
+            {
+                let allow_priv = meta.is_some_and(|m| m.allow_private_network);
+                let allow_http = meta.is_some_and(|m| m.allow_insecure_http);
+                validate_webhook_url(u, allow_priv, allow_http)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+                updates.insert(webhook_target_url_secret_key(&id), u.to_string());
+            }
+        }
+    }
+
+    if !is_admin {
+        reject_locked_overrides(
+            state,
+            &actor,
+            "save_webhook_targets",
+            &updates,
+            &clear_keys,
+            &locked_map,
+        )
+        .await?;
+    }
+
+    apply_profile_updates(
+        state,
+        &target_profile,
+        &db_rows,
+        &locked_db_keys,
+        &updates,
+        &clear_keys,
+        persist_settings_file,
+    )
+    .await?;
+
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "webhook_targets_saved",
+            &target_profile,
+            "ok",
+            &format!(
+                "Saved {} webhook target(s) ({} key updates, {} cleared)",
+                validated.len(),
+                updates.len(),
+                clear_keys.len()
+            ),
+        ),
+    )
+    .await;
+
+    get_bootstrap_state_inner(state).await
+}
+
+pub fn list_notification_rules_inner(state: &AppState) -> Result<Vec<NotificationRule>, String> {
+    let _ = resolve_verified_identity(state)?;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let raw = cf(&settings, "webhook_rules_json");
+    Ok(validate_notification_rules_json(&raw).unwrap_or_default())
+}
+
+pub async fn save_notification_rules_inner(
+    state: &AppState,
+    profile: String,
+    rules: Vec<NotificationRule>,
+    persist_settings_file: bool,
+) -> Result<Vec<NotificationRule>, String> {
+    let actor = require_admin(state, "save_notification_rules").await?;
+    let target_profile = if profile.trim().is_empty() {
+        "default".to_string()
+    } else {
+        profile.trim().to_string()
+    };
+    let raw = if rules.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&rules).map_err(|e| e.to_string())?
+    };
+    let validated =
+        validate_notification_rules_json(&raw).map_err(|e| format!("Validation error: {e}"))?;
+    let canonical = if validated.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&validated).map_err(|e| e.to_string())?
+    };
+
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_rows_with_key(
+        &state.storage.pool,
+        Some(&target_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap_or_default();
+    let locked_db_keys: HashSet<String> = HashSet::new();
+    let mut updates = HashMap::new();
+    let mut clear_keys = Vec::new();
+    if canonical.is_empty() {
+        clear_keys.push("webhook_rules_json".into());
+    } else {
+        updates.insert("webhook_rules_json".into(), canonical);
+    }
+
+    apply_profile_updates(
+        state,
+        &target_profile,
+        &db_rows,
+        &locked_db_keys,
+        &updates,
+        &clear_keys,
+        persist_settings_file,
+    )
+    .await?;
+
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "notification_rules_saved",
+            &target_profile,
+            "ok",
+            &format!("Saved {} notification routing rule(s)", validated.len()),
+        ),
+    )
+    .await;
+
+    Ok(validated)
+}
+
+async fn apply_profile_updates(
+    state: &AppState,
+    target_profile: &str,
+    db_rows: &[soclens_storage::admin_settings_repo::AdminControlledSettingRow],
+    locked_db_keys: &HashSet<String>,
+    updates: &HashMap<String, String>,
+    clear_keys: &[String],
+    persist_settings_file: bool,
+) -> Result<(), String> {
+    let mut effective_cleared: Vec<String> = clear_keys
+        .iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty() && !locked_db_keys.contains(&k.to_ascii_lowercase()))
+        .collect();
+    let (active_map, new_summary) = {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let mut candidate = store
+            .profiles
+            .get(target_profile)
+            .cloned()
+            .unwrap_or_default();
+        for k in &effective_cleared {
+            candidate.remove(k);
+        }
+        for (k, v) in updates {
+            let key = k.trim();
+            let trimmed = v.trim();
+            if trimmed == "********" || locked_db_keys.contains(&key.to_ascii_lowercase()) {
+                continue;
+            }
+            if trimmed.is_empty() {
+                if candidate.remove(key).is_some() {
+                    effective_cleared.push(key.to_string());
+                }
+            } else {
+                candidate.insert(key.to_string(), trimmed.to_string());
+            }
+        }
+        store
+            .profiles
+            .insert(target_profile.to_string(), candidate.clone());
+        store.active_profile = target_profile.to_string();
+        let summary = if persist_settings_file {
+            Some(save_original_settings_store(&store).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        (candidate, summary)
+    };
+    if let Some(summary) = new_summary {
+        if let Ok(mut es) = state.encryption_summary.lock() {
+            *es = summary;
+        }
+    }
+    for cleared in &effective_cleared {
+        state.remove_pam_secret_key(cleared);
+    }
+    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
+        state.settings.lock(),
+        state.secrets.lock(),
+        state.secret_sources.lock(),
+        state.preferences.lock(),
+        state.policy.lock(),
+    ) {
+        apply_effective_to_runtime(
+            &active_map,
+            db_rows,
+            &effective_cleared,
+            &mut s,
+            &mut sec,
+            &mut src,
+            &mut p,
+            &mut pol,
+        );
+    }
+    persist_runtime_settings_kv(state).await?;
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    Ok(())
+}

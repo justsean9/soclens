@@ -41,6 +41,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "kill_switch_engaged"
             | "ai_kill_switch_active"
             | "disabled_tools"
+            | "webhook_rules_json"
     )
 }
 

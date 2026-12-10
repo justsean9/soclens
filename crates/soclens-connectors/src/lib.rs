@@ -34,6 +34,7 @@ pub mod splunk;
 pub mod tenable;
 pub mod transport;
 pub mod wazuh;
+pub mod webhooks;
 pub mod wiz;
 pub mod xmatters;
 

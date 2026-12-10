@@ -104,6 +104,38 @@ pub fn is_grafana_instance_secret_key(key: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
 }
 
+/// Return `true` when `key` is a dynamic per-target Webhook secret key
+/// (`webhook_target_<slug>_{auth_token,password,signing_secret,url}`).
+pub fn is_webhook_target_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    let Some(rest) = trimmed.strip_prefix("webhook_target_") else {
+        return false;
+    };
+    let slug = if let Some(s) = rest.strip_suffix("_auth_token") {
+        s
+    } else if let Some(s) = rest.strip_suffix("_password") {
+        s
+    } else if let Some(s) = rest.strip_suffix("_signing_secret") {
+        s
+    } else if let Some(s) = rest.strip_suffix("_url") {
+        s
+    } else {
+        return false;
+    };
+    if slug.is_empty() || slug.len() > 32 {
+        return false;
+    }
+    let bytes = slug.as_bytes();
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+pub fn is_dynamic_secret_key(key: &str) -> bool {
+    is_grafana_instance_secret_key(key) || is_webhook_target_secret_key(key)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EffectiveProfileView {
     pub values: HashMap<String, String>,
@@ -226,7 +258,7 @@ pub fn build_effective_profile(
         let key = k.trim();
         let val = v.trim();
         if val.is_empty()
-            || !is_grafana_instance_secret_key(key)
+            || !is_dynamic_secret_key(key)
             || view.locked_keys.contains(key)
             || view.values.contains_key(key)
         {
@@ -299,7 +331,7 @@ pub fn summarize_configured_secrets(
     for (k, v) in secrets {
         let key = k.trim();
         if !v.trim().is_empty()
-            && is_grafana_instance_secret_key(key)
+            && is_dynamic_secret_key(key)
             && !keys.iter().any(|existing| existing == key)
         {
             keys.push(key.to_string());
@@ -312,7 +344,7 @@ pub fn summarize_configured_secrets(
     }
     for (k, src) in secret_sources {
         let key = k.trim();
-        if is_grafana_instance_secret_key(key) && !keys.iter().any(|existing| existing == key) {
+        if is_dynamic_secret_key(key) && !keys.iter().any(|existing| existing == key) {
             keys.push(key.to_string());
             sources.insert(key.to_string(), src.clone());
         }
@@ -339,7 +371,7 @@ pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<
         }
     }
     for (k, src) in &view.sources {
-        if is_grafana_instance_secret_key(k)
+        if is_dynamic_secret_key(k)
             && view
                 .values
                 .get(k)

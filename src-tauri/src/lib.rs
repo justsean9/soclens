@@ -124,6 +124,14 @@ pub fn run() {
             commands::grafana::search_grafana_dashboards,
             commands::grafana::get_grafana_dashboard,
             commands::grafana::build_grafana_deep_link,
+            commands::webhooks::list_webhook_targets,
+            commands::webhooks::save_webhook_targets,
+            commands::webhooks::list_notification_rules,
+            commands::webhooks::save_notification_rules,
+            commands::webhooks::test_webhook_target,
+            commands::webhooks::send_webhook_notification,
+            commands::webhooks::evaluate_notification_rules,
+            commands::webhooks::list_xmatters_recipients,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

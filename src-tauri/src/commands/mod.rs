@@ -30,6 +30,8 @@ pub(crate) mod trio_actions_snow_hydrate;
 pub(crate) mod trio_actions_snow_types;
 pub(crate) mod trio_actions_xm;
 pub mod ui_prefs;
+pub mod webhooks;
+pub(crate) mod webhooks_store;
 
 #[cfg(test)]
 mod chat_collab_tests;
@@ -53,6 +55,8 @@ mod snow_workflow_tests;
 mod top25_contract_tests;
 #[cfg(test)]
 mod top25_trio_tests;
+#[cfg(test)]
+mod webhooks_tests;
 
 pub use chat_core::*;
 pub use settings_db::*;

@@ -58,6 +58,16 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "grafana_create_service_account_token",
     "grafana_delete_service_account_token",
     "grafana_acknowledge_alert",
+    "send_webhook_notification",
+    "dispatch_webhook",
+    "trigger_webhook",
+    "test_webhook_target",
+    "send_xmatters_notification",
+    "trigger_xmatters_flow",
+    "xmatters_create_incident",
+    "xmatters_page_on_call",
+    "xmatters_update_incident",
+    "xmatters_terminate_event",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
@@ -118,6 +128,22 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .skip(1)
             .any(|tok| GRAFANA_MUTATING_VERB_TOKENS.contains(&tok));
+    }
+    if lower.starts_with("webhook_")
+        || lower.starts_with("webhook-")
+        || lower.starts_with("xmatters_")
+        || lower.starts_with("xmatters-")
+    {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .skip(1)
+            .any(|tok| {
+                GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
+                    || matches!(
+                        tok,
+                        "send" | "dispatch" | "trigger" | "page" | "terminate" | "mitigate"
+                    )
+            });
     }
     false
 }
