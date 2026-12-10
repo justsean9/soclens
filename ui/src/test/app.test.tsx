@@ -605,18 +605,22 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
     await user.click(screen.getByText("Queue & Closeout"));
 
+    // Open compact Filters popover & verify faceted dropdowns
+    await user.click(await screen.findByRole("button", { name: /^Filters$/i }));
     await waitFor(() => expect(screen.getByLabelText("Tenant / FI")).toBeTruthy());
     expect(screen.getByLabelText("AI Verdict")).toBeTruthy();
     expect(screen.getByLabelText("Queue Timeframe")).toBeTruthy();
 
+    // Filter by Tenant / FI and verify removable active-filter chip + count badge
+    await user.selectOptions(screen.getByLabelText("Tenant / FI"), "contoso-prod");
+    expect(screen.getByTestId("active-filter-count")).toHaveTextContent("1");
+    expect(screen.getByTestId("active-filter-chips")).toHaveTextContent("Tenant: contoso-prod");
+    expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
+    expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
+
     // Columns & View popover
     await user.click(screen.getByRole("button", { name: /Columns & View/i }));
     expect(screen.getByText("Visible Columns")).toBeTruthy();
-
-    // Filter by Tenant / FI
-    await user.selectOptions(screen.getByLabelText("Tenant / FI"), "contoso-prod");
-    expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
-    expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));
