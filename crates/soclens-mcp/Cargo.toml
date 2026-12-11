@@ -6,7 +6,19 @@ license.workspace = true
 description = "Standalone fail-closed read-only SOC Model Context Protocol (MCP) server powered by soclens-guards."
 
 [dependencies]
+chrono = { workspace = true }
 clap = { workspace = true }
+percent-encoding = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+soclens-connectors = { path = "../soclens-connectors" }
+soclens-core = { path = "../soclens-core" }
 soclens-guards = { path = "../soclens-guards" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+url = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
