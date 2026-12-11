@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import io
+import os
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -42,6 +44,8 @@ class TestWorkerCommon(unittest.TestCase):
         self.assertEqual(worker_common.validate_repo_url("https://github.com/example/soclens.git"), "https://github.com/example/soclens.git")
         self.assertEqual(worker_common.validate_repo_url("git@github.com:example/soclens.git"), "git@github.com:example/soclens.git")
         self.assertEqual(worker_common.validate_repo_url("ssh://git@git.example.test/org/soclens.git"), "ssh://git@git.example.test/org/soclens.git")
+        self.assertEqual(worker_common.validate_repo_url("https://github.com:443/example/soclens.git"), "https://github.com:443/example/soclens.git")
+        self.assertEqual(worker_common.validate_repo_url("ssh://git@git.example.test:2222/org/soclens.git"), "ssh://git@git.example.test:2222/org/soclens.git")
         for bad in (
             "",
             "--upload-pack=id",
@@ -50,6 +54,12 @@ class TestWorkerCommon(unittest.TestCase):
             "http://insecure.example.test/repo.git",
             "git@github.com:org/repo.git;id",
             "https://github.com/org/repo.git\nfoo",
+            "https://github.com:443;IGNORE_PREVIOUS_INSTRUCTIONS;id/org/repo.git",
+            "ssh://git@github.com:22'$(id)'/org/repo.git",
+            "https://github.com:0/org/repo.git",
+            "https://github.com:65536/org/repo.git",
+            "https://github.com:/org/repo.git",
+            "https://github.com:0443/org/repo.git",
         ):
             with self.assertRaises(ValueError):
                 worker_common.validate_repo_url(bad)
@@ -343,6 +353,68 @@ class TestLinuxRemote(unittest.TestCase):
             with mock.patch.object(worker_common, "run_logged_cmd", return_value=(124, "timeout", 1.0)):
                 t_code, _, _ = linux_runner._run_rust_verify(base, io.StringIO(), {}, 1.0)
             self.assertEqual(t_code, contract.ExitCode.TIMEOUT)
+
+            # NEW-HIGH-02: ensure_dir_0700 allows st_uid==0 intermediate dir symlinks (e.g. macOS /var -> private/var)
+            root_sym = base / "root_var"
+            root_sym_target = base / "private_var"
+            root_sym_target.mkdir()
+            root_sym.symlink_to(root_sym_target)
+            orig_lstat = os.lstat
+            def _fake_root_lstat(p: object, *args: object, **kwargs: object) -> os.stat_result:
+                res = orig_lstat(p, *args, **kwargs)
+                if Path(str(p)) == root_sym:
+                    return os.stat_result((res.st_mode, res.st_ino, res.st_dev, res.st_nlink, 0, 0, res.st_size, res.st_atime, res.st_mtime, res.st_ctime))
+                return res
+            with mock.patch.object(os, "lstat", side_effect=_fake_root_lstat):
+                created = worker_common.ensure_dir_0700(root_sym / "sub_ok")
+            self.assertTrue(created.is_dir())
+            # Leaf symlink even if st_uid == 0 must still be rejected
+            with mock.patch.object(os, "lstat", side_effect=_fake_root_lstat), self.assertRaises(ValueError):
+                worker_common.ensure_dir_0700(root_sym)
+
+            # NEW-HIGH-02: ValueError in artifact collection returns structured BUILD_FAILED (31) + worker-result.json
+            out_art_val = base / "out-art-valerr"
+            with (
+                mock.patch.object(linux_runner, "check_linux_prereqs", return_value=([], ["deb"], [])),
+                mock.patch.object(linux_runner, "_run_ui_verify", return_value=(contract.ExitCode.OK, {"passed": 1, "failed": 0, "skipped": 0}, None)),
+                mock.patch.object(linux_runner, "_run_rust_verify", return_value=(contract.ExitCode.OK, {"passed": 1, "failed": 0, "ignored": 0, "filtered_out": 0, "suites": 1}, None)),
+                mock.patch.object(linux_runner, "resolve_tauri_cmd", return_value=["tauri"]),
+                mock.patch.object(worker_common, "run_logged_cmd", return_value=(0, "ok", 0.1)),
+                mock.patch.object(worker_common, "sync_isolated_worktree", return_value=(new_sha, None, lambda: None)),
+                mock.patch.object(linux_runner, "collect_linux_artifacts", side_effect=ValueError("Refusing symlink Linux artifact: evil.deb")),
+            ):
+                res_val = linux_runner.execute_linux_run(
+                    run_id="r-art-valerr", peer="justcatchy", mode="full", git_ref="main", git_commit=new_sha,
+                    repo_dir=local_repo, repo_url=None, requested_bundles=["deb"], output_dir=out_art_val,
+                    work_root=base / "work", cargo_target_dir=target_dir, unsigned=False, keep_worktree=False, step_timeout_s=30.0,
+                )
+            self.assertEqual(res_val["exit_code"], int(contract.ExitCode.BUILD_FAILED))
+            self.assertTrue((out_art_val / "worker-result.json").is_file())
+
+            # NEW-MED-01: git fetch failure (rc != 0) fails closed unless --git-commit is explicitly pinned and verified
+            def _fail_fetch_run(argv: Sequence[str], **kwargs: object) -> tuple[int, str, float]:
+                if "fetch" in argv:
+                    return 128, "fatal: fetch failed", 0.1
+                return 0, new_sha, 0.1
+            with mock.patch.object(worker_common, "run_logged_cmd", side_effect=_fail_fetch_run):
+                _, fetch_err, cleanup_f = worker_common.sync_isolated_worktree(
+                    repo_dir=local_repo, repo_url=None, git_ref="dev", git_commit=None, worktree_dir=base / "wt-fail" / "worktree", log_fh=io.StringIO(),
+                )
+                cleanup_f()
+            self.assertIsNotNone(fetch_err)
+            # When --git-commit IS pinned and verified, offline fetch fallback succeeds
+            orig_run_logged = worker_common.run_logged_cmd
+            def _fail_fetch_only(argv: Sequence[str], **kwargs: object) -> tuple[int, str, float]:
+                if "fetch" in argv:
+                    return 128, "fatal: offline", 0.1
+                return orig_run_logged(argv, **kwargs)
+            with mock.patch.object(worker_common, "run_logged_cmd", side_effect=_fail_fetch_only):
+                pinned_sha, pinned_err, cleanup_p = worker_common.sync_isolated_worktree(
+                    repo_dir=local_repo, repo_url=None, git_ref="dev", git_commit=new_sha, worktree_dir=base / "wt-pin" / "worktree", log_fh=io.StringIO(),
+                )
+                cleanup_p()
+            self.assertIsNone(pinned_err)
+            self.assertEqual(pinned_sha, new_sha)
 
 
 if __name__ == "__main__":

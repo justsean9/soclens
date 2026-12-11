@@ -69,12 +69,26 @@ def validate_repo_url(url: str) -> str:
         parsed = urllib.parse.urlparse(url)
         if not parsed.hostname or not _HOST_RE.fullmatch(parsed.hostname):
             raise ValueError("Repo URL hostname is invalid")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("Repo URL port is invalid") from exc
+        if port is not None and not (1 <= port <= 65535):
+            raise ValueError("Repo URL port is out of range")
         if parsed.password is not None or parsed.params or parsed.query or parsed.fragment:
             raise ValueError("Repo URL must not embed password, params, query, or fragment")
         if parsed.scheme == "https" and parsed.username is not None:
             raise ValueError("HTTPS repo URL must not embed credentials")
         if parsed.username is not None and not _USER_RE.fullmatch(parsed.username):
             raise ValueError("Repo URL username is invalid")
+        expected_hostport = f"{parsed.hostname}:{port}" if port is not None else parsed.hostname
+        netloc_user, sep, netloc_hostport = parsed.netloc.rpartition("@")
+        if (
+            sep != ("@" if parsed.username is not None else "")
+            or netloc_user != (parsed.username or "")
+            or netloc_hostport.lower() != expected_hostport
+        ):
+            raise ValueError("Repo URL netloc is invalid")
         path = parsed.path or ""
         if not path.startswith("/") or not _URL_PATH_RE.fullmatch(path) or ".." in path.split("/"):
             raise ValueError("Repo URL path contains invalid characters or traversal")
@@ -180,10 +194,13 @@ def resolve_tauri_cmd(worktree_dir: Path, *, env: Mapping[str, str] | None = Non
     return None
 
 
+def _is_trusted_root_dir_symlink(cur: Path, st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) and st.st_uid == 0 and os.path.isdir(cur)
+
+
 def _check_no_user_symlinks(path: Path) -> None:
-    """Reject symlink target or any user-owned symlink ancestor component."""
+    """Reject symlink target or any non-root/non-dir symlink ancestor component."""
     abs_path = Path(os.path.abspath(str(path)))
-    uid = os.getuid() if hasattr(os, "getuid") else None
     cur = Path(abs_path.anchor) if abs_path.anchor else Path(".")
     parts = abs_path.parts[1:] if abs_path.anchor else abs_path.parts
     for idx, part in enumerate(parts):
@@ -192,23 +209,30 @@ def _check_no_user_symlinks(path: Path) -> None:
             st = os.lstat(cur)
         except FileNotFoundError:
             break
-        if stat.S_ISLNK(st.st_mode) and (idx == len(parts) - 1 or uid is None or st.st_uid == uid):
+        if stat.S_ISLNK(st.st_mode):
+            if idx < len(parts) - 1 and _is_trusted_root_dir_symlink(cur, st):
+                continue
             raise ValueError(f"Refusing symlink path component: {contract.redact_text(str(cur))}")
 
 
 def ensure_dir_0700(path: Path) -> Path:
-    """Create directory tree with 0700 permissions on every newly created parent and leaf, rejecting symlinks."""
+    """Create directory tree with 0700 permissions on every newly created parent and leaf, rejecting untrusted symlinks."""
     _check_no_user_symlinks(path)
     abs_path = Path(os.path.abspath(str(path)))
     cur = Path(abs_path.anchor) if abs_path.anchor else Path(".")
     parts = abs_path.parts[1:] if abs_path.anchor else abs_path.parts
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = cur / part
-        if cur.is_symlink():
-            raise ValueError(f"Refusing symlink directory: {contract.redact_text(str(cur))}")
-        if not cur.exists():
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
             os.mkdir(cur, 0o700)
             os.chmod(cur, 0o700)
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            if idx < len(parts) - 1 and _is_trusted_root_dir_symlink(cur, st):
+                continue
+            raise ValueError(f"Refusing symlink directory: {contract.redact_text(str(cur))}")
     st = os.lstat(abs_path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Invalid directory path: {contract.redact_text(str(abs_path))}")
@@ -464,6 +488,8 @@ def sync_isolated_worktree(
                     resolved_sha = sha.lower()
             elif repo_url is not None:
                 return None, f"git fetch failed for {contract.redact_text(repo_url)}", _cleanup
+            elif not git_commit:
+                return None, f"git fetch failed for {fetch_target} ref '{git_ref}'", _cleanup
         if resolved_sha is None:
             resolved_sha = _resolve_local_git_ref(effective_repo_dir, git_ref, log_fh, timeout_s, env=env)
         if resolved_sha is None:
@@ -480,6 +506,10 @@ def sync_isolated_worktree(
         if rc != 0:
             return None, f"git clone failed for {contract.redact_text(repo_url)}", _cleanup
         f_rc, _, _ = run_logged_cmd(["git", "-C", str(worktree_dir), "fetch", "--depth", "1", "origin", git_ref], cwd=None, log_fh=log_fh, env=env, timeout_s=timeout_s)
+        if f_rc == 124:
+            return None, "git fetch timed out", _cleanup
+        if f_rc != 0 and not git_commit:
+            return None, f"git fetch failed for {contract.redact_text(repo_url)}", _cleanup
         co_ref = "FETCH_HEAD" if f_rc == 0 else git_ref
         rc, _, _ = run_logged_cmd(["git", "-C", str(worktree_dir), "checkout", "--detach", co_ref], cwd=None, log_fh=log_fh, env=env, timeout_s=timeout_s)
         if rc != 0:

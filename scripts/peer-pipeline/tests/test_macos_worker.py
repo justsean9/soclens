@@ -409,6 +409,33 @@ class TestMacosDispatch(unittest.TestCase):
                     )
                 self.assertEqual(r_to["exit_code"], int(contract.ExitCode.TIMEOUT))
 
+            # NEW-HIGH-02: ValueError during artifact collection finalizes structured BUILD_FAILED (31)
+            with mock.patch.object(macos_worker.shutil, "which", return_value="/usr/bin/fake"), mock.patch.object(
+                macos_worker.worker_common.shutil, "which", return_value="/usr/bin/fake"
+            ), mock.patch.object(macos_worker.subprocess, "run", side_effect=_rec_run), mock.patch.object(
+                macos_worker, "_collect_and_verify_artifacts", side_effect=ValueError("Refusing symlink macOS artifact: evil.dmg")
+            ):
+                out_art_err = root / "o_art_err"
+                r_art = macos_worker.run_macos_worker(
+                    run_id="r-art-err", git_ref="dev", mode="full", output_dir=out_art_err, bundles=["dmg"],
+                    repo_dir=repo_dir, unsigned=True, platform_name="darwin", cache_root=root / "cache",
+                )
+                self.assertEqual(r_art["exit_code"], int(contract.ExitCode.BUILD_FAILED))
+                self.assertTrue((out_art_err / "worker-result.json").is_file())
+
+            # NEW-MED-01: git fetch rc != 0 fails closed as GIT_SYNC_FAILED (30) when git_commit is not pinned
+            def _fetch_fail(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                if "fetch" in argv:
+                    return _cp(128, "", "fatal: could not read from remote repository")
+                return _rec_run(argv, **kwargs)
+            with mock.patch.object(macos_worker.subprocess, "run", side_effect=_fetch_fail):
+                sc_fail, _, _, _, err_fail = macos_worker.sync_git_worktree(
+                    run_id="r-fetch-fail", git_ref="dev", git_commit=None, repo_url=None,
+                    repo_dir=repo_dir, env={}, logs=[], cache_root=root / "cache",
+                )
+            self.assertEqual(sc_fail, int(contract.ExitCode.GIT_SYNC_FAILED))
+            self.assertIsNotNone(err_fail)
+
 
 if __name__ == "__main__":
     unittest.main()

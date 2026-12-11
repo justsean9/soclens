@@ -368,12 +368,19 @@ class TestPeerClientAndEvaluators(unittest.TestCase):
             "\x1b]52;c;ZXZpbA==\x07\x1b[31mAPPLE_CERTIFICATE=BASE64P12DATA "
             "CSC_LINK=file_secret_p12 API_SERVER_KEY=srvsecret123 GITHUB_TOKEN=mytok999 "
             "AWS_SECRET_ACCESS_KEY=awssec42 ssh://git:sshpw99@host.example.test/r "
-            "socks5://u:sockpw@proxy.example.test:1080 "
-            '{\"password\": \"esc_pw_77\"} --key clisecret --password clipw unlock-keychain -p kcpw\r\n'
+            "socks5://u:***@proxy.example.test:1080 "
+            r'{\"password\": \"esc_pw_77\", \"user\": \"alice\"} '
+            "token=tok111 my-token=tok222 secret=sec333 api-secret=sec444 cert=crt555 my-cert=crt666 "
+            "--key clisecret --password clipw --token clitok --secret clisec --cert clicert unlock-keychain -p kcpw\r\n"
         )
         red = contract.redact_text(sample)
-        for leaked in ("BASE64P12DATA", "file_secret_p12", "srvsecret123", "mytok999", "awssec42", "sshpw99", "sockpw", "esc_pw_77", "clisecret", "clipw", "kcpw", "\x1b", "\r"):
+        for leaked in (
+            "BASE64P12DATA", "file_secret_p12", "srvsecret123", "mytok999", "awssec42",
+            "sshpw99", "sockpw", "esc_pw_77", "tok111", "tok222", "sec333", "sec444",
+            "crt555", "crt666", "clisecret", "clipw", "clitok", "clisec", "clicert", "kcpw", "\x1b", "\r",
+        ):
             self.assertNotIn(leaked, red)
+        self.assertIn("alice", red)
         meta_obj = contract.redact_value({
             "token_env": "raw_secret_val", "password_hint": "raw_pw_val",
             "key_env": "HERMES_PEER_MACBOOK_KEY", "key_present": True,
@@ -426,6 +433,23 @@ class TestPeerClientAndEvaluators(unittest.TestCase):
         k2 = contract.safe_idempotency_key("linux", "a" * 124 + "2222")
         self.assertNotEqual(k1, k2)
         self.assertLessEqual(len(k1), 128)
+
+        # NEW-MED-03: validate_worker_result rejects non-finite nested floats and status/exit_code contradictions
+        base_res = {
+            "schema": "peer_worker_result", "schema_version": "1.0", "run_id": "r-val-1",
+            "role": "linux", "exit_code": 0, "status": "ok", "duration_s": 1.0,
+            "steps": [{"name": "build", "status": "ok", "duration_s": 0.5}],
+            "metrics": {"rss_mb": 128.0},
+        }
+        self.assertEqual(contract.validate_worker_result(base_res)["status"], "ok")
+        for bad_res in (
+            {**base_res, "steps": [{"name": "build", "duration_s": float("nan")}]},
+            {**base_res, "metrics": {"rss_mb": float("inf")}},
+            {**base_res, "exit_code": 0, "status": "failed"},
+            {**base_res, "exit_code": 31, "status": "ok"},
+        ):
+            with self.assertRaises(ValueError):
+                contract.validate_worker_result(bad_res)
 
 
 if __name__ == "__main__":

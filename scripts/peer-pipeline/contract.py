@@ -60,14 +60,14 @@ _REDACT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
             r"HERMES_PEER_[A-Z0-9_]+_KEY|API_SERVER_KEY|APPLE_CERTIFICATE(?:_PASSWORD)?|CSC_LINK|CSC_KEY_PASSWORD|"
             r"[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|"
             r"client[_-]?secret|signing[_-]?key|private[_-]?key|keychain[_-]?password|password|passwd|passphrase|"
-            r"_token|_secret|_cert(?:ificate)?)[A-Za-z0-9_.-]*"
-            r")(\\?[\"']?\s*[:=]\s*)(\\?\"(?:[^\"\\]|\\.)*\\?\"|'[^']*'|[^\s,;}\]]+)"
+            r"(?:[A-Za-z0-9_.-]*[_-])?(?:token|secret|cert(?:ificate)?))[A-Za-z0-9_.-]*"
+            r")(\\?[\"']?\s*[:=]\s*)(\\?\"(?:[^\"\\]|\\[^\"])*\\?\"|'[^']*'|[^\s,;}\]]+)"
         ),
         r"\1\2[REDACTED]",
     ),
     (
         re.compile(
-            r"(?i)((?:--(?:api-?key|token|secret|password|passwd|passphrase|key|signing-key|certificate)|unlock-keychain\s+-p)\s+)"
+            r"(?i)((?:--(?:api-?key|token|secret|password|passwd|passphrase|key|signing-key|certificate|cert)|unlock-keychain\s+-p)\s+)"
             r"(\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
         ),
         r"\1[REDACTED]",
@@ -217,6 +217,17 @@ def extract_framed_json(text: str) -> dict[str, Any]:
     return last_obj
 
 
+def _assert_finite_numbers(value: Any, path: str = "payload") -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Non-finite float in worker result at {path}: {value!r}")
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            _assert_finite_numbers(v, f"{path}.{k}")
+    elif isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            _assert_finite_numbers(item, f"{path}[{idx}]")
+
+
 def validate_worker_result(
     payload: Any,
     *,
@@ -226,11 +237,20 @@ def validate_worker_result(
     """Strictly validate a remote peer_worker_result payload before trusting its fields."""
     if not isinstance(payload, Mapping) or payload.get("schema") != "peer_worker_result":
         raise ValueError("Worker result must be a JSON object with schema='peer_worker_result'")
+    _assert_finite_numbers(payload)
     if payload.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"Unsupported worker result schema_version: {payload.get('schema_version')!r}")
     raw_code = payload.get("exit_code")
     if isinstance(raw_code, bool) or not isinstance(raw_code, int) or raw_code not in _VALID_EXIT_CODES:
         raise ValueError(f"Invalid worker exit_code: {raw_code!r}")
+    if "status" in payload:
+        status_val = payload.get("status")
+        if not isinstance(status_val, str) or not status_val.strip():
+            raise ValueError(f"Invalid worker status: {status_val!r}")
+        if raw_code == int(ExitCode.OK) and status_val != "ok":
+            raise ValueError(f"Worker status/exit_code contradiction: status={status_val!r}, exit_code={raw_code}")
+        if raw_code != int(ExitCode.OK) and status_val == "ok":
+            raise ValueError(f"Worker status/exit_code contradiction: status={status_val!r}, exit_code={raw_code}")
     run_id = payload.get("run_id")
     if not isinstance(run_id, str) or (expected_run_id is not None and run_id != expected_run_id):
         raise ValueError(f"Worker run_id mismatch: {run_id!r}")
@@ -248,6 +268,11 @@ def validate_worker_result(
     steps = payload.get("steps", [])
     if not isinstance(steps, list) or not all(isinstance(s, Mapping) for s in steps):
         raise ValueError("Worker field 'steps' must be a list of objects")
+    for idx, step in enumerate(steps):
+        if "duration_s" in step:
+            sdur = step["duration_s"]
+            if isinstance(sdur, bool) or not isinstance(sdur, (int, float)) or not math.isfinite(float(sdur)) or float(sdur) < 0:
+                raise ValueError(f"Invalid step duration_s at steps[{idx}]: {sdur!r}")
     artifacts = payload.get("artifacts", [])
     if not isinstance(artifacts, list) or not all(isinstance(a, Mapping) for a in artifacts):
         raise ValueError("Worker field 'artifacts' must be a list of objects")

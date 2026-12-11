@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import math
 import re
@@ -167,54 +168,23 @@ def sync_git_worktree(
     repo_dir: Path | None, env: Mapping[str, str], logs: list[str],
     cache_root: Path | None = None, timeout_s: float = 300.0,
 ) -> tuple[int, Path | None, str | None, bool, str | None]:
-    """Sync exact git_ref/git_commit into an isolated 0700 worktree directory."""
+    """Sync exact git_ref/git_commit into an isolated 0700 worktree directory via worker_common."""
     base_cache = (Path.home() / ".cache" / "soclens-peer-builds") if cache_root is None else cache_root
     run_root = _ensure_dir_0700(base_cache / run_id)
     worktree = run_root / "worktree"
-    if worktree.is_symlink():
-        worktree.unlink()
-    elif worktree.exists():
-        shutil.rmtree(worktree)
-
     eff_repo = repo_dir if (repo_dir is not None or repo_url is not None) else worker_common.default_repo_dir()
-    used_git_worktree = False
-    if eff_repo is not None and (eff_repo / ".git").exists():
-        used_git_worktree = True
-        fetch_target = repo_url
-        if fetch_target is None and _run_cmd(["git", "-C", str(eff_repo), "remote", "get-url", "origin"], env=env, timeout_s=15.0, logs=logs)[0] == 0:
-            fetch_target = "origin"
-        target_ref = git_ref
-        if fetch_target is not None:
-            fc, _, fe, _ = _run_cmd(["git", "-C", str(eff_repo), "fetch", "--no-tags", fetch_target, git_ref], env=env, timeout_s=timeout_s, logs=logs)
-            if fc == int(contract.ExitCode.TIMEOUT):
-                return int(contract.ExitCode.TIMEOUT), worktree, None, used_git_worktree, "git fetch timed out"
-            if fc == 0:
-                target_ref = "FETCH_HEAD"
-            elif repo_url is not None:
-                return int(contract.ExitCode.GIT_SYNC_FAILED), worktree, None, used_git_worktree, f"git fetch failed: {contract.redact_text(fe.strip())}"
-        wc, _, we, _ = _run_cmd(["git", "-C", str(eff_repo), "worktree", "add", "--detach", str(worktree), target_ref], env=env, timeout_s=timeout_s, logs=logs)
-        if wc != 0:
-            return _step_code(wc, contract.ExitCode.GIT_SYNC_FAILED), worktree, None, used_git_worktree, f"git worktree add failed: {contract.redact_text(we.strip())}"
-    elif repo_url:
-        _ensure_dir_0700(worktree)
-        for argv in (
-            ["git", "-C", str(worktree), "init", "--quiet"],
-            ["git", "-C", str(worktree), "fetch", "--depth", "1", repo_url, git_ref],
-            ["git", "-C", str(worktree), "checkout", "--detach", "FETCH_HEAD"],
-        ):
-            rc, _, re_err, _ = _run_cmd(argv, env=env, timeout_s=timeout_s, logs=logs)
-            if rc != 0:
-                return _step_code(rc, contract.ExitCode.GIT_SYNC_FAILED), worktree, None, False, f"git sync failed: {contract.redact_text(re_err.strip())}"
-    else:
-        return int(contract.ExitCode.GIT_SYNC_FAILED), None, None, False, "Either --repo-dir (existing git repo) or --repo-url must be provided"
-
-    hc, h_out, h_err, _ = _run_cmd(["git", "-C", str(worktree), "rev-parse", "HEAD"], env=env, timeout_s=30.0, logs=logs)
-    if hc != 0 or not h_out.strip():
-        return int(contract.ExitCode.GIT_SYNC_FAILED), worktree, None, used_git_worktree, f"git rev-parse HEAD failed: {contract.redact_text(h_err.strip())}"
-    resolved = h_out.strip().lower()
-    if git_commit and not resolved.startswith(git_commit.lower()):
-        return int(contract.ExitCode.GIT_SYNC_FAILED), worktree, resolved, used_git_worktree, f"Checked-out commit {resolved} does not match expected --git-commit {git_commit}"
-    return int(contract.ExitCode.OK), worktree, resolved, used_git_worktree, None
+    used_git_worktree = bool(eff_repo is not None and (eff_repo / ".git").exists())
+    log_buf = io.StringIO()
+    head_sha, sync_err, _ = worker_common.sync_isolated_worktree(
+        repo_dir=repo_dir, repo_url=repo_url, git_ref=git_ref, git_commit=git_commit,
+        worktree_dir=worktree, log_fh=log_buf, env=env, timeout_s=timeout_s,
+    )
+    if log_buf.getvalue().strip():
+        logs.extend(log_buf.getvalue().splitlines())
+    if sync_err is not None or head_sha is None:
+        code = int(contract.ExitCode.TIMEOUT) if (sync_err and "timed out" in sync_err) else int(contract.ExitCode.GIT_SYNC_FAILED)
+        return code, worktree, head_sha, used_git_worktree, sync_err or "git_sync failed"
+    return int(contract.ExitCode.OK), worktree, head_sha, used_git_worktree, None
 
 
 def _cleanup_worktree(worktree: Path | None, repo_dir: Path | None, used_git_worktree: bool, env: Mapping[str, str], logs: list[str]) -> None:
@@ -413,10 +383,17 @@ def run_macos_worker(
             return _finalize(_step_code(tc, contract.ExitCode.BUILD_FAILED))
 
         t0 = time.monotonic()
-        vc, artifacts, sign_res, v_warn, v_err = _collect_and_verify_artifacts(
-            worktree=worktree, output_dir=out_dir, bundles=bundles, unsigned=unsigned,
-            notarize=notarize, env=signing_env, logs=logs,
-        )
+        try:
+            vc, artifacts, sign_res, v_warn, v_err = _collect_and_verify_artifacts(
+                worktree=worktree, output_dir=out_dir, bundles=bundles, unsigned=unsigned,
+                notarize=notarize, env=signing_env, logs=logs,
+            )
+        except (OSError, ValueError) as exc:
+            vc = int(contract.ExitCode.BUILD_FAILED)
+            artifacts = []
+            sign_res = {"mode": "unsigned" if unsigned else "signed", "verified": False}
+            v_warn = []
+            v_err = [f"macOS artifact collection failed: {contract.redact_text(str(exc))}"]
         signing_meta.update(sign_res)
         warnings.extend(v_warn)
         errors.extend(v_err)

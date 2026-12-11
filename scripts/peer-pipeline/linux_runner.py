@@ -278,12 +278,15 @@ def _run_tauri_bundle(
     rc, _, _ = worker_common.run_logged_cmd(cmd, cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s)
     if rc != 0:
         return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), [], "Linux Tauri GUI build failed"
-    artifacts = collect_linux_artifacts(
-        cargo_target_dir=cargo_target_dir,
-        artifacts_dir=artifacts_dir,
-        bundles=effective_bundles,
-        no_bundle=no_bundle,
-    )
+    try:
+        artifacts = collect_linux_artifacts(
+            cargo_target_dir=cargo_target_dir,
+            artifacts_dir=artifacts_dir,
+            bundles=effective_bundles,
+            no_bundle=no_bundle,
+        )
+    except (OSError, ValueError) as exc:
+        return contract.ExitCode.BUILD_FAILED, [], f"Linux artifact collection failed: {contract.redact_text(str(exc))}"
     if not artifacts:
         return contract.ExitCode.BUILD_FAILED, [], "Tauri build completed but produced zero Linux artifacts"
     return contract.ExitCode.OK, artifacts, None
