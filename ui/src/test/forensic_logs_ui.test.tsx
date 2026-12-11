@@ -53,7 +53,7 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
   it("removes duplicate Refresh control while preserving stream pills, live toggle, and exports", async () => {
     render(<ForensicLogsView timezone="UTC" />);
 
-    const table = screen.getByRole("table");
+    const table = screen.getByRole("grid", { name: "Forensic audit log events" });
     await within(table).findByText("spl.guard.blocked");
 
     expect(screen.queryByRole("button", { name: /^refresh$/i })).not.toBeInTheDocument();
@@ -74,7 +74,7 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
     const user = userEvent.setup();
     render(<ForensicLogsView timezone="UTC" />);
 
-    const table = screen.getByRole("table");
+    const table = screen.getByRole("grid", { name: "Forensic audit log events" });
     const actionEl = await within(table).findByText("spl.guard.blocked");
 
     const firstRow = actionEl.closest("tr");
@@ -97,12 +97,12 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
     expect(detailedBtn).toHaveAttribute("aria-pressed", "true");
     expect(summaryEl.className).toContain("whitespace-normal");
 
-    const expandButtons = within(table).getAllByRole("button", { name: "Expand inline detail" });
+    const expandButtons = within(table).getAllByRole("button", { name: /^Expand inline detail/i });
     expect(expandButtons[0]).toHaveAttribute("aria-expanded", "false");
     await user.click(expandButtons[0]);
 
     expect(
-      within(table).getByRole("button", { name: "Collapse inline detail" }),
+      within(table).getByRole("button", { name: /^Collapse inline detail/i }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("region", { name: "Inline forensic JSON for aud_201" })).toBeInTheDocument();
   });
@@ -116,7 +116,7 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
     });
 
     render(<ForensicLogsView timezone="UTC" />);
-    const table = screen.getByRole("table");
+    const table = screen.getByRole("grid", { name: "Forensic audit log events" });
     await within(table).findByText("spl.guard.blocked");
 
     await user.click(screen.getByRole("tab", { name: /2\. Detail & Payload/i }));

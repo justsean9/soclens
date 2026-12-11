@@ -1,56 +1,99 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Filter } from "lucide-react";
+import { AlertCircle, Check, Copy, Filter } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { JsonCodeBlock } from "../../components/ui/JsonCodeBlock";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import type { ForensicAuditLog } from "../../types";
-import type { LogStreamKind } from "./LogsFilterBar";
+import type { NormalizedLogEntry } from "./logUtils";
 
-export interface NormalizedLogEntry {
-  raw: ForensicAuditLog;
-  id: string;
-  stream: Exclude<LogStreamKind, "ALL">;
-  level: "INFO" | "WARN" | "ERROR" | "BLOCKED" | "AUDIT";
-  blocked: boolean;
-  service: string;
-  module: string;
-  runId: string;
-  formattedTime: string;
-  ocsf: Record<string, unknown>;
-}
+export type { NormalizedLogEntry };
 
 interface ForensicInspectorProps {
   entry: NormalizedLogEntry | null;
   onFilterByRunId: (runId: string) => void;
 }
 
+type CopyTarget = "raw" | "ocsf";
+
+interface CopyState {
+  target: CopyTarget;
+  status: "copied" | "failed";
+}
+
+const COPY_FEEDBACK_MS = 1600;
+
 export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorProps) {
   const [tab, setTab] = useState<"overview" | "payload" | "raw">("overview");
-  const [copiedTarget, setCopiedTarget] = useState<"raw" | "ocsf" | null>(null);
+  const [copyState, setCopyState] = useState<CopyState | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copySeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  function clearCopyTimer() {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      clearCopyTimer();
     };
   }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    setCopyState(null);
+    clearCopyTimer();
+  }, [entry?.id]);
 
   if (!entry) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        Select a forensic audit record on the left to inspect provenance, detail payload, and raw JSON.
+        Select a forensic audit record to inspect provenance, detail payload, and raw JSON.
       </div>
     );
   }
 
-  function copyPayload(target: "raw" | "ocsf", payload: unknown) {
-    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
-    setCopiedTarget(target);
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopiedTarget(null), 1400);
+  async function copyPayload(target: CopyTarget, payload: unknown) {
+    const seq = ++copySeqRef.current;
+    clearCopyTimer();
+
+    const hasClipboard =
+      typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
+
+    if (!hasClipboard) {
+      setCopyState({ target, status: "failed" });
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current && copySeqRef.current === seq) setCopyState(null);
+        copyTimerRef.current = null;
+      }, COPY_FEEDBACK_MS);
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      if (!mountedRef.current || copySeqRef.current !== seq) return;
+      setCopyState({ target, status: "copied" });
+    } catch {
+      if (!mountedRef.current || copySeqRef.current !== seq) return;
+      setCopyState({ target, status: "failed" });
+    }
+
+    clearCopyTimer();
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current && copySeqRef.current === seq) setCopyState(null);
+      copyTimerRef.current = null;
+    }, COPY_FEEDBACK_MS);
   }
+
+  const rawStatus = copyState?.target === "raw" ? copyState.status : "idle";
+  const ocsfStatus = copyState?.target === "ocsf" ? copyState.status : "idle";
 
   const kvItems: [string, string][] = [
     ["Timestamp", entry.formattedTime],
@@ -67,17 +110,27 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
     ["Audit Entry ID", entry.id],
   ];
 
+  const liveAnnouncement =
+    copyState?.status === "copied"
+      ? copyState.target === "ocsf"
+        ? "OCSF JSON copied to clipboard"
+        : "Raw JSON copied to clipboard"
+      : copyState?.status === "failed"
+        ? "Clipboard copy failed"
+        : "";
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2">
         <div className="min-w-0">
           <strong className="block truncate text-xs text-bright">
-            Forensic Inspector — {entry.raw.action} ({entry.id.slice(0, 12)})
+            Forensic Inspector — {entry.raw.action} ({(entry.id || "").slice(0, 12)})
           </strong>
         </div>
         <div className="flex items-center gap-1.5">
           {entry.runId && (
             <Button
+              type="button"
               size="xs"
               variant="cyan"
               className="sl-win98-btn"
@@ -88,18 +141,30 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
             </Button>
           )}
           <Button
+            type="button"
             size="xs"
-            variant="outline"
+            variant={rawStatus === "failed" ? "destructive" : "outline"}
             className="sl-win98-btn"
-            onClick={() => copyPayload("raw", entry.raw)}
+            onClick={() => void copyPayload("raw", entry.raw)}
           >
-            {copiedTarget === "raw" ? (
+            {rawStatus === "copied" ? (
               <Check className="h-3 w-3 text-ok-bright" aria-hidden="true" />
+            ) : rawStatus === "failed" ? (
+              <AlertCircle className="h-3 w-3 text-destructive-bright" aria-hidden="true" />
             ) : (
               <Copy className="h-3 w-3" aria-hidden="true" />
             )}
-            {copiedTarget === "raw" ? "Copied" : "Copy Raw JSON"}
+            <span>
+              {rawStatus === "copied"
+                ? "Copied"
+                : rawStatus === "failed"
+                  ? "Copy failed"
+                  : "Copy Raw JSON"}
+            </span>
           </Button>
+          <span role="status" aria-live="polite" className="sr-only">
+            {liveAnnouncement}
+          </span>
         </div>
       </div>
 
@@ -117,21 +182,18 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         </div>
 
         <TabsContent value="overview" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 sm:grid-cols-3">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 sm:grid-cols-3">
             {kvItems.map(([k, v]) => (
-              <div
-                key={k}
-                className="bg-card px-2.5 py-2"
-              >
-                <div className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
+              <div key={k} className="bg-card px-2.5 py-2">
+                <dt className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
                   {k}
-                </div>
-                <div className="mt-0.5 break-all font-mono text-[11px] font-semibold text-bright">
+                </dt>
+                <dd className="mt-0.5 break-all font-mono text-[11px] font-semibold text-bright">
                   {v}
-                </div>
+                </dd>
               </div>
             ))}
-          </div>
+          </dl>
 
           <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <div className="flex items-center justify-between">
@@ -155,17 +217,26 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
             <div className="flex items-center justify-between gap-2">
               <strong className="text-xs text-cyan-bright">OCSF v1.3.0 Canonical Mapping</strong>
               <Button
+                type="button"
                 size="xs"
-                variant="outline"
+                variant={ocsfStatus === "failed" ? "destructive" : "outline"}
                 className="sl-win98-btn h-6 px-2 text-[10.5px]"
-                onClick={() => copyPayload("ocsf", entry.ocsf)}
+                onClick={() => void copyPayload("ocsf", entry.ocsf)}
               >
-                {copiedTarget === "ocsf" ? (
+                {ocsfStatus === "copied" ? (
                   <Check className="h-3 w-3 text-ok-bright" aria-hidden="true" />
+                ) : ocsfStatus === "failed" ? (
+                  <AlertCircle className="h-3 w-3 text-destructive-bright" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3 w-3" aria-hidden="true" />
                 )}
-                {copiedTarget === "ocsf" ? "Copied OCSF" : "Copy OCSF"}
+                <span>
+                  {ocsfStatus === "copied"
+                    ? "Copied OCSF"
+                    : ocsfStatus === "failed"
+                      ? "Copy failed"
+                      : "Copy OCSF"}
+                </span>
               </Button>
             </div>
             <JsonCodeBlock
