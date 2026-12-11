@@ -511,8 +511,8 @@ pub(crate) fn health_card(
         "configured": configured,
         "ok": ok,
         "status": status,
-        "detail": detail,
-        "error": error,
+        "detail": redact_secrets(&detail),
+        "error": redact_secrets(&error),
         "source": source,
     })
 }
@@ -539,10 +539,15 @@ pub async fn test_connector_health_mode_inner(
     state: &AppState,
     live: bool,
 ) -> Result<Vec<serde_json::Value>, String> {
+    let is_admin = crate::commands::rbac::is_caller_admin(state)?;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
-    let db_ctrl_count = state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0);
+    let db_ctrl_count = if is_admin {
+        state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0)
+    } else {
+        0
+    };
 
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let splunk = build_splunk_connector(&settings, &secrets);
@@ -571,9 +576,13 @@ pub async fn test_connector_health_mode_inner(
         "ollama" => "local".into(),
         _ => src_of("rf_llm_api_key"),
     };
-    let (db_ok, db_err) = match state.storage.list_workspaces().await {
-        Ok(_) => (true, String::new()),
-        Err(e) => (false, redact_secrets(&e.to_string())),
+    let (db_ok, db_err) = if is_admin {
+        match state.storage.list_workspaces().await {
+            Ok(_) => (true, String::new()),
+            Err(e) => (false, redact_secrets(&e.to_string())),
+        }
+    } else {
+        (true, String::new())
     };
 
     let (rf_st, sp_st, es_st, s1_st, ai_st) = if !live {

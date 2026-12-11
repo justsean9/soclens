@@ -377,21 +377,117 @@ pub fn is_secret_setting_key(key: &str) -> bool {
         .any(|seg| (seg.starts_with("auth") && !seg.starts_with("author")) || seg.ends_with("auth"))
 }
 
-/// Redact embedded URL userinfo credentials (`user:pass@` or `token@`) while preserving
-/// scheme, host, port, and path.
-pub fn redact_url_userinfo(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(scheme_pos) = trimmed.find("://") {
-        let after_scheme = &trimmed[scheme_pos + 3..];
+fn find_next_scheme_start(slice: &str) -> Option<usize> {
+    let bytes = slice.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = slice[pos..].find("://") {
+        let sep = pos + rel;
+        let mut start = sep;
+        while start > pos {
+            let b = bytes[start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        while start < sep && !bytes[start].is_ascii_alphabetic() {
+            start += 1;
+        }
+        if start < sep {
+            return Some(start);
+        }
+        pos = sep + 3;
+    }
+    None
+}
+
+fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool) -> String {
+    if let Some(scheme_pos) = url.find("://") {
+        let after_scheme = &url[scheme_pos + 3..];
         let auth_end = after_scheme
             .find(['/', '?', '#'])
             .unwrap_or(after_scheme.len());
         let authority = &after_scheme[..auth_end];
         if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if preserve_redacted_user && userinfo.ends_with(":[REDACTED]") {
+                return url.to_string();
+            }
             let host_and_rest = &after_scheme[at_pos + 1..];
-            return format!("{}://[REDACTED]@{host_and_rest}", &trimmed[..scheme_pos]);
+            return format!("{}://[REDACTED]@{host_and_rest}", &url[..scheme_pos]);
         }
-        return trimmed.to_string();
+    }
+    url.to_string()
+}
+
+fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String {
+    if !raw.contains("://") {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut cursor = 0;
+    while let Some(rel) = raw[cursor..].find("://") {
+        let sep = cursor + rel;
+        let mut scheme_start = sep;
+        while scheme_start > cursor {
+            let b = bytes[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        while scheme_start < sep && !bytes[scheme_start].is_ascii_alphabetic() {
+            scheme_start += 1;
+        }
+        if scheme_start == sep {
+            out.push_str(&raw[cursor..sep + 3]);
+            cursor = sep + 3;
+            continue;
+        }
+        let delim_end = raw[sep + 3..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .map(|r| sep + 3 + r)
+            .unwrap_or(raw.len());
+        let next_scheme_end = find_next_scheme_start(&raw[sep + 3..delim_end])
+            .map(|r| sep + 3 + r)
+            .unwrap_or(delim_end);
+        let url_end = delim_end.min(next_scheme_end);
+        out.push_str(&raw[cursor..scheme_start]);
+        out.push_str(&scrub_single_scheme_url(
+            &raw[scheme_start..url_end],
+            preserve_redacted_user,
+        ));
+        cursor = url_end;
+    }
+    out.push_str(&raw[cursor..]);
+    out
+}
+
+/// Scrub embedded `scheme://userinfo@` credentials across arbitrary text (handling multi-URL
+/// lists, quotes/delimiters, bare `token@` userinfo, and nested query/fragment redirect URLs).
+pub fn redact_urls_in_text(raw: &str) -> String {
+    redact_urls_in_text_inner(raw, true)
+}
+
+/// Redact embedded URL userinfo credentials (`user:pass@` or `token@`) while preserving
+/// scheme, host, port, and path, and scrubbing any nested redirect URLs.
+pub fn redact_url_userinfo(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(scheme_sep) = trimmed.find("://") {
+        let auth_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+        if scheme_sep < auth_end {
+            return redact_urls_in_text_inner(trimmed, false);
+        }
+        let authority = &trimmed[..auth_end];
+        let scrubbed_lead = if let Some(at_pos) = authority.rfind('@') {
+            format!("[REDACTED]@{}", &trimmed[at_pos + 1..])
+        } else {
+            trimmed.to_string()
+        };
+        return redact_urls_in_text_inner(&scrubbed_lead, false);
     }
 
     let auth_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
@@ -404,6 +500,12 @@ pub fn redact_url_userinfo(raw: &str) -> String {
 
 pub fn setting_category_for_key(key: &str) -> &'static str {
     let trimmed = key.trim();
+    if trimmed.eq_ignore_ascii_case("grafana_ca_bundle")
+        || trimmed.eq_ignore_ascii_case("salesforce_ca_bundle")
+        || trimmed.eq_ignore_ascii_case("splunk_ca_bundle")
+    {
+        return "network";
+    }
     if let Some(spec) = SETTING_SPECS
         .iter()
         .find(|s| s.key.eq_ignore_ascii_case(trimmed))

@@ -334,3 +334,38 @@ fn redacts_salesforce_session_ids_and_security_tokens_including_streaming() {
     assert!(!streamed.contains(&sf_sec_tok));
     assert!(streamed.contains("end."));
 }
+
+#[test]
+fn redacts_bare_token_quoted_and_nested_redirect_url_userinfo() {
+    let sample = "Probe failed for 'https://tok_secret_987654321@splunk.example.com:8089/services' \
+                  redirecting via https://edge.example.com/r?next=https://nested_tok_abc@loki.example.com:3100/loki";
+    let redacted = redact_secrets(sample);
+    assert!(
+        !redacted.contains("tok_secret_987654321"),
+        "got: {redacted}"
+    );
+    assert!(!redacted.contains("nested_tok_abc"), "got: {redacted}");
+    assert!(
+        redacted.contains("https://[REDACTED]@splunk.example.com:8089/services"),
+        "got: {redacted}"
+    );
+    assert!(
+        redacted.contains("https://[REDACTED]@loki.example.com:3100/loki"),
+        "got: {redacted}"
+    );
+
+    let schemeless = crate::settings_specs::redact_url_userinfo(
+        "proxyuser:proxysecret@proxy.example.com:8443/p?next=https://inner_tok@dest.example.com",
+    );
+    assert!(!schemeless.contains("proxysecret"), "got: {schemeless}");
+    assert!(!schemeless.contains("proxyuser"), "got: {schemeless}");
+    assert!(!schemeless.contains("inner_tok"), "got: {schemeless}");
+    assert_eq!(
+        crate::settings_specs::setting_category_for_key("grafana_ca_bundle"),
+        "network"
+    );
+    assert_eq!(
+        crate::settings_specs::setting_category_for_key("salesforce_ca_bundle"),
+        "network"
+    );
+}

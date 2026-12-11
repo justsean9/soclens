@@ -302,6 +302,52 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
     Ok(identity.analyst_id)
 }
 
+/// Fail-closed analyst-or-admin authorization guard for read-only analyst tool IPC commands
+/// (e.g., Sigma Studio transpilation and read-only live query validation). Rejects unverified
+/// identities, reserved `system` impersonation, or corrupted/unavailable RBAC policy state.
+pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Result<String, String> {
+    let identity = match resolve_verified_identity(state) {
+        Ok(id) => id,
+        Err(err) => {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log("unknown", action, "rbac_guard", "denied", &err),
+            )
+            .await;
+            return Err(format!("Permission denied: {err}"));
+        }
+    };
+    let clean_actor = identity.analyst_id.trim();
+    if clean_actor.is_empty() || clean_actor.eq_ignore_ascii_case("system") {
+        let detail = format!("Unverified or reserved identity rejected on `{action}`");
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log("unknown", action, "rbac_guard", "denied", &detail),
+        )
+        .await;
+        return Err(format!(
+            "Permission denied: verified analyst identity is required for `{action}`."
+        ));
+    }
+    if let Err(err) = refresh_active_db_admin_rows(state).await {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
+        )
+        .await;
+        return Err(err);
+    }
+    if let Err(err) = resolve_caller_rbac_role(state) {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
+        )
+        .await;
+        return Err(err);
+    }
+    Ok(identity.analyst_id)
+}
+
 pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     let key = spec_key.trim();
     let mut out = Vec::new();

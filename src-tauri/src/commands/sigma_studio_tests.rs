@@ -92,17 +92,50 @@ fn sigma_studio_ipc_json_contract_roundtrips() {
 }
 
 #[tokio::test]
-async fn sigma_studio_commands_reject_non_admin_rbac() {
+async fn sigma_studio_commands_allow_verified_analyst_and_fail_closed_on_invalid_identity() {
     let dir = TempDirGuard::new("sigma_rbac");
     let state = AppState::new_for_test(dir.0.clone()).await;
     set_role(&state, CallerRole::Analyst);
+
+    // 1. Verified non-admin analyst can transpile and check read-only validation targets.
+    let resp = sigma_transpile_inner(&state, SAMPLE_RULE.into(), vec![Dialect::Spl], None)
+        .await
+        .expect("verified analyst must be allowed to use Sigma Studio transpiler");
+    assert_eq!(resp.results.len(), 1);
+    assert!(resp.results[0].query.is_some());
+
+    let mock = MockJsonTransport::new();
+    let targets = sigma_validation_targets_with_transport(&state, &mock, &mock)
+        .await
+        .expect("verified analyst must be allowed to check Sigma validation targets");
+    assert_eq!(targets.len(), 2);
+
+    let live_res = sigma_validate_live_with_transport(
+        &state,
+        SigmaLiveTarget::Splunk,
+        "index=main".into(),
+        None,
+        None,
+        &mock,
+    )
+    .await
+    .expect("verified analyst must reach read-only validation handler");
+    assert!(!live_res.valid);
+    assert!(mock.recorded_requests().is_empty());
+
+    // 2. Fail-closed: reserved `system` or unverified identity is rejected across all 3 commands.
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.os_identity.analyst_id = "system".into();
+        rbac.shared_db_mode = true;
+        rbac.db_session_user = None;
+    }
 
     let err1 = sigma_transpile_inner(&state, SAMPLE_RULE.into(), vec![Dialect::Spl], None)
         .await
         .unwrap_err();
     assert!(err1.contains("Permission denied"), "got: {err1}");
 
-    let mock = MockJsonTransport::new();
     let err2 = sigma_validate_live_with_transport(
         &state,
         SigmaLiveTarget::Splunk,
@@ -126,7 +159,7 @@ async fn sigma_studio_commands_reject_non_admin_rbac() {
         .unwrap();
     assert!(
         logs.iter().filter(|l| l.status == "denied").count() >= 3,
-        "expected 3 RBAC denial audit entries"
+        "expected 3 RBAC/identity denial audit entries"
     );
 }
 

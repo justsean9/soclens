@@ -1,8 +1,8 @@
-//! Admin RBAC-gated Sigma Studio IPC commands: multi-dialect transpilation
-//! (`sigma-studio`) and bounded live validation against Splunk and Loki.
+//! RBAC-authorized Sigma Studio IPC commands: multi-dialect transpilation
+//! (`sigma-studio`) and bounded read-only live validation against Splunk and Loki.
 
 use crate::commands::connectors::resolve_connector_http_options;
-use crate::commands::rbac::{redacted_audit_log, require_admin};
+use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::sigma_studio_config::{
     audit_error, lk_tx, resolve_loki_target_config, resolve_splunk_target_config,
     snapshot_settings_and_secrets, sp_tx,
@@ -76,7 +76,7 @@ pub async fn sigma_transpile_inner(
     targets: Vec<Dialect>,
     pipeline: Option<String>,
 ) -> Result<SigmaTranspileResponse, String> {
-    let actor = require_admin(state, "sigma_transpile").await?;
+    let actor = authorize_analyst_or_admin(state, "sigma_transpile").await?;
     if contains_forbidden_invisible_char(&yaml) {
         let msg = "Sigma YAML contains forbidden invisible or BiDi Unicode characters.";
         return Err(audit_error(state, &actor, "sigma_transpile", "sigma_studio", msg).await);
@@ -173,7 +173,7 @@ async fn sigma_validate_live_exec(
     latest: Option<String>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<SigmaLiveValidationResult, String> {
-    let actor = require_admin(state, "sigma_validate_live").await?;
+    let actor = authorize_analyst_or_admin(state, "sigma_validate_live").await?;
     let (settings, secrets) =
         snapshot_settings_and_secrets(state, &actor, "sigma_validate_live", target.as_str())
             .await?;
@@ -251,7 +251,7 @@ async fn sigma_validation_targets_exec(
     state: &AppState,
     tx_override: Option<(&dyn HttpJsonTransport, &dyn HttpJsonTransport)>,
 ) -> Result<Vec<SigmaValidationTargetStatus>, String> {
-    let actor = require_admin(state, "sigma_validation_targets").await?;
+    let actor = authorize_analyst_or_admin(state, "sigma_validation_targets").await?;
     let (settings, secrets) =
         snapshot_settings_and_secrets(state, &actor, "sigma_validation_targets", "sigma_studio")
             .await?;

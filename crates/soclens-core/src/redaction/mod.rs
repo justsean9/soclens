@@ -137,14 +137,14 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
     ]
 });
 
-/// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack webhooks, Tenable X-ApiKeys,
-/// private keys, JSON secret pairs, and URI credentials.
+/// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack/Teams webhooks, Tenable X-ApiKeys,
+/// private keys, JSON secret pairs, and embedded URI credentials (`user:pass@` and `token@`).
 pub fn redact_secrets(input: &str) -> String {
     let mut out = input.to_string();
     for (re, rep) in SECRET_PATTERNS.iter() {
         out = re.replace_all(&out, *rep).to_string();
     }
-    out
+    crate::settings_specs::redact_urls_in_text(&out)
 }
 
 pub(crate) fn is_credential_lead_token(word: &str) -> bool {
