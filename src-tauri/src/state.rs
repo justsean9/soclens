@@ -3,7 +3,8 @@ use crate::hydration::{apply_effective_to_runtime, SECRET_KEY_PAIRS};
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
-    local_preferences_path, migrate_legacy_db_backend_file, read_db_backend_kind,
+    local_preferences_path, migrate_legacy_db_backend_file, persist_vault_master_key_to_keyring,
+    read_db_backend_kind, resolve_candidate_vault_key_for_new_vault,
     resolve_vault_master_key_for_read, resolve_vault_master_key_for_write, save_local_preferences,
     store_db_dsn_in_keyring, sync_db_backend_file, validate_postgres_dsn, write_db_backend_kind,
     DbBackendFile,
@@ -76,6 +77,27 @@ impl AppState {
         resolve_vault_master_key_for_read(cached.as_ref())
     }
 
+    pub fn peek_vault_master_key_for_new_vault(
+        &self,
+        explicit_passphrase: Option<&str>,
+    ) -> Result<(Zeroizing<String>, bool), String> {
+        let cached = self
+            .vault_master_key
+            .lock()
+            .map_err(|_| "Vault key state unavailable.".to_string())?
+            .clone();
+        resolve_candidate_vault_key_for_new_vault(explicit_passphrase, cached.as_ref())
+    }
+
+    pub fn commit_vault_master_key(&self, pass: &Zeroizing<String>, persist_keyring: bool) {
+        if persist_keyring {
+            persist_vault_master_key_to_keyring(pass);
+        }
+        if let Ok(mut guard) = self.vault_master_key.lock() {
+            *guard = Some(pass.clone());
+        }
+    }
+
     pub fn resolve_vault_master_key_for_write(
         &self,
         explicit_passphrase: Option<&str>,
@@ -108,12 +130,13 @@ impl AppState {
 
     /// Return merged secret source labels including memory-only `"pam"` entries.
     pub fn effective_secret_sources_snapshot(&self) -> Result<HashMap<String, String>, String> {
+        // Canonical lock order: pam_secrets -> secret_sources (matches commit/PAM mutation paths).
+        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         let mut out = self
             .secret_sources
             .lock()
             .map_err(|e| e.to_string())?
             .clone();
-        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         for (k, v) in pam.iter() {
             if !v.trim().is_empty() {
                 let key_lc = k.trim().to_ascii_lowercase();
@@ -415,11 +438,13 @@ pub fn apply_profile_to_runtime(
         }
     }
 
-    if let Some(val) = get("rf_llm_api_key") {
-        secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case("llm_api_key"));
-        if has_pam_ref_prefix(val) {
-            secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case("rf_llm_api_key"));
-        } else {
+    if let Some(val) = get("rf_llm_api_key").or_else(|| get("llm_api_key")) {
+        secrets.retain(|k, _| {
+            !k.trim().eq_ignore_ascii_case("llm_api_key")
+                && !k.trim().eq_ignore_ascii_case("rf_llm_api_key")
+        });
+        if !has_pam_ref_prefix(val) {
+            secrets.insert("rf_llm_api_key".to_string(), val.to_string());
             secrets.insert("llm_api_key".to_string(), val.to_string());
         }
     } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {

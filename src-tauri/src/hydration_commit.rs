@@ -106,6 +106,52 @@ pub(crate) async fn persist_kv_snapshot(
     Ok(())
 }
 
+pub(crate) async fn persist_full_settings_kv(
+    state: &AppState,
+    is_shared: bool,
+    is_admin: bool,
+    settings: &ConnectorSettings,
+    prefs: &AppPreferences,
+    policy: &AIPolicyConfig,
+    branding: &UiBranding,
+) -> Result<(), String> {
+    if !is_shared || is_admin {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "connector_settings",
+            &serde_json::to_string(settings).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if !is_shared {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "app_preferences",
+            &serde_json::to_string(prefs).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if is_admin {
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "ai_policy",
+            &serde_json::to_string(policy).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        audit_repo::set_kv_setting(
+            &state.storage.pool,
+            "ui_branding",
+            &serde_json::to_string(branding).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Atomically preflight all runtime locks, compute next state on clones, persist KV/files,
 /// and commit all runtime mutexes only after all fallible steps succeed.
 pub(crate) async fn commit_profile_runtime_state(

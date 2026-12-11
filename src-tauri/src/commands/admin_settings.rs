@@ -3,11 +3,12 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, is_privileged_setting_key, redacted_audit_log, refresh_active_db_admin_rows,
-    require_admin, resolve_verified_identity,
+    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, require_admin,
+    resolve_verified_identity,
 };
 use crate::commands::settings_validation::{
-    map_db_config_changed, validate_postgres_dsn_in_map, validate_settings_store_update,
+    map_db_config_changed, reject_privileged_vault_keys_for_non_admin,
+    validate_postgres_dsn_in_map, validate_settings_store_update,
 };
 use crate::hydration::rehydrate_state_from_storage;
 use crate::hydration_commit::{
@@ -298,15 +299,13 @@ pub async fn rehydrate_settings_inner(
         };
 
     let vault_baseline = resolve_vault_baseline(state)?;
-    if let Some(vault_map) = &vault_baseline {
-        if !is_admin
-            && vault_map
-                .iter()
-                .any(|(k, v)| !v.trim().is_empty() && is_privileged_setting_key(k))
-        {
-            let _ = require_admin(state, "rehydrate_settings").await?;
-        }
-    }
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "rehydrate_settings",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
 
     let (next_store, next_summary, new_active_map) = match reloaded_store {
         Some((reloaded, summary)) => {

@@ -53,6 +53,18 @@ fn pam_url_key_matches_provider(url_key: &str, pam_provider: &str) -> bool {
     }
 }
 
+pub(crate) fn canonical_secret_spec_key(key: &str) -> String {
+    let trim_lc = key.trim().to_ascii_lowercase();
+    match trim_lc.as_str() {
+        "llm_api_key" | "rf_llm_api_key" => "rf_llm_api_key".to_string(),
+        _ => SECRET_KEY_PAIRS
+            .iter()
+            .find(|(spec, runtime)| *spec == trim_lc || *runtime == trim_lc)
+            .map(|(spec, _)| (*spec).to_string())
+            .unwrap_or(trim_lc),
+    }
+}
+
 fn scrub_secret_and_aliases(
     key_lc: &str,
     secrets: &mut HashMap<String, String>,
@@ -88,14 +100,15 @@ pub(crate) fn overlay_locked_admin_rows_on_runtime(
 
     let mut locked_values: HashMap<String, String> = HashMap::new();
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
-        let key_lc = row.key.trim().to_ascii_lowercase();
+        let raw_trim = row.key.trim();
+        let key_lc = canonical_secret_spec_key(raw_trim);
         if key_lc.is_empty() {
             continue;
         }
         let val = row.value_text.trim();
-        settings
-            .custom_fields
-            .retain(|k, _| !k.trim().eq_ignore_ascii_case(&key_lc));
+        settings.custom_fields.retain(|k, _| {
+            !k.trim().eq_ignore_ascii_case(&key_lc) && !k.trim().eq_ignore_ascii_case(raw_trim)
+        });
 
         if val.is_empty() {
             scrub_secret_and_aliases(&key_lc, secrets, secret_sources);
@@ -182,11 +195,21 @@ pub fn summarize_configured_secrets(
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
         let present = lookup_ci(secrets, runtime_key)
             .or_else(|| lookup_ci(secrets, spec_key))
+            .or_else(|| {
+                secret_key_aliases(spec_key)
+                    .into_iter()
+                    .find_map(|alias| lookup_ci(secrets, alias))
+            })
             .is_some();
         if present {
             keys.push((*spec_key).to_string());
             let src = lookup_ci(secret_sources, spec_key)
                 .or_else(|| lookup_ci(secret_sources, runtime_key))
+                .or_else(|| {
+                    secret_key_aliases(spec_key)
+                        .into_iter()
+                        .find_map(|alias| lookup_ci(secret_sources, alias))
+                })
                 .unwrap_or("vault")
                 .to_string();
             sources.insert((*spec_key).to_string(), src);
@@ -229,6 +252,37 @@ pub(crate) fn scrub_pam_maps_for_effective(
             .is_some_and(|(_, v)| soclens_storage::admin_crypto::is_pam_reference(v));
         if !is_pam_ref {
             scrub_pam_key_targets(lk, pam_secrets, secret_sources);
+        }
+    }
+    for (vk, vv) in &eff.values {
+        if !soclens_storage::admin_crypto::is_pam_reference(vv.trim()) {
+            scrub_pam_key_targets(vk, pam_secrets, secret_sources);
+        }
+    }
+}
+
+pub(crate) fn scrub_pam_maps_for_saved_keys(
+    keys: &[String],
+    db_rows: &[AdminControlledSettingRow],
+    pam_secrets: &mut HashMap<String, zeroize::Zeroizing<String>>,
+    secret_sources: &mut HashMap<String, String>,
+) {
+    for key in keys {
+        let mut candidates = vec![key.trim().to_ascii_lowercase()];
+        candidates.extend(
+            secret_key_aliases(key)
+                .into_iter()
+                .map(str::to_ascii_lowercase),
+        );
+        let locked_pam = db_rows.iter().any(|r| {
+            r.locked_for_analysts
+                && soclens_storage::admin_crypto::is_pam_reference(r.value_text.trim())
+                && candidates
+                    .iter()
+                    .any(|c| r.key.trim().eq_ignore_ascii_case(c))
+        });
+        if !locked_pam {
+            scrub_pam_key_targets(key, pam_secrets, secret_sources);
         }
     }
 }
@@ -314,10 +368,13 @@ pub(crate) struct VaultUpdatePlan {
     pub(crate) updated_keys: Vec<String>,
     pub(crate) candidate: HashMap<String, String>,
     pub(crate) pass: zeroize::Zeroizing<String>,
+    pub(crate) persist_passphrase: bool,
 }
 
 pub(crate) fn prepare_vault_update_plan(
     state: &crate::state::AppState,
+    secrets_snapshot: &HashMap<String, String>,
+    sources_snapshot: &HashMap<String, String>,
     new_secrets: Option<HashMap<String, String>>,
     vault_passphrase: Option<&str>,
 ) -> Result<Option<VaultUpdatePlan>, String> {
@@ -337,40 +394,56 @@ pub(crate) fn prepare_vault_update_plan(
         return Ok(None);
     }
 
-    let pass = state.resolve_vault_master_key_for_write(vault_passphrase)?;
     let vault_path = state.workspace_dir.join("vault.enc.json");
-    let mut candidate: HashMap<String, String> = if vault_path.is_file() {
-        soclens_secrets::local_vault::load_encrypted_secrets(&vault_path, &pass, "ws_default")
-            .map(|m| {
-                m.into_iter()
-                    .filter_map(|(k, v)| {
-                        let klc = k.trim().to_ascii_lowercase();
-                        let val = v.trim();
-                        (!klc.is_empty() && !val.is_empty() && !has_pam_ref_prefix(val))
-                            .then(|| (klc, val.to_string()))
-                    })
-                    .collect()
+    let (pass, persist_passphrase, mut candidate) = if vault_path.is_file() {
+        let (cand_pass, persist) = match vault_passphrase.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => (zeroize::Zeroizing::new(raw.to_string()), true),
+            None => (
+                state.vault_master_key_for_read().ok_or_else(|| {
+                    "Existing vault is locked; provide your master passphrase to update secrets."
+                        .to_string()
+                })?,
+                false,
+            ),
+        };
+        let loaded = soclens_secrets::local_vault::load_encrypted_secrets(
+            &vault_path,
+            &cand_pass,
+            "ws_default",
+        )
+        .map_err(|e| {
+            format!(
+                "Failed to unlock existing vault: {}",
+                soclens_core::redaction::redact_secrets(&e.to_string())
+            )
+        })?;
+        let filtered: HashMap<String, String> = loaded
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let klc = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                (!klc.is_empty() && !val.is_empty() && !has_pam_ref_prefix(val))
+                    .then(|| (klc, val.to_string()))
             })
-            .unwrap_or_default()
+            .collect();
+        (cand_pass, persist, filtered)
     } else {
-        HashMap::new()
-    };
-    if candidate.is_empty() && !vault_path.is_file() {
-        let guard = state.secrets.lock().map_err(|e| e.to_string())?;
-        let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
-        for (k, v) in guard.iter() {
+        let (cand_pass, persist) = state.peek_vault_master_key_for_new_vault(vault_passphrase)?;
+        let mut initial = HashMap::new();
+        for (k, v) in secrets_snapshot {
             let key_lc = k.trim().to_ascii_lowercase();
             let val = v.trim();
             if key_lc.is_empty()
                 || val.is_empty()
                 || has_pam_ref_prefix(val)
-                || crate::hydration::is_non_vault_secret_source(&key_lc, &src_guard)
+                || crate::hydration::is_non_vault_secret_source(&key_lc, sources_snapshot)
             {
                 continue;
             }
-            candidate.insert(key_lc, val.to_string());
+            initial.insert(key_lc, val.to_string());
         }
-    }
+        (cand_pass, persist, initial)
+    };
 
     let mut updated_keys = Vec::with_capacity(updates.len());
     for (key, val) in updates {
@@ -386,6 +459,7 @@ pub(crate) fn prepare_vault_update_plan(
         updated_keys,
         candidate,
         pass,
+        persist_passphrase,
     }))
 }
 

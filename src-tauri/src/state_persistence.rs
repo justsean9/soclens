@@ -251,6 +251,34 @@ pub fn save_local_preferences(workspace_dir: &Path, prefs: &AppPreferences) -> R
         .map_err(|e| redact_secrets(&e.to_string()))
 }
 
+/// Fail-closed vault master key resolution for creating a new vault (does not overwrite OS keyring
+/// or runtime cache with an explicit passphrase until vault unlock/write succeeds).
+pub fn resolve_candidate_vault_key_for_new_vault(
+    explicit_passphrase: Option<&str>,
+    cached_key: Option<&Zeroizing<String>>,
+) -> Result<(Zeroizing<String>, bool), String> {
+    if let Some(raw) = explicit_passphrase.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok((Zeroizing::new(raw.to_string()), true));
+    }
+
+    if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
+        return Ok((cached.clone(), false));
+    }
+
+    get_or_create_os_keyring_master_key(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
+        .map(|k| (k, false))
+        .map_err(|e| {
+            format!(
+                "OS keyring is unavailable ({}); provide an explicit master passphrase to encrypt secrets.",
+                redact_secrets(&e.to_string())
+            )
+        })
+}
+
+pub fn persist_vault_master_key_to_keyring(pass: &Zeroizing<String>) {
+    let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT, pass);
+}
+
 /// Fail-closed vault master key resolution for writing encrypted vault secrets.
 ///
 /// Order:
@@ -263,24 +291,12 @@ pub fn resolve_vault_master_key_for_write(
     explicit_passphrase: Option<&str>,
     cached_key: Option<&Zeroizing<String>>,
 ) -> Result<Zeroizing<String>, String> {
-    if let Some(raw) = explicit_passphrase.map(str::trim).filter(|s| !s.is_empty()) {
-        let pass = Zeroizing::new(raw.to_string());
-        let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT, &pass);
-        return Ok(pass);
+    let (pass, persist) =
+        resolve_candidate_vault_key_for_new_vault(explicit_passphrase, cached_key)?;
+    if persist {
+        persist_vault_master_key_to_keyring(&pass);
     }
-
-    if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
-        return Ok(cached.clone());
-    }
-
-    get_or_create_os_keyring_master_key(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT).map_err(
-        |e| {
-            format!(
-                "OS keyring is unavailable ({}); provide an explicit master passphrase to encrypt secrets.",
-                redact_secrets(&e.to_string())
-            )
-        },
-    )
+    Ok(pass)
 }
 
 /// Non-creating vault master key lookup for reading an existing `vault.enc.json`.

@@ -11,6 +11,7 @@ use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
 use soclens_storage::StorageEngine;
 use std::collections::{HashMap, HashSet};
 
+use crate::secret_keys::canonical_secret_spec_key;
 /// Canonical mapping between internal `secrets` runtime keys and `SETTING_SPECS` keys.
 pub use crate::secret_keys::{summarize_configured_secrets, SECRET_KEY_PAIRS};
 
@@ -40,14 +41,22 @@ pub fn build_effective_profile(
     let mut view = EffectiveProfileView::default();
 
     // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
+    let mut db_seen_exact: HashSet<String> = HashSet::new();
     for row in db_admin_rows {
-        let key = row.key.trim().to_ascii_lowercase();
+        let raw_trim = row.key.trim();
+        let key = canonical_secret_spec_key(raw_trim);
         if key.is_empty() {
             continue;
         }
         view.db_controlled_keys.insert(key.clone());
         if row.locked_for_analysts {
             view.locked_keys.insert(key.clone());
+        }
+        if db_seen_exact.contains(&key) && !raw_trim.eq_ignore_ascii_case(&key) {
+            continue;
+        }
+        if raw_trim.eq_ignore_ascii_case(&key) {
+            db_seen_exact.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
             view.updated_by
@@ -83,35 +92,48 @@ pub fn build_effective_profile(
     let mut local_seen_canon: HashSet<String> = HashSet::new();
     for (k, v) in local_profile {
         let trim_k = k.trim();
-        let key_lc = trim_k.to_ascii_lowercase();
+        let raw_lc = trim_k.to_ascii_lowercase();
+        let canon_lc = canonical_secret_spec_key(trim_k);
         let val = v.trim();
-        if key_lc.is_empty() || val.is_empty() || locked_lc.contains(&key_lc) {
+        if canon_lc.is_empty()
+            || val.is_empty()
+            || locked_lc.contains(&canon_lc)
+            || locked_lc.contains(&raw_lc)
+        {
             continue;
         }
-        if local_seen_canon.contains(&key_lc) && trim_k != key_lc.as_str() {
+        if local_seen_canon.contains(&canon_lc) && !trim_k.eq_ignore_ascii_case(&canon_lc) {
             continue;
         }
-        if trim_k == key_lc.as_str() {
-            local_seen_canon.insert(key_lc.clone());
+        if trim_k.eq_ignore_ascii_case(&canon_lc) {
+            local_seen_canon.insert(canon_lc.clone());
         }
-        view.values.insert(key_lc.clone(), val.to_string());
+        view.values.insert(canon_lc.clone(), val.to_string());
         let src = if is_pam_reference(val) {
             "pam_ref"
         } else {
             "settings_file"
         };
-        view.sources.insert(key_lc, src.to_string());
+        view.sources.insert(canon_lc, src.to_string());
     }
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
     // can never clobber or fill administrator-locked org config.
+    let mut locked_seen_exact: HashSet<String> = HashSet::new();
     for row in db_admin_rows {
         if !row.locked_for_analysts {
             continue;
         }
-        let key = row.key.trim().to_ascii_lowercase();
+        let raw_trim = row.key.trim();
+        let key = canonical_secret_spec_key(raw_trim);
         if key.is_empty() {
             continue;
+        }
+        if locked_seen_exact.contains(&key) && !raw_trim.eq_ignore_ascii_case(&key) {
+            continue;
+        }
+        if raw_trim.eq_ignore_ascii_case(&key) {
+            locked_seen_exact.insert(key.clone());
         }
         let val = row.value_text.trim();
         if val.is_empty() {
@@ -137,12 +159,22 @@ pub fn build_effective_profile(
         {
             continue;
         }
-        let maybe_val =
-            lookup_ci(vault_secrets, runtime_key).or_else(|| lookup_ci(vault_secrets, spec_key));
+        let maybe_val = lookup_ci(vault_secrets, spec_key)
+            .or_else(|| lookup_ci(vault_secrets, runtime_key))
+            .or_else(|| {
+                secret_key_aliases(spec_key)
+                    .into_iter()
+                    .find_map(|alias| lookup_ci(vault_secrets, alias))
+            });
         if let Some(val) = maybe_val {
             view.values.insert((*spec_key).to_string(), val.to_string());
             let src = lookup_ci(existing_secret_sources, spec_key)
                 .or_else(|| lookup_ci(existing_secret_sources, runtime_key))
+                .or_else(|| {
+                    secret_key_aliases(spec_key)
+                        .into_iter()
+                        .find_map(|alias| lookup_ci(existing_secret_sources, alias))
+                })
                 .unwrap_or("vault")
                 .to_string();
             view.sources.insert((*spec_key).to_string(), src);

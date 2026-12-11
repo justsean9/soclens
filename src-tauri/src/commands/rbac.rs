@@ -148,12 +148,19 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     }
 
     let is_shared = matches!(state.storage.pool, DbPool::Postgres(_)) || rbac.shared_db_mode;
-    let verified_id = rbac
-        .db_session_user
-        .as_deref()
-        .unwrap_or(&rbac.os_identity.analyst_id)
-        .trim()
-        .to_ascii_lowercase();
+    let verified_id = if is_shared {
+        let Some(db_user) = rbac
+            .db_session_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(false);
+        };
+        db_user.to_ascii_lowercase()
+    } else {
+        rbac.os_identity.analyst_id.trim().to_ascii_lowercase()
+    };
     if verified_id.is_empty() || verified_id == "system" {
         return Ok(false);
     }

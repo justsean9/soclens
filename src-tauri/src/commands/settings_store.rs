@@ -11,9 +11,10 @@ use crate::commands::rbac::{
     resolve_caller_rbac_role, resolve_verified_identity,
 };
 use crate::commands::settings_validation::{
-    build_locked_value_map, detect_structured_save_privileged_mutation, map_db_config_changed,
-    map_privileged_differs, reject_locked_overrides, validate_postgres_dsn_in_map,
-    validate_settings_store_update,
+    build_locked_value_map, build_structured_save_candidate,
+    detect_structured_save_privileged_mutation, map_db_config_changed, map_privileged_differs,
+    reject_locked_overrides, reject_privileged_vault_keys_for_non_admin,
+    validate_postgres_dsn_in_map, validate_settings_store_update,
 };
 use crate::hydration::build_sanitized_settings;
 use crate::hydration_commit::{
@@ -22,8 +23,8 @@ use crate::hydration_commit::{
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use soclens_core::settings_specs::{
-    is_secret_setting_key, validate_verify_ssl_setting_value, SanitizedSettingItem,
-    SettingCategoryInfo, SETTING_CATEGORIES,
+    validate_verify_ssl_setting_value, SanitizedSettingItem, SettingCategoryInfo,
+    SETTING_CATEGORIES,
 };
 use soclens_core::{BootstrapState, UserCredentialSummary};
 use soclens_secrets::legacy_settings::{default_local_keyfile_path, load_settings_from_path};
@@ -92,8 +93,19 @@ pub async fn get_structured_settings_inner(
     };
 
     let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
-    let secrets = state.effective_secrets_snapshot()?;
-    let secret_sources = state.effective_secret_sources_snapshot()?;
+    let (secrets, secret_sources) = if target == store.active_profile {
+        (
+            state.effective_secrets_snapshot()?,
+            state.effective_secret_sources_snapshot()?,
+        )
+    } else {
+        let vault = resolve_vault_baseline(state)?.unwrap_or_default();
+        let sources = vault
+            .keys()
+            .map(|k| (k.clone(), "vault".to_string()))
+            .collect();
+        (vault, sources)
+    };
     let identity = resolve_verified_identity(state)?;
     let user_credentials =
         list_user_credential_summaries(&state.storage.pool, &identity.analyst_id, Some(&target))
@@ -206,42 +218,8 @@ pub async fn save_structured_settings_inner(
     let (mut mutates_privileged, mut db_keys_changed) =
         detect_structured_save_privileged_mutation(&existing_profile, &updates, &clear_keys)?;
 
-    let mut effective_cleared: Vec<String> = clear_keys
-        .iter()
-        .map(|k| k.trim().to_ascii_lowercase())
-        .filter(|k| !k.is_empty() && !locked_db_keys.contains(k.as_str()))
-        .collect();
-    let mut candidate = existing_profile.clone();
-    for k in &clear_keys {
-        let clean = k.trim();
-        if !locked_db_keys.contains(&clean.to_ascii_lowercase()) {
-            candidate.retain(|ck, _| !ck.trim().eq_ignore_ascii_case(clean));
-        }
-    }
-    for (k, v) in &updates {
-        let key = k.trim().to_ascii_lowercase();
-        let trimmed = v.trim();
-        if key.is_empty()
-            || (trimmed == "********" && is_secret_setting_key(&key))
-            || locked_db_keys.contains(&key)
-        {
-            continue;
-        }
-        let had_existing = candidate
-            .keys()
-            .any(|ck| ck.trim().eq_ignore_ascii_case(&key));
-        candidate.retain(|ck, _| !ck.trim().eq_ignore_ascii_case(&key));
-        if trimmed.is_empty() {
-            if had_existing {
-                effective_cleared.push(key);
-            }
-        } else {
-            candidate.insert(key, trimmed.to_string());
-        }
-    }
-    for (k, v) in &candidate {
-        validate_verify_ssl_setting_value(k, v)?;
-    }
+    let (candidate, effective_cleared) =
+        build_structured_save_candidate(&existing_profile, &updates, &clear_keys, &locked_db_keys)?;
     if map_privileged_differs(&current_active_map, &candidate) {
         mutates_privileged = true;
     }
@@ -254,6 +232,13 @@ pub async fn save_structured_settings_inner(
     validate_postgres_dsn_in_map(&candidate)?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "save_structured_settings",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     next_store
         .profiles
         .insert(target_profile.clone(), candidate.clone());
@@ -361,6 +346,13 @@ pub async fn switch_or_create_profile_inner(
     validate_postgres_dsn_in_map(&target_map)?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "switch_or_create_profile",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     let active_map = next_store
         .profiles
         .entry(clean.to_string())
@@ -449,6 +441,13 @@ pub async fn import_settings_from_path_inner(
     .await?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "import_settings_from_path",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     let db_changed = map_db_config_changed(&current_map, &active_map);
     commit_profile_runtime_state(
         state,

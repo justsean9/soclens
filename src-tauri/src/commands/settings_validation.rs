@@ -291,6 +291,25 @@ pub(crate) async fn validate_settings_store_update(
     Ok(db_rows)
 }
 
+pub(crate) async fn reject_privileged_vault_keys_for_non_admin(
+    state: &AppState,
+    action: &str,
+    is_admin: bool,
+    vault_baseline: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    if !is_admin {
+        if let Some(vault_map) = vault_baseline {
+            if vault_map
+                .iter()
+                .any(|(k, v)| !v.trim().is_empty() && is_privileged_setting_key(k))
+            {
+                let _ = require_admin(state, action).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn detect_structured_save_privileged_mutation(
     existing_profile: &HashMap<String, String>,
     updates: &HashMap<String, String>,
@@ -344,4 +363,49 @@ pub(crate) fn detect_structured_save_privileged_mutation(
         }
     }
     Ok((mutates_privileged, db_keys_changed))
+}
+
+pub(crate) fn build_structured_save_candidate(
+    existing_profile: &HashMap<String, String>,
+    updates: &HashMap<String, String>,
+    clear_keys: &[String],
+    locked_db_keys: &HashSet<String>,
+) -> Result<(HashMap<String, String>, Vec<String>), String> {
+    let mut effective_cleared: Vec<String> = clear_keys
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty() && !locked_db_keys.contains(k.as_str()))
+        .collect();
+    let mut candidate = existing_profile.clone();
+    for k in clear_keys {
+        let clean = k.trim();
+        if !locked_db_keys.contains(&clean.to_ascii_lowercase()) {
+            candidate.retain(|ck, _| !ck.trim().eq_ignore_ascii_case(clean));
+        }
+    }
+    for (k, v) in updates {
+        let key = k.trim().to_ascii_lowercase();
+        let trimmed = v.trim();
+        if key.is_empty()
+            || (trimmed == "********" && is_secret_setting_key(&key))
+            || locked_db_keys.contains(&key)
+        {
+            continue;
+        }
+        let had_existing = candidate
+            .keys()
+            .any(|ck| ck.trim().eq_ignore_ascii_case(&key));
+        candidate.retain(|ck, _| !ck.trim().eq_ignore_ascii_case(&key));
+        if trimmed.is_empty() {
+            if had_existing {
+                effective_cleared.push(key);
+            }
+        } else {
+            candidate.insert(key, trimmed.to_string());
+        }
+    }
+    for (k, v) in &candidate {
+        validate_verify_ssl_setting_value(k, v)?;
+    }
+    Ok((candidate, effective_cleared))
 }

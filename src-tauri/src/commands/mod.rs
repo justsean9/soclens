@@ -50,6 +50,8 @@ mod rbac_policy_tests;
 #[cfg(test)]
 mod rbac_rehydrate_case_tests;
 #[cfg(test)]
+mod rbac_vault_alias_tests;
+#[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
