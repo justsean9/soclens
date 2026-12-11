@@ -1,6 +1,23 @@
+use crate::GuardError;
 use regex::RegexBuilder;
 
 const REGEX_PROBE_SIZE_LIMIT: usize = 64 * 1024;
+
+/// Validate that a regex pattern compiles within strict NFA/DFA size bounds.
+/// Fails closed on invalid regex syntax or oversized/high-complexity patterns.
+pub(super) fn validate_regex_matcher(pattern: &str, kind: &str) -> Result<(), GuardError> {
+    let anchored = format!("^(?:{pattern})$");
+    RegexBuilder::new(&anchored)
+        .size_limit(REGEX_PROBE_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_PROBE_SIZE_LIMIT)
+        .build()
+        .map(|_| ())
+        .map_err(|_| {
+            GuardError::QueryBlocked(format!(
+                "{kind} regex matcher is invalid or exceeds complexity/size limits."
+            ))
+        })
+}
 
 const WILDCARD_PROBE_SENTINELS: &[&str] =
     &["alpha-1", "z_99", "0000", "x/y:z", "Q7.test", "svc-prod-01"];

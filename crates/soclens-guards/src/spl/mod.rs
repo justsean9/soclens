@@ -426,12 +426,20 @@ pub fn validate_readonly_spl(query: &str) -> Result<String, GuardError> {
             "SPL query exceeds maximum length ({MAX_SPL_QUERY_BYTES} bytes)."
         )));
     }
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
+    if trimmed.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || matches!(
+                c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{E0000}'..='\u{E007F}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2060}'
+                    | '\u{FEFF}'
+            )
+    }) {
         return Err(GuardError::QueryBlocked(
-            "SPL query contains disallowed control characters.".into(),
+            "SPL query contains disallowed control or invisible characters.".into(),
         ));
     }
 
