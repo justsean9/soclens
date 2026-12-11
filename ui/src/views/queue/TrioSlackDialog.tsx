@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Hash, Loader2, Lock, RefreshCw } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -224,8 +225,7 @@ export function SlackEscalationDialog({
               </label>
               <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[11.5px] text-warn-bright">
                 <label className="flex cursor-pointer items-start gap-2">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={confirmWarRoom}
                     onChange={(e) => setConfirmWarRoom(e.target.checked)}
                     className="mt-0.5"

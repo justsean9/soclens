@@ -184,7 +184,7 @@ export function AdminSettingsPanel({
 
   return (
     <div className="space-y-3">
-      <Card className="sl-card space-y-2.5 p-3.5">
+      <Card className="sl-card space-y-2.5 border-border/60 bg-card p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">
@@ -297,10 +297,10 @@ export function AdminSettingsPanel({
                 setSelectedCat(c.id);
               }}
               className={cn(
-                "rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+                "rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors",
                 selectedCat === c.id && !searchQuery
-                  ? "border-accent-brand bg-accent-active text-bright"
-                  : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
+                  ? "bg-accent-active text-bright ring-1 ring-accent-brand/60"
+                  : "bg-surface text-muted-foreground hover:bg-hover hover:text-bright",
               )}
             >
               {c.label}

@@ -87,8 +87,8 @@ function EmailSecurityPanel({
   };
 
   return (
-    <Card className="sl-card overflow-hidden border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2">
+    <Card className="sl-card overflow-hidden border-border/60 bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-surface/75 px-3 py-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright">
           <Mail className="h-3.5 w-3.5 text-cyan-bright" />Email Security Inspection
         </span>
@@ -134,13 +134,13 @@ function EmailSecurityPanel({
       </div>
 
       {email.links.length > 0 && (
-        <div className="border-t border-border bg-deep/40 p-3">
+        <div className="border-t border-border/40 bg-surface/55 p-3">
           <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
             <Link2 className="h-3 w-3" />Extracted Links ({email.links.length})
           </div>
-          <div className="space-y-1.5">
+          <div className="divide-y divide-border/35">
             {email.links.map((lnk, idx) => (
-              <div key={`${lnk.final_domain}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]">
+              <div key={`${lnk.final_domain}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px] first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="break-all font-mono text-foreground">{lnk.display_url}</div>
                   <div className="flex flex-wrap gap-1.5 text-[10px] text-dim">
@@ -165,13 +165,13 @@ function EmailSecurityPanel({
       )}
 
       {email.attachments.length > 0 && (
-        <div className="border-t border-border bg-deep/30 p-3">
+        <div className="border-t border-border/40 bg-surface/55 p-3">
           <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
             <Paperclip className="h-3 w-3" />Attachments ({email.attachments.length})
           </div>
-          <div className="space-y-1.5">
+          <div className="divide-y divide-border/35">
             {email.attachments.map((att, idx) => (
-              <div key={`${att.filename}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]">
+              <div key={`${att.filename}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px] first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5 font-medium text-bright">
                     <span>{att.filename}</span>
@@ -198,14 +198,14 @@ function EmailSecurityPanel({
       )}
 
       {(email.body_preview || email.headers.length > 0) && (
-        <div className="space-y-2 border-t border-border px-3 py-2">
+        <div className="space-y-2 border-t border-border/40 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
             {email.body_preview && <Button type="button" size="xs" variant="outline" onClick={() => setShowBody((v) => !v)}><FileText className="h-3 w-3" />{showBody ? "Hide Safe Text Snippet" : "View Safe Text Snippet"}</Button>}
             {email.headers.length > 0 && <Button type="button" size="xs" variant="outline" onClick={() => setShowHeaders((v) => !v)}>{showHeaders ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}Raw Headers ({email.headers.length})</Button>}
           </div>
-          {showBody && email.body_preview && <pre className="sl-prose-cap max-h-44 overflow-auto whitespace-pre-wrap rounded border border-border bg-deep p-2.5 font-mono text-[11px] leading-relaxed text-foreground">{email.body_preview}</pre>}
+          {showBody && email.body_preview && <pre className="sl-prose-cap max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-deep/85 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">{email.body_preview}</pre>}
           {showHeaders && email.headers.length > 0 && (
-            <div className="max-h-48 overflow-auto rounded border border-border bg-deep p-2 font-mono text-[10.5px]">
+            <div className="max-h-48 overflow-auto rounded-md bg-deep/85 p-2 font-mono text-[10.5px]">
               {email.headers.map(([k, v], i) => (
                 <div key={`${k}-${i}`} className="grid grid-cols-[140px_1fr] gap-2 border-b border-border/40 py-0.5 last:border-b-0">
                   <span className="truncate font-semibold text-accent-soft">{k}</span>
@@ -234,8 +234,8 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
   ].filter(([, v]) => Boolean(v)) as Array<[string, string]>;
 
   return (
-    <Card className="sl-card overflow-hidden border-border bg-card">
-      <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2">
+    <Card className="sl-card overflow-hidden border-border/60 bg-card">
+      <div className="flex items-center justify-between border-b border-border/45 bg-surface/75 px-3 py-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright">
           <Cpu className="h-3.5 w-3.5 text-purple" />Endpoint &amp; Process Telemetry
         </span>
@@ -253,14 +253,14 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
         ))}
       </div>
       {endpoint.command_line && (
-        <div className="border-t border-border bg-deep/60 p-3">
+        <div className="border-t border-border/40 bg-surface/55 p-3">
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">Command Line</span>
             <Button type="button" size="xs" variant="ghost" onClick={() => { copyText(endpoint.command_line || ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>
               {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}{copied ? "Copied" : "Copy"}
             </Button>
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+          <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-deep/85 p-2 font-mono text-[11px] text-foreground">
             {endpoint.command_line}
           </pre>
         </div>
@@ -271,8 +271,8 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
 
 function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
   return (
-    <Card className="sl-card overflow-hidden border-border bg-card">
-      <div className="flex items-center justify-between border-b border-border bg-header px-3 py-2">
+    <Card className="sl-card overflow-hidden border-border/60 bg-card">
+      <div className="flex items-center justify-between border-b border-border/45 bg-surface/75 px-3 py-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright"><Network className="h-3.5 w-3.5 text-cyan-bright" />Network &amp; SIEM Flow</span>
         <div className="flex items-center gap-1.5">
           {network.action && <Badge variant={/block|deny/i.test(network.action) ? "warn" : "secondary"}>{network.action}</Badge>}
@@ -280,10 +280,10 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
         </div>
       </div>
       {(network.src_ip || network.dest_ip) && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-deep/50 px-3 py-2 font-mono text-[11.5px]">
-          <span className="rounded border border-border bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-surface/55 px-3 py-2 font-mono text-[11.5px]">
+          <span className="rounded bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
           <ArrowRight className="h-3.5 w-3.5 text-dim" />
-          <span className="rounded border border-border bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
+          <span className="rounded bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
           {network.event_count != null && <Badge variant="secondary" className="ml-auto font-mono text-[10px]">{network.event_count} events</Badge>}
         </div>
       )}
@@ -342,7 +342,7 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
       {evidence?.endpoint && <EndpointProcessPanel endpoint={evidence.endpoint} />}
       {evidence?.network && <NetworkFlowPanel network={evidence.network} />}
       {cardType === "threat_intel" && rfRiskScore !== null && (
-        <Card className="sl-card space-y-2 border-border bg-card p-3">
+        <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
           <div className="flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-bright">
               <Globe className="h-3.5 w-3.5 text-cyan-bright" />Threat Intelligence Risk Score
@@ -355,8 +355,8 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
         </Card>
       )}
 
-      <Card className="sl-card overflow-hidden border-border bg-card">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2 text-xs font-bold text-bright">
+      <Card className="sl-card overflow-hidden border-border/60 bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-surface/75 px-3 py-2 text-xs font-bold text-bright">
           <span className="inline-flex items-center gap-1.5">
             <Shield className="h-3.5 w-3.5 text-accent-soft" />{provider.display_name} Finding Overview
           </span>
@@ -386,7 +386,7 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
       </Card>
 
       {observables.length > 0 && (
-        <Card className="sl-card space-y-2 border-border bg-card p-3">
+        <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-dim">Enriched IOCs &amp; Entities ({observables.length})</span>
             <span className="text-[10px] text-dim">Click chip to copy, hunt, or ask AI</span>

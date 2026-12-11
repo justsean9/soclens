@@ -1,6 +1,7 @@
 import { Download, RefreshCw, RotateCcw, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 
 export type LogStreamKind =
@@ -149,7 +150,7 @@ export function LogsFilterBar({
           aria-label="Level"
           value={levelFilter}
           onChange={(e) => onLevelChange(e.target.value)}
-          className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Level: All</option>
           <option value="INFO">INFO</option>
@@ -163,7 +164,7 @@ export function LogsFilterBar({
           aria-label="Event Type"
           value={eventFilter}
           onChange={(e) => onEventChange(e.target.value)}
-          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Event Type: All</option>
           {eventTypes.map((ev) => (
@@ -177,7 +178,7 @@ export function LogsFilterBar({
           aria-label="Service / Module"
           value={moduleFilter}
           onChange={(e) => onModuleChange(e.target.value)}
-          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Service / Module: All</option>
           {modules.map((m) => (
@@ -188,8 +189,7 @@ export function LogsFilterBar({
         </select>
 
         <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={blockedOnly}
             onChange={(e) => onBlockedOnlyChange(e.target.checked)}
           />

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BellRing, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -195,8 +196,7 @@ export function XMattersPageDialog({
               </select>
             </label>
             <label className="mt-5 flex cursor-pointer items-center gap-2 rounded-md border border-border bg-deep px-2.5 py-1.5 text-xs">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={createIncident}
                 onChange={(e) => setCreateIncident(e.target.checked)}
               />
@@ -216,8 +216,7 @@ export function XMattersPageDialog({
 
           <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[11.5px] text-warn-bright">
             <label className="flex cursor-pointer items-start gap-2">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={confirmed}
                 onChange={(e) => setConfirmed(e.target.checked)}
                 className="mt-0.5"

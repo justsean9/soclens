@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, CheckCircle2, Copy, ShieldAlert } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Textarea } from "../../components/ui/textarea";
 import type {
   ProviderActionSpec,
@@ -82,8 +83,7 @@ export function ServiceNowSourceCloseoutSection({
         </label>
 
         <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-bright">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={closeSource}
             onChange={(e) => onCloseSourceChange(e.target.checked)}
           />
@@ -156,8 +156,7 @@ export function ServiceNowSourceCloseoutSection({
       {needsSirConfirm && (
         <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[11.5px] text-warn-bright">
           <label className="flex cursor-pointer items-start gap-2">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={confirmSir}
               onChange={(e) => onConfirmSirChange(e.target.checked)}
               className="mt-0.5"
@@ -173,8 +172,7 @@ export function ServiceNowSourceCloseoutSection({
       {needsSourceConfirm && (
         <div className="rounded-md border border-destructive/60 bg-destructive-bg/40 p-2.5 text-[11.5px] text-destructive-bright">
           <label className="flex cursor-pointer items-start gap-2">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={confirmSource}
               onChange={(e) => onConfirmSourceChange(e.target.checked)}
               className="mt-0.5"

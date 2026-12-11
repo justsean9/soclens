@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { GitMerge, GripVertical, Loader2, Sparkles, UserCheck, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -286,15 +287,16 @@ export function QueueTable({
   }
 
   return (
-    <div className="sl-scroll-thin relative min-w-[320px] flex-1 overflow-auto bg-deep">
-      <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
+    <div className="sl-scroll-thin relative min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+      <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
+        <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
         <TableHeader>
           <TableRow>
             <TableHead className="w-8 px-2">
-              <input
-                type="checkbox"
+              <Checkbox
                 aria-label="Select all visible alerts"
                 checked={allVisibleChecked}
+                indeterminate={checkedAlerts.length > 0 && !allVisibleChecked}
                 onChange={onToggleAllVisible}
               />
             </TableHead>
@@ -383,12 +385,11 @@ export function QueueTable({
                 <TableRow
                   key={item.id}
                   data-state={active ? "selected" : undefined}
-                  className={cn("cursor-pointer", active && "bg-accent-active")}
+                  className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
                   onClick={() => onSelectAlert(item)}
                 >
                   <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label={`Select ${item.external_id}`}
                       checked={checked}
                       onChange={() => onToggleChecked(item.id)}
@@ -400,7 +401,8 @@ export function QueueTable({
             })
           )}
         </TableBody>
-      </Table>
+        </Table>
+      </div>
 
       {checkedAlerts.length >= 2 && (
         <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">

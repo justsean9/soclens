@@ -71,7 +71,7 @@ export function PersonasPanel({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[270px_1fr]">
-      <Card className="sl-card space-y-2 p-3">
+      <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
         <div className="flex items-center justify-between">
           <strong className="text-xs text-bright">SOC Personas ({personas.length})</strong>
           <Button
@@ -97,10 +97,10 @@ export function PersonasPanel({
                 setForm(p);
               }}
               className={cn(
-                "flex w-full items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition-colors",
+                "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
                 selectedId === p.id
-                  ? "border-accent-brand bg-accent-active text-bright"
-                  : "border-transparent bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
+                  ? "bg-accent-active text-bright ring-1 ring-accent-brand/60"
+                  : "bg-surface/65 text-muted-foreground hover:bg-hover hover:text-bright",
               )}
             >
               <div className="min-w-0">
@@ -118,8 +118,8 @@ export function PersonasPanel({
         </div>
       </Card>
 
-      <Card className="sl-card space-y-3 p-4">
-        <div className="flex items-center justify-between border-b border-border pb-2">
+      <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
+        <div className="flex items-center justify-between border-b border-border/45 pb-2">
           <strong className="text-xs text-bright">
             {selectedId === "__new__" ? "Create New AI Persona" : `Edit Persona: ${form.name}`}
           </strong>

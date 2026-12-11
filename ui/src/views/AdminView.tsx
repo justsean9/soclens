@@ -125,9 +125,9 @@ export function AdminView({
 
   return (
     <div className="h-full overflow-y-auto bg-background p-4">
-      <Card className="sl-card p-4">
+      <div className="mx-auto max-w-[1600px]">
         <Tabs value={tab} onValueChange={setTab}>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
             <div>
               <h2 className="text-sm font-bold text-bright">SOCLens Admin Workbench</h2>
               <p className="text-xs text-muted-foreground">
@@ -187,7 +187,7 @@ export function AdminView({
               </div>
             </div>
 
-            <div className="grid max-w-3xl grid-cols-[170px_1fr] gap-2 rounded border border-border bg-deep p-3 text-xs">
+            <div className="grid max-w-3xl grid-cols-[170px_1fr] gap-2 rounded-lg bg-surface p-3.5 text-xs">
               <span className="text-muted-foreground">Architecture</span>
               <span className="text-bright">Native Tauri v2 + Rust (0 listening TCP/UDP ports)</span>
               <span className="text-muted-foreground">Workspace &amp; Dialect</span>
@@ -213,7 +213,7 @@ export function AdminView({
             {healthCards.length > 0 && (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {healthCards.map((c) => (
-                  <Card key={c.id} className="flex items-center justify-between gap-2 bg-bar p-2.5 text-xs">
+                  <Card key={c.id} className="flex items-center justify-between gap-2 border-border/55 bg-card p-2.5 text-xs">
                     <div className="min-w-0">
                       <div className="font-semibold text-bright">{c.label}</div>
                       <div
@@ -255,7 +255,7 @@ export function AdminView({
                   <Badge variant="cyan">{iocBundle.kind}</Badge>
                 </div>
                 {iocBundle.feeds.map((r) => (
-                  <Card key={r.feed} className="space-y-1 bg-bar p-2.5 text-xs">
+                  <Card key={r.feed} className="space-y-1 border-border/55 bg-card p-2.5 text-xs">
                     <div className="flex items-center justify-between">
                       <strong className="text-bright">{r.feed}</strong>
                       <Badge variant="secondary">
@@ -362,7 +362,7 @@ export function AdminView({
             />
           </TabsContent>
         </Tabs>
-      </Card>
+      </div>
     </div>
   );
 }

@@ -201,8 +201,8 @@ export function GrafanaSettingsSection({
   }
 
   return (
-    <Card className="sl-card space-y-3 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+    <Card className="sl-card space-y-3 border-border/60 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-2.5">
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <strong className="text-xs text-bright">

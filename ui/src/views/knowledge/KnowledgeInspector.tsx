@@ -112,7 +112,7 @@ export function KnowledgeInspector({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2.5">
         <strong className="truncate text-xs text-bright">
           Knowledge Inspector — {selectedEntry ? selectedEntry.title : "Environment & Guard"}
         </strong>
@@ -151,7 +151,7 @@ export function KnowledgeInspector({
         onValueChange={(v) => setTab(v as typeof tab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="border-b border-border bg-bar px-3 py-1.5">
+        <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
             <TabsTrigger value="editor">1. Lesson Editor &amp; Guard</TabsTrigger>
             <TabsTrigger value="simulator">2. AI Retrieval Simulator</TabsTrigger>
@@ -166,18 +166,18 @@ export function KnowledgeInspector({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-                <div className="rounded border border-border bg-card p-2">
+              <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 text-xs sm:grid-cols-3">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Entry ID</div>
                   <div className="truncate font-mono text-[11px] text-bright">{selectedEntry.id}</div>
                 </div>
-                <div className="rounded border border-border bg-card p-2">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Tenant / Scope</div>
                   <div className="font-mono text-[11px] text-cyan-bright">
                     {selectedEntry.tenant_id || "global"} ({selectedEntry.tenant_scope})
                   </div>
                 </div>
-                <div className="rounded border border-border bg-card p-2">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Category / Field</div>
                   <div className="font-mono text-[11px] text-bright">
                     {selectedEntry.category} • {selectedEntry.tenant_field}
@@ -185,7 +185,7 @@ export function KnowledgeInspector({
                 </div>
               </div>
 
-              <Card className="sl-card space-y-2 border-border bg-card p-3">
+              <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
                 <div className="flex items-center justify-between gap-2">
                   <strong className="text-xs text-bright">{selectedEntry.title}</strong>
                   <Badge
@@ -242,8 +242,8 @@ export function KnowledgeInspector({
               <Card
                 className={
                   guardIssues.length > 0
-                    ? "sl-card space-y-1 border-warn/60 bg-warn-bg p-3"
-                    : "sl-card space-y-1 border-ok/50 bg-ok-bg p-3"
+                    ? "sl-card space-y-1 border-warn/45 bg-warn-bg p-3"
+                    : "sl-card space-y-1 border-ok/40 bg-ok-bg p-3"
                 }
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold text-bright">
@@ -267,7 +267,7 @@ export function KnowledgeInspector({
         </TabsContent>
 
         <TabsContent value="simulator" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-2 border-border bg-card p-3">
+          <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
             <div className="text-xs font-bold text-bright">
               AI Retrieval &amp; Cross-Tenant Isolation Simulator
             </div>
@@ -309,7 +309,7 @@ export function KnowledgeInspector({
             ) : (
               <div className="space-y-1.5">
                 {simResults.allowed.map((e) => (
-                  <div key={e.id} className="rounded border border-border bg-deep p-2 text-[11px]">
+                  <div key={e.id} className="rounded-md bg-surface/85 p-2 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-bright">{e.title}</strong>
                       <Badge variant="outline" className="font-mono text-[9.5px]">
@@ -331,7 +331,7 @@ export function KnowledgeInspector({
               </div>
               <div className="space-y-1 text-[11px] text-muted-foreground">
                 {simResults.blockedCrossTenant.map((e) => (
-                  <div key={e.id} className="flex items-center justify-between rounded border border-border bg-deep px-2 py-1">
+                  <div key={e.id} className="flex items-center justify-between rounded-md bg-surface/85 px-2 py-1">
                     <span className="truncate">{e.title}</span>
                     <Badge variant="secondary" className="font-mono text-[9.5px]">
                       {e.tenant_id}
@@ -344,7 +344,7 @@ export function KnowledgeInspector({
         </TabsContent>
 
         <TabsContent value="envmap" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-1 border-border bg-card p-3 text-xs">
+          <Card className="sl-card space-y-1 border-border/60 bg-card p-3 text-xs">
             <strong className="text-bright">Environment Map &amp; Tenant Auto-Detection</strong>
             <div className="text-[11px] text-muted-foreground">
               Tenant Fields:{" "}
@@ -360,7 +360,7 @@ export function KnowledgeInspector({
 
           <div className="space-y-2">
             {envMapByTenant.map(([tid, list]) => (
-              <Card key={tid} className="sl-card space-y-1.5 border-border bg-card p-3">
+              <Card key={tid} className="sl-card space-y-1.5 border-border/60 bg-card p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="font-mono text-xs text-cyan-bright">
                     tenant={tid} ({list.length} knowledge entries)

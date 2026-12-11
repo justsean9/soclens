@@ -5,7 +5,7 @@ import type {
 } from "../../types";
 
 export const TRIO_SELECT_CLS =
-  "h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+  "h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 export function buildDefaultEscalationSummary(alert: AlertQueueItem, closeoutNote?: string): string {
   const note = (closeoutNote ?? "").trim();

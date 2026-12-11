@@ -3,6 +3,7 @@ import { Download, Plus, Radar, RefreshCw, RotateCcw } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
@@ -315,8 +316,7 @@ export function KnowledgeView({
 
         <div className="flex flex-wrap items-center gap-3 text-[11px]">
           <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={policy.auto_splunk_learning_enabled}
               onChange={(e) =>
                 void onUpdatePolicy({
@@ -328,8 +328,7 @@ export function KnowledgeView({
             <span>Auto-Learn Splunk</span>
           </label>
           <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={policy.auto_s1_learning_enabled}
               onChange={(e) =>
                 void onUpdatePolicy({
@@ -341,8 +340,7 @@ export function KnowledgeView({
             <span>Auto-Learn S1</span>
           </label>
           <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={policy.auto_rf_learning_enabled}
               onChange={(e) =>
                 void onUpdatePolicy({
@@ -354,8 +352,7 @@ export function KnowledgeView({
             <span>Auto-Learn RF</span>
           </label>
           <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={Boolean(policy.auto_grafana_learning_enabled)}
               onChange={(e) =>
                 void onUpdatePolicy({
@@ -423,7 +420,7 @@ export function KnowledgeView({
                 "sl-card rounded border p-2 text-left transition-colors",
                 tenantFilter === "__all__"
                   ? "border-accent-brand bg-accent-active"
-                  : "border-border bg-card hover:border-border-strong",
+                  : "border-border/60 bg-card hover:border-border-strong/70",
               )}
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
@@ -440,7 +437,7 @@ export function KnowledgeView({
                 "sl-card rounded border p-2 text-left transition-colors",
                 tenantFilter === "__global__"
                   ? "border-accent-brand bg-accent-active"
-                  : "border-border bg-card hover:border-border-strong",
+                  : "border-border/60 bg-card hover:border-border-strong/70",
               )}
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
@@ -459,7 +456,7 @@ export function KnowledgeView({
                   "sl-card rounded border p-2 text-left transition-colors",
                   tenantFilter === tc.tenantId
                     ? "border-accent-brand bg-accent-active"
-                    : "border-border bg-card hover:border-border-strong",
+                    : "border-border/60 bg-card hover:border-border-strong/70",
                 )}
               >
                 <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-bright">
@@ -580,7 +577,7 @@ export function KnowledgeView({
             <span className="text-[11px] text-dim">Click row to inspect &amp; simulate retrieval</span>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-deep p-3">
+          <div className="sl-scroll-thin min-h-0 flex-1 space-y-2 overflow-y-auto bg-background p-3">
             {loadError && (
               <div
                 role="alert"
@@ -609,7 +606,7 @@ export function KnowledgeView({
                       "sl-card cursor-pointer space-y-1.5 p-3 transition-colors",
                       active
                         ? "border-accent-brand bg-accent-active"
-                        : "border-border bg-card hover:border-border-strong",
+                        : "border-border/60 bg-card hover:border-border-strong/70",
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">

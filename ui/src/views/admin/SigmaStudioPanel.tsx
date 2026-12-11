@@ -195,7 +195,7 @@ export function SigmaStudioPanel({ onStatus }: { onStatus: (msg: string) => void
                     ["SentinelOne S1QL", out.s1ql],
                   ] as const
                 ).map(([label, code]) => (
-                  <Card key={label} className="space-y-1.5 bg-bar p-2.5">
+                  <Card key={label} className="sl-card space-y-1.5 border-border/60 bg-card p-3">
                     <div className="flex items-center justify-between">
                       <strong className="text-[11.5px] text-cyan-bright">{label}</strong>
                       <Button
@@ -209,7 +209,7 @@ export function SigmaStudioPanel({ onStatus }: { onStatus: (msg: string) => void
                         Copy
                       </Button>
                     </div>
-                    <pre className="whitespace-pre-wrap break-words rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+                    <pre className="whitespace-pre-wrap break-words rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
                       {code}
                     </pre>
                   </Card>
@@ -225,8 +225,8 @@ export function SigmaStudioPanel({ onStatus }: { onStatus: (msg: string) => void
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
-        <Card className="space-y-2 p-3">
+      <div className="grid grid-cols-1 gap-4 border-t border-border/50 pt-4 lg:grid-cols-2">
+        <Card className="sl-card space-y-2 border-border/60 bg-card p-3.5">
           <strong className="text-xs text-bright">Local Sigma Library &amp; Bulk Export</strong>
           <Input
             placeholder="/path/to/sigma/rules"
@@ -263,7 +263,7 @@ export function SigmaStudioPanel({ onStatus }: { onStatus: (msg: string) => void
           )}
         </Card>
 
-        <Card className="space-y-2 p-3">
+        <Card className="sl-card space-y-2 border-border/60 bg-card p-3.5">
           <strong className="text-xs text-bright">Splunk Read-Only SPL Dry-Run Guard</strong>
           <Textarea
             rows={4}
@@ -278,7 +278,7 @@ export function SigmaStudioPanel({ onStatus }: { onStatus: (msg: string) => void
             </Button>
           </div>
           {dryRunResult && (
-            <pre className="whitespace-pre-wrap rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+            <pre className="whitespace-pre-wrap rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
               {dryRunResult}
             </pre>
           )}

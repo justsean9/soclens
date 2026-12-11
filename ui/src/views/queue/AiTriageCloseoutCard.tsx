@@ -7,6 +7,7 @@ import {
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Textarea } from "../../components/ui/textarea";
 import {
   isAlertClosed, isStatusClosed, matchProviderDispositionValue, matchProviderStatusValue,
@@ -69,16 +70,16 @@ function renderCleanInlineText(raw: string): ReactNode[] {
 function verdictStyle(verdict?: string): { label: string; badge: "destructive" | "ok" | "warn" | "secondary"; bar: string; ring: string } {
   const v = (verdict || "").toLowerCase();
   if (v === "true_positive" || v === "threat" || v === "malicious") {
-    return { label: v === "threat" ? "THREAT" : "TRUE POSITIVE", badge: "destructive", bar: "bg-destructive", ring: "border-destructive/40 bg-destructive-bg/20" };
+    return { label: v === "threat" ? "THREAT" : "TRUE POSITIVE", badge: "destructive", bar: "bg-destructive", ring: "border-destructive/30 bg-destructive-bg/20" };
   }
   if (v === "false_positive" || v === "clean") {
-    return { label: v === "clean" ? "CLEAN" : "FALSE POSITIVE", badge: "ok", bar: "bg-ok", ring: "border-ok/40 bg-ok-bg/20" };
+    return { label: v === "clean" ? "CLEAN" : "FALSE POSITIVE", badge: "ok", bar: "bg-ok", ring: "border-ok/30 bg-ok-bg/20" };
   }
   if (v === "benign_positive" || v === "spam" || v === "benign") {
-    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
+    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "warn", bar: "bg-warn", ring: "border-warn/30 bg-warn-bg/20" };
   }
-  if (v === "suspicious") return { label: "SUSPICIOUS", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
-  return { label: "UNTRIAGED", badge: "secondary", bar: "bg-muted-foreground", ring: "border-border bg-deep/60" };
+  if (v === "suspicious") return { label: "SUSPICIOUS", badge: "warn", bar: "bg-warn", ring: "border-warn/30 bg-warn-bg/20" };
+  return { label: "UNTRIAGED", badge: "secondary", bar: "bg-muted-foreground", ring: "border-border/55 bg-surface" };
 }
 
 function StepIcon({ outcome }: { outcome: TriageReasoningStep["outcome"] }) {
@@ -100,14 +101,14 @@ function formatAgeShort(iso?: string | null): string {
 }
 
 function customToneClasses(tone: CustomCloseButton["tone"], active: boolean): string {
-  if (!active) return "border-border bg-deep/70 text-foreground hover:border-border-strong hover:bg-hover";
+  if (!active) return "border-border/45 bg-surface/85 text-foreground hover:border-border-strong/75 hover:bg-hover/75";
   if (tone === "danger") return "border-destructive bg-destructive-bg/45 text-destructive-bright shadow-sm";
   if (tone === "warn") return "border-warn bg-warn-bg/45 text-warn-bright shadow-sm";
   if (tone === "ok") return "border-ok bg-ok-bg/45 text-ok-bright shadow-sm";
   return "border-primary-border bg-accent-active text-bright shadow-sm";
 }
 
-const SELECT_CLS = "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+const SELECT_CLS = "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 const REFINE_CHIPS = [["shorten", "Shorten"], ["executive", "Executive"], ["add_iocs", "Add IOCs"], ["regenerate", "Regenerate"]] as const;
 
 export function AiTriageCloseoutCard({
@@ -197,7 +198,7 @@ export function AiTriageCloseoutCard({
         </p>
 
         {reasoningSteps.length > 0 && (
-          <div className="mt-2.5 border-t border-border/60 pt-2">
+          <div className="mt-2.5 border-t border-border/45 pt-2">
             <button type="button" aria-expanded={stepsExpanded} onClick={() => setStepsExpanded((v) => !v)}
               className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-muted-foreground transition-colors hover:text-bright">
               <span className="inline-flex items-center gap-1.5">
@@ -209,7 +210,7 @@ export function AiTriageCloseoutCard({
             {stepsExpanded && (
               <div className="mt-2 space-y-1.5">
                 {reasoningSteps.map((step, idx) => (
-                  <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded border border-border/60 bg-deep/70 px-2.5 py-1.5 text-[11.5px]">
+                  <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded-md bg-surface/85 px-2.5 py-1.5 text-[11.5px]">
                     <StepIcon outcome={step.outcome} />
                     <div className="min-w-0 flex-1">
                       <span className="font-semibold text-bright">{step.label}: </span>
@@ -224,7 +225,7 @@ export function AiTriageCloseoutCard({
       </Card>
 
       {(similarAlerts.length > 0 || matchedMemoryCount > 0) && (
-        <Card className="sl-card border-cyan/35 bg-cyan-bg/15 p-3">
+        <Card className="sl-card border-cyan/30 bg-cyan-bg/15 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-cyan-bright">
               <History className="h-3.5 w-3.5" />Tenant Memory &amp; Similar Alerts
@@ -238,7 +239,7 @@ export function AiTriageCloseoutCard({
             <div className="mt-2 space-y-1">
               {similarAlerts.slice(0, 3).map((sim) => (
                 <button key={sim.id} type="button" onClick={() => onSelectSimilarAlert?.(sim)}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[11px] transition-colors hover:border-cyan/60 hover:bg-hover">
+                  className="flex w-full items-center justify-between gap-2 rounded-md bg-surface/85 px-2 py-1 text-left text-[11px] transition-colors hover:bg-hover">
                   <span className="min-w-0 truncate font-medium text-foreground">
                     <span className="mr-1.5 font-mono text-[10px] text-dim">{sim.external_id}</span>{sim.title}
                   </span>
@@ -254,7 +255,7 @@ export function AiTriageCloseoutCard({
       )}
 
       {/* Zone B: Closeout Actions, Custom Buttons, Synced Notes & Sign-Off */}
-      <Card className="sl-card space-y-2.5 border-border bg-card p-3">
+      <Card className="sl-card space-y-2.5 border-border/60 bg-card p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <strong className="text-xs text-bright">Closeout &amp; Sign-Off</strong>
@@ -295,7 +296,7 @@ export function AiTriageCloseoutCard({
                   "flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left text-[11.5px] transition-colors",
                   active
                     ? isDestructive ? "border-warn bg-warn-bg/50 text-warn-bright shadow-sm" : "border-primary-border bg-accent-active text-bright shadow-sm"
-                    : "border-border bg-deep/70 text-foreground hover:border-border-strong hover:bg-hover",
+                    : "border-border/45 bg-surface/85 text-foreground hover:border-border-strong/75 hover:bg-hover/75",
                 )}>
                   <span className="flex min-w-0 items-center gap-1.5">
                     {idx < 9 && <kbd className="rounded border border-border bg-card px-1 py-0 font-mono text-[9.5px] text-dim">{idx + 1}</kbd>}
@@ -340,7 +341,7 @@ export function AiTriageCloseoutCard({
         </div>
 
         {showOverrides && (
-          <div className="grid grid-cols-1 gap-2 rounded-md border border-border bg-deep/60 p-2.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 rounded-md bg-surface/85 p-2.5 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[10.5px] font-semibold text-muted-foreground">Status</span>
               <select aria-label="Inline Closeout Status" value={selectedStatus} onChange={(e) => onSelectStatus(e.target.value)} className={SELECT_CLS}>
@@ -359,7 +360,7 @@ export function AiTriageCloseoutCard({
         )}
 
         {/* Synced Upstream Notes & Comments History */}
-        <div data-testid="synced-notes-section" className="space-y-1.5 rounded-md border border-border/80 bg-deep/55 p-2.5">
+        <div data-testid="synced-notes-section" className="space-y-1.5 rounded-md bg-surface/85 p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
               <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
@@ -373,9 +374,9 @@ export function AiTriageCloseoutCard({
           {syncedNotes.length === 0 ? (
             <div className="text-[11px] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
           ) : (
-            <div className="sl-scroll-thin max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+            <div className="sl-scroll-thin max-h-36 divide-y divide-border/35 overflow-y-auto pr-0.5">
               {syncedNotes.map((n, idx) => (
-                <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[11px]">
+                <div key={n.id || `${n.created_at}-${idx}`} className="py-1.5 text-[11px] first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-dim">
                     <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
                     <span className="flex items-center gap-1.5">
@@ -409,7 +410,7 @@ export function AiTriageCloseoutCard({
           </div>
 
           {showSnippets && (
-            <div className="flex flex-wrap gap-1 rounded border border-border bg-deep/70 p-2">
+            <div className="flex flex-wrap gap-1 rounded-md bg-surface/85 p-2">
               {QUICK_CLOSEOUT_SNIPPETS.map((snip) => (
                 <button key={snip.id} type="button" onClick={() => {
                   onCloseoutNoteChange(snip.text);
@@ -428,7 +429,7 @@ export function AiTriageCloseoutCard({
         </div>
 
         {safetyGateRequired && (
-          <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[11.5px] text-warn-bright">
+          <div className="rounded-md border border-warn/45 bg-warn-bg/30 p-2.5 text-[11.5px] text-warn-bright">
             <div className="flex items-start gap-2">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <div className="space-y-1.5">
@@ -437,7 +438,7 @@ export function AiTriageCloseoutCard({
                 </div>
                 {selectedAction?.confirmation_hint && <div className="text-[11px] opacity-90">{selectedAction.confirmation_hint}</div>}
                 <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] font-medium text-bright">
-                  <input type="checkbox" checked={safetyConfirmed} onChange={(e) => setSafetyConfirmed(e.target.checked)} />
+                  <Checkbox checked={safetyConfirmed} onChange={(e) => setSafetyConfirmed(e.target.checked)} />
                   <span>I have verified the evidence and confirm executing this action</span>
                 </label>
               </div>
@@ -447,7 +448,7 @@ export function AiTriageCloseoutCard({
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
-            <input type="checkbox" checked={teachKnowledge} onChange={(e) => onToggleTeachKnowledge(e.target.checked)} />
+            <Checkbox checked={teachKnowledge} onChange={(e) => onToggleTeachKnowledge(e.target.checked)} />
             <span>Teach SOC Knowledge from this closeout</span>
           </label>
           <span className="text-[10.5px] text-dim">{provider.supports_writeback ? `Syncs to ${provider.display_name}` : "Local audit record"}</span>

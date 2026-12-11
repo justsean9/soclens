@@ -140,7 +140,7 @@ export function AdminDbControlledSection({
   }
 
   return (
-    <Card className="sl-card space-y-3 border-cyan/40 p-3.5">
+    <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Database className="h-3.5 w-3.5 text-cyan-bright" />
@@ -178,7 +178,7 @@ export function AdminDbControlledSection({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-2 rounded border border-border bg-deep p-2.5 md:grid-cols-12">
+      <div className="grid grid-cols-1 gap-2 rounded-md bg-surface p-2.5 md:grid-cols-12">
         <div className="md:col-span-3">
           <Input
             aria-label="Admin DB Setting Key"
@@ -247,9 +247,9 @@ export function AdminDbControlledSection({
             : "No DB-controlled setting rows stored yet. Add a connector URL or API key above to distribute to all analysts."}
         </div>
       ) : (
-        <div className="max-h-64 overflow-auto rounded border border-border bg-deep">
+        <div className="sl-table-surface max-h-64 overflow-auto rounded-md border border-border/60 bg-table">
           <table className="w-full border-collapse text-left text-[11px]">
-            <thead className="sticky top-0 border-b border-border bg-header text-[10px] uppercase text-dim">
+            <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[10px] uppercase text-dim">
               <tr>
                 <th className="px-2.5 py-1.5">Key</th>
                 <th className="px-2.5 py-1.5">Category</th>
@@ -259,9 +259,9 @@ export function AdminDbControlledSection({
                 <th className="px-2.5 py-1.5 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/50">
+            <tbody className="divide-y divide-border/45">
               {rows.map((row) => (
-                <tr key={row.key} className="hover:bg-hover/60">
+                <tr key={row.key} className="transition-colors hover:bg-hover/75">
                   <td className="px-2.5 py-1.5 font-mono font-semibold text-bright">
                     {row.key}
                     {row.is_sensitive && (

@@ -61,7 +61,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2.5">
         <div className="min-w-0">
           <strong className="block truncate text-xs text-bright">
             Forensic Inspector — {entry.raw.action} ({entry.id.slice(0, 12)})
@@ -96,7 +96,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         onValueChange={(v) => setTab(v as typeof tab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="border-b border-border bg-bar px-3 py-1.5">
+        <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
             <TabsTrigger value="overview">1. Overview &amp; Provenance</TabsTrigger>
             <TabsTrigger value="payload">2. Detail &amp; Payload</TabsTrigger>
@@ -105,11 +105,11 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         </div>
 
         <TabsContent value="overview" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 sm:grid-cols-3">
             {kvItems.map(([k, v]) => (
               <div
                 key={k}
-                className="rounded border border-border bg-card px-2.5 py-2"
+                className="bg-card px-2.5 py-2"
               >
                 <div className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
                   {k}
@@ -121,7 +121,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
             ))}
           </div>
 
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <div className="flex items-center justify-between">
               <strong className="text-xs text-accent-soft">Summary &amp; Reason</strong>
               <Badge variant={entry.blocked ? "destructive" : "secondary"}>{entry.raw.status}</Badge>
@@ -133,24 +133,24 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         </TabsContent>
 
         <TabsContent value="payload" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <strong className="text-xs text-accent-soft">Event Detail Payload</strong>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
               {entry.raw.detail || "(empty)"}
             </pre>
           </Card>
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <strong className="text-xs text-cyan-bright">OCSF v1.3.0 Canonical Mapping</strong>
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
               {JSON.stringify(entry.ocsf, null, 2)}
             </pre>
           </Card>
         </TabsContent>
 
         <TabsContent value="raw" className="flex-1 overflow-auto p-3.5">
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <strong className="text-xs text-accent-soft">Raw Forensic Record (JSON)</strong>
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
               {JSON.stringify(entry.raw, null, 2)}
             </pre>
           </Card>
