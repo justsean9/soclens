@@ -14,7 +14,7 @@ use crate::hydration::{
     scrub_stale_pam_secrets_from_effective, sensitive_keys_from_db_rows, SECRET_KEY_PAIRS,
 };
 use crate::pam_auto::has_pam_ref_prefix;
-use crate::secret_keys::scrub_pam_maps_for_locked_rows;
+use crate::secret_keys::{scrub_pam_maps_for_locked_rows, scrub_pam_maps_for_saved_keys};
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
     save_local_preferences, store_db_dsn_in_keyring, validate_postgres_dsn, write_db_backend_kind,
@@ -410,27 +410,46 @@ pub async fn save_settings_inner(
             }
         }
         if !updates.is_empty() {
-            let pass = state.resolve_vault_master_key_for_write(
-                vault_passphrase.as_deref().map(String::as_str),
-            )?;
             let vault_path = state.workspace_dir.join("vault.enc.json");
-            let mut candidate = ZeroizeSecretMap(if vault_path.is_file() {
-                load_encrypted_secrets(&vault_path, &pass, "ws_default")
-                    .map(|m| {
-                        m.into_iter()
-                            .filter_map(|(k, v)| {
-                                let klc = k.trim().to_ascii_lowercase();
-                                let val = v.trim();
-                                (!klc.is_empty() && !val.is_empty() && !has_pam_ref_prefix(val))
-                                    .then(|| (klc, val.to_string()))
-                            })
-                            .collect()
+            let (pass, persist_passphrase, initial_candidate) = if vault_path.is_file() {
+                let (cand_pass, persist) = match vault_passphrase
+                    .as_deref()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => (Zeroizing::new(raw.to_string()), true),
+                    None => (
+                        state.vault_master_key_for_read().ok_or_else(|| {
+                            "Existing vault is locked; provide your master passphrase to update secrets."
+                                .to_string()
+                        })?,
+                        false,
+                    ),
+                };
+                let loaded = load_encrypted_secrets(&vault_path, &cand_pass, "ws_default")
+                    .map_err(|e| {
+                        format!(
+                            "Failed to unlock existing vault: {}",
+                            redact_secrets(&e.to_string())
+                        )
+                    })?;
+                let filtered: HashMap<String, String> = loaded
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let klc = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        (!klc.is_empty() && !val.is_empty() && !has_pam_ref_prefix(val))
+                            .then(|| (klc, val.to_string()))
                     })
-                    .unwrap_or_default()
+                    .collect();
+                (cand_pass, persist, filtered)
             } else {
+                let (cand_pass, persist) = state.peek_vault_master_key_for_new_vault(
+                    vault_passphrase.as_deref().map(String::as_str),
+                )?;
                 let guard = state.secrets.lock().map_err(|e| e.to_string())?;
                 let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
-                guard
+                let initial = guard
                     .iter()
                     .filter(|(k, _)| {
                         let kl = k.trim().to_ascii_lowercase();
@@ -454,8 +473,10 @@ pub async fn save_settings_inner(
                         !non_vault_src && !supplied_by_db
                     })
                     .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<HashMap<String, String>>()
-            });
+                    .collect::<HashMap<String, String>>();
+                (cand_pass, persist, initial)
+            };
+            let mut candidate = ZeroizeSecretMap(initial_candidate);
             let mut updated_keys = Vec::with_capacity(updates.len());
             for (key, val) in updates {
                 candidate
@@ -471,14 +492,19 @@ pub async fn save_settings_inner(
             }
             save_encrypted_secrets(&vault_path, &pass, "ws_default", &candidate.0)
                 .map_err(|e| redact_secrets(&e.to_string()))?;
+            state.commit_vault_master_key(&pass, persist_passphrase);
 
             let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
+            let mut pam_guard = state
+                .pam_secrets
+                .lock()
+                .map_err(|_| "PAM secrets state unavailable.".to_string())?;
             let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
-            for k in updated_keys {
-                if let Some(v) = candidate.0.get(&k) {
-                    guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&k));
-                    src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&k));
-                    for alias in secret_key_aliases(&k) {
+            for k in &updated_keys {
+                if let Some(v) = candidate.0.get(k) {
+                    guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                    src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                    for alias in secret_key_aliases(k) {
                         guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
                         src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
                     }
@@ -507,6 +533,7 @@ pub async fn save_settings_inner(
                     src_guard.insert(src_key, "vault".to_string());
                 }
             }
+            scrub_pam_maps_for_saved_keys(&updated_keys, &db_rows, &mut pam_guard, &mut src_guard);
         }
     }
 
@@ -547,12 +574,12 @@ pub async fn save_settings_inner(
     // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
     // cannot be shadowed by stale in-memory state in shared DB mode.
     let (eff, effective_prefs) = {
+        let mut pol = state.policy.lock().map_err(|e| e.to_string())?;
+        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         let mut sec = state.secrets.lock().map_err(|e| e.to_string())?;
-        let mut src = state.secret_sources.lock().map_err(|e| e.to_string())?;
-        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
-        let mut pol = state.policy.lock().map_err(|e| e.to_string())?;
         let mut pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
+        let mut src = state.secret_sources.lock().map_err(|e| e.to_string())?;
         let eff = apply_effective_to_runtime(
             &active_profile_map,
             &db_rows,
@@ -781,63 +808,86 @@ pub async fn configure_database_backend_inner(
     persist_settings_file: bool,
 ) -> Result<String, String> {
     let actor = require_admin(state, "configure_database_backend").await?;
+    if postgres_url.as_deref().map(str::trim) == Some("********") {
+        return Err(
+            "Enter a valid PostgreSQL connection string or clear the URL to switch to SQLite."
+                .into(),
+        );
+    }
     let cleaned = postgres_url
         .map(|s| Zeroizing::new(s.trim().to_string()))
-        .filter(|s| !s.is_empty() && s.as_str() != "********");
-    if let Some(url) = &cleaned {
-        let valid_url = Zeroizing::new(validate_postgres_dsn(url)?);
-        soclens_storage::test_postgres_connection(&valid_url)
+        .filter(|s| !s.is_empty());
+    let valid_url = if let Some(url) = &cleaned {
+        let parsed = Zeroizing::new(validate_postgres_dsn(url)?);
+        soclens_storage::test_postgres_connection(&parsed)
             .await
             .map_err(|e| {
                 format_postgres_connection_error(&format!("PostgreSQL connection test failed: {e}"))
             })?;
-        store_db_dsn_in_keyring(&valid_url);
-    }
+        Some(parsed)
+    } else {
+        None
+    };
 
-    let backend_val = if cleaned.is_some() {
+    let backend_val = if valid_url.is_some() {
         "postgres"
     } else {
         "sqlite"
     };
-    // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
-    write_db_backend_kind(&state.workspace_dir, backend_val)?;
 
-    let summary = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let active = store.active_profile.clone();
-        let entry = store.profiles.entry(active).or_default();
+    // Preflight all target mutexes in canonical order BEFORE mutating keyring, disk, or runtime state.
+    let (next_store, next_settings) = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let _es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+
+        let mut next_store = store.clone();
+        let active = next_store.active_profile.clone();
+        let entry = next_store.profiles.entry(active).or_default();
         entry.retain(|k, _| {
-            !matches!(
-                k.trim().to_ascii_lowercase().as_str(),
-                "db_backend" | "db_dsn"
-            )
-        });
-        entry.insert("db_backend".into(), backend_val.into());
-        if let Some(url) = &cleaned {
-            entry.insert("db_dsn".into(), url.as_str().to_string());
-        } else {
-            entry.remove("db_dsn");
-        }
-        if persist_settings_file {
-            Some(save_original_settings_store(&store).map_err(|e| e.to_string())?)
-        } else {
-            None
-        }
-    };
-    if let Some(new_summary) = summary {
-        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        *es = new_summary;
-    }
-    {
-        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.custom_fields.retain(|k, _| {
             !matches!(
                 k.trim().to_ascii_lowercase().as_str(),
                 "db_backend" | "db_dsn" | "postgres_url"
             )
         });
-        s.custom_fields
+        entry.insert("db_backend".into(), backend_val.into());
+        if let Some(url) = &valid_url {
+            entry.insert("db_dsn".into(), url.as_str().to_string());
+        }
+
+        let mut next_settings = s.clone();
+        next_settings.custom_fields.retain(|k, _| {
+            !matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "db_backend" | "db_dsn" | "postgres_url"
+            )
+        });
+        next_settings
+            .custom_fields
             .insert("db_backend".into(), backend_val.into());
+        (next_store, next_settings)
+    };
+
+    // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
+    write_db_backend_kind(&state.workspace_dir, backend_val)?;
+    let new_summary = if persist_settings_file {
+        Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    if let Some(url) = &valid_url {
+        store_db_dsn_in_keyring(url);
+    }
+
+    {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        *store = next_store;
+        if let Some(summary) = new_summary {
+            *es = summary;
+        }
+        *s = next_settings;
     }
     let _ = persist_runtime_settings_kv(state).await;
     let _ = audit_repo::append_audit_log(

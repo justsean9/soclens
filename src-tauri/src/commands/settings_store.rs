@@ -19,6 +19,7 @@ pub(crate) use crate::commands::settings_store_guard::{
     validate_notification_setting_value, validate_profile_security_constraints,
     webhook_mutates_db_locked_targets,
 };
+use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
 use crate::hydration::build_sanitized_settings;
 use crate::hydration_commit::{
     commit_profile_runtime_state, resolve_vault_baseline, RuntimeCommitInputs,
@@ -97,8 +98,19 @@ pub async fn get_structured_settings_inner(
     };
 
     let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
-    let secrets = state.effective_secrets_snapshot()?;
-    let secret_sources = state.effective_secret_sources_snapshot()?;
+    let (secrets, secret_sources) = if target == store.active_profile {
+        (
+            state.effective_secrets_snapshot()?,
+            state.effective_secret_sources_snapshot()?,
+        )
+    } else {
+        let vault = resolve_vault_baseline(state)?.unwrap_or_default();
+        let sources = vault
+            .keys()
+            .map(|k| (k.clone(), "vault".to_string()))
+            .collect();
+        (vault, sources)
+    };
     let identity = resolve_verified_identity(state)?;
     let user_credentials =
         list_user_credential_summaries(&state.storage.pool, &identity.analyst_id, Some(&target))
@@ -417,6 +429,13 @@ pub async fn save_structured_settings_inner(
     validate_profile_security_constraints(&candidate)?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "save_structured_settings",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     next_store
         .profiles
         .insert(target_profile.clone(), candidate.clone());
@@ -533,6 +552,13 @@ pub async fn switch_or_create_profile_inner(
     validate_profile_security_constraints(&target_map)?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "switch_or_create_profile",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     let active_map =
         canonicalize_profile_map(next_store.profiles.entry(clean.to_string()).or_default());
     next_store
@@ -694,6 +720,13 @@ pub async fn import_settings_from_path_inner(
     }
 
     let vault_baseline = resolve_vault_baseline(state)?;
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "import_settings_from_path",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
     let db_changed = map_db_config_changed(&current_map, &active_map);
     commit_profile_runtime_state(
         state,

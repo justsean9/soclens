@@ -39,6 +39,18 @@ pub(crate) fn clear_locked_empty_runtime_field(
     }
 }
 
+pub(crate) fn canonical_secret_spec_key(key: &str) -> String {
+    let trim_lc = key.trim().to_ascii_lowercase();
+    match trim_lc.as_str() {
+        "llm_api_key" | "rf_llm_api_key" => "rf_llm_api_key".to_string(),
+        _ => SECRET_KEY_PAIRS
+            .iter()
+            .find(|(spec, runtime)| *spec == trim_lc || *runtime == trim_lc)
+            .map(|(spec, _)| (*spec).to_string())
+            .unwrap_or(trim_lc),
+    }
+}
+
 /// Compute canonical secret key names & their sources for `BootstrapState` (never returns values).
 pub fn summarize_configured_secrets(
     secrets: &HashMap<String, String>,
@@ -49,11 +61,21 @@ pub fn summarize_configured_secrets(
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
         let present = lookup_ci(secrets, runtime_key)
             .or_else(|| lookup_ci(secrets, spec_key))
+            .or_else(|| {
+                secret_key_aliases(spec_key)
+                    .into_iter()
+                    .find_map(|alias| lookup_ci(secrets, alias))
+            })
             .is_some();
         if present {
             keys.push((*spec_key).to_string());
             let src = lookup_ci(secret_sources, spec_key)
                 .or_else(|| lookup_ci(secret_sources, runtime_key))
+                .or_else(|| {
+                    secret_key_aliases(spec_key)
+                        .into_iter()
+                        .find_map(|alias| lookup_ci(secret_sources, alias))
+                })
                 .unwrap_or("vault")
                 .to_string();
             sources.insert((*spec_key).to_string(), src);
@@ -119,6 +141,37 @@ pub(crate) fn scrub_pam_maps_for_effective(
             .is_some_and(|(_, v)| soclens_storage::admin_crypto::is_pam_reference(v));
         if !is_pam_ref {
             scrub_pam_key_targets(lk, pam_secrets, secret_sources);
+        }
+    }
+    for (vk, vv) in &eff.values {
+        if !soclens_storage::admin_crypto::is_pam_reference(vv.trim()) {
+            scrub_pam_key_targets(vk, pam_secrets, secret_sources);
+        }
+    }
+}
+
+pub(crate) fn scrub_pam_maps_for_saved_keys(
+    keys: &[String],
+    db_rows: &[AdminControlledSettingRow],
+    pam_secrets: &mut HashMap<String, zeroize::Zeroizing<String>>,
+    secret_sources: &mut HashMap<String, String>,
+) {
+    for key in keys {
+        let mut candidates = vec![key.trim().to_ascii_lowercase()];
+        candidates.extend(
+            secret_key_aliases(key)
+                .into_iter()
+                .map(str::to_ascii_lowercase),
+        );
+        let locked_pam = db_rows.iter().any(|r| {
+            r.locked_for_analysts
+                && soclens_storage::admin_crypto::is_pam_reference(r.value_text.trim())
+                && candidates
+                    .iter()
+                    .any(|c| r.key.trim().eq_ignore_ascii_case(c))
+        });
+        if !locked_pam {
+            scrub_pam_key_targets(key, pam_secrets, secret_sources);
         }
     }
 }

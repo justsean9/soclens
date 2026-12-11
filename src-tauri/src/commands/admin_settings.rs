@@ -3,8 +3,8 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, is_privileged_setting_key, redacted_audit_log, refresh_active_db_admin_rows,
-    require_admin, resolve_verified_identity,
+    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, require_admin,
+    resolve_verified_identity,
 };
 use crate::commands::settings_store_guard::{
     build_locked_value_map, canonicalize_profile_map, effective_values_for_diff,
@@ -12,6 +12,7 @@ use crate::commands::settings_store_guard::{
     merge_runtime_baseline, reject_locked_overrides, validate_profile_security_constraints,
     webhook_mutates_db_locked_targets,
 };
+use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::hydration_commit::{
     commit_profile_runtime_state, load_runtime_kv_overrides, resolve_vault_baseline,
@@ -362,15 +363,13 @@ pub async fn rehydrate_settings_inner(
     };
 
     let vault_baseline = resolve_vault_baseline(state)?;
-    if let Some(vault_map) = &vault_baseline {
-        if !is_admin
-            && vault_map
-                .iter()
-                .any(|(k, v)| !v.trim().is_empty() && is_privileged_setting_key(k))
-        {
-            let _ = require_admin(state, "rehydrate_settings").await?;
-        }
-    }
+    reject_privileged_vault_keys_for_non_admin(
+        state,
+        "rehydrate_settings",
+        is_admin,
+        vault_baseline.as_ref(),
+    )
+    .await?;
 
     let (next_store, next_summary, new_active_map) = match reloaded_store {
         Some((reloaded, summary)) => {

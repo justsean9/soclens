@@ -11,6 +11,7 @@ use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
 use soclens_storage::StorageEngine;
 use std::collections::{HashMap, HashSet};
 
+use crate::secret_keys::canonical_secret_spec_key;
 /// Canonical mapping between internal `secrets` runtime keys and `SETTING_SPECS` keys.
 pub use crate::secret_keys::{summarize_configured_secrets, SECRET_KEY_PAIRS};
 
@@ -111,16 +112,12 @@ pub fn build_effective_profile(
         .map(|r| r.key.trim().to_ascii_lowercase())
         .filter(|k| !k.is_empty())
         .collect();
-    let direct_locked_keys: HashSet<String> = db_admin_rows
-        .iter()
-        .filter(|r| r.locked_for_analysts)
-        .map(|r| r.key.trim().to_ascii_lowercase())
-        .filter(|k| !k.is_empty())
-        .collect();
 
     // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
+    let mut db_seen_exact: HashSet<String> = HashSet::new();
     for row in db_admin_rows {
-        let key = row.key.trim().to_ascii_lowercase();
+        let raw_trim = row.key.trim();
+        let key = canonical_secret_spec_key(raw_trim);
         if key.is_empty() {
             continue;
         }
@@ -140,6 +137,12 @@ pub fn build_effective_profile(
                 view.locked_keys.insert(alias.to_ascii_lowercase());
             }
             view.locked_keys.insert(key.clone());
+        }
+        if db_seen_exact.contains(&key) && !raw_trim.eq_ignore_ascii_case(&key) {
+            continue;
+        }
+        if raw_trim.eq_ignore_ascii_case(&key) {
+            db_seen_exact.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
             let updated_by = row.updated_by.trim().to_string();
@@ -195,27 +198,32 @@ pub fn build_effective_profile(
     let mut local_seen_canon: HashSet<String> = HashSet::new();
     for (k, v) in local_entries {
         let trim_k = k.trim();
-        let key_lc = trim_k.to_ascii_lowercase();
+        let raw_lc = trim_k.to_ascii_lowercase();
+        let canon_lc = canonical_secret_spec_key(trim_k);
         let val = v.trim();
-        if key_lc.is_empty() || val.is_empty() || locked_lc.contains(&key_lc) {
+        if canon_lc.is_empty()
+            || val.is_empty()
+            || locked_lc.contains(&canon_lc)
+            || locked_lc.contains(&raw_lc)
+        {
             continue;
         }
-        if local_seen_canon.contains(&key_lc) && trim_k != key_lc.as_str() {
+        if local_seen_canon.contains(&canon_lc) && !trim_k.eq_ignore_ascii_case(&canon_lc) {
             continue;
         }
-        if trim_k == key_lc.as_str() {
-            local_seen_canon.insert(key_lc.clone());
+        if trim_k.eq_ignore_ascii_case(&canon_lc) {
+            local_seen_canon.insert(canon_lc.clone());
         }
-        view.values.insert(key_lc.clone(), val.to_string());
+        view.values.insert(canon_lc.clone(), val.to_string());
         let src = if is_pam_reference(val) {
             "pam_ref"
         } else {
             "settings_file"
         };
-        view.sources.insert(key_lc.clone(), src.to_string());
-        for alias in crate::commands::rbac::policy_key_aliases(&key_lc) {
+        view.sources.insert(canon_lc.clone(), src.to_string());
+        for alias in crate::commands::rbac::policy_key_aliases(&canon_lc) {
             let alias_lc = alias.to_ascii_lowercase();
-            if alias_lc != key_lc
+            if alias_lc != canon_lc
                 && !locked_lc.contains(&alias_lc)
                 && !direct_local_non_empty.contains(&alias_lc)
             {
@@ -227,13 +235,21 @@ pub fn build_effective_profile(
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
     // can never clobber or fill administrator-locked org config.
+    let mut locked_seen_exact: HashSet<String> = HashSet::new();
     for row in db_admin_rows {
         if !row.locked_for_analysts {
             continue;
         }
-        let key = row.key.trim().to_ascii_lowercase();
+        let raw_trim = row.key.trim();
+        let key = canonical_secret_spec_key(raw_trim);
         if key.is_empty() {
             continue;
+        }
+        if locked_seen_exact.contains(&key) && !raw_trim.eq_ignore_ascii_case(&key) {
+            continue;
+        }
+        if raw_trim.eq_ignore_ascii_case(&key) {
+            locked_seen_exact.insert(key.clone());
         }
         let aliases = crate::commands::rbac::policy_key_aliases(&key);
         let val = row.value_text.trim();
@@ -255,7 +271,7 @@ pub fn build_effective_profile(
             view.sources.insert(key.clone(), src.to_string());
             for alias in aliases {
                 let alias_lc = alias.to_ascii_lowercase();
-                if alias_lc != key && !direct_locked_keys.contains(&alias_lc) {
+                if alias_lc != key {
                     view.values.insert(alias_lc.clone(), val.to_string());
                     view.sources.insert(alias_lc, src.to_string());
                 }
@@ -266,14 +282,18 @@ pub fn build_effective_profile(
     // 4. Fill any secret keys present only in local encrypted vault / PAM,
     // respecting administrator-locked keys (even when locked empty).
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
+        let has_explicit_vault = lookup_ci(existing_secret_sources, spec_key)
+            .or_else(|| lookup_ci(existing_secret_sources, runtime_key))
+            .is_some_and(|s| s == "vault")
+            && view.sources.get(*spec_key).map(String::as_str) != Some("settings_file");
         if locked_lc.contains(&spec_key.to_ascii_lowercase())
             || locked_lc.contains(&runtime_key.to_ascii_lowercase())
-            || view.values.contains_key(*spec_key)
+            || (view.values.contains_key(*spec_key) && !has_explicit_vault)
         {
             continue;
         }
-        let maybe_val = lookup_ci(vault_secrets, runtime_key)
-            .or_else(|| lookup_ci(vault_secrets, spec_key))
+        let maybe_val = lookup_ci(vault_secrets, spec_key)
+            .or_else(|| lookup_ci(vault_secrets, runtime_key))
             .or_else(|| {
                 crate::commands::rbac::secret_key_aliases(spec_key)
                     .into_iter()
@@ -610,7 +630,17 @@ pub fn apply_effective_to_runtime_with_vault(
             .values
             .iter()
             .find(|(vk, _)| vk.eq_ignore_ascii_case(locked_key))
-            .map(|(_, v)| v.as_str());
+            .map(|(_, v)| v.as_str())
+            .or_else(|| {
+                secret_key_aliases(locked_key)
+                    .into_iter()
+                    .find_map(|alias| {
+                        eff.values
+                            .iter()
+                            .find(|(vk, _)| vk.eq_ignore_ascii_case(alias))
+                            .map(|(_, v)| v.as_str())
+                    })
+            });
         let is_pam_ref = val_opt.is_some_and(is_pam_reference);
         if val_opt.is_none() || is_pam_ref {
             secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case(locked_key));

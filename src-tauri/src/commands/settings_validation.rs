@@ -267,3 +267,22 @@ pub(crate) async fn validate_settings_store_update(
 
     Ok(db_rows)
 }
+
+pub(crate) async fn reject_privileged_vault_keys_for_non_admin(
+    state: &AppState,
+    action: &str,
+    is_admin: bool,
+    vault_baseline: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    if !is_admin {
+        if let Some(vault_map) = vault_baseline {
+            if vault_map
+                .iter()
+                .any(|(k, v)| !v.trim().is_empty() && is_privileged_setting_key(k))
+            {
+                let _ = require_admin(state, action).await?;
+            }
+        }
+    }
+    Ok(())
+}
