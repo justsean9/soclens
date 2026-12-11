@@ -1,4 +1,4 @@
-use super::resolve_llm_api_key;
+use super::{normalize_openai_compat_base_url, resolve_dedicated_llm_api_key, resolve_llm_api_key};
 use reqwest::Url;
 use soclens_connectors::http_client::{
     build_http_client_with_options, is_loopback_host, read_bounded_json, validate_outbound_url,
@@ -53,7 +53,11 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 }
 
 fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
-    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if raw_url.contains('\\') || raw_url.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw_url.trim();
+    let parsed = Url::parse(trimmed).ok()?;
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
@@ -67,9 +71,11 @@ fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// Verify that `target_base_url` matches either the built-in official HTTPS origin
-/// for `provider` or the explicitly saved `settings.llm_base_url` origin for that provider.
-/// Never attach stored API keys to an arbitrary caller-supplied `base_url`.
+/// Verify that `target_base_url` matches the explicitly saved `settings.llm_base_url`
+/// origin when a custom base URL is configured for `provider`, or the built-in official
+/// HTTPS origin for `provider` when no custom `llm_base_url` is configured for it.
+/// Never attach stored API keys to an arbitrary caller-supplied `base_url` or leak a
+/// custom-endpoint bearer token to the official vendor origin.
 pub fn can_attach_provider_key(
     provider: &str,
     target_base_url: &str,
@@ -83,20 +89,20 @@ pub fn can_attach_provider_key(
         return false;
     }
 
+    let saved_provider = if settings.llm_provider.trim().is_empty() {
+        "ollama"
+    } else {
+        settings.llm_provider.trim()
+    };
+    let saved_base = settings.llm_base_url.trim();
+    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
+        return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
+    }
+
     let official = default_base_url_for_provider(provider);
     if !official.is_empty() {
         if let Some(official_origin) = normalized_origin(official) {
             if official_origin.0 == "https" && target_origin == official_origin {
-                return true;
-            }
-        }
-    }
-
-    let saved_provider = settings.llm_provider.trim();
-    let saved_base = settings.llm_base_url.trim();
-    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
-        if let Some(saved_origin) = normalized_origin(saved_base) {
-            if target_origin == saved_origin {
                 return true;
             }
         }
@@ -156,13 +162,25 @@ pub async fn discover_ai_models(
         provider_defaults.insert((*prov).to_string(), serde_json::Value::String(def_m));
     }
 
-    let targets: Vec<&str> = match selected.as_deref() {
-        Some(sel) if ALL_PROVIDERS.contains(&sel) => vec![ALL_PROVIDERS
-            .iter()
-            .copied()
-            .find(|p| *p == sel)
-            .unwrap_or("ollama")],
-        _ => ALL_PROVIDERS.to_vec(),
+    let (targets, unknown_provider): (Vec<&str>, Option<&str>) = match selected.as_deref() {
+        Some(sel) if ALL_PROVIDERS.contains(&sel) => (
+            vec![ALL_PROVIDERS
+                .iter()
+                .copied()
+                .find(|p| *p == sel)
+                .unwrap_or("ollama")],
+            None,
+        ),
+        Some(unknown) => (Vec::new(), Some(unknown)),
+        None if custom_base.is_some() => (
+            vec![ALL_PROVIDERS
+                .iter()
+                .copied()
+                .find(|p| *p == default_provider.as_str())
+                .unwrap_or("ollama")],
+            None,
+        ),
+        None => (ALL_PROVIDERS.to_vec(), None),
     };
 
     let verify_ssl = settings
@@ -186,7 +204,7 @@ pub async fn discover_ai_models(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
 
-    let client = if probe {
+    let client = if probe && !targets.is_empty() {
         build_http_client_with_options(&HttpClientOptions {
             verify_ssl,
             ca_bundle_path: ca_bundle,
@@ -200,23 +218,42 @@ pub async fn discover_ai_models(
     };
 
     let mut providers_out = Vec::new();
+    if let Some(unknown) = unknown_provider {
+        let safe_unknown = redact_secrets(unknown);
+        providers_out.push(serde_json::json!({
+            "provider": safe_unknown,
+            "configured": false,
+            "ok": false,
+            "models": Vec::<String>::new(),
+            "base_url": "",
+            "error": format!("Unsupported AI provider: {safe_unknown}"),
+        }));
+    }
     for prov in targets {
         let curated: Vec<String> = curated_models_for_provider(prov)
             .into_iter()
             .map(str::to_string)
             .collect();
-        let eff_base = if let Some(b) = custom_base {
-            b.trim_end_matches('/').to_string()
+        let apply_custom_base = custom_base.is_some()
+            && (selected.as_deref() == Some(prov)
+                || (selected.is_none() && prov == default_provider));
+        let raw_base = if apply_custom_base {
+            custom_base.unwrap_or_default().trim().to_string()
         } else if prov == default_provider && !settings.llm_base_url.trim().is_empty() {
-            settings
-                .llm_base_url
-                .trim()
-                .trim_end_matches('/')
-                .to_string()
+            settings.llm_base_url.trim().to_string()
         } else {
             default_base_url_for_provider(prov).to_string()
         };
-        let api_key = resolve_llm_api_key(prov, secrets);
+        let eff_base = if prov == "openai" {
+            normalize_openai_compat_base_url(&raw_base)
+        } else {
+            raw_base.trim_end_matches('/').to_string()
+        };
+        let api_key = if prov != default_provider {
+            resolve_dedicated_llm_api_key(prov, secrets)
+        } else {
+            resolve_llm_api_key(prov, secrets)
+        };
         let configured = !api_key.is_empty() || prov == "ollama";
         let mut ok = true;
         let mut error = serde_json::Value::Null;
@@ -226,7 +263,16 @@ pub async fn discover_ai_models(
             if let Some(http) = &client {
                 match prov {
                     "ollama" => {
-                        if let Err(e) = validate_outbound_url(&eff_base) {
+                        let allowed_ollama =
+                            normalized_origin(&eff_base).is_some_and(|(scheme, host, _)| {
+                                (scheme == "http" || scheme == "https") && is_loopback_host(&host)
+                            }) || can_attach_provider_key("ollama", &eff_base, settings);
+                        if !allowed_ollama {
+                            ok = false;
+                            error = serde_json::json!(
+                                "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
+                            );
+                        } else if let Err(e) = validate_outbound_url(&eff_base) {
                             ok = false;
                             error = serde_json::json!(redact_secrets(&e.to_string()));
                         } else {

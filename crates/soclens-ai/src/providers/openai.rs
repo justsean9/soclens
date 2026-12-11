@@ -1,0 +1,491 @@
+use super::openai_sse::{redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder};
+use super::streams::read_bounded_body;
+use super::{LlmStreamRequest, NativeToolExecutor, StreamDelta, ToolLoopGuard, ToolLoopPolicy};
+use crate::provider_helpers::extract_provider_error;
+use crate::tool_exec::convert_declarations_to_openai_tools;
+use crate::AiError;
+use futures::StreamExt;
+use soclens_connectors::http_client::validate_outbound_url;
+use soclens_core::redaction::redact_secrets;
+use soclens_core::ToolTrace;
+use std::collections::HashSet;
+use std::time::Instant;
+use tokio::sync::mpsc;
+
+pub use super::openai_sse::{
+    parse_openai_sse_line, OpenAiSseDelta, OpenAiSseEvent, OpenAiToolCallAssembler,
+    OpenAiToolCallDelta,
+};
+
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
+
+fn strip_suffix_ascii_ci<'a>(input: &'a str, suffix: &str) -> Option<&'a str> {
+    let slen = suffix.len();
+    if input.len() >= slen {
+        let split = input.len() - slen;
+        if input.is_char_boundary(split) && input[split..].eq_ignore_ascii_case(suffix) {
+            return Some(&input[..split]);
+        }
+    }
+    None
+}
+
+/// Normalize an OpenAI-compatible base URL:
+/// - Empty or whitespace defaults to `https://api.openai.com/v1`.
+/// - Trims surrounding whitespace and trailing `/`.
+/// - Strips redundant pasted `/chat/completions` or `/models` suffixes (case-insensitive).
+/// - Appends `/v1` when a valid URL has an empty or `/` path (with no userinfo/query/fragment).
+/// - Preserves explicit custom paths (e.g. `https://gateway.example.com/openai`).
+/// - Leaves inputs containing backslashes or control characters un-normalized so strict validation rejects them.
+pub fn normalize_openai_compat_base_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_OPENAI_BASE_URL.to_string();
+    }
+    if trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        return trimmed.to_string();
+    }
+    let mut base = trimmed.trim_end_matches('/');
+    if base.is_empty() {
+        return trimmed.to_string();
+    }
+    if !base.contains('?') && !base.contains('#') {
+        if let Some(stripped) = strip_suffix_ascii_ci(base, "/chat/completions")
+            .or_else(|| strip_suffix_ascii_ci(base, "/models"))
+        {
+            let candidate = stripped.trim_end_matches('/');
+            if candidate.is_empty() {
+                return trimmed.to_string();
+            }
+            base = candidate;
+        }
+    }
+    if let Ok(parsed) = reqwest::Url::parse(base) {
+        if parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && (parsed.path().is_empty() || parsed.path() == "/")
+        {
+            return format!("{base}/v1");
+        }
+    }
+    base.to_string()
+}
+
+/// Strict fail-closed validation for OpenAI-compatible base URLs: enforces `https://` or loopback
+/// `http://` and rejects embedded userinfo, query strings, fragments, backslashes, and control chars.
+pub fn validate_openai_compat_base_url(raw: &str) -> Result<reqwest::Url, AiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return Err(AiError::Provider(
+            "OpenAI-compatible base URL cannot be empty or contain backslashes/control characters."
+                .into(),
+        ));
+    }
+    let parsed = validate_outbound_url(trimmed)
+        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(AiError::Provider(
+            "OpenAI-compatible base URL must not contain userinfo, query parameters, or fragments."
+                .into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Build an OpenAI Chat Completions JSON request body.
+/// Includes `response_format` ONLY when `active_tools` is empty (Gemini rejects combining both).
+pub fn build_openai_chat_request_body(
+    model: &str,
+    messages: &[serde_json::Value],
+    reasoning_effort: Option<&str>,
+    active_tools: &[serde_json::Value],
+    response_format: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "stream": true,
+        "messages": messages,
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if let Some(eff) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("reasoning_effort".into(), serde_json::json!(eff));
+        }
+        if !active_tools.is_empty() {
+            obj.insert(
+                "tools".into(),
+                serde_json::Value::Array(active_tools.to_vec()),
+            );
+            obj.insert("tool_choice".into(), serde_json::json!("auto"));
+        } else if let Some(rf) = response_format {
+            obj.insert("response_format".into(), rf.clone());
+        }
+    }
+    body
+}
+
+/// Safely parse streamed OpenAI tool-call arguments (empty string -> `{}`; non-object or malformed
+/// JSON fails closed with an error string without panicking).
+pub fn parse_tool_call_arguments(
+    tool_name: &str,
+    raw_args: &str,
+) -> Result<serde_json::Value, String> {
+    if raw_args.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    match serde_json::from_str::<serde_json::Value>(raw_args) {
+        Ok(val) if val.is_object() => Ok(val),
+        Ok(_) => Err(format!(
+            "Tool `{}` arguments must be a JSON object.",
+            redact_secrets(tool_name)
+        )),
+        Err(e) => Err(format!(
+            "Invalid JSON arguments for tool `{}`: {e}",
+            redact_secrets(tool_name)
+        )),
+    }
+}
+
+fn redact_json_string(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(val) => redact_json_value(&val).to_string(),
+        Err(_) => redact_secrets(raw),
+    }
+}
+
+/// Build the replayed assistant `tool_calls` message with full secret redaction across
+/// `content`, `id`, `function.name`, `function.arguments`, and nested `extra_content`.
+pub fn build_openai_assistant_tool_call_message(
+    turn_text: &str,
+    pending_calls: &[AccumulatedToolCall],
+) -> serde_json::Value {
+    let assistant_tool_calls: Vec<serde_json::Value> = pending_calls
+        .iter()
+        .map(|tc| {
+            let mut obj = serde_json::json!({
+                "id": redact_secrets(&tc.id),
+                "type": "function",
+                "function": {
+                    "name": redact_secrets(&tc.name),
+                    "arguments": redact_json_string(&tc.arguments),
+                }
+            });
+            if let Some(ref extra) = tc.extra_content {
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("extra_content".into(), redact_json_value(extra));
+                }
+            }
+            obj
+        })
+        .collect();
+    let content = if turn_text.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(redact_secrets(turn_text))
+    };
+    serde_json::json!({
+        "role": "assistant",
+        "content": content,
+        "tool_calls": assistant_tool_calls,
+    })
+}
+
+fn push_tool_rejection(
+    messages: &mut Vec<serde_json::Value>,
+    delta_tx: &mpsc::UnboundedSender<StreamDelta>,
+    tool_call_id: &str,
+    tool_name: &str,
+    status: &str,
+    reason: &str,
+    instruction: &str,
+) {
+    let clean_name = redact_secrets(tool_name);
+    let clean_id = redact_secrets(tool_call_id);
+    let clean_reason = redact_secrets(reason);
+    let _ = delta_tx.send(StreamDelta::GuardRejection(ToolTrace {
+        tool_name: clean_name,
+        summary: clean_reason.clone(),
+        status: status.to_string(),
+        duration_ms: 0,
+    }));
+    let payload = serde_json::json!({ "error": clean_reason, "instruction": instruction });
+    messages.push(serde_json::json!({
+        "role": "tool",
+        "tool_call_id": clean_id,
+        "content": redact_secrets(&payload.to_string()),
+    }));
+}
+
+fn extract_allowed_tool_names(active_tools: &[serde_json::Value]) -> HashSet<String> {
+    active_tools
+        .iter()
+        .filter_map(|t| {
+            t.pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+        })
+        .collect()
+}
+
+/// Dispatch one turn's pending OpenAI tool calls with fail-closed active-tool allowlist gating,
+/// intra-turn circuit-breaker short-circuiting, and full secret redaction.
+/// Returns `true` if any circuit breaker tripped (caller must clear `active_tools`).
+pub async fn dispatch_openai_tool_calls(
+    pending_calls: Vec<AccumulatedToolCall>,
+    turn_text: &str,
+    active_tools: &[serde_json::Value],
+    messages: &mut Vec<serde_json::Value>,
+    delta_tx: &mpsc::UnboundedSender<StreamDelta>,
+    exec: &NativeToolExecutor,
+    loop_guard: &mut ToolLoopGuard,
+) -> bool {
+    let allowed_names = extract_allowed_tool_names(active_tools);
+    if allowed_names.is_empty() || pending_calls.is_empty() {
+        return false;
+    }
+    messages.push(build_openai_assistant_tool_call_message(
+        turn_text,
+        &pending_calls,
+    ));
+
+    let mut breaker_tripped = false;
+    for tc in pending_calls {
+        let safe_name = redact_secrets(&tc.name);
+        if breaker_tripped {
+            push_tool_rejection(
+                messages,
+                delta_tx,
+                &tc.id,
+                if safe_name.trim().is_empty() {
+                    "unknown"
+                } else {
+                    &safe_name
+                },
+                "blocked",
+                "Circuit breaker already tripped for this turn; remaining tool calls halted.",
+                "Stop invoking tools and summarize your findings with existing evidence.",
+            );
+            continue;
+        }
+        if tc.name.trim().is_empty() {
+            loop_guard.record_outcome("__empty_tool_name__", "error");
+            if loop_guard
+                .check_before_call("__empty_tool_name__", &serde_json::json!({}))
+                .is_err()
+            {
+                breaker_tripped = true;
+            }
+            push_tool_rejection(
+                messages,
+                delta_tx,
+                &tc.id,
+                "unknown",
+                "error",
+                "OpenAI-compatible model emitted a tool call with an empty function name.",
+                "Call a valid declared tool or summarize with existing evidence.",
+            );
+            continue;
+        }
+        let norm_name = tc.name.trim().to_ascii_lowercase();
+        if !allowed_names.contains(&norm_name) {
+            loop_guard.record_outcome(&norm_name, "blocked");
+            if loop_guard
+                .check_before_call(&norm_name, &serde_json::json!({ "_undeclared": true }))
+                .is_err()
+            {
+                breaker_tripped = true;
+            }
+            push_tool_rejection(
+                messages,
+                delta_tx,
+                &tc.id,
+                &safe_name,
+                "blocked",
+                &format!("Tool `{safe_name}` is not in the active declared tool set."),
+                "Use ONLY declared read-only tools or summarize with existing evidence.",
+            );
+            continue;
+        }
+
+        let args = match parse_tool_call_arguments(&safe_name, &tc.arguments) {
+            Ok(v) => v,
+            Err(err_msg) => {
+                loop_guard.record_outcome(&norm_name, "error");
+                if loop_guard
+                    .check_before_call(&norm_name, &serde_json::json!({ "_invalid_args": true }))
+                    .is_err()
+                {
+                    breaker_tripped = true;
+                }
+                push_tool_rejection(
+                    messages,
+                    delta_tx,
+                    &tc.id,
+                    &safe_name,
+                    "error",
+                    &err_msg,
+                    "Provide valid JSON object arguments or summarize with existing evidence.",
+                );
+                continue;
+            }
+        };
+
+        if let Err(reason) = loop_guard.check_before_call(&norm_name, &args) {
+            breaker_tripped = true;
+            let _ = delta_tx.send(StreamDelta::Thinking(format!(
+                "{}\n",
+                redact_secrets(&reason)
+            )));
+            push_tool_rejection(
+                messages,
+                delta_tx,
+                &tc.id,
+                &safe_name,
+                "blocked",
+                &reason,
+                "Stop invoking this tool and summarize your findings with existing evidence.",
+            );
+            continue;
+        }
+
+        let _ = delta_tx.send(StreamDelta::Thinking(format!(
+            "Executing tool `{safe_name}`...\n"
+        )));
+        let t0 = Instant::now();
+        let out = exec(norm_name.clone(), args).await;
+        loop_guard.record_outcome(&norm_name, &out.status);
+        let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
+            tool_name: safe_name,
+            summary: redact_secrets(&out.summary),
+            status: out.status.clone(),
+            duration_ms: t0.elapsed().as_millis() as u64,
+        }));
+        for mf in out.matched_findings {
+            let _ = delta_tx.send(StreamDelta::MatchedFinding(redact_secrets(&mf)));
+        }
+        if let Some(card) = out.sigma_card {
+            let _ = delta_tx.send(StreamDelta::SigmaCard(card));
+        }
+        messages.push(serde_json::json!({
+            "role": "tool",
+            "tool_call_id": redact_secrets(&tc.id),
+            "content": redact_json_value(&out.result_json).to_string(),
+        }));
+    }
+    breaker_tripped
+}
+
+pub(super) async fn stream_openai_compat_with_tools(
+    client: &reqwest::Client,
+    req: &LlmStreamRequest,
+    delta_tx: mpsc::UnboundedSender<StreamDelta>,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    let base = normalize_openai_compat_base_url(&req.base_url);
+    let validated = validate_openai_compat_base_url(&base)?;
+    let endpoint = format!(
+        "{}/chat/completions",
+        validated.as_str().trim_end_matches('/')
+    );
+    let model = if req.model.trim().is_empty() {
+        DEFAULT_OPENAI_MODEL
+    } else {
+        req.model.trim()
+    };
+
+    let mut messages = vec![
+        serde_json::json!({"role": "system", "content": redact_secrets(&req.system_prompt)}),
+        serde_json::json!({"role": "user", "content": redact_secrets(&req.user_prompt)}),
+    ];
+    let has_configured_tools = tool_executor.is_some() && !req.tools.is_empty();
+    let mut active_tools = if has_configured_tools {
+        convert_declarations_to_openai_tools(&req.tools)
+    } else {
+        Vec::new()
+    };
+    let effective_response_format = if has_configured_tools {
+        None
+    } else {
+        req.response_format.as_ref()
+    };
+    let max_turns = loop_policy.max_tool_steps.clamp(1, 8);
+    let mut loop_guard = ToolLoopGuard::new(loop_policy);
+    let mut emitted_text = false;
+
+    for turn_idx in 0..=max_turns {
+        let turn_tools: &[serde_json::Value] = if turn_idx < max_turns {
+            &active_tools
+        } else {
+            &[]
+        };
+        let body = build_openai_chat_request_body(
+            model,
+            &messages,
+            req.reasoning_effort.as_deref(),
+            turn_tools,
+            effective_response_format,
+        );
+        let resp = client
+            .post(&endpoint)
+            .bearer_auth(req.api_key.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
+            return Err(AiError::Provider(extract_provider_error(status, &text)));
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut decoder = OpenAiSseStreamDecoder::default();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+            if decoder.push_chunk(&bytes, &delta_tx)? {
+                break;
+            }
+        }
+        decoder.finish(&delta_tx)?;
+        if decoder.emitted_text {
+            emitted_text = true;
+        }
+
+        if active_tools.is_empty() || decoder.assembler.is_empty() || turn_idx >= max_turns {
+            break;
+        }
+        let Some(exec) = &tool_executor else {
+            break;
+        };
+
+        let pending_calls = decoder.assembler.into_sorted_calls(turn_idx);
+        let breaker_tripped = dispatch_openai_tool_calls(
+            pending_calls,
+            &decoder.turn_text,
+            &active_tools,
+            &mut messages,
+            &delta_tx,
+            exec,
+            &mut loop_guard,
+        )
+        .await;
+        if breaker_tripped {
+            active_tools.clear();
+        }
+    }
+
+    if !emitted_text {
+        return Err(AiError::Provider(
+            "OpenAI-compatible provider returned an empty response.".into(),
+        ));
+    }
+    Ok(())
+}

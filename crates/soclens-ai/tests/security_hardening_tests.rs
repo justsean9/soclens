@@ -74,6 +74,7 @@ async fn redacts_prompts_at_orchestrator_and_provider_boundaries_across_both_sco
         system_prompt: format!("Bearer {sys_canary} {secret_canary}"),
         user_prompt: format!("Prompt token {secret_canary}"),
         reasoning_effort: None,
+        response_format: None,
         verify_ssl: true,
         ca_bundle: None,
         https_proxy: None,
@@ -121,8 +122,15 @@ async fn discover_ai_models_blocks_api_key_exfil_to_arbitrary_base_url() {
         ..Default::default()
     };
 
-    // Official HTTPS origins and matching saved provider origin are permitted.
+    // Official HTTPS origins are permitted when no custom base URL overrides that provider;
+    // when a custom `llm_base_url` is saved for a provider, its credentials are strictly bound
+    // to that saved origin and never attached to the official vendor origin.
     assert!(can_attach_provider_key(
+        "openai",
+        "https://api.openai.com/v1",
+        &ConnectorSettings::default()
+    ));
+    assert!(!can_attach_provider_key(
         "openai",
         "https://api.openai.com/v1",
         &settings

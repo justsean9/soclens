@@ -384,7 +384,8 @@ pub fn resolve_effective_llm_request_with_tools(
         .filter(|s| !s.is_empty())
         .unwrap_or(configured_provider)
         .to_string();
-    let same_provider = eff_provider.eq_ignore_ascii_case(configured_provider);
+    let same_provider =
+        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(configured_provider);
     let eff_model = params
         .model_override
         .as_deref()
@@ -417,7 +418,11 @@ pub fn resolve_effective_llm_request_with_tools(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
-    let llm_key = resolve_llm_api_key(&eff_provider, &params.secrets);
+    let llm_key = if same_provider {
+        resolve_llm_api_key(&eff_provider, &params.secrets)
+    } else {
+        crate::providers::resolve_dedicated_llm_api_key(&eff_provider, &params.secrets)
+    };
 
     let verify_ssl = params
         .settings
@@ -443,7 +448,10 @@ pub fn resolve_effective_llm_request_with_tools(
         .cloned()
         .filter(|s| !s.trim().is_empty());
 
-    let tools = if eff_provider.eq_ignore_ascii_case("gemini") {
+    let tools = if matches!(
+        eff_provider.to_ascii_lowercase().as_str(),
+        "gemini" | "openai"
+    ) {
         build_native_tool_declarations(params, effective_cfg)
     } else {
         Vec::new()
@@ -490,6 +498,7 @@ pub fn resolve_effective_llm_request_with_tools(
         system_prompt: redact_secrets(&system_prompt),
         user_prompt: redact_secrets(&params.prompt),
         reasoning_effort: eff_reasoning,
+        response_format: None,
         verify_ssl,
         ca_bundle,
         https_proxy,

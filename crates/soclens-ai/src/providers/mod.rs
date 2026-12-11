@@ -1,7 +1,23 @@
 mod discovery;
+mod local_dev;
+mod openai;
+mod openai_sse;
 mod streams;
 
 pub use discovery::{can_attach_provider_key, curated_models_for_provider, discover_ai_models};
+pub use local_dev::{
+    LocalByoLlmDevConfig, HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL,
+    HERMES_PROXY_DEFAULT_DEV_MODEL, HERMES_PROXY_DEFAULT_REASONING_EFFORT,
+};
+pub use openai::{
+    build_openai_assistant_tool_call_message, build_openai_chat_request_body,
+    dispatch_openai_tool_calls, normalize_openai_compat_base_url, parse_openai_sse_line,
+    parse_tool_call_arguments, validate_openai_compat_base_url, OpenAiSseDelta, OpenAiSseEvent,
+    OpenAiToolCallAssembler, OpenAiToolCallDelta, DEFAULT_OPENAI_BASE_URL,
+};
+pub use openai_sse::{
+    redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder, MAX_SSE_STREAM_BYTES,
+};
 pub use streams::{
     append_bounded_stream_chunk, build_gemini_generate_url, ToolLoopGuard, ToolLoopPolicy,
     MAX_SSE_BUFFER_BYTES,
@@ -23,11 +39,12 @@ pub enum StreamDelta {
     Thinking(String),
     Token(String),
     ToolTrace(ToolTrace),
+    GuardRejection(ToolTrace),
     MatchedFinding(String),
     SigmaCard(SigmaEmbedCard),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LlmStreamRequest {
     pub provider: String,
     pub base_url: String,
@@ -36,10 +53,31 @@ pub struct LlmStreamRequest {
     pub system_prompt: String,
     pub user_prompt: String,
     pub reasoning_effort: Option<String>,
+    pub response_format: Option<serde_json::Value>,
     pub verify_ssl: bool,
     pub ca_bundle: Option<String>,
     pub https_proxy: Option<String>,
     pub tools: Vec<serde_json::Value>,
+}
+
+impl std::fmt::Debug for LlmStreamRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clean_proxy = self.https_proxy.as_deref().map(redact_secrets);
+        f.debug_struct("LlmStreamRequest")
+            .field("provider", &self.provider)
+            .field("base_url", &redact_secrets(&self.base_url))
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("system_prompt", &redact_secrets(&self.system_prompt))
+            .field("user_prompt", &redact_secrets(&self.user_prompt))
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("response_format", &self.response_format)
+            .field("verify_ssl", &self.verify_ssl)
+            .field("ca_bundle", &self.ca_bundle)
+            .field("https_proxy", &clean_proxy)
+            .field("tools_count", &self.tools.len())
+            .finish()
+    }
 }
 
 pub type NativeToolExecutor = Box<
@@ -56,7 +94,11 @@ pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
     sanitized
 }
 
-pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
+/// Resolve only provider-dedicated secret keys without falling back to generic
+/// `rf_llm_api_key` / `llm_api_key` slots. Used when probing or overriding to a
+/// provider other than the saved default provider so a custom-endpoint bearer key
+/// cannot leak to an unrelated external vendor.
+pub fn resolve_dedicated_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
     let pick = |key: &str| {
         secrets
             .get(key)
@@ -65,26 +107,33 @@ pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) ->
             .map(str::to_string)
     };
     match provider.trim().to_lowercase().as_str() {
-        "gemini" => pick("gemini_api_key")
-            .or_else(|| pick("rf_llm_api_key"))
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
-        "anthropic" => pick("anthropic_api_key")
-            .or_else(|| pick("rf_llm_api_key"))
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
+        "gemini" => pick("gemini_api_key").unwrap_or_default(),
+        "anthropic" => pick("anthropic_api_key").unwrap_or_default(),
         "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
             pick("ms_copilot_bearer_token")
                 .or_else(|| pick("ms_copilot_client_secret"))
                 .or_else(|| pick("ms_copilot_directline_secret"))
-                .or_else(|| pick("rf_llm_api_key"))
-                .or_else(|| pick("llm_api_key"))
                 .unwrap_or_default()
         }
-        _ => pick("rf_llm_api_key")
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
+        _ => String::new(),
     }
+}
+
+pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
+    let dedicated = resolve_dedicated_llm_api_key(provider, secrets);
+    if !dedicated.is_empty() {
+        return dedicated;
+    }
+    let pick = |key: &str| {
+        secrets
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    pick("rf_llm_api_key")
+        .or_else(|| pick("llm_api_key"))
+        .unwrap_or_default()
 }
 
 /// Stream a chat completion from OpenAI-compatible, Anthropic, Gemini, or Ollama
@@ -122,6 +171,15 @@ pub async fn stream_llm_completion_with_policy(
 ) -> Result<(), AiError> {
     let safe_req = sanitize_llm_request(req);
     let provider = safe_req.provider.trim().to_lowercase();
+    if !matches!(
+        provider.as_str(),
+        "openai" | "anthropic" | "gemini" | "ollama"
+    ) {
+        return Err(AiError::Provider(format!(
+            "Unsupported streaming LLM provider `{}`",
+            redact_secrets(&provider)
+        )));
+    }
     if safe_req.api_key.trim().is_empty() && provider != "ollama" {
         return Err(AiError::Provider(
             "No external LLM API key configured".into(),
@@ -150,6 +208,19 @@ pub async fn stream_llm_completion_with_policy(
             .await
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
-        _ => streams::stream_openai_compat(&client, &safe_req, delta_tx).await,
+        "openai" => {
+            openai::stream_openai_compat_with_tools(
+                &client,
+                &safe_req,
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
+        other => Err(AiError::Provider(format!(
+            "Unsupported streaming LLM provider `{}`",
+            redact_secrets(other)
+        ))),
     }
 }
