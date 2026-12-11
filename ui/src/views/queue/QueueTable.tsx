@@ -286,7 +286,7 @@ export function QueueTable({
   }
 
   return (
-    <div className="sl-scroll-thin relative min-w-[320px] flex-1 overflow-auto bg-deep">
+    <div data-testid="queue-table" className="sl-scroll-thin relative min-w-[320px] flex-1 overflow-auto bg-deep">
       <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
         <TableHeader>
           <TableRow>
@@ -382,6 +382,7 @@ export function QueueTable({
               return (
                 <TableRow
                   key={item.id}
+                  data-testid={`queue-row-${item.id}`}
                   data-state={active ? "selected" : undefined}
                   className={cn("cursor-pointer", active && "bg-accent-active")}
                   onClick={() => onSelectAlert(item)}

@@ -244,10 +244,10 @@ export function QueueInspectorSheet({
 
           <div className="flex shrink-0 items-center gap-1.5">
             <TabsList className="h-7 p-0.5">
-              <TabsTrigger value="details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
-              <TabsTrigger value="evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
-              <TabsTrigger value="chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
-              <TabsTrigger value="raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
+              <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
+              <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
+              <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
             </TabsList>
 
             <Button

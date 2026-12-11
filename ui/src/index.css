@@ -557,3 +557,30 @@
   grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
   gap: 12px;
 }
+
+/* Deterministic E2E capture & reduced-motion guards */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+[data-e2e-capture="true"] *,
+[data-e2e-capture="true"] *::before,
+[data-e2e-capture="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+  caret-color: transparent !important;
+}
+
+[data-e2e-capture="true"] .animate-pulse,
+[data-e2e-capture="true"] .animate-spin {
+  animation: none !important;
+}

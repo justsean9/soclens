@@ -748,7 +748,7 @@ export function QueueCloseoutView(
   };
 
   return (
-    <div className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-background">
+    <div data-testid="queue-view" className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-background">
       <QueueHeaderBar
         visibleCount={filtered.length} totalCount={items.length} presets={allPresets} activePresetId={activePresetId}
         sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0} timeframe={timeframe}
@@ -828,7 +828,7 @@ export function QueueCloseoutView(
         )}
 
         {selectedAlert && selectedProvider && (
-          <div role="dialog" aria-label="Alert Details" style={{ width: inspectorStyleWidth }}
+          <div data-testid="queue-inspector-drawer" role="dialog" aria-label="Alert Details" style={{ width: inspectorStyleWidth }}
             className={cn("min-w-[440px] shrink-0 overflow-hidden", inspectorExpanded ? "flex-1" : "max-w-[1800px]")}>
             <QueueInspectorSheet
               alert={selectedAlert} provider={selectedProvider} similarAlerts={similarAlerts}

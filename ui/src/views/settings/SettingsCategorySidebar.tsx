@@ -152,7 +152,7 @@ export function SettingsCategorySidebar({
   }, [categories, catFilter]);
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-header">
+    <aside data-testid="settings-sidebar" className="flex w-64 shrink-0 flex-col border-r border-border bg-header">
       <div className="space-y-2 border-b border-border p-3">
         <button
           type="button"
@@ -197,6 +197,7 @@ export function SettingsCategorySidebar({
                   <button
                     key={c.id}
                     type="button"
+                    data-testid={`settings-cat-${c.id}`}
                     onClick={() => onSelectCategory(c.id)}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors",
@@ -222,6 +223,7 @@ export function SettingsCategorySidebar({
         <div className="border-t border-border/60 pt-2">
           <button
             type="button"
+            data-testid="settings-cat-_appearance"
             onClick={() => onSelectCategory("_appearance")}
             className={cn(
               "w-full rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors",

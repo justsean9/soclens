@@ -109,7 +109,11 @@ export function Topbar({
   onSaveAnalystId,
   onSaveTimezone,
 }: Props) {
-  const [now, setNow] = useState(() => new Date());
+  const isE2eCapture =
+    typeof document !== "undefined" && document.documentElement.dataset.e2eCapture === "true";
+  const [now, setNow] = useState(() =>
+    isE2eCapture ? new Date("2026-01-15T14:30:00Z") : new Date(),
+  );
   const [analystOpen, setAnalystOpen] = useState(false);
   const [analystInput, setAnalystInput] = useState(identity.analyst_id);
   const [tzOpen, setTzOpen] = useState(false);
@@ -121,9 +125,13 @@ export function Topbar({
   const displayPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (isE2eCapture) {
+      setNow(new Date("2026-01-15T14:30:00Z"));
+      return;
+    }
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [isE2eCapture]);
 
   useEffect(() => setAnalystInput(identity.analyst_id), [identity.analyst_id]);
   useEffect(() => setTzInput(timezone), [timezone]);
@@ -213,6 +221,7 @@ export function Topbar({
         <button
           key={item.id}
           type="button"
+          data-testid={`nav-tab-${item.id}`}
           onClick={() => onSelectView(item.id)}
           title={`${item.label} (${item.shortcut})`}
           className={cn(
@@ -245,7 +254,7 @@ export function Topbar({
   }
 
   return (
-    <header className="sl-topbar relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2">
+    <header data-testid="app-topbar" className="sl-topbar relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
         {navLayout === "vertical" && (
           <Button variant="secondary" size="xs" className="sl-win98-btn" onClick={onToggleVerticalMenu}>
@@ -283,7 +292,7 @@ export function Topbar({
         </div>
 
         {navLayout === "horizontal" && (
-          <nav aria-label="Primary Views" className="flex flex-wrap items-center gap-1 pl-1">
+          <nav data-testid="primary-nav" aria-label="Primary Views" className="flex flex-wrap items-center gap-1 pl-1">
             {renderNavButtons()}
           </nav>
         )}
@@ -427,6 +436,7 @@ export function Topbar({
         <Button
           variant="outline"
           size="xs"
+          data-testid="topbar-analyst-id"
           className="sl-win98-btn"
           onClick={() => setAnalystOpen(true)}
           title="Analyst identity — click to configure"
@@ -441,6 +451,7 @@ export function Topbar({
         <Button
           variant="outline"
           size="xs"
+          data-testid="topbar-clock"
           className="sl-win98-btn"
           onClick={() => setTzOpen(true)}
           title="Active display timezone — click to configure"
@@ -452,6 +463,7 @@ export function Topbar({
         <Button
           variant={killSwitchEngaged ? "ok" : "destructive"}
           size="xs"
+          data-testid="topbar-kill-switch"
           className={killSwitchEngaged ? "sl-win98-btn" : "sl-btn-danger"}
           onClick={onToggleKillSwitch}
         >

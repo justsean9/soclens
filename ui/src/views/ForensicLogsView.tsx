@@ -286,7 +286,7 @@ export function ForensicLogsView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div data-testid="forensic-logs-view" className="flex h-full min-h-0 flex-col bg-background">
       <LogsFilterBar
         activeStream={activeStream}
         streamCounts={streamCounts}

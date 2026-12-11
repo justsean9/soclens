@@ -124,7 +124,7 @@ export function AdminView({
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-background p-4">
+    <div data-testid="admin-view" className="h-full overflow-y-auto bg-background p-4">
       <Card className="sl-card p-4">
         <Tabs value={tab} onValueChange={setTab}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
@@ -135,13 +135,13 @@ export function AdminView({
               </p>
             </div>
             <TabsList className="flex-wrap">
-              <TabsTrigger value="diagnostics">1. Diagnostics &amp; DB</TabsTrigger>
-              <TabsTrigger value="detections">2. Detections &amp; Sigma</TabsTrigger>
-              <TabsTrigger value="osint">3. IOC &amp; OSINT</TabsTrigger>
-              <TabsTrigger value="ai_policy">4. AI Policy &amp; Tools (DB)</TabsTrigger>
-              <TabsTrigger value="admin_settings">5. Admin Settings &amp; DB Sync</TabsTrigger>
-              <TabsTrigger value="branding">6. Interface Branding</TabsTrigger>
-              <TabsTrigger value="personas">7. Personas Studio</TabsTrigger>
+              <TabsTrigger value="diagnostics" data-testid="admin-tab-diagnostics">1. Diagnostics &amp; DB</TabsTrigger>
+              <TabsTrigger value="detections" data-testid="admin-tab-detections">2. Detections &amp; Sigma</TabsTrigger>
+              <TabsTrigger value="osint" data-testid="admin-tab-osint">3. IOC &amp; OSINT</TabsTrigger>
+              <TabsTrigger value="ai_policy" data-testid="admin-tab-ai_policy">4. AI Policy &amp; Tools (DB)</TabsTrigger>
+              <TabsTrigger value="admin_settings" data-testid="admin-tab-admin_settings">5. Admin Settings &amp; DB Sync</TabsTrigger>
+              <TabsTrigger value="branding" data-testid="admin-tab-branding">6. Interface Branding</TabsTrigger>
+              <TabsTrigger value="personas" data-testid="admin-tab-personas">7. Personas Studio</TabsTrigger>
             </TabsList>
           </div>
 

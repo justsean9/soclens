@@ -233,7 +233,7 @@ export function KnowledgeView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div data-testid="knowledge-view" className="flex h-full min-h-0 flex-col bg-background">
       {/* Governance Header Bar */}
       <div className="shrink-0 space-y-2 border-b border-border bg-bar px-3.5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">

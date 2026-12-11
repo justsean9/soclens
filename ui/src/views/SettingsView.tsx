@@ -270,7 +270,7 @@ export function SettingsView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+    <div data-testid="settings-view" className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* Top Toolbar */}
       <div className="space-y-2 border-b border-border bg-header px-4 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
