@@ -1,14 +1,14 @@
 # S1-update-packages (ARCHIVED)
 
 > [!WARNING]
-> **DEPRECATED & ARCHIVED:** This repository has been superseded by **[SOCLens v4.0](https://github.com/justsean9/soclens)** (`crates/soclens-connectors/src/sentinelone.rs` and `crates/soclens-connectors/src/splunk/`) and is now **read-only / unmaintained**.
+> **DEPRECATED & ARCHIVED:** This repository has been superseded by **[SOCLens v4.0](https://github.com/justsean9/soclens)** (`crates/soclens-connectors/src/sentinelone/mod.rs` and `crates/soclens-connectors/src/splunk/`) and is now **read-only / unmaintained**.
 
 ---
 
 ## What Moved to SOCLens v4.0
 
-- **SentinelOne & Splunk Connectivity:** Replaced by native, TLS-verified (`rustls-tls`, `verify_ssl = true`) Rust connectors in [`crates/soclens-connectors/src/sentinelone.rs`](https://github.com/justsean9/soclens/blob/dev/crates/soclens-connectors/src/sentinelone.rs) and [`crates/soclens-connectors/src/splunk/`](https://github.com/justsean9/soclens/tree/dev/crates/soclens-connectors/src/splunk), backed by [`crates/soclens-secrets/`](https://github.com/justsean9/soclens/tree/dev/crates/soclens-secrets).
-- **Package Catalog API Pattern:** The read-only `GET /web/api/v2.1/update/agent/packages` endpoint schema and `nextCursor` pagination pattern are documented as an optional fleet-visibility extension in `SentinelOneConnector` (`s1_list_agent_packages`).
+- **SentinelOne & Splunk Connectivity:** Replaced by native, TLS-verified (`rustls-tls`, `verify_ssl = true`) Rust connectors in [`crates/soclens-connectors/src/sentinelone/mod.rs`](https://github.com/justsean9/soclens/blob/dev/crates/soclens-connectors/src/sentinelone/mod.rs) and [`crates/soclens-connectors/src/splunk/`](https://github.com/justsean9/soclens/tree/dev/crates/soclens-connectors/src/splunk), backed by [`crates/soclens-secrets/`](https://github.com/justsean9/soclens/tree/dev/crates/soclens-secrets).
+- **Package Catalog API (`fetch_agent_packages`):** Implemented in SOCLens v4.0 (`t_63a028ea`) via read-only `GET /web/api/v2.1/update/agent/packages` with `nextCursor` pagination and `S1AgentPackage` parsing in [`crates/soclens-connectors/src/sentinelone/client.rs`](https://github.com/justsean9/soclens/blob/dev/crates/soclens-connectors/src/sentinelone/client.rs) and [`models.rs`](https://github.com/justsean9/soclens/blob/dev/crates/soclens-connectors/src/sentinelone/models.rs) (connector-layer read-only API; CLI/`soclens-ai` exposure remains optional).
 
 ## What Was Retired
 
