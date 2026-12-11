@@ -4,7 +4,9 @@
 use crate::commands::rbac::{
     is_privileged_setting_key, is_secret_store_key, redacted_audit_log, secret_key_aliases,
 };
-use crate::hydration::{apply_effective_to_runtime, build_effective_profile};
+use crate::hydration::{
+    apply_effective_to_runtime, build_effective_profile, scrub_stale_pam_secrets_from_effective,
+};
 use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
 };
@@ -227,7 +229,8 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
         }
     }
     for raw_dsn in [db_dsn, pg_url].into_iter().flatten() {
-        if is_pg || raw_dsn.starts_with("postgres://") || raw_dsn.starts_with("postgresql://") {
+        let lower_dsn = raw_dsn.to_ascii_lowercase();
+        if is_pg || lower_dsn.starts_with("postgres://") || lower_dsn.starts_with("postgresql://") {
             validate_postgres_dsn(raw_dsn)?;
         }
     }
@@ -241,6 +244,10 @@ pub(crate) fn validate_profile_security_constraints(
         let trimmed = v.trim();
         if trimmed != "********" {
             validate_verify_ssl_setting_value(k, trimmed)?;
+            if k.trim().eq_ignore_ascii_case("grafana_instances_json") && !trimmed.is_empty() {
+                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            }
         }
     }
     validate_postgres_dsn_in_map(map)
@@ -472,14 +479,14 @@ pub(crate) async fn apply_profile_runtime_and_sync(
     if let Ok(mut guard) = state.db_admin_rows.lock() {
         *guard = db_rows.to_vec();
     }
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
         state.settings.lock(),
         state.secrets.lock(),
         state.secret_sources.lock(),
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        apply_effective_to_runtime(
+        Some(apply_effective_to_runtime(
             active_map,
             db_rows,
             cleared_keys,
@@ -488,7 +495,12 @@ pub(crate) async fn apply_profile_runtime_and_sync(
             &mut src,
             &mut p,
             &mut pol,
-        );
+        ))
+    } else {
+        None
+    };
+    if let Some(eff) = eff_opt {
+        scrub_stale_pam_secrets_from_effective(state, db_rows, &eff);
     }
     state.invalidate_es_schema_cache();
     persist_runtime_settings_kv(state).await?;

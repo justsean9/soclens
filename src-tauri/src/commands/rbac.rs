@@ -580,20 +580,67 @@ pub async fn enforce_save_settings_rbac(
             let d = format!("Non-admin attempted to overwrite locked secret `{key}`");
             return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
         }
-        if key.eq_ignore_ascii_case("soclens_timezone")
-            && payload.preferences.timezone.trim() != locked_val
-            && payload.preferences.timezone.trim() != current_prefs.timezone.trim()
-        {
-            let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
-            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        if key.eq_ignore_ascii_case("soclens_timezone") {
+            let tz = payload.preferences.timezone.trim();
+            let allowed = if row.is_sensitive {
+                tz == current_prefs.timezone.trim()
+            } else {
+                tz == locked_val || tz == current_prefs.timezone.trim()
+            };
+            if !allowed {
+                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
         }
-        if key.eq_ignore_ascii_case("soclens_analyst_id")
-            && new_manual != locked_val
-            && new_manual != cur_manual
-        {
-            let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
-            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        if key.eq_ignore_ascii_case("soclens_analyst_id") {
+            let allowed = if row.is_sensitive {
+                new_manual == cur_manual
+            } else {
+                new_manual == locked_val || new_manual == cur_manual
+            };
+            if !allowed {
+                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
         }
+        if is_secret_store_key(&canonical) {
+            if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
+                let d = format!("Non-admin attempted to smuggle locked secret `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
+            continue;
+        }
+        if row.is_sensitive {
+            if let (Some(cur_s), Some(new_s)) = (
+                dedicated_struct_setting_value(&current_settings, &canonical),
+                dedicated_struct_setting_value(&payload.settings, &canonical),
+            ) {
+                if new_s != cur_s {
+                    let d = format!("Non-admin attempted to overwrite locked sensitive `{key}`");
+                    return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+                }
+            } else {
+                let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
+                let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
+                let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
+                    // Reject omission, empty string, or changed unmasked value (zero oracle).
+                    match new_cf_opt {
+                        None => true,
+                        Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
+                    }
+                } else {
+                    new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
+                };
+                if is_violation {
+                    let d = format!(
+                        "Non-admin attempted to modify or clear locked sensitive `{key}` via custom_fields"
+                    );
+                    return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+                }
+            }
+            continue;
+        }
+
         if let (Some(cur_s), Some(new_s)) = (
             dedicated_struct_setting_value(&current_settings, &canonical),
             dedicated_struct_setting_value(&payload.settings, &canonical),
@@ -603,34 +650,26 @@ pub async fn enforce_save_settings_rbac(
                 return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
         }
-
-        if row.is_sensitive || is_secret_store_key(&canonical) {
-            if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
-                let d = format!("Non-admin attempted to smuggle locked secret `{key}`");
-                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        let cur_val = setting_value_in_connector_settings(&current_settings, key);
+        let new_val = setting_value_in_connector_settings(&payload.settings, key);
+        let (cur_str, new_str) = (
+            cur_val.as_deref().unwrap_or(""),
+            new_val.as_deref().unwrap_or(""),
+        );
+        if new_str != cur_str && new_str != locked_val {
+            let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        }
+        let cur_cf_val = custom_field_ci(&current_settings.custom_fields, key).unwrap_or("");
+        let cf_override = payload.settings.custom_fields.iter().any(|(k, v)| {
+            k.trim().eq_ignore_ascii_case(key) && {
+                let v_trim = v.trim();
+                v_trim != locked_val && v_trim != cur_cf_val
             }
-        } else {
-            let cur_val = setting_value_in_connector_settings(&current_settings, key);
-            let new_val = setting_value_in_connector_settings(&payload.settings, key);
-            let (cur_str, new_str) = (
-                cur_val.as_deref().unwrap_or(""),
-                new_val.as_deref().unwrap_or(""),
-            );
-            if new_str != cur_str && new_str != locked_val {
-                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
-                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
-            }
-            let cur_cf_val = custom_field_ci(&current_settings.custom_fields, key).unwrap_or("");
-            let cf_override = payload.settings.custom_fields.iter().any(|(k, v)| {
-                k.trim().eq_ignore_ascii_case(key) && {
-                    let v_trim = v.trim();
-                    v_trim != locked_val && v_trim != cur_cf_val
-                }
-            });
-            if cf_override {
-                let d = format!("Non-admin attempted to override locked `{key}` via custom_fields");
-                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
-            }
+        });
+        if cf_override {
+            let d = format!("Non-admin attempted to override locked `{key}` via custom_fields");
+            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
         }
     }
 

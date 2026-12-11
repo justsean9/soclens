@@ -269,16 +269,15 @@ pub fn build_effective_profile(
         if view.locked_keys.contains(*spec_key) || view.values.contains_key(*spec_key) {
             continue;
         }
-        let maybe_val = vault_secrets
-            .get(*runtime_key)
-            .or_else(|| vault_secrets.get(*spec_key))
-            .or_else(|| {
-                crate::commands::rbac::secret_key_aliases(spec_key)
-                    .into_iter()
-                    .find_map(|alias| vault_secrets.get(alias))
-            })
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty());
+        let maybe_val = [*runtime_key, *spec_key]
+            .into_iter()
+            .chain(crate::commands::rbac::secret_key_aliases(spec_key))
+            .find_map(|k| {
+                vault_secrets
+                    .get(k)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+            });
         if let Some(val) = maybe_val {
             view.values.insert((*spec_key).to_string(), val.to_string());
             let src = existing_secret_sources
@@ -545,12 +544,12 @@ pub fn apply_effective_to_runtime(
         })
         .collect();
 
-    if !eff.values.is_empty() || !safe_cleared.is_empty() {
+    if !eff.values.is_empty() || !safe_cleared.is_empty() || !eff.locked_keys.is_empty() {
         apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
     }
 
-    // Scrub any runtime/vault secrets and sources for administrator-locked keys (and aliases)
-    // whose effective value is empty (intentionally cleared or undecryptable locked secret).
+    // Scrub any runtime/vault secrets, sources, and custom fields for administrator-locked keys
+    // (and aliases) whose effective value is empty (intentionally cleared or undecryptable).
     for locked_key in &eff.locked_keys {
         let mut keys_to_check = vec![locked_key.clone()];
         for alias in crate::commands::rbac::secret_key_aliases(locked_key) {
@@ -566,6 +565,9 @@ pub fn apply_effective_to_runtime(
             for k in &keys_to_check {
                 secrets.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
                 secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                settings
+                    .custom_fields
+                    .retain(|ck, _| !ck.trim().eq_ignore_ascii_case(k));
             }
         }
     }
@@ -584,6 +586,26 @@ pub fn apply_effective_to_runtime(
 
     merge_tenant_fields_into_policy(&eff.values, policy);
     eff
+}
+
+/// Scrub stale memory-only `pam_secrets` entries whenever DB/effective rows resolve a locked
+/// or DB-controlled setting to empty, undecryptable, or a non-`pam://` literal value.
+pub fn scrub_stale_pam_secrets_from_effective(
+    state: &AppState,
+    db_admin_rows: &[AdminControlledSettingRow],
+    eff: &EffectiveProfileView,
+) {
+    for locked_key in &eff.locked_keys {
+        if eff.sources.get(locked_key).map(String::as_str) != Some("pam_ref") {
+            state.remove_pam_secret_key(locked_key);
+        }
+    }
+    for row in db_admin_rows {
+        let key = row.key.trim();
+        if !key.is_empty() && !is_pam_reference(row.value_text.trim()) {
+            state.remove_pam_secret_key(key);
+        }
+    }
 }
 
 async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
@@ -677,14 +699,14 @@ pub async fn rehydrate_state_from_storage(
         *guard = db_rows.clone();
     }
 
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
         state.settings.lock(),
         state.secrets.lock(),
         state.secret_sources.lock(),
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        apply_effective_to_runtime(
+        Some(apply_effective_to_runtime(
             &local_profile,
             &db_rows,
             &[],
@@ -693,7 +715,12 @@ pub async fn rehydrate_state_from_storage(
             &mut src,
             &mut pr,
             &mut pol,
-        );
+        ))
+    } else {
+        None
+    };
+    if let Some(eff) = eff_opt {
+        scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
     }
 
     state.invalidate_es_schema_cache();
