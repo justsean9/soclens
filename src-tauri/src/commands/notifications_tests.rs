@@ -19,7 +19,7 @@ use crate::hydration::{
 };
 use crate::state::{apply_profile_to_runtime, AppState};
 use soclens_connectors::slack::SlackNotificationRequest;
-use soclens_connectors::teams::{RoutingAlertContext, TeamsNotificationRequest};
+use soclens_connectors::teams::{RoutingAlertContext, TeamsDeliveryMode, TeamsNotificationRequest};
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{HttpMethod, TransportBody, TransportResponse};
 use soclens_core::settings_specs::is_secret_setting_key;
@@ -792,6 +792,31 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     .unwrap();
     assert!(pinned_res.ok);
     assert_eq!(pinned_res.delivery_mode, "incoming_webhook");
+
+    // Configured Teams target delivery_mode ("workflow_webhook") pins dispatch and blocks cross-mode overrides.
+    st.secrets.lock().unwrap().insert(
+        "teams_target_soc-ir_graph_token".into(),
+        "mock-unused-graph-token-01".into(),
+    );
+    let pinned_tm_err = send_teams_notification_with_transport(
+        &st,
+        TeamsNotificationRequest {
+            target_id: Some("soc-ir".into()),
+            delivery_mode_override: Some(TeamsDeliveryMode::GraphApi),
+            team_id_override: Some("team-1".into()),
+            channel_id_override: Some("chan-1".into()),
+            title: "Pinned Teams Override Attempt".into(),
+            ..Default::default()
+        },
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        pinned_tm_err.contains("pins delivery_mode"),
+        "got: {pinned_tm_err}"
+    );
 
     let all_logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
         .await

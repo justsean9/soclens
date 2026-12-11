@@ -163,13 +163,14 @@ fn resolve_teams_connector(
     s: &ConnectorSettings,
     sec: &Secrets,
     target_id: Option<&str>,
-) -> Result<(String, TeamsConnector, bool), String> {
+) -> Result<(String, TeamsConnector, bool, bool), String> {
     let raw_target = target_id.map(str::trim).unwrap_or("");
     if raw_target.is_empty() || raw_target.eq_ignore_ascii_case("default") {
         return Ok((
             "default".into(),
             build_teams_connector(s, sec),
             connector_not_disabled(s, "teams_enabled"),
+            false,
         ));
     }
     let slug = validate_target_slug(raw_target).map_err(|e| redact_secrets(&e.to_string()))?;
@@ -180,11 +181,25 @@ fn resolve_teams_connector(
         .find(|t| t.id == slug)
         .ok_or_else(|| format!("Unknown Teams notification target '{slug}'."))?;
     let (ca_bundle, https_proxy) = resolve_connector_http_options(s);
+    let delivery_mode = TeamsDeliveryMode::from_str_lossy(&meta.delivery_mode);
+    let raw_hook = sec_str(sec, &format!("teams_target_{slug}_webhook_url"));
+    let raw_token = sec_str(sec, &format!("teams_target_{slug}_graph_token"));
+    let pinned = !meta.delivery_mode.trim().is_empty();
+    let (webhook_url, graph_access_token) = if !pinned {
+        (raw_hook, raw_token)
+    } else {
+        match delivery_mode {
+            TeamsDeliveryMode::WorkflowWebhook | TeamsDeliveryMode::LegacyConnector => {
+                (raw_hook, String::new())
+            }
+            TeamsDeliveryMode::GraphApi => (String::new(), raw_token),
+        }
+    };
     let conn = TeamsConnector::new(TeamsConfig {
-        delivery_mode: TeamsDeliveryMode::from_str_lossy(&meta.delivery_mode),
-        webhook_url: sec_str(sec, &format!("teams_target_{slug}_webhook_url")),
+        delivery_mode,
+        webhook_url,
         graph_base_url: or_def(meta.graph_base_url, "https://graph.microsoft.com/v1.0"),
-        graph_access_token: sec_str(sec, &format!("teams_target_{slug}_graph_token")),
+        graph_access_token,
         team_id: meta.team_id,
         channel_id: meta.channel_id,
         verify_ssl: resolve_verify_ssl(s, "teams_verify_ssl"),
@@ -192,7 +207,7 @@ fn resolve_teams_connector(
         https_proxy,
     });
     let enabled = connector_not_disabled(s, "teams_enabled") && meta.enabled;
-    Ok((slug, conn, enabled))
+    Ok((slug, conn, enabled, pinned))
 }
 
 pub async fn list_notification_targets_inner(
@@ -440,7 +455,7 @@ pub async fn send_teams_notification_with_transport(
     }
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
-    let (slug, conn, enabled) =
+    let (slug, conn, enabled, pinned) =
         match resolve_teams_connector(&settings, &secrets, req.target_id.as_deref()) {
             Ok(v) => v,
             Err(e) => {
@@ -454,6 +469,23 @@ pub async fn send_teams_notification_with_transport(
                 .await;
             }
         };
+    if pinned
+        && req
+            .delivery_mode_override
+            .is_some_and(|ov| ov != conn.config.delivery_mode)
+    {
+        return audit_resolve_err(
+            state,
+            &actor,
+            "teams_notification_sent",
+            &slug,
+            format!(
+                "Teams target '{slug}' pins delivery_mode '{}'; conflicting delivery_mode_override is not permitted.",
+                conn.config.delivery_mode.as_str()
+            ),
+        )
+        .await;
+    }
     if !enabled || !conn.config.is_configured() {
         let msg =
             format!("Microsoft Teams target '{slug}' is not configured or disabled in Settings.");
@@ -679,7 +711,7 @@ pub async fn send_test_notification_with_transport(
             }
         }
         "teams" => {
-            let (slug, conn, enabled) =
+            let (slug, conn, enabled, _pinned) =
                 match resolve_teams_connector(&settings, &secrets, target_id.as_deref()) {
                     Ok(v) => v,
                     Err(e) => {

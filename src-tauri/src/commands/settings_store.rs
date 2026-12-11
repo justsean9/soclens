@@ -563,7 +563,7 @@ pub async fn import_settings_from_path_inner(
         &db_rows,
         &[],
         map_db_config_changed(&current_map, &active_map),
-        active_profile != current_profile_name,
+        true,
     )
     .await?;
 

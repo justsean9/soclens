@@ -1,5 +1,8 @@
 use crate::commands::rbac::{is_caller_admin, RbacContext};
-use crate::hydration::{apply_effective_to_runtime, is_dynamic_secret_key, SECRET_KEY_PAIRS};
+use crate::hydration::{
+    apply_effective_to_runtime, is_dynamic_secret_key, redact_connector_settings_with_db_rows,
+    SECRET_KEY_PAIRS,
+};
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
@@ -484,12 +487,17 @@ pub fn apply_profile_to_runtime(
 /// In shared DB mode, only authorized admins persist shared `connector_settings` to DB KV.
 pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String> {
     state.invalidate_es_schema_cache();
-    let settings_json = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        serde_json::to_string(&*s).map_err(|e| e.to_string())?
-    };
-    let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
-    save_local_preferences(&state.workspace_dir, &prefs)?;
+    let db_rows = state
+        .db_admin_rows
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut kv_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let mut kv_prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    let local_prefs = kv_prefs.clone();
+    redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), &db_rows, true);
+    let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
+    save_local_preferences(&state.workspace_dir, &local_prefs)?;
 
     if state.is_shared_db_mode() {
         if is_caller_admin(state).unwrap_or(false) {
@@ -500,7 +508,7 @@ pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String>
         return Ok(());
     }
 
-    let prefs_json = serde_json::to_string(&prefs).map_err(|e| e.to_string())?;
+    let prefs_json = serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?;
     audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
         .await
         .map_err(|e| e.to_string())?;
@@ -648,7 +656,9 @@ impl AppState {
         }
 
         if !db_admin_rows.is_empty() && (!is_postgres || db_role_is_admin) {
-            if let Ok(s_json) = serde_json::to_string(&settings) {
+            let mut kv_settings = settings.clone();
+            redact_connector_settings_with_db_rows(&mut kv_settings, None, &db_admin_rows, true);
+            if let Ok(s_json) = serde_json::to_string(&kv_settings) {
                 let _ =
                     audit_repo::set_kv_setting(&storage.pool, "connector_settings", &s_json).await;
             }

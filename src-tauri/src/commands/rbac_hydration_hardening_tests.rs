@@ -348,6 +348,27 @@ async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_a
     let preferences = state.preferences.lock().unwrap().clone();
     let branding = state.branding.lock().unwrap().clone();
     assert_eq!(payload_settings.splunk_ca_bundle, "/etc/ssl/corp-ca.pem");
+    // 1a. Exact-value oracle probe on locked sensitive dedicated struct field fails closed.
+    let oracle_err = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: payload_settings.clone(),
+            policy: policy.clone(),
+            preferences: preferences.clone(),
+            branding: branding.clone(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        oracle_err.contains("locked by administrator policy"),
+        "expected zero-oracle denial on exact ca_bundle match, got: {oracle_err}"
+    );
+
+    // 1b. With masked struct field (`"********"`), smuggling `CA_BUNDLE` in `custom_fields` still fails.
+    payload_settings.splunk_ca_bundle = "********".into();
     payload_settings
         .custom_fields
         .insert("CA_BUNDLE".into(), "/tmp/rogue-ca.pem".into());
@@ -421,7 +442,7 @@ async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check()
         .secrets
         .lock()
         .unwrap()
-        .insert("vault_token".into(), "hvs.placeholder-tok".into());
+        .insert("vault_token".into(), "mock-vault-pam-tok".into());
     state.settings.lock().unwrap().pam_provider = "hashicorp_vault".into();
 
     // Seed stale `db_admin_rows` cache allowing `https://stale-vault.example:8200`.

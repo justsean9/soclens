@@ -2,10 +2,9 @@
 
 use crate::commands::queue_v2;
 use crate::commands::rbac::{
-    is_caller_admin, is_secret_store_key, redacted_audit_log, refresh_active_db_admin_rows,
-    resolve_verified_identity,
+    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, resolve_verified_identity,
 };
-use crate::hydration::summarize_configured_secrets;
+use crate::hydration::{redact_connector_settings_with_db_rows, summarize_configured_secrets};
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_ai::naming::{is_generic_placeholder_title, slugify_title};
@@ -58,7 +57,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         .ok_or_else(|| "No workspace configured".to_string())?;
     active_workspace.postgres_url = None;
 
-    let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    let mut prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
     let identity = resolve_verified_identity(state)?;
     let channels = channels_repo::list_channels(
         &state.storage.pool,
@@ -80,9 +79,6 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
     let branding = state.branding.lock().map_err(|e| e.to_string())?.clone();
     let mut settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    settings
-        .custom_fields
-        .retain(|k, _| !is_secret_store_key(k));
 
     let active_runs: Vec<ActiveRunInfo> = state.kill_switch.list_active_runs();
     let (configured_secrets, secret_sources) = {
@@ -90,7 +86,6 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         let src = state.effective_secret_sources_snapshot()?;
         summarize_configured_secrets(&sec, &src)
     };
-    let db_controlled_count = state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0);
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
@@ -98,6 +93,13 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         Ok(()) => is_caller_admin(state).unwrap_or(false),
         Err(_) => false,
     };
+    let db_rows = state
+        .db_admin_rows
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let db_controlled_count = db_rows.len();
+    redact_connector_settings_with_db_rows(&mut settings, Some(&mut prefs), &db_rows, false);
 
     Ok(BootstrapState {
         workspaces,

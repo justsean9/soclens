@@ -57,6 +57,8 @@ mod queue_v2_tests;
 #[cfg(test)]
 mod rbac_hydration_hardening_tests;
 #[cfg(test)]
+mod rbac_rehydrate_hardening_tests;
+#[cfg(test)]
 mod rbac_save_settings_hardening_tests;
 #[cfg(test)]
 mod rbac_settings_hardening_tests;

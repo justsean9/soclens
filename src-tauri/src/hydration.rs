@@ -1,6 +1,6 @@
 use crate::state::{apply_profile_to_runtime, load_local_preferences, AppState};
 use soclens_core::settings_specs::{
-    sanitize_effective_settings, SanitizedSettingItem, SETTING_SPECS,
+    sanitize_effective_settings_with_sensitive, SanitizedSettingItem, SETTING_SPECS,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::load_original_settings_store;
@@ -135,6 +135,7 @@ pub struct EffectiveProfileView {
     pub values: HashMap<String, String>,
     pub sources: HashMap<String, String>,
     pub locked_keys: HashSet<String>,
+    pub sensitive_keys: HashSet<String>,
     pub db_controlled_keys: HashSet<String>,
     pub updated_by: HashMap<String, String>,
 }
@@ -174,10 +175,16 @@ pub fn build_effective_profile(
         if key.is_empty() {
             continue;
         }
-        let aliases = crate::commands::rbac::secret_key_aliases(&key);
+        let aliases = crate::commands::rbac::policy_key_aliases(&key);
         view.db_controlled_keys.insert(key.clone());
         for alias in &aliases {
             view.db_controlled_keys.insert(alias.to_ascii_lowercase());
+        }
+        if row.is_sensitive {
+            view.sensitive_keys.insert(key.clone());
+            for alias in &aliases {
+                view.sensitive_keys.insert(alias.to_ascii_lowercase());
+            }
         }
         if row.locked_for_analysts {
             for alias in &aliases {
@@ -239,7 +246,7 @@ pub fn build_effective_profile(
             "settings_file"
         };
         view.sources.insert(key.clone(), src.to_string());
-        for alias in crate::commands::rbac::secret_key_aliases(&key) {
+        for alias in crate::commands::rbac::policy_key_aliases(&key) {
             let alias_lc = alias.to_ascii_lowercase();
             if alias_lc != key
                 && !view.locked_keys.contains(&alias_lc)
@@ -261,7 +268,7 @@ pub fn build_effective_profile(
         if key.is_empty() {
             continue;
         }
-        let aliases = crate::commands::rbac::secret_key_aliases(&key);
+        let aliases = crate::commands::rbac::policy_key_aliases(&key);
         let val = row.value_text.trim();
         if val.is_empty() {
             for alias in aliases {
@@ -355,12 +362,13 @@ pub fn build_sanitized_settings(
         vault_secrets,
         existing_secret_sources,
     );
-    sanitize_effective_settings(
+    sanitize_effective_settings_with_sensitive(
         &eff.values,
         &eff.sources,
         &eff.locked_keys,
         &eff.db_controlled_keys,
         &eff.updated_by,
+        &eff.sensitive_keys,
     )
 }
 
@@ -459,6 +467,13 @@ pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<
         {
             if let Some(src) = view.sources.get(extra) {
                 out.entry(extra.to_string()).or_insert_with(|| src.clone());
+            }
+        }
+    }
+    for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
+        if runtime_key != spec_key {
+            if let Some(src) = out.get(*spec_key).cloned() {
+                out.entry((*runtime_key).to_string()).or_insert(src);
             }
         }
     }
@@ -579,7 +594,7 @@ pub fn apply_effective_to_runtime(
     // (and aliases) whose effective value is empty (intentionally cleared or undecryptable).
     for locked_key in &eff.locked_keys {
         let mut keys_to_check = vec![locked_key.clone()];
-        for alias in crate::commands::rbac::secret_key_aliases(locked_key) {
+        for alias in crate::commands::rbac::policy_key_aliases(locked_key) {
             let alias_lc = alias.to_ascii_lowercase();
             if !keys_to_check.contains(&alias_lc) {
                 keys_to_check.push(alias_lc);
@@ -649,6 +664,98 @@ pub fn apply_effective_to_runtime(
         }
     }
     eff
+}
+
+/// Collect lowercase DB-controlled sensitive keys (plus policy aliases) from `db_admin_rows`.
+pub fn sensitive_keys_from_db_rows(db_rows: &[AdminControlledSettingRow]) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for row in db_rows.iter().filter(|r| r.is_sensitive) {
+        let kl = row.key.trim().to_ascii_lowercase();
+        if !kl.is_empty() {
+            for alias in crate::commands::rbac::policy_key_aliases(&kl) {
+                keys.insert(alias.to_ascii_lowercase());
+            }
+            keys.insert(kl);
+        }
+    }
+    keys
+}
+
+/// Mask (`"********"` for IPC bootstrap) or strip (`strip_for_kv = true` for unencrypted KV persistence)
+/// all `is_secret_store_key`, dedicated struct shadows, and `is_sensitive` DB-controlled fields.
+pub fn redact_connector_settings_with_db_rows(
+    settings: &mut ConnectorSettings,
+    prefs: Option<&mut AppPreferences>,
+    db_rows: &[AdminControlledSettingRow],
+    strip_for_kv: bool,
+) {
+    let sensitive_keys = sensitive_keys_from_db_rows(db_rows);
+    settings.custom_fields.retain(|k, _| {
+        !crate::commands::rbac::is_secret_store_key(k)
+            && (!strip_for_kv || !crate::commands::rbac::is_dedicated_struct_or_pref_key(k))
+    });
+    if strip_for_kv {
+        settings
+            .custom_fields
+            .retain(|k, _| !sensitive_keys.contains(&k.trim().to_ascii_lowercase()));
+    } else {
+        for (k, v) in &mut settings.custom_fields {
+            if sensitive_keys.contains(&k.trim().to_ascii_lowercase()) && !v.trim().is_empty() {
+                *v = "********".to_string();
+            }
+        }
+    }
+
+    let apply_mask = |key: &str, slot: &mut String| {
+        if sensitive_keys.contains(key) && !slot.trim().is_empty() {
+            if strip_for_kv {
+                slot.clear();
+            } else {
+                *slot = "********".to_string();
+            }
+        }
+    };
+    apply_mask("splunk_host", &mut settings.splunk_base_url);
+    apply_mask("ca_bundle", &mut settings.splunk_ca_bundle);
+    apply_mask("s1_console_url", &mut settings.s1_base_url);
+    apply_mask("rf_base_url", &mut settings.rf_base_url);
+    apply_mask("rf_llm_provider", &mut settings.llm_provider);
+    apply_mask("rf_llm_model", &mut settings.llm_model);
+    apply_mask("rf_llm_base_url", &mut settings.llm_base_url);
+    apply_mask("ms_copilot_auth_mode", &mut settings.copilot_transport);
+    apply_mask("ms_copilot_tenant_id", &mut settings.copilot_tenant_id);
+    apply_mask("ms_copilot_client_id", &mut settings.copilot_client_id);
+    apply_mask("secret_provider", &mut settings.pam_provider);
+    for url_key in [
+        "vault_url",
+        "onepassword_url",
+        "bitwarden_url",
+        "tss_url",
+        "akeyless_url",
+    ] {
+        apply_mask(url_key, &mut settings.pam_url);
+    }
+
+    if let Some(p) = prefs {
+        if sensitive_keys.contains("soclens_timezone") && !p.timezone.trim().is_empty() {
+            if strip_for_kv {
+                p.timezone = "America/New_York".to_string();
+            } else {
+                p.timezone = "********".to_string();
+            }
+        }
+        if sensitive_keys.contains("soclens_analyst_id")
+            && p.manual_analyst_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            if strip_for_kv {
+                p.manual_analyst_id = None;
+            } else {
+                p.manual_analyst_id = Some("********".to_string());
+            }
+        }
+    }
 }
 
 /// Scrub stale memory-only `pam_secrets` entries whenever DB/effective rows resolve a locked

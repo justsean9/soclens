@@ -228,6 +228,7 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
     for cmd in [
         "upsert_admin_controlled_setting",
         "delete_admin_controlled_setting",
+        "rehydrate_settings",
         "set_kill_switch",
         "save_settings",
         "save_structured_settings",
@@ -263,6 +264,7 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
                 | "switch_or_create_profile"
                 | "save_grafana_instances"
                 | "import_settings_from_path"
+                | "rehydrate_settings"
         ) {
             assert!(
                 code.contains("locked_for_analysts") || code.contains("locked_keys"),

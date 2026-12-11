@@ -3,13 +3,16 @@
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     enforce_save_settings_rbac, is_dedicated_struct_or_pref_key, is_secret_store_key,
-    redacted_audit_log, require_admin,
+    redacted_audit_log, require_admin, secret_key_aliases,
 };
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, canonicalize_structured_json_setting,
     sync_runtime_settings_into_profile_map, validate_notification_setting_value,
 };
-use crate::hydration::{apply_effective_to_runtime, scrub_stale_pam_secrets_from_effective};
+use crate::hydration::{
+    apply_effective_to_runtime, redact_connector_settings_with_db_rows,
+    scrub_stale_pam_secrets_from_effective, sensitive_keys_from_db_rows,
+};
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
@@ -193,14 +196,11 @@ pub async fn save_settings_inner(
     clean_settings
         .custom_fields
         .retain(|k, _| !is_secret_store_key(k) && !is_dedicated_struct_or_pref_key(k));
-    let sensitive_db_keys: std::collections::HashSet<String> = db_rows
-        .iter()
-        .filter(|r| r.is_sensitive)
-        .map(|r| r.key.trim().to_ascii_lowercase())
-        .collect();
-    if !sensitive_db_keys.is_empty() {
+    let sensitive_keys = sensitive_keys_from_db_rows(&db_rows);
+    let mut clean_prefs = payload.preferences.clone();
+    if !sensitive_keys.is_empty() {
         if let Ok(cur_s) = state.settings.lock() {
-            for k in &sensitive_db_keys {
+            for k in &sensitive_keys {
                 if clean_settings
                     .custom_fields
                     .get(k)
@@ -218,6 +218,87 @@ pub async fn save_settings_inner(
                     }
                 }
             }
+            let restore_field = |key: &str, dst: &mut String, cur_src: &str| {
+                if sensitive_keys.contains(key) && dst.trim() == "********" {
+                    *dst = cur_src.to_string();
+                }
+            };
+            restore_field(
+                "splunk_host",
+                &mut clean_settings.splunk_base_url,
+                &cur_s.splunk_base_url,
+            );
+            restore_field(
+                "ca_bundle",
+                &mut clean_settings.splunk_ca_bundle,
+                &cur_s.splunk_ca_bundle,
+            );
+            restore_field(
+                "s1_console_url",
+                &mut clean_settings.s1_base_url,
+                &cur_s.s1_base_url,
+            );
+            restore_field(
+                "rf_base_url",
+                &mut clean_settings.rf_base_url,
+                &cur_s.rf_base_url,
+            );
+            restore_field(
+                "rf_llm_provider",
+                &mut clean_settings.llm_provider,
+                &cur_s.llm_provider,
+            );
+            restore_field(
+                "rf_llm_model",
+                &mut clean_settings.llm_model,
+                &cur_s.llm_model,
+            );
+            restore_field(
+                "rf_llm_base_url",
+                &mut clean_settings.llm_base_url,
+                &cur_s.llm_base_url,
+            );
+            restore_field(
+                "ms_copilot_auth_mode",
+                &mut clean_settings.copilot_transport,
+                &cur_s.copilot_transport,
+            );
+            restore_field(
+                "ms_copilot_tenant_id",
+                &mut clean_settings.copilot_tenant_id,
+                &cur_s.copilot_tenant_id,
+            );
+            restore_field(
+                "ms_copilot_client_id",
+                &mut clean_settings.copilot_client_id,
+                &cur_s.copilot_client_id,
+            );
+            restore_field(
+                "secret_provider",
+                &mut clean_settings.pam_provider,
+                &cur_s.pam_provider,
+            );
+            for uk in [
+                "vault_url",
+                "onepassword_url",
+                "bitwarden_url",
+                "tss_url",
+                "akeyless_url",
+            ] {
+                restore_field(uk, &mut clean_settings.pam_url, &cur_s.pam_url);
+            }
+        }
+        if let Ok(cur_p) = state.preferences.lock() {
+            if sensitive_keys.contains("soclens_timezone")
+                && clean_prefs.timezone.trim() == "********"
+            {
+                clean_prefs.timezone = cur_p.timezone.clone();
+            }
+            if sensitive_keys.contains("soclens_analyst_id")
+                && clean_prefs.manual_analyst_id.as_deref().map(str::trim) == Some("********")
+            {
+                clean_prefs.manual_analyst_id = cur_p.manual_analyst_id.clone();
+            }
         }
     }
 
@@ -229,7 +310,27 @@ pub async fn save_settings_inner(
             let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
             guard
                 .iter()
-                .filter(|(k, _)| src_guard.get(*k).map(String::as_str) != Some("pam"))
+                .filter(|(k, _)| {
+                    let kl = k.trim().to_ascii_lowercase();
+                    let non_vault_src = [kl.as_str()]
+                        .into_iter()
+                        .chain(secret_key_aliases(&kl))
+                        .any(|alias| {
+                            matches!(
+                                src_guard.get(alias).map(String::as_str),
+                                Some("pam" | "pam_ref" | "db_admin" | "settings_file")
+                            )
+                        });
+                    let supplied_by_db = db_rows.iter().any(|r| {
+                        let rk = r.key.trim().to_ascii_lowercase();
+                        !r.value_text.trim().is_empty()
+                            && (rk == kl
+                                || secret_key_aliases(&kl)
+                                    .into_iter()
+                                    .any(|a| a.eq_ignore_ascii_case(&rk)))
+                    });
+                    !non_vault_src && !supplied_by_db
+                })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<HashMap<String, String>>()
         });
@@ -265,7 +366,10 @@ pub async fn save_settings_inner(
             for k in updated_keys {
                 if let Some(v) = candidate.0.get(&k) {
                     guard.insert(k.clone(), v.clone());
-                    src_guard.insert(k, "vault".to_string());
+                    src_guard.insert(k.clone(), "vault".to_string());
+                    for alias in secret_key_aliases(&k) {
+                        src_guard.insert(alias.to_ascii_lowercase(), "vault".to_string());
+                    }
                 }
             }
         }
@@ -281,7 +385,7 @@ pub async fn save_settings_inner(
             store.active_profile.clone()
         };
         let entry = store.profiles.entry(active).or_default();
-        sync_runtime_settings_into_profile_map(entry, &clean_settings, &payload.preferences);
+        sync_runtime_settings_into_profile_map(entry, &clean_settings, &clean_prefs);
         entry.clone()
     } else {
         HashMap::new()
@@ -299,7 +403,7 @@ pub async fn save_settings_inner(
             .set_engaged(payload.policy.kill_switch_engaged);
     }
     if let Ok(mut pr) = state.preferences.lock() {
-        *pr = payload.preferences.clone();
+        *pr = clean_prefs.clone();
     }
 
     // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
@@ -330,25 +434,29 @@ pub async fn save_settings_inner(
         scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
         pr_clone
     } else {
-        payload.preferences.clone()
+        clean_prefs
     };
 
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
     save_local_preferences(&state.workspace_dir, &effective_prefs)?;
+
+    let mut kv_settings = clean_settings.clone();
+    let mut kv_prefs = effective_prefs.clone();
+    redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), &db_rows, true);
 
     let is_shared = state.is_shared_db_mode();
     if !is_shared {
         audit_repo::set_kv_setting(
             &state.storage.pool,
             "connector_settings",
-            &serde_json::to_string(&clean_settings).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;
         audit_repo::set_kv_setting(
             &state.storage.pool,
             "app_preferences",
-            &serde_json::to_string(&effective_prefs).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -356,7 +464,7 @@ pub async fn save_settings_inner(
         audit_repo::set_kv_setting(
             &state.storage.pool,
             "connector_settings",
-            &serde_json::to_string(&clean_settings).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;
