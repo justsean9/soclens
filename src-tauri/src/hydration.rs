@@ -7,7 +7,7 @@ use soclens_secrets::legacy_settings::load_original_settings_store;
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
 use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
@@ -512,13 +512,13 @@ pub async fn rehydrate_state_from_storage(
     };
 
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_policy_rows_with_key(
         &storage.pool,
         Some(&active_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Failed to rehydrate administrator policy settings: {e}"))?;
 
     let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
     let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;

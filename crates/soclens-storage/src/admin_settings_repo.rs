@@ -17,6 +17,7 @@ pub use crate::admin_pg_meta::{list_user_credential_summaries, load_s1_site_tena
 pub const FORBIDDEN_DB_CONTROLLED_KEYS: &[&str] = &[
     "db_backend",
     "db_dsn",
+    "postgres_url",
     "db_host",
     "db_port",
     "db_name",
@@ -252,6 +253,70 @@ pub async fn load_effective_admin_rows(
 ) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
     let env_key = AdminSettingsKey::from_env()?;
     load_effective_admin_rows_with_key(pool, profile_name, env_key.as_ref()).await
+}
+
+async fn list_admin_controlled_policy_rows_with_key(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
+    let prof = normalize_profile(profile_name);
+    let raw_rows = fetch_raw_admin_rows(pool, &prof).await?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for mut row in raw_rows {
+        match unseal_admin_setting_value(
+            &row.profile_name,
+            &row.key,
+            &row.value_text,
+            row.is_sensitive,
+            encryption_key,
+        ) {
+            Ok(plain) => row.value_text = plain,
+            Err(StorageError::Crypto(_))
+                if row.is_sensitive
+                    && !row
+                        .key
+                        .trim()
+                        .eq_ignore_ascii_case("soclens_admin_analysts") =>
+            {
+                tracing::warn!(
+                    setting_key = %row.key,
+                    profile = %row.profile_name,
+                    "Preserving locked/sensitive policy metadata for undecryptable admin row"
+                );
+                row.value_text = String::new();
+            }
+            Err(err) => return Err(err),
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// Fail-closed policy loader for RBAC and lock enforcement:
+/// - Propagates all DB errors and any decryption failures on non-sensitive or allowlist rows.
+/// - Preserves lock/sensitivity metadata for unsealable `is_sensitive` secret rows so locks are never dropped.
+pub async fn load_effective_admin_policy_rows_with_key(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
+    let prof = normalize_profile(profile_name);
+    let mut by_key: HashMap<String, AdminControlledSettingRow> = HashMap::new();
+    if prof != "default" {
+        for row in list_admin_controlled_policy_rows_with_key(pool, Some("default"), encryption_key)
+            .await?
+        {
+            by_key.insert(row.key.clone(), row);
+        }
+    }
+    for row in list_admin_controlled_policy_rows_with_key(pool, Some(&prof), encryption_key).await?
+    {
+        by_key.insert(row.key.clone(), row);
+    }
+    let mut out: Vec<AdminControlledSettingRow> = by_key.into_values().collect();
+    out.sort_by(|a, b| a.category.cmp(&b.category).then(a.key.cmp(&b.key)));
+    Ok(out)
 }
 
 pub async fn list_admin_controlled_items(

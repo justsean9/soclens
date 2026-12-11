@@ -28,7 +28,7 @@ use soclens_secrets::legacy_settings::{
     default_local_keyfile_path, load_settings_from_path, save_original_settings_store,
 };
 use soclens_storage::admin_settings_repo::{
-    list_user_credential_summaries, load_effective_admin_rows_with_key,
+    list_user_credential_summaries, load_effective_admin_policy_rows_with_key,
 };
 use soclens_storage::{audit_repo, DbPool};
 use std::collections::{HashMap, HashSet};
@@ -75,10 +75,13 @@ pub async fn get_structured_settings_inner(
     profiles.sort();
 
     let admin_key = state.admin_key_clone();
-    let db_rows =
-        load_effective_admin_rows_with_key(&state.storage.pool, Some(&target), admin_key.as_ref())
-            .await
-            .unwrap_or_default();
+    let db_rows = load_effective_admin_policy_rows_with_key(
+        &state.storage.pool,
+        Some(&target),
+        admin_key.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     if target == store.active_profile {
         if let Ok(mut guard) = state.db_admin_rows.lock() {
             *guard = db_rows.clone();
@@ -141,6 +144,12 @@ pub async fn save_structured_settings_inner(
     };
 
     let canon_updates = canonicalize_incoming_updates(&updates)?;
+    if canon_updates
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
+    }
     let canon_clear = canonicalize_clear_keys(&clear_keys);
     let actor = resolve_verified_identity(state)?.analyst_id;
     let is_admin = is_caller_admin(state)?;
@@ -165,7 +174,7 @@ pub async fn save_structured_settings_inner(
     };
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
-        load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await;
+        load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
     let locked_map = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
 
@@ -356,7 +365,7 @@ pub async fn switch_or_create_profile_inner(
     };
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
-        load_profile_pair_db_rows(state, &active_profile_name, clean).await;
+        load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
@@ -443,6 +452,12 @@ pub async fn import_settings_from_path_inner(
         .get(&active_profile)
         .cloned()
         .unwrap_or_default();
+    if active_map
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
+    }
 
     let (current_profile_name, current_map) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
@@ -457,7 +472,7 @@ pub async fn import_settings_from_path_inner(
     };
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
-        load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await;
+        load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);

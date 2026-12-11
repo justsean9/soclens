@@ -297,11 +297,19 @@ static ALL_SETTING_SPECS_BUF: [SettingSpec; TOTAL_SETTING_SPECS] = build_all_set
 pub static SETTING_SPECS: &[SettingSpec] = &ALL_SETTING_SPECS_BUF;
 
 pub fn is_secret_setting_key(key: &str) -> bool {
-    let trimmed = key.trim();
-    if let Some(spec) = SETTING_SPECS.iter().find(|s| s.key == trimmed) {
+    let low = key.trim().to_ascii_lowercase();
+    if low == "token_expiry_warning_days" {
+        return false;
+    }
+    if low == "postgres_url" {
+        return true;
+    }
+    if let Some(spec) = SETTING_SPECS
+        .iter()
+        .find(|s| s.key.eq_ignore_ascii_case(&low))
+    {
         return spec.secret;
     }
-    let low = trimmed.to_ascii_lowercase();
     if low.contains("secret")
         || low.contains("token")
         || low.contains("password")

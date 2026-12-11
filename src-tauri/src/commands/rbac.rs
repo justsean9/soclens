@@ -2,6 +2,7 @@
 //! locked-setting protection, and redacted forensic audit log helpers.
 
 use crate::commands::settings_db::SaveSettingsPayload;
+use crate::commands::settings_store_guard::{merge_runtime_baseline, DEDICATED_RUNTIME_KEYS};
 use crate::hydration::{is_grafana_instance_secret_key, SECRET_KEY_PAIRS};
 use crate::state::AppState;
 use chrono::Utc;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 pub const ADMIN_ANALYSTS_ENV: &str = "SOCLENS_ADMIN_ANALYSTS";
 pub const ADMIN_ANALYSTS_SETTING_KEY: &str = "soclens_admin_analysts";
 
-fn is_secret_store_key(key: &str) -> bool {
+pub(crate) fn is_secret_store_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "db_dsn" | "postgres_url" | "llm_api_key")
         || is_grafana_instance_secret_key(&lower)
@@ -381,7 +382,11 @@ pub async fn enforce_save_settings_rbac(
         .as_deref()
         .map(str::trim)
         .unwrap_or("");
-    if new_manual.eq_ignore_ascii_case("system") {
+    let cf_system = payload.settings.custom_fields.iter().any(|(k, v)| {
+        k.trim().eq_ignore_ascii_case("soclens_analyst_id")
+            && v.trim().eq_ignore_ascii_case("system")
+    });
+    if new_manual.eq_ignore_ascii_case("system") || cf_system {
         return deny_save_settings(
             state,
             actor,
@@ -428,6 +433,16 @@ pub async fn enforce_save_settings_rbac(
 
     let current_settings = lock_clone(&state.settings, "Settings")?;
     let current_prefs = lock_clone(&state.preferences, "Preferences")?;
+    let active_profile_map = {
+        let store = lock_clone(&state.settings_store, "Settings store")?;
+        let active = if store.active_profile.trim().is_empty() {
+            "default"
+        } else {
+            store.active_profile.as_str()
+        };
+        store.profiles.get(active).cloned().unwrap_or_default()
+    };
+    let baseline_cf = merge_runtime_baseline(&active_profile_map, &current_settings);
     let cur_manual = current_prefs
         .manual_analyst_id
         .as_deref()
@@ -480,25 +495,29 @@ pub async fn enforce_save_settings_rbac(
 
     for (k, v) in &payload.settings.custom_fields {
         let (key, v_trim) = (k.trim(), v.trim());
-        if !is_privileged_setting_key(key) || (v_trim == "********" && is_secret_store_key(key)) {
+        if !is_privileged_setting_key(key) {
             continue;
         }
-        if v_trim != custom_field_ci(&current_settings.custom_fields, key).unwrap_or("") {
+        if v_trim != custom_field_ci(&baseline_cf, key).unwrap_or("") {
             let d = format!("Non-admin attempted to modify privileged setting `{key}`");
             return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
         }
     }
 
-    for (k, cur_v) in &current_settings.custom_fields {
+    for (k, cur_v) in &baseline_cf {
         let (key, cur_trim) = (k.trim(), cur_v.trim());
-        if !is_privileged_setting_key(key) || cur_trim.is_empty() {
+        if !is_privileged_setting_key(key) || cur_trim.is_empty() || is_secret_store_key(key) {
             continue;
         }
-        let allow_mask = is_secret_store_key(key);
-        let retained = payload.settings.custom_fields.iter().any(|(pk, pv)| {
-            pk.trim().eq_ignore_ascii_case(key)
-                && matches!(pv.trim(), v if v == cur_trim || (allow_mask && v == "********"))
-        });
+        let in_runtime_cf = custom_field_ci(&current_settings.custom_fields, key).is_some();
+        if DEDICATED_RUNTIME_KEYS.contains(&key.to_ascii_lowercase().as_str()) && !in_runtime_cf {
+            continue;
+        }
+        let retained = payload
+            .settings
+            .custom_fields
+            .iter()
+            .any(|(pk, pv)| pk.trim().eq_ignore_ascii_case(key) && pv.trim() == cur_trim);
         if !retained {
             let d = format!("Non-admin attempted to delete privileged setting `{key}`");
             return deny_save_settings(state, actor, key, &d, priv_err(key)).await;

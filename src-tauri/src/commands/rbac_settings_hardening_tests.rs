@@ -362,3 +362,177 @@ async fn low1_servicenow_escalate_rejects_missing_alert_before_upstream_post() {
         "expected ZERO upstream ServiceNow POST requests for nonexistent alert_id"
     );
 }
+
+#[tokio::test]
+async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_desync_guards() {
+    use crate::commands::chat_core::get_bootstrap_state_inner;
+    use soclens_core::settings_specs::is_secret_setting_key;
+    use soclens_storage::admin_crypto::AdminSettingsKey;
+    use soclens_storage::admin_settings_repo::{
+        upsert_admin_controlled_setting_with_key, FORBIDDEN_DB_CONTROLLED_KEYS,
+    };
+
+    assert!(FORBIDDEN_DB_CONTROLLED_KEYS.contains(&"postgres_url"));
+    assert!(is_secret_setting_key("postgres_url"));
+    assert!(!is_secret_setting_key("TOKEN_EXPIRY_WARNING_DAYS"));
+
+    let dir = TempDirGuard::new("adv_remed");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // Seed locked non-sensitive setting + locked encrypted secret under a DIFFERENT AdminSettingsKey.
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "https_proxy".into(),
+        String::new(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let other_key = AdminSettingsKey::generate();
+    upsert_admin_controlled_setting_with_key(
+        &state.storage.pool,
+        Some("default"),
+        "splunk_token",
+        "super-secret-org-splunk-token",
+        Some("splunk"),
+        Some(true),
+        Some(true),
+        "org_admin",
+        Some(&other_key),
+    )
+    .await
+    .unwrap();
+
+    // Seed desynced privileged key in settings_store ONLY + secret in settings.custom_fields.
+    state
+        .settings_store
+        .lock()
+        .unwrap()
+        .profiles
+        .entry("default".into())
+        .or_default()
+        .insert("protected_blocklist_cidrs".into(), "203.0.113.0/24".into());
+    state
+        .settings
+        .lock()
+        .unwrap()
+        .custom_fields
+        .insert("db_password".into(), "real-db-pw-canary".into());
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let bs_clean = get_bootstrap_state_inner(&state).await.unwrap();
+    assert!(!bs_clean.settings.custom_fields.contains_key("db_password"));
+
+    let make_payload = || SaveSettingsPayload {
+        settings: state.settings.lock().unwrap().clone(),
+        policy: state.policy.lock().unwrap().clone(),
+        preferences: state.preferences.lock().unwrap().clone(),
+        branding: state.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+
+    // 1. Unsealable encrypted `splunk_token` must NOT wipe `https_proxy` or `splunk_token` locks.
+    let mut p_proxy = make_payload();
+    p_proxy
+        .settings
+        .custom_fields
+        .insert("https_proxy".into(), "https://evil.example:8080".into());
+    assert!(save_settings_inner(&state, p_proxy)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+    assert!(state
+        .db_admin_rows
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.key == "https_proxy" && r.locked_for_analysts));
+
+    // 2. Non-admin cannot clobber privileged `db_password` via `"********"`.
+    let mut p_mask = make_payload();
+    p_mask
+        .settings
+        .custom_fields
+        .insert("db_password".into(), "********".into());
+    assert!(save_settings_inner(&state, p_mask)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // 3. Desynced privileged key in `settings_store` cannot be erased by benign `save_settings`.
+    let mut p_desync = make_payload();
+    p_desync.settings.custom_fields.remove("db_password");
+    p_desync.preferences.timezone = "UTC".into();
+    assert!(save_settings_inner(&state, p_desync)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+    assert_eq!(
+        state
+            .settings_store
+            .lock()
+            .unwrap()
+            .profiles
+            .get("default")
+            .and_then(|m| m.get("protected_blocklist_cidrs"))
+            .map(String::as_str),
+        Some("203.0.113.0/24")
+    );
+
+    // 4. `"system"` via `custom_fields["soclens_analyst_id"]` or `save_structured_settings` fails closed.
+    let mut p_sys = make_payload();
+    p_sys
+        .settings
+        .custom_fields
+        .insert("SOCLENS_ANALYST_ID".into(), "System".into());
+    assert!(save_settings_inner(&state, p_sys)
+        .await
+        .unwrap_err()
+        .contains("cannot be impersonated"));
+    assert!(save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("soclens_analyst_id".into(), "system".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err()
+    .contains("cannot be impersonated"));
+
+    // 5. Admin cannot persist raw secret-store keys in `custom_fields`.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let mut p_secret_cf = make_payload();
+    p_secret_cf
+        .settings
+        .custom_fields
+        .insert("splunk_token".into(), "raw-token-leak".into());
+    assert!(save_settings_inner(&state, p_secret_cf)
+        .await
+        .unwrap_err()
+        .contains("Validation error"));
+
+    // 6. Unsealable encrypted `soclens_admin_analysts` fails closed without wiping `db_admin_rows`.
+    upsert_admin_controlled_setting_with_key(
+        &state.storage.pool,
+        Some("default"),
+        "soclens_admin_analysts",
+        "real_admin",
+        Some("rbac"),
+        Some(true),
+        Some(true),
+        "org_admin",
+        Some(&other_key),
+    )
+    .await
+    .unwrap();
+    assert!(save_settings_inner(&state, make_payload())
+        .await
+        .unwrap_err()
+        .contains("policy state unavailable"));
+    assert!(!state.db_admin_rows.lock().unwrap().is_empty());
+}

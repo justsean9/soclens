@@ -1,7 +1,9 @@
 //! Privileged kill-switch, workspace settings persistence, and database backend commands.
 
 use crate::commands::chat_core::get_bootstrap_state_inner;
-use crate::commands::rbac::{enforce_save_settings_rbac, redacted_audit_log, require_admin};
+use crate::commands::rbac::{
+    enforce_save_settings_rbac, is_secret_store_key, redacted_audit_log, require_admin,
+};
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, sync_runtime_settings_into_profile_map,
 };
@@ -19,10 +21,11 @@ use soclens_core::settings_specs::{
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::save_original_settings_store;
 use soclens_secrets::local_vault::save_encrypted_secrets;
-use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
+use soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 use tauri::State;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Apply a kill-switch state transition across in-memory controller, `AIPolicyConfig`,
 /// persistent `ai_policy` KV store, `workspace:sync_event`, and redacted `ForensicAuditLog`.
@@ -83,20 +86,21 @@ pub struct SaveSettingsPayload {
 
 pub async fn save_settings_inner(
     state: &AppState,
-    payload: SaveSettingsPayload,
+    mut payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, String> {
+    let vault_passphrase = payload.vault_passphrase.take().map(Zeroizing::new);
     let active_profile = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         store.active_profile.clone()
     };
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_policy_rows_with_key(
         &state.storage.pool,
         Some(&active_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     if let Ok(mut guard) = state.db_admin_rows.lock() {
         *guard = db_rows.clone();
     }
@@ -108,6 +112,19 @@ pub async fn save_settings_inner(
     }
     for (k, v) in &payload.settings.custom_fields {
         validate_verify_ssl_setting_value(k, v)?;
+    }
+    for (k, v) in &payload.settings.custom_fields {
+        let key_lc = k.trim().to_ascii_lowercase();
+        let val_trim = v.trim();
+        if is_secret_store_key(&key_lc)
+            && !matches!(key_lc.as_str(), "db_dsn" | "postgres_url")
+            && !val_trim.is_empty()
+            && val_trim != "********"
+        {
+            return Err(format!(
+                "Validation error: secret setting `{key_lc}` must be provided via secrets, not custom_fields."
+            ));
+        }
     }
 
     let grafana_entries: Vec<(&String, &String)> = payload
@@ -139,12 +156,13 @@ pub async fn save_settings_inner(
             .custom_fields
             .insert("grafana_instances_json".to_string(), canonical);
     }
-    clean_settings.custom_fields.remove("db_dsn");
-    clean_settings.custom_fields.remove("postgres_url");
+    clean_settings
+        .custom_fields
+        .retain(|k, _| !is_secret_store_key(k));
 
     // Persist encrypted vault secrets BEFORE mutating runtime state so a missing keyring/passphrase
     // fails closed cleanly without leaving partial state.
-    if let Some(new_secrets) = payload.secrets {
+    if let Some(mut new_secrets) = payload.secrets {
         let mut candidate = {
             let guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
@@ -155,25 +173,36 @@ pub async fn save_settings_inner(
                 .collect::<HashMap<String, String>>()
         };
         let mut updated_keys = Vec::new();
-        for (k, v) in new_secrets {
+        for (k, mut v) in new_secrets.drain() {
             let key = k.trim().to_string();
             let val = v.trim().to_string();
+            v.zeroize();
             if !key.is_empty() && !val.is_empty() && val != "********" && !has_pam_ref_prefix(&val)
             {
                 updated_keys.push(key.clone());
                 candidate.insert(key, val);
+            } else {
+                let mut unused = val;
+                unused.zeroize();
             }
         }
         if !updated_keys.is_empty() {
-            let pass =
-                state.resolve_vault_master_key_for_write(payload.vault_passphrase.as_deref())?;
-            save_encrypted_secrets(
+            let pass = state.resolve_vault_master_key_for_write(
+                vault_passphrase.as_deref().map(String::as_str),
+            )?;
+            let save_res = save_encrypted_secrets(
                 &state.workspace_dir.join("vault.enc.json"),
                 &pass,
                 "ws_default",
                 &candidate,
             )
-            .map_err(|e| redact_secrets(&e.to_string()))?;
+            .map_err(|e| redact_secrets(&e.to_string()));
+            if let Err(err) = save_res {
+                for (_, mut v) in candidate {
+                    v.zeroize();
+                }
+                return Err(err);
+            }
 
             let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
@@ -183,6 +212,9 @@ pub async fn save_settings_inner(
                     src_guard.insert(k, "vault".to_string());
                 }
             }
+        }
+        for (_, mut v) in candidate {
+            v.zeroize();
         }
     }
 
@@ -287,8 +319,8 @@ pub async fn save_settings(
     save_settings_inner(&state, payload).await
 }
 
-pub async fn test_database_connection_impl(
-    postgres_url: Option<String>,
+pub async fn test_database_connection_impl_zeroizing(
+    postgres_url: Option<Zeroizing<String>>,
     db_backend: Option<String>,
 ) -> serde_json::Value {
     let backend = db_backend
@@ -298,7 +330,7 @@ pub async fn test_database_connection_impl(
         .unwrap_or_default();
     let cleaned = postgres_url
         .as_deref()
-        .map(str::trim)
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "********");
 
     if backend == "sqlite" || (cleaned.is_none() && backend != "postgres") {
@@ -316,7 +348,7 @@ pub async fn test_database_connection_impl(
         });
     };
     let valid_url = match validate_postgres_dsn(raw_url) {
-        Ok(u) => u,
+        Ok(u) => Zeroizing::new(u),
         Err(msg) => {
             return serde_json::json!({
                 "ok": false,
@@ -339,6 +371,13 @@ pub async fn test_database_connection_impl(
     }
 }
 
+pub async fn test_database_connection_impl(
+    postgres_url: Option<String>,
+    db_backend: Option<String>,
+) -> serde_json::Value {
+    test_database_connection_impl_zeroizing(postgres_url.map(Zeroizing::new), db_backend).await
+}
+
 pub async fn test_database_connection_with_state(
     state: &AppState,
     postgres_url: Option<String>,
@@ -347,11 +386,13 @@ pub async fn test_database_connection_with_state(
     let actor = require_admin(state, "test_database_connection").await?;
     let active_map = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
-            .profiles
-            .get(&store.active_profile)
-            .cloned()
-            .unwrap_or_default()
+        canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&store.active_profile)
+                .cloned()
+                .unwrap_or_default(),
+        )
     };
     let eff_backend = db_backend
         .as_deref()
@@ -367,10 +408,8 @@ pub async fn test_database_connection_with_state(
         .unwrap_or_default();
 
     let provided_url = postgres_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "********")
-        .map(str::to_string);
+        .map(|raw| Zeroizing::new(raw.trim().to_string()))
+        .filter(|s| !s.is_empty() && s.as_str() != "********");
 
     let eff_url = if provided_url.is_some() {
         provided_url
@@ -379,13 +418,13 @@ pub async fn test_database_connection_with_state(
             .get("db_dsn")
             .map(|s| s.trim())
             .filter(|s| !s.is_empty() && *s != "********")
-            .map(str::to_string)
-            .or_else(|| load_db_dsn_from_keyring().map(|z| z.as_str().to_string()))
+            .map(|s| Zeroizing::new(s.to_string()))
+            .or_else(load_db_dsn_from_keyring)
     } else {
         None
     };
 
-    let result = test_database_connection_impl(eff_url, Some(eff_backend)).await;
+    let result = test_database_connection_impl_zeroizing(eff_url, Some(eff_backend)).await;
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let dialect = result
         .get("dialect")
@@ -422,10 +461,10 @@ pub async fn configure_database_backend_inner(
 ) -> Result<String, String> {
     let actor = require_admin(state, "configure_database_backend").await?;
     let cleaned = postgres_url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s != "********");
+        .map(|s| Zeroizing::new(s.trim().to_string()))
+        .filter(|s| !s.is_empty() && s.as_str() != "********");
     if let Some(url) = &cleaned {
-        let valid_url = validate_postgres_dsn(url)?;
+        let valid_url = Zeroizing::new(validate_postgres_dsn(url)?);
         soclens_storage::test_postgres_connection(&valid_url)
             .await
             .map_err(|e| {
@@ -448,7 +487,7 @@ pub async fn configure_database_backend_inner(
         let entry = store.profiles.entry(active).or_default();
         entry.insert("db_backend".into(), backend_val.into());
         if let Some(url) = &cleaned {
-            entry.insert("db_dsn".into(), url.clone());
+            entry.insert("db_dsn".into(), url.as_str().to_string());
         } else {
             entry.remove("db_dsn");
         }

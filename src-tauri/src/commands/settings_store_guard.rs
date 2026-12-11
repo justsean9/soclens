@@ -1,22 +1,20 @@
 //! Canonical key normalization, locked-setting enforcement, and privileged-diff
 //! guards shared by `settings_store` and `settings_db`.
 
-use crate::commands::rbac::{is_privileged_setting_key, redacted_audit_log};
-use crate::hydration::{
-    apply_effective_to_runtime, build_effective_profile, is_grafana_instance_secret_key,
-};
+use crate::commands::rbac::{is_privileged_setting_key, is_secret_store_key, redacted_audit_log};
+use crate::hydration::{apply_effective_to_runtime, build_effective_profile};
 use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
 };
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AppPreferences, ConnectorSettings};
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 
-const DEDICATED_RUNTIME_KEYS: &[&str] = &[
+pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
     "splunk_host",
     "splunk_verify_ssl",
     "ca_bundle",
@@ -343,10 +341,9 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
         set_or_remove(profile_map, extra_key, val);
     }
     for (k, v) in cf_canon {
-        if k == "db_dsn"
-            || k == "postgres_url"
+        if DEDICATED_RUNTIME_KEYS.contains(&k.as_str())
             || secret_keys.contains(k.as_str())
-            || is_grafana_instance_secret_key(&k)
+            || is_secret_store_key(&k)
         {
             continue;
         }
@@ -354,35 +351,38 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
     }
 }
 
-/// Load DB-controlled admin rows for both `target_profile` and `active_profile`.
+/// Load DB-controlled admin policy rows for both `target_profile` and `active_profile`, failing closed on DB/allowlist errors.
 pub(crate) async fn load_profile_pair_db_rows(
     state: &AppState,
     active_profile: &str,
     target_profile: &str,
-) -> (
-    Vec<AdminControlledSettingRow>,
-    Vec<AdminControlledSettingRow>,
-) {
+) -> Result<
+    (
+        Vec<AdminControlledSettingRow>,
+        Vec<AdminControlledSettingRow>,
+    ),
+    String,
+> {
     let admin_key = state.admin_key_clone();
-    let target_rows = load_effective_admin_rows_with_key(
+    let target_rows = load_effective_admin_policy_rows_with_key(
         &state.storage.pool,
         Some(target_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     let current_rows = if active_profile == target_profile {
         target_rows.clone()
     } else {
-        load_effective_admin_rows_with_key(
+        load_effective_admin_policy_rows_with_key(
             &state.storage.pool,
             Some(active_profile),
             admin_key.as_ref(),
         )
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?
     };
-    (current_rows, target_rows)
+    Ok((current_rows, target_rows))
 }
 
 /// Apply effective profile + DB admin rows to runtime state, persist KV settings,

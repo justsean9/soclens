@@ -20,7 +20,7 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
 use soclens_secrets::legacy_settings::save_original_settings_store;
-use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
+use soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 
@@ -198,13 +198,13 @@ pub async fn save_grafana_instances_inner(
     let is_admin = is_caller_admin(state)?;
 
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_policy_rows_with_key(
         &state.storage.pool,
         Some(&target_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     if let Ok(mut guard) = state.db_admin_rows.lock() {
         *guard = db_rows.clone();
     }

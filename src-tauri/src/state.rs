@@ -21,7 +21,7 @@ use soclens_secrets::fs_secure::ensure_private_dir;
 use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
 use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
@@ -381,12 +381,10 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(extra_key);
         }
     }
-    // Never retain credential-bearing DSN or Grafana instance secret keys in custom_fields.
-    settings.custom_fields.remove("db_dsn");
-    settings.custom_fields.remove("postgres_url");
+    // Never retain credential-bearing DSN or secret-store keys in custom_fields.
     settings
         .custom_fields
-        .retain(|k, _| !is_grafana_instance_secret_key(k));
+        .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
 
     prefs.timezone = get("soclens_timezone")
         .unwrap_or("America/New_York")
@@ -575,13 +573,13 @@ impl AppState {
             .collect();
 
         let admin_settings_key = load_or_provision_admin_settings_key();
-        let db_admin_rows = load_effective_admin_rows_with_key(
+        let db_admin_rows = load_effective_admin_policy_rows_with_key(
             &storage.pool,
             Some(&loaded_orig.store.active_profile),
             admin_settings_key.as_ref(),
         )
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Failed to load administrator policy settings: {e}"))?;
 
         if !db_admin_rows.is_empty()
             || !active_prof_map.is_empty()
