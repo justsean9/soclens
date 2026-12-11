@@ -24,7 +24,7 @@ import { formatEntryCount } from "./knowledge/knowledgeUtils";
 export function KnowledgeView({
   policy,
   discoveredTenants: initialDiscoveredTenants = [],
-  isAdmin = true,
+  isAdmin = false,
   timezone,
   onUpdatePolicy,
   onRefreshBootstrap,

@@ -369,3 +369,49 @@ fn redacts_bare_token_quoted_and_nested_redirect_url_userinfo() {
         "network"
     );
 }
+
+#[test]
+fn percent_encoded_nested_urls_redact_userinfo_and_tokens() {
+    let encoded_user_pass = "https://edge.example.com/r?next=https%3A%2F%2Fsvc_user%3ASuperSecret99%40loki.example.com%3A3100%2Floki&keep=1";
+    let redacted_up = redact_secrets(encoded_user_pass);
+    assert!(!redacted_up.contains("svc_user"), "got: {redacted_up}");
+    assert!(!redacted_up.contains("SuperSecret99"), "got: {redacted_up}");
+    assert_eq!(
+        redacted_up,
+        "https://edge.example.com/r?next=https%3A%2F%2F[REDACTED]%40loki.example.com%3A3100%2Floki&keep=1"
+    );
+    // Idempotent on already-redacted output
+    assert_eq!(redact_secrets(&redacted_up), redacted_up);
+
+    let encoded_bare_token =
+        "https://edge.example.com/r#next=https%3a%2f%2ftok_secret_987654321%40loki.example.com";
+    let redacted_tok = crate::settings_specs::redact_urls_in_text(encoded_bare_token);
+    assert!(
+        !redacted_tok.contains("tok_secret_987654321"),
+        "got: {redacted_tok}"
+    );
+    assert_eq!(
+        redacted_tok,
+        "https://edge.example.com/r#next=https%3a%2f%2f[REDACTED]%40loki.example.com"
+    );
+
+    let schemeless_nested = crate::settings_specs::redact_url_userinfo(
+        "proxyuser:proxysecret@proxy.example.com:8443/p?next=https%3A%2F%2Finner_tok%40dest.example.com%2Fv1&contact=ops@example.com",
+    );
+    assert!(
+        !schemeless_nested.contains("proxyuser"),
+        "got: {schemeless_nested}"
+    );
+    assert!(
+        !schemeless_nested.contains("proxysecret"),
+        "got: {schemeless_nested}"
+    );
+    assert!(
+        !schemeless_nested.contains("inner_tok"),
+        "got: {schemeless_nested}"
+    );
+    assert_eq!(
+        schemeless_nested,
+        "[REDACTED]@proxy.example.com:8443/p?next=https%3A%2F%2F[REDACTED]%40dest.example.com%2Fv1&contact=ops@example.com"
+    );
+}

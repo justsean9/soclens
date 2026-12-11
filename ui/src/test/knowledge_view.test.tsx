@@ -241,4 +241,27 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     });
     expect(onStatus).toHaveBeenCalledWith("Updated knowledge lesson: Updated Scanner Baseline");
   });
+
+  it("fails closed to non-admin read-only mode when isAdmin prop is omitted", async () => {
+    const user = userEvent.setup();
+    render(
+      <KnowledgeView
+        policy={BASE_POLICY}
+        discoveredTenants={SAMPLE_TENANTS}
+        onUpdatePolicy={vi.fn(async () => {})}
+        onRefreshBootstrap={vi.fn(async () => {})}
+        onStatus={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+
+    await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
+    expect(screen.getByRole("button", { name: /^Approve$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Reject$/i })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
+    const drawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
+    expect(within(drawer).getByText(/Read-only view/i)).toBeTruthy();
+    expect(within(drawer).getByLabelText("Self-Learning Mode")).toBeDisabled();
+  });
 });

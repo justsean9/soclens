@@ -998,7 +998,7 @@ export function App() {
           <KnowledgeView
             policy={bootstrap.policy}
             discoveredTenants={bootstrap.discovered_tenants}
-            isAdmin={bootstrap.is_admin ?? true}
+            isAdmin={isAdmin}
             timezone={bootstrap.preferences.timezone}
             onUpdatePolicy={handleUpdatePolicy}
             onRefreshBootstrap={async () => { await loadBootstrap(); }}

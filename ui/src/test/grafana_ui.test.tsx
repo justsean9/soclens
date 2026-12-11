@@ -319,6 +319,7 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
     render(
       <KnowledgeView
         policy={bootstrap.policy}
+        isAdmin={true}
         onUpdatePolicy={onUpdatePolicy}
         onRefreshBootstrap={async () => {}}
         onStatus={() => {}}

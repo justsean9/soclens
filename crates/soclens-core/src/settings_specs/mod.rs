@@ -377,10 +377,72 @@ pub fn is_secret_setting_key(key: &str) -> bool {
         .any(|seg| (seg.starts_with("auth") && !seg.starts_with("author")) || seg.ends_with("auth"))
 }
 
+fn find_scheme_sep(slice: &str) -> Option<(usize, usize)> {
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"://" {
+            return Some((i, 3));
+        }
+        if i + 9 <= bytes.len()
+            && bytes[i] == b'%'
+            && bytes[i + 1] == b'3'
+            && bytes[i + 2].eq_ignore_ascii_case(&b'a')
+            && bytes[i + 3] == b'%'
+            && bytes[i + 4] == b'2'
+            && bytes[i + 5].eq_ignore_ascii_case(&b'f')
+            && bytes[i + 6] == b'%'
+            && bytes[i + 7] == b'2'
+            && bytes[i + 8].eq_ignore_ascii_case(&b'f')
+        {
+            return Some((i, 9));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool) -> usize {
+    let bytes = after_scheme.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if matches!(bytes[i], b'/' | b'?' | b'#') || (percent_encoded_scheme && bytes[i] == b'&') {
+            return i;
+        }
+        if percent_encoded_scheme
+            && i + 3 <= bytes.len()
+            && bytes[i] == b'%'
+            && ((bytes[i + 1] == b'2'
+                && (bytes[i + 2].eq_ignore_ascii_case(&b'f') || bytes[i + 2] == b'6'))
+                || (bytes[i + 1] == b'3' && bytes[i + 2].eq_ignore_ascii_case(&b'f'))
+                || (bytes[i + 1] == b'2' && bytes[i + 2] == b'3'))
+        {
+            return i;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn rfind_at_delimiter(authority: &str) -> Option<(usize, usize)> {
+    let bytes = authority.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == b'@' {
+            return Some((i, 1));
+        }
+        if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"%40" {
+            return Some((i, 3));
+        }
+    }
+    None
+}
+
 fn find_next_scheme_start(slice: &str) -> Option<usize> {
     let bytes = slice.as_bytes();
     let mut pos = 0;
-    while let Some(rel) = slice[pos..].find("://") {
+    while let Some((rel, sep_len)) = find_scheme_sep(&slice[pos..]) {
         let sep = pos + rel;
         let mut start = sep;
         while start > pos {
@@ -397,38 +459,46 @@ fn find_next_scheme_start(slice: &str) -> Option<usize> {
         if start < sep {
             return Some(start);
         }
-        pos = sep + 3;
+        pos = sep + sep_len;
     }
     None
 }
 
 fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool) -> String {
-    if let Some(scheme_pos) = url.find("://") {
-        let after_scheme = &url[scheme_pos + 3..];
-        let auth_end = after_scheme
-            .find(['/', '?', '#'])
-            .unwrap_or(after_scheme.len());
+    if let Some((scheme_pos, sep_len)) = find_scheme_sep(url) {
+        let after_scheme = &url[scheme_pos + sep_len..];
+        let auth_end = find_auth_end(after_scheme, sep_len == 9);
         let authority = &after_scheme[..auth_end];
-        if let Some(at_pos) = authority.rfind('@') {
+        if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
-            if preserve_redacted_user && userinfo.ends_with(":[REDACTED]") {
+            if preserve_redacted_user
+                && (userinfo.ends_with(":[REDACTED]")
+                    || (userinfo.len() >= 14
+                        && userinfo[..userinfo.len() - 11].eq_ignore_ascii_case("%3A")
+                        && &userinfo[userinfo.len() - 11..] == "[REDACTED]"))
+            {
                 return url.to_string();
             }
-            let host_and_rest = &after_scheme[at_pos + 1..];
-            return format!("{}://[REDACTED]@{host_and_rest}", &url[..scheme_pos]);
+            let host_and_rest = &after_scheme[at_pos + at_len..];
+            return format!(
+                "{}{}[REDACTED]{}{host_and_rest}",
+                &url[..scheme_pos],
+                &url[scheme_pos..scheme_pos + sep_len],
+                &authority[at_pos..at_pos + at_len]
+            );
         }
     }
     url.to_string()
 }
 
 fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String {
-    if !raw.contains("://") {
+    if find_scheme_sep(raw).is_none() {
         return raw.to_string();
     }
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut cursor = 0;
-    while let Some(rel) = raw[cursor..].find("://") {
+    while let Some((rel, sep_len)) = find_scheme_sep(&raw[cursor..]) {
         let sep = cursor + rel;
         let mut scheme_start = sep;
         while scheme_start > cursor {
@@ -443,16 +513,16 @@ fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String 
             scheme_start += 1;
         }
         if scheme_start == sep {
-            out.push_str(&raw[cursor..sep + 3]);
-            cursor = sep + 3;
+            out.push_str(&raw[cursor..sep + sep_len]);
+            cursor = sep + sep_len;
             continue;
         }
-        let delim_end = raw[sep + 3..]
+        let delim_end = raw[sep + sep_len..]
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
-            .map(|r| sep + 3 + r)
+            .map(|r| sep + sep_len + r)
             .unwrap_or(raw.len());
-        let next_scheme_end = find_next_scheme_start(&raw[sep + 3..delim_end])
-            .map(|r| sep + 3 + r)
+        let next_scheme_end = find_next_scheme_start(&raw[sep + sep_len..delim_end])
+            .map(|r| sep + sep_len + r)
             .unwrap_or(delim_end);
         let url_end = delim_end.min(next_scheme_end);
         out.push_str(&raw[cursor..scheme_start]);
@@ -467,7 +537,8 @@ fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String 
 }
 
 /// Scrub embedded `scheme://userinfo@` credentials across arbitrary text (handling multi-URL
-/// lists, quotes/delimiters, bare `token@` userinfo, and nested query/fragment redirect URLs).
+/// lists, quotes/delimiters, bare `token@` userinfo, and nested query/fragment redirect URLs,
+/// including percent-encoded `%3A%2F%2F` / `%40` delimiters).
 pub fn redact_urls_in_text(raw: &str) -> String {
     redact_urls_in_text_inner(raw, true)
 }
@@ -476,14 +547,18 @@ pub fn redact_urls_in_text(raw: &str) -> String {
 /// scheme, host, port, and path, and scrubbing any nested redirect URLs.
 pub fn redact_url_userinfo(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(scheme_sep) = trimmed.find("://") {
+    if let Some((scheme_sep, _)) = find_scheme_sep(trimmed) {
         let auth_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
         if scheme_sep < auth_end {
             return redact_urls_in_text_inner(trimmed, false);
         }
         let authority = &trimmed[..auth_end];
-        let scrubbed_lead = if let Some(at_pos) = authority.rfind('@') {
-            format!("[REDACTED]@{}", &trimmed[at_pos + 1..])
+        let scrubbed_lead = if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
+            format!(
+                "[REDACTED]{}{}",
+                &authority[at_pos..at_pos + at_len],
+                &trimmed[at_pos + at_len..]
+            )
         } else {
             trimmed.to_string()
         };
@@ -492,8 +567,12 @@ pub fn redact_url_userinfo(raw: &str) -> String {
 
     let auth_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
     let authority = &trimmed[..auth_end];
-    if let Some(at_pos) = authority.rfind('@') {
-        return format!("[REDACTED]@{}", &trimmed[at_pos + 1..]);
+    if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
+        return format!(
+            "[REDACTED]{}{}",
+            &authority[at_pos..at_pos + at_len],
+            &trimmed[at_pos + at_len..]
+        );
     }
     trimmed.to_string()
 }
