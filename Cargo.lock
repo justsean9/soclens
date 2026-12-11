@@ -4313,6 +4313,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soclens-core",
+ "soclens-guards",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -4329,7 +4330,29 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "soclens-guards",
  "tempfile",
+]
+
+[[package]]
+name = "soclens-guards"
+version = "4.0.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "soclens-mcp"
+version = "4.0.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "soclens-guards",
 ]
 
 [[package]]

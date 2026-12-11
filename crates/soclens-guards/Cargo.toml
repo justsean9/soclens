@@ -1,0 +1,13 @@
+[package]
+name = "soclens-guards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust fail-closed ReadOnlyToolRegistry and deterministic SPL, LogQL, and PromQL query guards for SOCLens and soclens-mcp."
+
+[dependencies]
+chrono = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
