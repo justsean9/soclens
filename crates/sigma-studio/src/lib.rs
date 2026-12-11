@@ -18,6 +18,10 @@ pub mod pipeline;
 pub use ast::{
     ConditionExpr, FieldMatch, SelectionDef, SigmaLogsource, SigmaModifier, SigmaRule, SigmaScalar,
 };
+pub use backends::logql::{
+    validate_logql_stream_selector, MAX_LOGQL_LABEL_LEN, MAX_LOGQL_SELECTOR_BYTES,
+    MAX_LOGQL_SELECTOR_MATCHERS,
+};
 pub use condition::{parse_condition, MAX_CONDITION_DEPTH, MAX_CONDITION_TOKENS};
 pub use error::{SigmaError, TranspileWarning};
 pub use modifiers::validate_field_identifier;
