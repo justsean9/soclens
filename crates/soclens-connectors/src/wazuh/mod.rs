@@ -3,22 +3,27 @@
 //! Indexer `/wazuh-alerts-*/_search`, `/wazuh-states-vulnerabilities-*/_search`,
 //! and Active Response `PUT /active-response?agents_list={encoded_agent_id}`.
 
-use crate::email_util::redact_json_value;
+mod active_response;
+mod parser;
+
+pub use active_response::{
+    extract_and_validate_wazuh_target_ip, validate_wazuh_active_response_command,
+    WazuhActiveResponseResult, DEFAULT_WAZUH_ALLOWED_COMMANDS, WAZUH_ALERT_IP_POINTERS,
+};
+pub use parser::{parse_wazuh_alert_hit, WazuhAgent, WazuhVulnerability};
+
 use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
-use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
+use crate::provider::CloseoutWritebackResult;
 use crate::transport::{
     HttpJsonTransport, HttpMethod, ReqwestTransport, TransportBody, TransportRequest,
 };
 use crate::ConnectorError;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chrono::{DateTime, Utc};
+use parser::{arr, or_def, parse_agent, parse_vuln, ptr};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use soclens_core::redaction::redact_secrets;
-use soclens_core::{
-    AlertQueueItem, AlertSource, EndpointEvidence, EvidenceFact, NetworkEvidence,
-    NormalizedAlertEvidence, NormalizedObservable,
-};
+use soclens_core::AlertQueueItem;
 use std::fmt;
 use zeroize::Zeroize;
 
@@ -29,9 +34,11 @@ type Al = Vec<AlertQueueItem>;
 type Ag = Vec<WazuhAgent>;
 type Vu = Vec<WazuhVulnerability>;
 type Wb = CloseoutWritebackResult;
+
 fn default_true() -> bool {
     true
 }
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WazuhConfig {
     #[serde(default)]
@@ -84,34 +91,11 @@ impl fmt::Debug for WazuhConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WazuhAgent {
-    pub id: String,
-    pub name: String,
-    pub ip: String,
-    pub status: String,
-    pub version: String,
-    pub os_name: String,
-    pub os_platform: String,
-    pub os_version: String,
-    pub last_keep_alive: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct WazuhVulnerability {
-    pub cve: String,
-    pub severity: String,
-    pub status: String,
-    pub score: Option<f64>,
-    pub package_name: String,
-    pub package_version: String,
-    pub agent_id: String,
-    pub agent_name: String,
-    pub os_name: String,
-}
 #[derive(Debug, Clone, Default)]
 pub struct WazuhConnector {
     pub config: WazuhConfig,
 }
+
 impl WazuhConnector {
     pub fn new(config: WazuhConfig) -> Self {
         Self { config }
@@ -292,195 +276,5 @@ impl WazuhConnector {
         let p = "/wazuh-states-vulnerabilities-*/_search";
         let b = self.idx(t, HttpMethod::Post, p, Some(dsl)).await?;
         Ok(arr(&b, "/hits/hits").iter().map(parse_vuln).collect())
-    }
-    pub async fn trigger_active_response(&self, id: &str, cmd: &str, a: Option<Value>) -> Res<Wb> {
-        let t = self.transport();
-        self.trigger_active_response_with_transport(id, cmd, a, &t)
-            .await
-    }
-    pub async fn trigger_active_response_with_transport(
-        &self,
-        id: &str,
-        cmd: &str,
-        alert: Option<Value>,
-        tx: Tx<'_>,
-    ) -> Res<Wb> {
-        let enc = validate_and_encode_path_segment(id)?;
-        let c = cmd.trim();
-        if c.is_empty() || c.chars().any(char::is_control) {
-            return Err(ConnectorError::GuardBlocked("Invalid command.".into()));
-        }
-        let mut body = json!({"command": c, "custom": c.starts_with('!')});
-        if let Some(a) = alert {
-            body["alert"] = redact_json_value(&a);
-        }
-        let p = format!("/active-response?agents_list={enc}");
-        let res = self.mgr(tx, HttpMethod::Put, &p, Some(body)).await?;
-        let err = res.get("error").and_then(Value::as_i64).unwrap_or(0);
-        let fail = ptr(&res, "/data/total_failed_items");
-        if err != 0 || (!fail.is_empty() && fail != "0") {
-            let detail = self.scrub(&or_def(ptr(&res, "/message"), "Active response failed"));
-            return Err(ConnectorError::Upstream {
-                status: 502,
-                detail,
-            });
-        }
-        let msg = self.scrub(&format!(
-            "Wazuh Active Response '{c}' dispatched to agent {enc}"
-        ));
-        Ok(Wb {
-            synced: true,
-            message: msg,
-            upstream_action: "active_response_block".into(),
-        })
-    }
-}
-
-fn arr<'a>(v: &'a Value, p: &str) -> &'a [Value] {
-    v.pointer(p)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-fn ptr(val: &Value, p: &str) -> String {
-    match val.pointer(p) {
-        Some(Value::String(s)) => s.trim().into(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-fn or_def(s: String, d: &str) -> String {
-    if s.is_empty() {
-        d.into()
-    } else {
-        s
-    }
-}
-fn parse_agent(a: &Value) -> WazuhAgent {
-    let g = |p| ptr(a, p);
-    WazuhAgent {
-        id: g("/id"),
-        name: redact_secrets(&g("/name")),
-        ip: g("/ip"),
-        status: g("/status"),
-        version: g("/version"),
-        os_name: g("/os/name"),
-        os_platform: g("/os/platform"),
-        os_version: g("/os/version"),
-        last_keep_alive: g("/lastKeepAlive"),
-    }
-}
-fn parse_vuln(h: &Value) -> WazuhVulnerability {
-    let s = h.get("_source").unwrap_or(h);
-    let g = |p| ptr(s, p);
-    WazuhVulnerability {
-        cve: g("/vulnerability/id"),
-        severity: g("/vulnerability/severity"),
-        status: g("/vulnerability/status"),
-        score: g("/vulnerability/score/base").parse().ok(),
-        package_name: g("/package/name"),
-        package_version: g("/package/version"),
-        agent_id: g("/agent/id"),
-        agent_name: redact_secrets(&g("/agent/name")),
-        os_name: g("/host/os/name"),
-    }
-}
-pub fn parse_wazuh_alert_hit(hit: &Value, workspace_id: &str) -> AlertQueueItem {
-    const LVLS: &str = "info,info,info,low,low,medium,medium,medium,high,high,high,high,critical";
-    let s = hit.get("_source").unwrap_or(hit);
-    let (g, rg) = (|p| ptr(s, p), |p| redact_secrets(&ptr(s, p)));
-    let ext = or_def(or_def(ptr(hit, "/_id"), &g("/id")), "wazuh-unknown");
-    let rid = g("/rule/id");
-    let lvl: u64 = g("/rule/level").parse().unwrap_or(5);
-    let sev = LVLS
-        .split(',')
-        .nth(lvl.min(12) as usize)
-        .unwrap_or("medium");
-    let title = redact_secrets(&or_def(g("/rule/description"), "Wazuh Security Alert"));
-    let (aid, aname, aip) = (g("/agent/id"), rg("/agent/name"), g("/agent/ip"));
-    let (sip, dip, usr) = (g("/data/srcip"), g("/data/dstip"), rg("/data/srcuser"));
-    let (fpth, sha) = (rg("/syscheck/path"), g("/syscheck/sha256_after"));
-    let ms = arr(s, "/rule/mitre/id");
-    let mitre: Vec<String> = ms
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|x| x.trim().into())
-        .collect();
-    let fb = redact_secrets(&format!("Rule {rid} (level {lvl}) on {aname} ({aip})"));
-    let summary = or_def(rg("/full_log"), &fb);
-    let ts_s = g("/timestamp");
-    let ts = DateTime::parse_from_rfc3339(&ts_s)
-        .or_else(|_| DateTime::parse_from_str(&ts_s, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .map_or_else(|_| Utc::now(), |d| d.with_timezone(&Utc));
-    let mut entities = Vec::new();
-    for v in [&aname, &aip, &sip, &dip, &usr, &sha] {
-        if !v.is_empty() && !entities.contains(v) {
-            entities.push(v.clone());
-        }
-    }
-    let observables: Vec<_> = [
-        ("host", aname.as_str(), "agent", aip.as_str()),
-        ("ip", sip.as_str(), "source", "wazuh"),
-    ]
-    .into_iter()
-    .filter(|(_, v, _, _)| !v.is_empty())
-    .map(|(k, v, r, d)| NormalizedObservable {
-        kind: k.into(),
-        value: v.into(),
-        role: r.into(),
-        reputation: "unknown".into(),
-        detail: d.into(),
-    })
-    .collect();
-    let fp = compute_alert_fingerprint(&AlertSource::Wazuh, "global", &[&aid, &rid, &ext]);
-    let f = |l: &str, v: String| EvidenceFact {
-        label: l.into(),
-        value: v,
-        group: "siem".into(),
-    };
-    let facts = vec![
-        f("Rule ID", rid.clone()),
-        f("Rule Level", lvl.to_string()),
-        f("MITRE", mitre.join(", ")),
-    ];
-    let ep = EndpointEvidence {
-        hostname: aname,
-        agent_id: aid,
-        username: usr,
-        file_path: fpth,
-        sha256: sha,
-        classification: rid,
-        ..Default::default()
-    };
-    let net = NetworkEvidence {
-        src_ip: or_def(sip, &aip),
-        dest_ip: dip,
-        rule_name: title.clone(),
-        mitre_techniques: mitre,
-        ..Default::default()
-    };
-    let ev = NormalizedAlertEvidence {
-        ui_card_type: "siem_notable".into(),
-        endpoint: Some(ep),
-        network: Some(net),
-        facts,
-        observables,
-        ..Default::default()
-    };
-    AlertQueueItem {
-        id: format!("wazuh_{ext}"),
-        workspace_id: workspace_id.into(),
-        source: AlertSource::Wazuh,
-        external_id: ext,
-        title,
-        severity: sev.into(),
-        entities,
-        summary,
-        raw_json: redact_json_value(s),
-        occurred_at: ts,
-        source_label: "Wazuh".into(),
-        source_category: "siem".into(),
-        evidence: Some(ev),
-        fingerprint: fp,
-        ..AlertQueueItem::default()
     }
 }

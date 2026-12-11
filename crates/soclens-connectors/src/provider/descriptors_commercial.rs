@@ -36,6 +36,8 @@ pub(super) fn commercial_provider_descriptors() -> Vec<ProviderDescriptor> {
                 act("resolve_false_positive", "Resolve Incident (False Positive)", "closeout", "safe", "resolved", "false_positive", ""),
                 act("isolate_machine", "Isolate Machine (Full)", "remediation", "destructive", "in_progress", "true_positive", "Isolates the endpoint via Defender for Endpoint (POST /api/machines/{id}/isolate)."),
                 act("unisolate_machine", "Release Machine Isolation", "remediation", "moderate", "resolved", "true_positive", "Releases the endpoint from Defender for Endpoint network isolation."),
+                act("block_email_sender", "Block Email Sender/Domain", "remediation", "destructive", "resolved", "true_positive", "Submits an M365 Defender Tenant Allow/Block List email block via Microsoft Graph beta."),
+                act("unblock_email_sender", "Unblock Email Sender/Domain", "remediation", "moderate", "resolved", "true_positive", "Removes an M365 Defender Tenant Allow/Block List email block submission via Microsoft Graph beta."),
             ],
         ),
         builtin_desc(

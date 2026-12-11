@@ -212,7 +212,12 @@ pub fn build_native_tool_declarations(
         d(
             "s1_dv_query",
             "Run a read-only SentinelOne Deep Visibility S1QL query.",
-            json!({ "query": sp("Read-only S1QL query"), "limit": ip("Max rows") }),
+            json!({
+                "query": sp("Read-only S1QL query"),
+                "from_date": sp("Optional RFC 3339 start timestamp (default 24h before to_date, max 30-day span)"),
+                "to_date": sp("Optional RFC 3339 end timestamp (default now)"),
+                "limit": ip("Max rows (default 50, max 100)")
+            }),
             &["query"],
         ),
         d(
@@ -223,8 +228,11 @@ pub fn build_native_tool_declarations(
         ),
         d(
             "s1_get_threat_timeline",
-            "Fetch recent SentinelOne threats and detection metadata.",
-            lim(),
+            "Fetch SentinelOne threat timeline, detection metadata, activities, and notes.",
+            json!({
+                "threat_id": sp("Optional SentinelOne threat ID to scope timeline and notes"),
+                "limit": ip("Max rows (default 15, max 50)")
+            }),
             &[],
         ),
         d(

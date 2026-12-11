@@ -259,15 +259,25 @@ pub fn apply_profile_to_runtime(
     secrets: &mut HashMap<String, String>,
     prefs: &mut AppPreferences,
 ) {
-    let cleared_set: HashSet<&str> = cleared_keys
+    let cleared_set: HashSet<String> = cleared_keys
         .iter()
-        .map(|s| s.trim())
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut norm_profile: HashMap<String, String> = HashMap::with_capacity(profile_map.len());
+    let mut prof_entries: Vec<(&String, &String)> = profile_map.iter().collect();
+    prof_entries.sort_by_key(|(a, _)| *a);
+    for (k, v) in prof_entries {
+        let kl = k.trim().to_ascii_lowercase();
+        let vt = v.trim();
+        if !kl.is_empty() && !vt.is_empty() {
+            norm_profile.insert(kl, vt.to_string());
+        }
+    }
     let get = |k: &str| {
-        profile_map
+        norm_profile
             .get(k)
-            .map(|s| s.trim())
+            .map(String::as_str)
             .filter(|s| !s.is_empty())
     };
 
@@ -332,6 +342,14 @@ pub fn apply_profile_to_runtime(
         "db_dsn",
         "postgres_url",
     ];
+    // Canonicalize existing custom_fields keys to trimmed ASCII lowercase before applying.
+    let old_cf = std::mem::take(&mut settings.custom_fields);
+    for (k, v) in old_cf {
+        let kl = k.trim().to_ascii_lowercase();
+        if !kl.is_empty() {
+            settings.custom_fields.insert(kl, v);
+        }
+    }
     for spec in SETTING_SPECS {
         if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
             continue;
@@ -344,7 +362,7 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(spec.key);
         }
     }
-    // Non-spec user-profile and portal-URL override keys also carried in custom_fields.
+    // Non-spec user-profile, containment, and portal-URL override keys also carried in custom_fields.
     for extra_key in [
         "splunk_es_default_owner",
         "display_name",
@@ -353,6 +371,7 @@ pub fn apply_profile_to_runtime(
         "rf_portal_url",
         "checkpoint_email_portal_url",
         "knowbe4_phisher_portal_url",
+        "wazuh_allowed_active_response_commands",
     ] {
         if let Some(val) = get(extra_key) {
             settings
@@ -387,8 +406,8 @@ pub fn apply_profile_to_runtime(
     }
 
     // Route dynamic per-instance Grafana secret keys strictly into `secrets` (never `custom_fields`).
-    for (raw_k, raw_v) in profile_map {
-        let key = raw_k.trim();
+    for (raw_k, raw_v) in &norm_profile {
+        let key = raw_k.as_str();
         if !is_grafana_instance_secret_key(key) {
             continue;
         }
@@ -401,7 +420,7 @@ pub fn apply_profile_to_runtime(
     }
     for cleared in &cleared_set {
         if is_grafana_instance_secret_key(cleared) && get(cleared).is_none() {
-            secrets.remove(*cleared);
+            secrets.remove(cleared);
         }
     }
 

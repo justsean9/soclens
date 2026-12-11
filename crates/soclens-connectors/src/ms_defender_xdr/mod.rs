@@ -1,21 +1,24 @@
-//! Microsoft Defender XDR connector (two-plane Entra OAuth2: Graph Security + MDE Isolation).
+//! Microsoft Defender XDR connector (two-plane Entra OAuth2: Graph Security + MDE Isolation
+//! plus Graph Beta Tenant Allow/Block List email threat submission).
 
-use crate::email_util::{json_rfc3339_at, json_str_at, redact_json_value};
+mod email_threats;
+mod parser;
+
+pub use email_threats::EmailThreatBlockResult;
+pub use parser::parse_defender_incident_row;
+
+use crate::email_util::redact_json_value;
 use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
-use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
-use crate::tenable::{ev_fact, or_def, scrub_secret_err, scrub_secret_text};
+use crate::provider::CloseoutWritebackResult;
+use crate::tenable::{or_def, scrub_secret_err, scrub_secret_text, scrub_secrets_err};
 use crate::transport::{
     HttpJsonTransport, HttpMethod, ReqwestTransport, TransportBody, TransportRequest,
     TransportResponse,
 };
 use crate::ConnectorError;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use soclens_core::redaction::redact_secrets;
-use soclens_core::{
-    AlertQueueItem, AlertSource, EndpointEvidence, NormalizedAlertEvidence, NormalizedObservable,
-};
+use soclens_core::AlertQueueItem;
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -24,8 +27,10 @@ pub const DEFAULT_GRAPH_BASE_URL: &str = "https://graph.microsoft.com";
 pub const DEFAULT_MDE_BASE_URL: &str = "https://api.security.microsoft.com";
 pub const GRAPH_OAUTH_SCOPE: &str = "https://graph.microsoft.com/.default";
 pub const DEFAULT_MDE_OAUTH_SCOPE: &str = "https://api.securitycenter.microsoft.com/.default";
-type Res<T> = Result<T, ConnectorError>;
-fn guard(m: impl Into<String>) -> ConnectorError {
+
+pub(super) type Res<T> = Result<T, ConnectorError>;
+
+pub(super) fn guard(m: impl Into<String>) -> ConnectorError {
     ConnectorError::GuardBlocked(m.into())
 }
 
@@ -142,7 +147,13 @@ impl MsDefenderXdrConfig {
     }
     pub fn resolved_graph_base_url(&self) -> String {
         let u = or_def(&self.graph_base_url, DEFAULT_GRAPH_BASE_URL);
-        u.strip_suffix("/v1.0").unwrap_or(&u).into()
+        let low = u.to_ascii_lowercase();
+        let stripped = if low.ends_with("/v1.0") || low.ends_with("/beta") {
+            &u[..u.len() - 5]
+        } else {
+            u.as_str()
+        };
+        stripped.trim_end_matches('/').to_string()
     }
     pub fn resolved_mde_base_url(&self) -> String {
         or_def(&self.mde_base_url, DEFAULT_MDE_BASE_URL)
@@ -162,7 +173,7 @@ impl MsDefenderXdrConnector {
         Self { config }
     }
 
-    fn tx(&self) -> ReqwestTransport {
+    pub(super) fn tx(&self) -> ReqwestTransport {
         ReqwestTransport {
             verify_ssl: self.config.verify_ssl,
             ca_bundle: self.config.ca_bundle.clone(),
@@ -171,19 +182,27 @@ impl MsDefenderXdrConnector {
         }
     }
 
-    async fn send_ok(
+    pub(super) fn scrub_err_with_token(&self, err: ConnectorError, tok: &str) -> ConnectorError {
+        scrub_secrets_err(err, &[self.config.client_secret.as_str(), tok])
+    }
+
+    pub(super) async fn send_ok_with_token(
         &self,
         req: TransportRequest,
+        tok: &str,
         tx: &dyn HttpJsonTransport,
     ) -> Res<TransportResponse> {
-        let sec = &self.config.client_secret;
         tx.execute(req)
             .await
             .and_then(|r| r.ensure_success())
-            .map_err(|e| scrub_secret_err(e, sec))
+            .map_err(|e| self.scrub_err_with_token(e, tok))
     }
 
-    async fn token(&self, scope: &str, tx: &dyn HttpJsonTransport) -> Res<Zeroizing<String>> {
+    pub(super) async fn token(
+        &self,
+        scope: &str,
+        tx: &dyn HttpJsonTransport,
+    ) -> Res<Zeroizing<String>> {
         let c = &self.config;
         let creds = (
             c.tenant_id.as_str(),
@@ -193,7 +212,7 @@ impl MsDefenderXdrConnector {
         acquire_entra_token(&c.auth_base_url, creds, scope, tx).await
     }
 
-    fn bearer(m: HttpMethod, url: String, tok: &str) -> TransportRequest {
+    pub(super) fn bearer(m: HttpMethod, url: String, tok: &str) -> TransportRequest {
         TransportRequest::new(m, url)
             .header("Authorization", format!("Bearer {tok}"))
             .header("Accept", "application/json")
@@ -211,12 +230,11 @@ impl MsDefenderXdrConnector {
         let mut req = Self::bearer(HttpMethod::Get, url, &tok);
         req.query
             .push(("$top".into(), top.clamp(1, 200).to_string()));
-        let sec = &self.config.client_secret;
         let json = self
-            .send_ok(req, tx)
+            .send_ok_with_token(req, &tok, tx)
             .await?
             .json()
-            .map_err(|e| scrub_secret_err(e, sec))?;
+            .map_err(|e| self.scrub_err_with_token(e, &tok))?;
         Ok((base, json))
     }
 
@@ -297,13 +315,13 @@ impl MsDefenderXdrConnector {
         if let Some(c) = cls.map(str::trim).filter(|s| !s.is_empty()) {
             body.insert(
                 "classification".into(),
-                Value::String(map_classification(c)?.into()),
+                Value::String(parser::map_classification(c)?.into()),
             );
         }
         if let Some(d) = det.map(str::trim).filter(|s| !s.is_empty()) {
             body.insert(
                 "determination".into(),
-                Value::String(map_determination(d)?.into()),
+                Value::String(parser::map_determination(d)?.into()),
             );
         }
         if let Some(c) = comment.map(str::trim).filter(|s| !s.is_empty()) {
@@ -316,7 +334,7 @@ impl MsDefenderXdrConnector {
         let url = format!("{base}/v1.0/security/incidents/{enc_id}");
         let mut req = Self::bearer(HttpMethod::Patch, url, &tok);
         req.body = Some(TransportBody::Json(Value::Object(body)));
-        let _ = self.send_ok(req, tx).await?;
+        let _ = self.send_ok_with_token(req, &tok, tx).await?;
         Ok(CloseoutWritebackResult {
             synced: true,
             message: format!("Defender XDR incident '{enc_id}' updated to '{g_status}'."),
@@ -362,7 +380,7 @@ impl MsDefenderXdrConnector {
         let url = format!("{mde_base}/api/machines/{enc_id}/{action}");
         let mut req = Self::bearer(HttpMethod::Post, url, &tok);
         req.body = Some(TransportBody::Json(payload));
-        let res = self.send_ok(req, tx).await?;
+        let res = self.send_ok_with_token(req, &tok, tx).await?;
         let aid = res
             .json()
             .ok()
@@ -376,121 +394,5 @@ impl MsDefenderXdrConnector {
             message: msg,
             upstream_action: action.into(),
         })
-    }
-}
-
-fn map_classification(raw: &str) -> Res<&'static str> {
-    match raw.trim().to_ascii_lowercase().replace('_', "").as_str() {
-        "truepositive" => Ok("truePositive"),
-        "falsepositive" => Ok("falsePositive"),
-        "informationalexpectedactivity" | "benignpositive" | "informational" => {
-            Ok("informationalExpectedActivity")
-        }
-        "unknown" | "undetermined" => Ok("unknown"),
-        other => Err(guard(format!(
-            "Unsupported Defender XDR classification '{other}'."
-        ))),
-    }
-}
-
-fn map_determination(raw: &str) -> Res<&'static str> {
-    const ALLOWED: &str = "unknown,apt,malware,securityPersonnel,securityTesting,unwantedSoftware,other,multiStagedAttack,compromisedUser,phishing,maliciousUserActivity,clean,insufficientData,confirmedUserActivity,lineOfBusinessApplication";
-    ALLOWED
-        .split(',')
-        .find(|&a| a == raw.trim())
-        .ok_or_else(|| {
-            guard(format!(
-                "Unsupported Defender XDR determination '{}'.",
-                raw.trim()
-            ))
-        })
-}
-
-pub fn parse_defender_incident_row(
-    row: &Value,
-    ws_id: &str,
-    default_tenant: &str,
-) -> AlertQueueItem {
-    let p = |ptrs: &[&str]| json_str_at(row, ptrs);
-    let ext_id = or_def(&p(&["/id", "/incidentId"]), "unknown");
-    let tenant_id = or_def(&or_def(&p(&["/tenantId"]), default_tenant), "global");
-    let title = redact_secrets(&or_def(
-        &p(&["/displayName", "/title"]),
-        &format!("Microsoft Defender XDR Incident #{ext_id}"),
-    ));
-    let sev = p(&["/severity"]).to_ascii_lowercase();
-    let severity = match sev.as_str() {
-        "high" | "low" => sev,
-        "informational" => "info".into(),
-        _ => "medium".into(),
-    };
-    let st = p(&["/status"]).to_ascii_lowercase();
-    let status = match st.as_str() {
-        "resolved" | "redirected" => st,
-        "inprogress" | "in_progress" => "in_progress".into(),
-        _ => "active".into(),
-    };
-    let cls = p(&["/classification"]);
-    let disposition = match cls.to_ascii_lowercase().as_str() {
-        "truepositive" => "true_positive",
-        "falsepositive" => "false_positive",
-        "informationalexpectedactivity" => "benign_positive",
-        _ => "undetermined",
-    }
-    .into();
-    let host = p(&["/alerts/0/evidence/0/deviceDnsName", "/alerts/0/machineId"]);
-    let (mut entities, mut observables) = (Vec::new(), Vec::new());
-    if !host.is_empty() {
-        entities.push(host.clone());
-        observables.push(NormalizedObservable {
-            kind: "host".into(),
-            value: host.clone(),
-            role: "endpoint".into(),
-            reputation: "unknown".into(),
-            detail: String::new(),
-        });
-    }
-    let fb = format!("Defender XDR incident ({severity}, status={status}, classification={cls})");
-    let summary = redact_secrets(&or_def(&p(&["/description"]), &fb));
-    let fp = compute_alert_fingerprint(
-        &AlertSource::MicrosoftDefenderXdr,
-        &tenant_id,
-        &[&ext_id, &title],
-    );
-    AlertQueueItem {
-        id: format!("mde_{ext_id}"),
-        workspace_id: ws_id.into(),
-        source: AlertSource::MicrosoftDefenderXdr,
-        external_id: ext_id,
-        title,
-        severity,
-        status,
-        disposition,
-        assignee: p(&["/assignedTo"]),
-        tenant_id: tenant_id.clone(),
-        entities,
-        summary,
-        raw_json: redact_json_value(row),
-        occurred_at: json_rfc3339_at(row, &["/createdDateTime", "/lastUpdateDateTime"]),
-        updated_at: Utc::now(),
-        source_label: "Microsoft Defender XDR".into(),
-        source_category: "edr".into(),
-        evidence: Some(NormalizedAlertEvidence {
-            ui_card_type: "endpoint_process".into(),
-            endpoint: Some(EndpointEvidence {
-                hostname: host,
-                classification: cls.clone(),
-                ..EndpointEvidence::default()
-            }),
-            facts: vec![
-                ev_fact("Tenant", tenant_id, "overview"),
-                ev_fact("Classification", cls, "triage"),
-                ev_fact("Determination", p(&["/determination"]), "triage"),
-            ],
-            observables,
-            ..NormalizedAlertEvidence::default()
-        }),
-        fingerprint: fp,
-        ..AlertQueueItem::default()
     }
 }

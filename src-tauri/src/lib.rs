@@ -125,6 +125,8 @@ pub fn run() {
             commands::grafana::search_grafana_dashboards,
             commands::grafana::get_grafana_dashboard,
             commands::grafana::build_grafana_deep_link,
+            commands::containment_blocks::list_containment_blocks,
+            commands::containment_blocks::expire_containment_blocks,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

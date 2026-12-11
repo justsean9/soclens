@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 const CHOICE_FIELDS: &str =
     "sys_id,name,element,value,label,dependent_value,sequence,inactive,language";
 const CHOICE_ELEMENTS: &str =
-    "state,category,subcategory,contact_type,priority,urgency,impact,close_code,resolution_code";
+    "state,category,subcategory,contact_type,priority,urgency,impact,close_code,resolution_code,type,risk";
 
 fn mk_choice(value: &str, label: &str, dep: &str, seq: i32, table: &str) -> ServiceNowChoice {
     ServiceNowChoice {
@@ -128,6 +128,55 @@ pub(crate) fn ootb_fallback_choices(table: &str) -> BTreeMap<String, Vec<Service
                 vec![
                     mk_choice("Solved (Permanently)", "Solved (Permanently)", "", 1, table),
                     mk_choice("False Positive", "False Positive", "", 2, table),
+                ],
+            );
+        }
+        "change_request" => {
+            map.insert(
+                "state".into(),
+                vec![
+                    mk_choice("-5", "New", "", 1, table),
+                    mk_choice("-4", "Assess", "", 2, table),
+                    mk_choice("-3", "Authorize", "", 3, table),
+                    mk_choice("-2", "Scheduled", "", 4, table),
+                    mk_choice("-1", "Implement", "", 5, table),
+                    mk_choice("0", "Review", "", 6, table),
+                    mk_choice("3", "Closed", "", 7, table),
+                    mk_choice("4", "Cancelled", "", 8, table),
+                ],
+            );
+            map.insert(
+                "type".into(),
+                vec![
+                    mk_choice("standard", "Standard", "", 1, table),
+                    mk_choice("normal", "Normal", "", 2, table),
+                    mk_choice("emergency", "Emergency", "", 3, table),
+                ],
+            );
+            map.insert(
+                "category".into(),
+                vec![
+                    mk_choice("hardware", "Hardware", "", 1, table),
+                    mk_choice("software", "Software", "", 2, table),
+                    mk_choice("network", "Network", "", 3, table),
+                    mk_choice("security", "Security", "", 4, table),
+                    mk_choice("other", "Other", "", 5, table),
+                ],
+            );
+            map.insert(
+                "risk".into(),
+                vec![
+                    mk_choice("2", "High", "", 1, table),
+                    mk_choice("3", "Moderate", "", 2, table),
+                    mk_choice("4", "Low", "", 3, table),
+                ],
+            );
+            map.insert(
+                "close_code".into(),
+                vec![
+                    mk_choice("successful", "Successful", "", 1, table),
+                    mk_choice("successful_issues", "Successful with issues", "", 2, table),
+                    mk_choice("unsuccessful", "Unsuccessful", "", 3, table),
                 ],
             );
         }

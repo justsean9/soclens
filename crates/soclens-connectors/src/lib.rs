@@ -3,6 +3,7 @@
 
 pub mod checkpoint_email;
 pub mod cloudflare;
+pub mod containment_guard;
 pub mod cortex_xdr;
 pub mod crowdstrike;
 pub mod dfir_iris;
