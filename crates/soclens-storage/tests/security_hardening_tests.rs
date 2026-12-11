@@ -563,3 +563,205 @@ async fn test_postgres_connection_rejects_bad_and_unreachable_urls_cleanly() {
         "Expected Sqlx connection failure on unreachable port, got: {unreachable_err:?}"
     );
 }
+
+#[tokio::test]
+async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_uppercase() {
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("canon_admin.db"))
+        .await
+        .unwrap();
+    let key = AdminSettingsKey::generate();
+
+    // 1. Mixed-case upsert canonicalizes to lowercase without duplicate rows.
+    admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &engine.pool,
+        Some("default"),
+        "SPLUNK_HOST",
+        "https://one.example.test:8089",
+        None,
+        Some(false),
+        Some(true),
+        "admin-alice",
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    let items = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &engine.pool,
+        Some("default"),
+        "Splunk_Host",
+        "https://two.example.test:8089",
+        None,
+        Some(false),
+        Some(true),
+        "admin-alice",
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "splunk_host");
+    assert_eq!(items[0].value_display, "https://two.example.test:8089");
+
+    // 2. Masked "********" retains secret across case changes.
+    admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &engine.pool,
+        Some("default"),
+        "SPLUNK_TOKEN",
+        "canary-splunk-secret-case",
+        None,
+        Some(true),
+        Some(true),
+        "admin-alice",
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &engine.pool,
+        Some("default"),
+        "splunk_token",
+        "********",
+        None,
+        Some(true),
+        Some(false),
+        "admin-alice",
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    let rows = admin_settings_repo::load_effective_admin_rows_with_key(
+        &engine.pool,
+        Some("default"),
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    let tok = rows.iter().find(|r| r.key == "splunk_token").unwrap();
+    assert_eq!(tok.value_text, "canary-splunk-secret-case");
+    assert!(!tok.locked_for_analysts);
+
+    // 3. Legacy directly-inserted uppercase encrypted row (AAD bound to uppercase key)
+    // can be retained via "********" on lowercase key, re-encrypted with lowercase AAD,
+    // and the uppercase duplicate row removed.
+    let legacy_enc = soclens_storage::admin_crypto::encrypt_admin_value(
+        &key,
+        "default",
+        "GEMINI_API_KEY",
+        "legacy-gemini-val",
+    )
+    .unwrap();
+    if let DbPool::Sqlite(sq) = &engine.pool {
+        sqlx::query(
+            "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
+             VALUES ('default', 'GEMINI_API_KEY', 'ai', ?1, 1, 1, 'legacy', 1.0)",
+        )
+        .bind(&legacy_enc)
+        .execute(sq)
+        .await
+        .unwrap();
+        // Also seed duplicate mixed-case non-secret rows with conflicting lock flags to verify lock never downgrades.
+        sqlx::query(
+            "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
+             VALUES ('default', 'HTTPS_PROXY', 'network', 'https://locked.example.test:8080', 0, 1, 'admin', 1.0),
+                    ('default', 'https_proxy', 'network', '', 0, 0, 'legacy', 2.0)",
+        )
+        .execute(sq)
+        .await
+        .unwrap();
+    }
+    let after_reseal = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &engine.pool,
+        Some("default"),
+        "gemini_api_key",
+        "********",
+        None,
+        Some(true),
+        Some(true),
+        "admin-alice",
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after_reseal
+            .iter()
+            .filter(|i| i.key.eq_ignore_ascii_case("gemini_api_key"))
+            .count(),
+        1
+    );
+    let eff = admin_settings_repo::load_effective_admin_rows_for_policy(
+        &engine.pool,
+        Some("default"),
+        Some(&key),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        eff.iter()
+            .find(|r| r.key == "gemini_api_key")
+            .unwrap()
+            .value_text,
+        "legacy-gemini-val"
+    );
+    let proxy = eff.iter().find(|r| r.key == "https_proxy").unwrap();
+    assert!(proxy.locked_for_analysts);
+    assert_eq!(proxy.value_text, "https://locked.example.test:8080");
+
+    // 4. Case-insensitive delete removes canonical lowercase row.
+    assert!(admin_settings_repo::delete_admin_controlled_setting(
+        &engine.pool,
+        Some("default"),
+        "SPLUNK_TOKEN"
+    )
+    .await
+    .unwrap());
+    let after_del = admin_settings_repo::list_admin_controlled_items(&engine.pool, Some("default"))
+        .await
+        .unwrap();
+    assert!(!after_del.iter().any(|i| i.key == "splunk_token"));
+
+    // 5. Rejects both db_dsn and postgres_url (case-insensitively) from DB-controlled storage.
+    for forbidden in ["postgres_url", " POSTGRES_URL ", "db_dsn", " DB_DSN "] {
+        let err = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+            &engine.pool,
+            Some("default"),
+            forbidden,
+            "postgres://u:p@db.example.com:5432/soclens",
+            None,
+            Some(true),
+            Some(true),
+            "admin-alice",
+            Some(&key),
+        )
+        .await
+        .expect_err("DB DSN/postgres_url must be forbidden in admin_controlled_settings");
+        assert!(
+            err.to_string().contains("is forbidden"),
+            "unexpected err: {err}"
+        );
+    }
+
+    // 6. Legacy secret row with is_sensitive=0 still masks value and reports is_sensitive=true.
+    let DbPool::Sqlite(pool) = &engine.pool else {
+        panic!("expected sqlite test pool");
+    };
+    sqlx::query(
+        "INSERT INTO admin_controlled_settings
+         (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
+         VALUES ('default', 'SPLUNK_TOKEN', 'splunk', 'plaintext-legacy-splunk', 0, 1, 'legacy-seed', 1700000000.0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let sanitized = admin_settings_repo::list_admin_controlled_items(&engine.pool, Some("default"))
+        .await
+        .unwrap();
+    let splunk_row = sanitized
+        .iter()
+        .find(|i| i.key == "splunk_token")
+        .expect("expected sanitized splunk_token row");
+    assert!(splunk_row.is_sensitive);
+    assert_eq!(splunk_row.value_display, "********");
+    assert!(!splunk_row.value_display.contains("plaintext-legacy-splunk"));
+}

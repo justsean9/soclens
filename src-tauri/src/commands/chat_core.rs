@@ -82,8 +82,12 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
     let branding = state.branding.lock().map_err(|e| e.to_string())?.clone();
     let mut settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    settings.custom_fields.remove("db_dsn");
-    settings.custom_fields.remove("postgres_url");
+    settings.custom_fields.retain(|k, _| {
+        !matches!(
+            k.trim().to_ascii_lowercase().as_str(),
+            "db_dsn" | "postgres_url"
+        )
+    });
 
     let active_runs: Vec<ActiveRunInfo> = state.kill_switch.list_active_runs();
     let (configured_secrets, secret_sources) = {

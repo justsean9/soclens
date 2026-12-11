@@ -27,6 +27,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
         lower.as_str(),
         "db_backend"
             | "db_dsn"
+            | "postgres_url"
             | "db_host"
             | "db_port"
             | "db_name"
@@ -413,6 +414,26 @@ pub fn sanitize_profile_settings(
     )
 }
 
+fn canonical_str_map(map: &HashMap<String, String>) -> HashMap<String, &str> {
+    let mut out: HashMap<String, &str> = HashMap::with_capacity(map.len());
+    for (k, v) in map {
+        let trim_k = k.trim();
+        let lc = trim_k.to_ascii_lowercase();
+        let val = v.trim();
+        if !lc.is_empty() && !val.is_empty() && (!out.contains_key(&lc) || trim_k == lc) {
+            out.insert(lc, val);
+        }
+    }
+    out
+}
+
+fn canonical_key_set(keys: &HashSet<String>) -> HashSet<String> {
+    keys.iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
 pub fn sanitize_effective_settings(
     effective_map: &HashMap<String, String>,
     source_map: &HashMap<String, String>,
@@ -420,15 +441,18 @@ pub fn sanitize_effective_settings(
     db_controlled_keys: &HashSet<String>,
     updated_by_map: &HashMap<String, String>,
 ) -> Vec<SanitizedSettingItem> {
+    let eff_lc = canonical_str_map(effective_map);
+    let src_lc = canonical_str_map(source_map);
+    let locked_lc = canonical_key_set(locked_keys);
+    let db_ctrl_lc = canonical_key_set(db_controlled_keys);
+    let upd_lc = canonical_str_map(updated_by_map);
+
     SETTING_SPECS
         .iter()
         .map(|spec| {
-            let raw = effective_map.get(spec.key).map(|s| s.trim()).unwrap_or("");
+            let raw = eff_lc.get(spec.key).copied().unwrap_or("");
             let configured = !raw.is_empty();
-            let resolved_src = source_map
-                .get(spec.key)
-                .map(|s| s.as_str())
-                .unwrap_or("settings_file");
+            let resolved_src = src_lc.get(spec.key).copied().unwrap_or("settings_file");
             let (value, source) = if configured {
                 if spec.secret {
                     ("********".to_string(), resolved_src.to_string())
@@ -453,12 +477,9 @@ pub fn sanitize_effective_settings(
                 value,
                 configured,
                 source,
-                locked: locked_keys.contains(spec.key),
-                db_controlled: db_controlled_keys.contains(spec.key),
-                updated_by: updated_by_map
-                    .get(spec.key)
-                    .filter(|u| !u.trim().is_empty())
-                    .cloned(),
+                locked: locked_lc.contains(spec.key),
+                db_controlled: db_ctrl_lc.contains(spec.key),
+                updated_by: upd_lc.get(spec.key).map(|u| (*u).to_string()),
                 description: spec.description.to_string(),
                 choices: spec.choices.iter().map(|s| (*s).to_string()).collect(),
                 scope: if privileged {

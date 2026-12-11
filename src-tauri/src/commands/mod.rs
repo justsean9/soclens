@@ -17,6 +17,7 @@ pub mod rbac;
 pub(crate) mod rbac_settings;
 pub mod settings_db;
 pub mod settings_store;
+pub(crate) mod settings_validation;
 pub mod splunk_owner;
 pub mod studios;
 pub mod studios_knowledge;
@@ -39,9 +40,15 @@ mod hydration_tests;
 #[cfg(test)]
 mod queue_v2_tests;
 #[cfg(test)]
+mod rbac_adversarial_tests;
+#[cfg(test)]
+mod rbac_overlay_poison_tests;
+#[cfg(test)]
 mod rbac_policy_hardening_tests;
 #[cfg(test)]
 mod rbac_policy_tests;
+#[cfg(test)]
+mod rbac_rehydrate_case_tests;
 #[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]

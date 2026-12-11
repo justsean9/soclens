@@ -94,8 +94,13 @@ impl AppState {
         let mut out = self.secrets.lock().map_err(|e| e.to_string())?.clone();
         let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         for (k, v) in pam.iter() {
-            if !v.trim().is_empty() {
-                out.insert(k.clone(), v.as_str().to_string());
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                let key_lc = k.trim().to_ascii_lowercase();
+                if !key_lc.is_empty() {
+                    out.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
+                    out.insert(key_lc, trimmed.to_string());
+                }
             }
         }
         Ok(out)
@@ -111,7 +116,11 @@ impl AppState {
         let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         for (k, v) in pam.iter() {
             if !v.trim().is_empty() {
-                out.insert(k.clone(), "pam".to_string());
+                let key_lc = k.trim().to_ascii_lowercase();
+                if !key_lc.is_empty() {
+                    out.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
+                    out.insert(key_lc, "pam".to_string());
+                }
             }
         }
         Ok(out)
@@ -127,70 +136,81 @@ impl AppState {
         let mut src_guard = self.secret_sources.lock().map_err(|e| e.to_string())?;
         let mut count = 0usize;
         for (k, v) in fetched {
-            let key = k.trim().to_string();
+            let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key.is_empty() || val.is_empty() || has_pam_ref_prefix(&val) {
                 continue;
             }
             count += 1;
-            pam_guard.insert(key.clone(), Zeroizing::new(val.clone()));
-            src_guard.insert(key.clone(), "pam".to_string());
+            let mut targets = vec![key.clone()];
             for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
                 if key == spec_key && runtime_key != spec_key {
-                    pam_guard.insert(runtime_key.to_string(), Zeroizing::new(val.clone()));
-                    src_guard.insert(runtime_key.to_string(), "pam".to_string());
+                    targets.push(runtime_key.to_string());
                 } else if key == runtime_key && spec_key != runtime_key {
-                    pam_guard.insert(spec_key.to_string(), Zeroizing::new(val.clone()));
-                    src_guard.insert(spec_key.to_string(), "pam".to_string());
+                    targets.push(spec_key.to_string());
                 }
             }
             if key == "rf_llm_api_key" {
-                pam_guard.insert("llm_api_key".to_string(), Zeroizing::new(val));
-                src_guard.insert("llm_api_key".to_string(), "pam".to_string());
+                targets.push("llm_api_key".to_string());
+            } else if key == "llm_api_key" {
+                targets.push("rf_llm_api_key".to_string());
+            }
+            for target in targets {
+                pam_guard.retain(|pk, _| !pk.trim().eq_ignore_ascii_case(&target));
+                src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&target));
+                pam_guard.insert(target.clone(), Zeroizing::new(val.clone()));
+                src_guard.insert(target, "pam".to_string());
             }
         }
         Ok(count)
     }
 
-    /// Scrub and clear all memory-only PAM secrets (invoked on lock, profile switch, or shutdown).
-    pub fn clear_pam_secrets(&self) {
-        if let Ok(mut pam) = self.pam_secrets.lock() {
-            pam.clear();
-        }
-        if let Ok(mut src) = self.secret_sources.lock() {
-            src.retain(|_, v| v != "pam");
-        }
+    /// Fail-closed scrub and clear of all memory-only PAM secrets.
+    pub fn try_clear_pam_secrets(&self) -> Result<(), String> {
+        let mut pam = self
+            .pam_secrets
+            .lock()
+            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
+        let mut src = self
+            .secret_sources
+            .lock()
+            .map_err(|_| "Secret sources state unavailable.".to_string())?;
+        pam.clear();
+        src.retain(|_, v| v != "pam");
+        Ok(())
     }
 
-    /// Remove a single setting key (and its mapped runtime alias) from memory-only `pam_secrets`.
-    pub fn remove_pam_secret_key(&self, raw_key: &str) {
-        let key = raw_key.trim();
+    /// Scrub and clear all memory-only PAM secrets (invoked on lock, profile switch, or shutdown).
+    pub fn clear_pam_secrets(&self) {
+        let _ = self.try_clear_pam_secrets();
+    }
+
+    /// Remove a single setting key (and its mapped runtime aliases) from memory-only `pam_secrets`.
+    pub fn remove_pam_secret_key(&self, raw_key: &str) -> Result<(), String> {
+        let key = raw_key.trim().to_ascii_lowercase();
         if key.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut keys_to_remove = vec![key.to_string()];
-        for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
-            if key == spec_key && runtime_key != spec_key {
-                keys_to_remove.push(runtime_key.to_string());
-            } else if key == runtime_key && spec_key != runtime_key {
-                keys_to_remove.push(spec_key.to_string());
+        let mut targets: Vec<String> = vec![key.clone()];
+        for alias in crate::commands::rbac::secret_key_aliases(&key) {
+            let alias_lc = alias.to_ascii_lowercase();
+            if !targets.iter().any(|t| t == &alias_lc) {
+                targets.push(alias_lc);
             }
         }
-        if key == "rf_llm_api_key" {
-            keys_to_remove.push("llm_api_key".to_string());
-        }
-        if let Ok(mut pam) = self.pam_secrets.lock() {
-            for k in &keys_to_remove {
-                pam.remove(k);
-            }
-        }
-        if let Ok(mut src) = self.secret_sources.lock() {
-            for k in &keys_to_remove {
-                if src.get(k).map(String::as_str) == Some("pam") {
-                    src.remove(k);
-                }
-            }
-        }
+        let mut pam = self
+            .pam_secrets
+            .lock()
+            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
+        let mut src = self
+            .secret_sources
+            .lock()
+            .map_err(|_| "Secret sources state unavailable.".to_string())?;
+        pam.retain(|pk, _| !targets.iter().any(|t| pk.trim().eq_ignore_ascii_case(t)));
+        src.retain(|sk, v| {
+            !(v == "pam" && targets.iter().any(|t| sk.trim().eq_ignore_ascii_case(t)))
+        });
+        Ok(())
     }
 
     pub fn get_cached_es_schema(&self, base_url: &str, app: &str) -> Option<EsClosingSchema> {
@@ -257,17 +277,21 @@ pub fn apply_profile_to_runtime(
     secrets: &mut HashMap<String, String>,
     prefs: &mut AppPreferences,
 ) {
-    let cleared_set: HashSet<&str> = cleared_keys
+    let cleared_set: HashSet<String> = cleared_keys
         .iter()
-        .map(|s| s.trim())
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    let get = |k: &str| {
-        profile_map
-            .get(k)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-    };
+    let mut profile_lc: HashMap<String, &str> = HashMap::with_capacity(profile_map.len());
+    for (k, v) in profile_map {
+        let trim_k = k.trim();
+        let lc = trim_k.to_ascii_lowercase();
+        let val = v.trim();
+        if !lc.is_empty() && !val.is_empty() && (!profile_lc.contains_key(&lc) || trim_k == lc) {
+            profile_lc.insert(lc, val);
+        }
+    }
+    let get = |k: &str| profile_lc.get(k).copied();
 
     settings.splunk_base_url = get("splunk_host").unwrap_or("").to_string();
     settings.splunk_verify_ssl = get("splunk_verify_ssl")
@@ -286,10 +310,11 @@ pub fn apply_profile_to_runtime(
     settings.copilot_tenant_id = get("ms_copilot_tenant_id").unwrap_or("").to_string();
     settings.copilot_client_id = get("ms_copilot_client_id").unwrap_or("").to_string();
     settings.pam_provider = match get("secret_provider") {
-        Some("none") | None => String::new(),
+        Some(v) if v.eq_ignore_ascii_case("none") => String::new(),
+        None => String::new(),
         Some(v) => v.to_string(),
     };
-    settings.pam_url = match settings.pam_provider.as_str() {
+    settings.pam_url = match settings.pam_provider.trim().to_ascii_lowercase().as_str() {
         "hashicorp_vault" => get("vault_url").unwrap_or("").to_string(),
         "onepassword_connect" | "one_password_connect" => {
             get("onepassword_url").unwrap_or("").to_string()
@@ -334,12 +359,13 @@ pub fn apply_profile_to_runtime(
         if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
             continue;
         }
+        settings
+            .custom_fields
+            .retain(|k, _| !k.trim().eq_ignore_ascii_case(spec.key));
         if let Some(val) = get(spec.key) {
             settings
                 .custom_fields
                 .insert(spec.key.to_string(), val.to_string());
-        } else {
-            settings.custom_fields.remove(spec.key);
         }
     }
     // Non-spec user-profile and portal-URL override keys also carried in custom_fields.
@@ -352,12 +378,13 @@ pub fn apply_profile_to_runtime(
         "checkpoint_email_portal_url",
         "knowbe4_phisher_portal_url",
     ] {
+        settings
+            .custom_fields
+            .retain(|k, _| !k.trim().eq_ignore_ascii_case(extra_key));
         if let Some(val) = get(extra_key) {
             settings
                 .custom_fields
                 .insert(extra_key.to_string(), val.to_string());
-        } else {
-            settings.custom_fields.remove(extra_key);
         }
     }
     // Never retain dedicated runtime keys (e.g. `ca_bundle`, `db_dsn`, `postgres_url`) in custom_fields.
@@ -375,24 +402,31 @@ pub fn apply_profile_to_runtime(
 
     for &(src_key, dst_key) in SECRET_KEY_PAIRS {
         if let Some(val) = get(src_key) {
-            if has_pam_ref_prefix(val) {
-                secrets.remove(dst_key);
-            } else {
+            secrets.retain(|k, _| {
+                !k.trim().eq_ignore_ascii_case(dst_key) && !k.trim().eq_ignore_ascii_case(src_key)
+            });
+            if !has_pam_ref_prefix(val) {
                 secrets.insert(dst_key.to_string(), val.to_string());
             }
         } else if cleared_set.contains(src_key) || cleared_set.contains(dst_key) {
-            secrets.remove(dst_key);
+            secrets.retain(|k, _| {
+                !k.trim().eq_ignore_ascii_case(dst_key) && !k.trim().eq_ignore_ascii_case(src_key)
+            });
         }
     }
 
     if let Some(val) = get("rf_llm_api_key") {
+        secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case("llm_api_key"));
         if has_pam_ref_prefix(val) {
-            secrets.remove("llm_api_key");
+            secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case("rf_llm_api_key"));
         } else {
             secrets.insert("llm_api_key".to_string(), val.to_string());
         }
     } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {
-        secrets.remove("llm_api_key");
+        secrets.retain(|k, _| {
+            !k.trim().eq_ignore_ascii_case("llm_api_key")
+                && !k.trim().eq_ignore_ascii_case("rf_llm_api_key")
+        });
     }
 }
 
@@ -443,10 +477,8 @@ impl AppState {
         // Migrate & scrub any legacy plaintext `db_backend.json` before resolving backend kind.
         let migrated_legacy_dsn = migrate_legacy_db_backend_file(&workspace_dir);
 
-        let prof_backend = active_prof_map
-            .get("db_backend")
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| !s.is_empty());
+        let prof_backend = crate::state_persistence::lookup_ci(&active_prof_map, "db_backend")
+            .map(str::to_lowercase);
         let file_backend = read_db_backend_kind(&workspace_dir);
         let wants_postgres = prof_backend.as_deref() == Some("postgres")
             || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
@@ -454,11 +486,9 @@ impl AppState {
         // Read PostgreSQL DSN exclusively from encrypted settings store, OS keyring,
         // or a one-time scrubbed legacy db_backend.json migration.
         let pg_url = if wants_postgres {
-            active_prof_map
-                .get("db_dsn")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty() && s != "********")
-                .map(Zeroizing::new)
+            crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
+                .filter(|s| *s != "********")
+                .map(|s| Zeroizing::new(s.to_string()))
                 .or_else(load_db_dsn_from_keyring)
                 .or(migrated_legacy_dsn)
         } else {
@@ -526,13 +556,19 @@ impl AppState {
             Some(pass) => {
                 load_encrypted_secrets(&workspace_dir.join("vault.enc.json"), pass, "ws_default")
                     .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let key_lc = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        (!key_lc.is_empty() && !val.is_empty()).then(|| (key_lc, val.to_string()))
+                    })
+                    .collect()
             }
             None => HashMap::new(),
         };
         let mut secret_sources: HashMap<String, String> = secrets
-            .iter()
-            .filter(|(_, v)| !v.trim().is_empty())
-            .map(|(k, _)| (k.clone(), "vault".to_string()))
+            .keys()
+            .map(|k| (k.clone(), "vault".to_string()))
             .collect();
 
         let admin_settings_key = load_or_provision_admin_settings_key();

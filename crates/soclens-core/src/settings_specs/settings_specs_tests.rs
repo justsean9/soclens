@@ -448,3 +448,48 @@ fn legacy_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata()
     assert!(!legacy_bootstrap.is_admin);
     assert_eq!(legacy_bootstrap.caller_role, "analyst");
 }
+
+#[test]
+fn sanitize_effective_settings_handles_mixed_case_keys_uniformly() {
+    let eff = HashMap::from([
+        (
+            "SPLUNK_HOST".to_string(),
+            "https://splunk.example.test:8089".to_string(),
+        ),
+        (
+            "Https_Proxy".to_string(),
+            "http://u:secret99@proxy.example.test:8080".to_string(),
+        ),
+        ("S1_API_TOKEN".to_string(), "demo-s1-secret".to_string()),
+    ]);
+    let src = HashMap::from([
+        ("SPLUNK_HOST".to_string(), "db_admin".to_string()),
+        ("S1_API_TOKEN".to_string(), "db_admin".to_string()),
+    ]);
+    let locked = HashSet::from(["SPLUNK_HOST".to_string(), "S1_API_TOKEN".to_string()]);
+    let db_ctrl = HashSet::from(["SPLUNK_HOST".to_string(), "S1_API_TOKEN".to_string()]);
+    let updated_by = HashMap::from([("SPLUNK_HOST".to_string(), "admin-alice".to_string())]);
+
+    let by_key: HashMap<String, SanitizedSettingItem> =
+        sanitize_effective_settings(&eff, &src, &locked, &db_ctrl, &updated_by)
+            .into_iter()
+            .map(|item| (item.key.clone(), item))
+            .collect();
+
+    let host = &by_key["splunk_host"];
+    assert_eq!(host.value, "https://splunk.example.test:8089");
+    assert_eq!(host.source, "db_admin");
+    assert!(host.locked);
+    assert!(host.db_controlled);
+    assert_eq!(host.updated_by.as_deref(), Some("admin-alice"));
+
+    let proxy = &by_key["https_proxy"];
+    assert_eq!(proxy.value, "http://[REDACTED]@proxy.example.test:8080");
+    assert!(proxy.configured);
+
+    let tok = &by_key["s1_api_token"];
+    assert_eq!(tok.value, "********");
+    assert_eq!(tok.source, "db_admin");
+    assert!(tok.locked);
+    assert!(tok.db_controlled);
+}

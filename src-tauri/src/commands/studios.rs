@@ -445,22 +445,26 @@ fn pam_provider_matches_strict(configured: &str, provider: &PamProviderKind) -> 
 pub(crate) fn resolve_authorized_pam_base_url(
     state: &AppState,
     provider: &PamProviderKind,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     let url_key = pam_saved_url_key(provider);
     let secret_key = pam_saved_secret_key(provider);
 
     let mut locked_db_url: Option<String> = None;
     let mut unlocked_db_url: Option<String> = None;
     let mut has_db_url_row = false;
-    let mut secret_from_db_admin = state
-        .secret_sources
-        .lock()
-        .ok()
-        .and_then(|s| s.get(secret_key).cloned())
-        .map(|src| src == "db_admin")
-        .unwrap_or(false);
+    let mut secret_from_db_admin = {
+        let src_guard = state
+            .secret_sources
+            .lock()
+            .map_err(|_| "Secret sources state unavailable.".to_string())?;
+        crate::state_persistence::lookup_ci(&src_guard, secret_key).is_some_and(|s| s == "db_admin")
+    };
 
-    if let Ok(rows) = state.db_admin_rows.lock() {
+    {
+        let rows = state
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Admin settings state unavailable.".to_string())?;
         for row in rows.iter() {
             let k = row.key.trim();
             if k.eq_ignore_ascii_case(secret_key)
@@ -481,44 +485,48 @@ pub(crate) fn resolve_authorized_pam_base_url(
     }
 
     if let Some(locked_val) = locked_db_url {
-        return (!locked_val.is_empty()).then_some(locked_val);
+        return Ok((!locked_val.is_empty()).then_some(locked_val));
     }
 
     if secret_from_db_admin {
         if let Some(db_url) = unlocked_db_url {
-            return Some(db_url);
+            return Ok(Some(db_url));
         }
         if !has_db_url_row && matches!(provider, PamProviderKind::Akeyless) {
-            return Some(DEFAULT_AKEYLESS_BASE_URL.to_string());
+            return Ok(Some(DEFAULT_AKEYLESS_BASE_URL.to_string()));
         }
-        return None;
+        return Ok(None);
     }
 
-    if let Ok(store) = state.settings_store.lock() {
+    {
+        let store = state
+            .settings_store
+            .lock()
+            .map_err(|_| "Settings store unavailable.".to_string())?;
         if let Some(prof) = store.profiles.get(&store.active_profile) {
-            if let Some(val) = prof
-                .get(url_key)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-            {
-                return Some(val.to_string());
+            if let Some(val) = crate::state_persistence::lookup_ci(prof, url_key) {
+                return Ok(Some(val.to_string()));
             }
         }
     }
     if let Some(db_url) = unlocked_db_url {
-        return Some(db_url);
+        return Ok(Some(db_url));
     }
-    if let Ok(settings) = state.settings.lock() {
+    {
+        let settings = state
+            .settings
+            .lock()
+            .map_err(|_| "Settings state unavailable.".to_string())?;
         if !settings.pam_url.trim().is_empty()
             && pam_provider_matches_strict(&settings.pam_provider, provider)
         {
-            return Some(settings.pam_url.trim().to_string());
+            return Ok(Some(settings.pam_url.trim().to_string()));
         }
     }
     if matches!(provider, PamProviderKind::Akeyless) {
-        return Some(DEFAULT_AKEYLESS_BASE_URL.to_string());
+        return Ok(Some(DEFAULT_AKEYLESS_BASE_URL.to_string()));
     }
-    None
+    Ok(None)
 }
 
 /// Origin-bind saved PAM credentials so stored tokens cannot be sent to arbitrary untrusted URLs.
@@ -531,7 +539,8 @@ pub(crate) fn validate_saved_pam_origin(
     let target_origin = target.origin();
     let url_key = pam_saved_url_key(provider);
 
-    let origin_allowed = resolve_authorized_pam_base_url(state, provider)
+    let authorized = resolve_authorized_pam_base_url(state, provider)?;
+    let origin_allowed = authorized
         .and_then(|candidate| validate_pam_base_url(&candidate).ok())
         .map(|u| u.origin() == target_origin)
         .unwrap_or(false);
@@ -549,19 +558,16 @@ fn lookup_saved_pam_token(
 ) -> Result<Option<Zeroizing<String>>, String> {
     let from_pam = {
         let pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
-        pam.get(secret_key)
-            .map(|v| v.as_str().trim())
-            .filter(|s| !s.is_empty() && !crate::pam_auto::has_pam_ref_prefix(s))
+        crate::state_persistence::lookup_ci_zeroizing(&pam, secret_key)
+            .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
             .map(|s| Zeroizing::new(s.to_string()))
     };
     if from_pam.is_some() {
         return Ok(from_pam);
     }
     let sec = state.secrets.lock().map_err(|e| e.to_string())?;
-    Ok(sec
-        .get(secret_key)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && !crate::pam_auto::has_pam_ref_prefix(s))
+    Ok(crate::state_persistence::lookup_ci(&sec, secret_key)
+        .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
         .map(|s| Zeroizing::new(s.to_string())))
 }
 
@@ -596,29 +602,7 @@ pub async fn hydrate_pam_secrets_inner(
         input_token
     } else {
         let secret_key = pam_saved_secret_key(&provider);
-        let has_saved = {
-            let in_pam = state
-                .pam_secrets
-                .lock()
-                .map_err(|e| e.to_string())?
-                .get(secret_key)
-                .map(|v| {
-                    let t = v.as_str().trim();
-                    !t.is_empty() && !crate::pam_auto::has_pam_ref_prefix(t)
-                })
-                .unwrap_or(false);
-            in_pam
-                || state
-                    .secrets
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .get(secret_key)
-                    .map(|v| {
-                        let t = v.trim();
-                        !t.is_empty() && !crate::pam_auto::has_pam_ref_prefix(t)
-                    })
-                    .unwrap_or(false)
-        };
+        let has_saved = lookup_saved_pam_token(state, secret_key)?.is_some();
         if !has_saved {
             return Err(format!(
                 "PAM auth token is required: provide a token or save '{secret_key}' in Settings first."
