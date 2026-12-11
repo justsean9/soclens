@@ -19,7 +19,7 @@ pub(crate) fn clear_locked_empty_runtime_field(
     match trimmed.to_ascii_lowercase().as_str() {
         "splunk_host" => settings.splunk_base_url.clear(),
         "splunk_verify_ssl" => settings.splunk_verify_ssl = true,
-        "ca_bundle" => settings.splunk_ca_bundle.clear(),
+        "ca_bundle" | "splunk_ca_bundle" => settings.splunk_ca_bundle.clear(),
         "s1_console_url" => settings.s1_base_url.clear(),
         "s1_verify_ssl" => settings.s1_verify_ssl = true,
         "rf_base_url" => settings.rf_base_url.clear(),
@@ -255,4 +255,9 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ("grafana_password", "grafana_password"),
     ("teams_webhook_url", "teams_webhook_url"),
     ("teams_graph_access_token", "teams_graph_access_token"),
+    ("salesforce_client_secret", "salesforce_client_secret"),
+    ("salesforce_password", "salesforce_password"),
+    ("salesforce_security_token", "salesforce_security_token"),
+    ("salesforce_refresh_token", "salesforce_refresh_token"),
+    ("salesforce_access_token", "salesforce_access_token"),
 ];

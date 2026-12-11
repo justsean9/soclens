@@ -16,6 +16,7 @@ pub(crate) use crate::commands::settings_store_guard::{
     canonicalize_profile_map, canonicalize_structured_json_setting, effective_values_for_diff,
     ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
     map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
+    salesforce_has_sensitive_locked_input, salesforce_mutates_db_locked_instances,
     validate_notification_setting_value, validate_profile_security_constraints,
     webhook_mutates_db_locked_targets,
 };
@@ -252,10 +253,22 @@ pub async fn save_structured_settings_inner(
             }
         }
     }
+    let sensitive_keys = crate::hydration::sensitive_keys_from_db_rows(&db_rows);
     let mut canonical_json_updates: HashMap<String, String> = HashMap::new();
     for (key, trimmed) in &canon_updates {
-        if trimmed == "********" && (is_secret_store_key(key) || locked_db_keys.contains(key)) {
-            continue;
+        if trimmed == "********" {
+            if is_secret_store_key(key)
+                || sensitive_keys.contains(key)
+                || locked_policy.sensitive_keys.contains(key)
+            {
+                continue;
+            }
+            if !is_admin && is_privileged_setting_key(key) {
+                let _ = require_admin(state, "save_structured_settings").await?;
+            }
+            return Err(format!(
+                "Validation error: masked placeholder '********' cannot overwrite non-sensitive setting `{key}`."
+            ));
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
         validate_notification_setting_value(key, trimmed)?;
@@ -404,6 +417,12 @@ pub async fn save_structured_settings_inner(
     let after_effective = effective_values_for_diff(&candidate, &db_rows);
 
     let mutates_privileged = direct_priv_mutation
+        || salesforce_has_sensitive_locked_input(
+            &canon_updates,
+            &canon_clear,
+            &current_db_rows,
+            &db_rows,
+        )
         || webhook_mutates_db_locked_targets(
             &existing_profile,
             &candidate,
@@ -415,6 +434,27 @@ pub async fn save_structured_settings_inner(
             &candidate,
             &current_db_rows,
             &db_rows,
+        )
+        || salesforce_mutates_db_locked_instances(
+            &existing_profile,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+            false,
+        )
+        || salesforce_mutates_db_locked_instances(
+            &active_profile_map,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+            false,
+        )
+        || salesforce_mutates_db_locked_instances(
+            &before_effective,
+            &after_effective,
+            &current_db_rows,
+            &db_rows,
+            false,
         )
         || map_privileged_differs(&existing_profile, &candidate)
         || map_privileged_differs(&active_profile_map, &candidate)
@@ -532,6 +572,20 @@ pub async fn switch_or_create_profile_inner(
 
     if (!is_admin && clean != active_profile_name)
         || webhook_mutates_db_locked_targets(&current_map, &target_map, &current_db_rows, &db_rows)
+        || salesforce_mutates_db_locked_instances(
+            &current_map,
+            &target_map,
+            &current_db_rows,
+            &db_rows,
+            true,
+        )
+        || salesforce_mutates_db_locked_instances(
+            &before_effective,
+            &after_effective,
+            &current_db_rows,
+            &db_rows,
+            false,
+        )
         || map_privileged_differs(&current_map, &target_map)
         || map_privileged_differs(&before_effective, &after_effective)
     {
@@ -673,7 +727,21 @@ pub async fn import_settings_from_path_inner(
     let after_effective = effective_values_for_diff(&active_map, &db_rows);
 
     let mut import_mutates_privileged = map_privileged_differs(&current_map, &active_map)
-        || map_privileged_differs(&before_effective, &after_effective);
+        || map_privileged_differs(&before_effective, &after_effective)
+        || salesforce_mutates_db_locked_instances(
+            &current_map,
+            &active_map,
+            &current_db_rows,
+            &db_rows,
+            true,
+        )
+        || salesforce_mutates_db_locked_instances(
+            &before_effective,
+            &after_effective,
+            &current_db_rows,
+            &db_rows,
+            false,
+        );
     let admin_key = state.admin_key_clone();
     for (prof_name, prof_map) in &imported.profiles {
         let prof_rows = load_effective_admin_rows_for_policy(
@@ -685,6 +753,20 @@ pub async fn import_settings_from_path_inner(
         .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
         let prof_effective = effective_values_for_diff(prof_map, &prof_rows);
         if webhook_mutates_db_locked_targets(&current_map, prof_map, &current_db_rows, &prof_rows)
+            || salesforce_mutates_db_locked_instances(
+                &current_map,
+                prof_map,
+                &current_db_rows,
+                &prof_rows,
+                true,
+            )
+            || salesforce_mutates_db_locked_instances(
+                &before_effective,
+                &prof_effective,
+                &current_db_rows,
+                &prof_rows,
+                false,
+            )
             || map_privileged_differs(&current_map, prof_map)
             || map_privileged_differs(&before_effective, &prof_effective)
         {

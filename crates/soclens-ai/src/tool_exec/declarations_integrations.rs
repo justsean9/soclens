@@ -370,5 +370,56 @@ pub(super) fn integration_tool_declarations() -> Vec<Value> {
             }),
             &[],
         ),
+        d(
+            "sf_search_cases",
+            "Search Salesforce Service Cloud Cases using bounded read-only SOQL filters.",
+            json!({
+                "status": sp("Optional Case status filter"),
+                "priority": sp("Optional Case priority filter"),
+                "owner_id": sp("Optional Salesforce OwnerId (15/18 char ID)"),
+                "account_id": sp("Optional Salesforce AccountId (15/18 char ID)"),
+                "keyword": sp("Optional subject or case number search term"),
+                "limit": ip("Max cases to return (default 25, max 100)"),
+                "instance_id": sp("Optional Salesforce instance slug (defaults to primary)")
+            }),
+            &[],
+        ),
+        d(
+            "sf_get_case",
+            "Inspect a single Salesforce Service Cloud Case and its CaseComment history (read-only).",
+            json!({
+                "case_id": sp("Salesforce Case ID (15 or 18 characters)"),
+                "instance_id": sp("Optional Salesforce instance slug (defaults to primary)")
+            }),
+            &["case_id"],
+        ),
+        d(
+            "sf_list_hydrated_users",
+            "List locally hydrated Salesforce Users and escalation Queues (read-only).",
+            json!({
+                "limit": ip("Max records (default 50, max 200)"),
+                "instance_id": sp("Optional Salesforce instance slug (defaults to primary)")
+            }),
+            &[],
+        ),
+        d(
+            "sf_list_hydrated_accounts",
+            "List locally hydrated Salesforce client Accounts and Contacts (read-only).",
+            json!({
+                "limit": ip("Max records (default 50, max 200)"),
+                "instance_id": sp("Optional Salesforce instance slug (defaults to primary)")
+            }),
+            &[],
+        ),
+        d(
+            "sf_get_case_comments",
+            "Read internal and published CaseComment entries for a Salesforce Case (read-only).",
+            json!({
+                "case_id": sp("Salesforce Case ID (15 or 18 characters)"),
+                "limit": ip("Max comments (default 50, max 200)"),
+                "instance_id": sp("Optional Salesforce instance slug (defaults to primary)")
+            }),
+            &["case_id"],
+        ),
     ]
 }

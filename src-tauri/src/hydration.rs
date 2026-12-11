@@ -72,10 +72,27 @@ pub fn is_grafana_instance_secret_key(key: &str) -> bool {
     slug.is_some_and(is_valid_dynamic_slug)
 }
 
+/// Return `true` when `key` is a dynamic per-instance Salesforce secret key
+/// (`salesforce_instance_<slug>_(client_secret|password|security_token|refresh_token|access_token)`).
+pub fn is_salesforce_instance_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    let Some(rest) = trimmed.strip_prefix("salesforce_instance_") else {
+        return false;
+    };
+    let slug = rest
+        .strip_suffix("_client_secret")
+        .or_else(|| rest.strip_suffix("_security_token"))
+        .or_else(|| rest.strip_suffix("_refresh_token"))
+        .or_else(|| rest.strip_suffix("_access_token"))
+        .or_else(|| rest.strip_suffix("_password"));
+    slug.is_some_and(is_valid_dynamic_slug)
+}
+
 /// Return `true` when `key` is a dynamic per-instance or per-target secret key.
 pub fn is_dynamic_secret_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     is_grafana_instance_secret_key(&lower)
+        || is_salesforce_instance_secret_key(&lower)
         || is_notification_target_secret_key(&lower)
         || is_webhook_target_secret_key(&lower)
 }
@@ -130,6 +147,10 @@ pub fn build_effective_profile(
             view.sensitive_keys.insert(key.clone());
             for alias in &aliases {
                 view.sensitive_keys.insert(alias.to_ascii_lowercase());
+            }
+            if is_salesforce_named_subfield_key(&key) {
+                view.sensitive_keys
+                    .insert("salesforce_instances_json".to_string());
             }
         }
         if row.locked_for_analysts {
@@ -472,6 +493,10 @@ pub fn merge_tenant_fields_into_policy(
             "auto_grafana_learning_enabled",
             &mut policy.auto_grafana_learning_enabled,
         ),
+        (
+            "auto_salesforce_learning_enabled",
+            &mut policy.auto_salesforce_learning_enabled,
+        ),
     ] {
         if let Some(val) = lookup_ci(effective_values, key) {
             *target = val.eq_ignore_ascii_case("true") || val == "1";
@@ -658,6 +683,46 @@ pub fn apply_effective_to_runtime_with_vault(
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);
+    for (key, target) in [
+        (
+            "auto_checkpoint_email_learning_enabled",
+            &mut policy.auto_checkpoint_email_learning_enabled,
+        ),
+        (
+            "auto_knowbe4_learning_enabled",
+            &mut policy.auto_knowbe4_learning_enabled,
+        ),
+        (
+            "auto_servicenow_learning_enabled",
+            &mut policy.auto_servicenow_learning_enabled,
+        ),
+        (
+            "auto_xmatters_learning_enabled",
+            &mut policy.auto_xmatters_learning_enabled,
+        ),
+        (
+            "auto_slack_learning_enabled",
+            &mut policy.auto_slack_learning_enabled,
+        ),
+        (
+            "auto_grafana_learning_enabled",
+            &mut policy.auto_grafana_learning_enabled,
+        ),
+        (
+            "auto_salesforce_learning_enabled",
+            &mut policy.auto_salesforce_learning_enabled,
+        ),
+    ] {
+        if eff.locked_keys.contains(key)
+            && eff
+                .values
+                .get(key)
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+        {
+            *target = false;
+        }
+    }
     eff
 }
 
@@ -687,6 +752,21 @@ pub fn apply_effective_to_runtime(
     )
 }
 
+fn is_salesforce_named_subfield_key(kl: &str) -> bool {
+    matches!(
+        kl,
+        "salesforce_name"
+            | "salesforce_api_url"
+            | "salesforce_login_url"
+            | "salesforce_web_base_url"
+            | "salesforce_api_version"
+            | "salesforce_auth_mode"
+            | "salesforce_client_id"
+            | "salesforce_username"
+            | "salesforce_enabled"
+    )
+}
+
 /// Collect lowercase DB-controlled sensitive keys (plus policy aliases) from `db_admin_rows`.
 pub fn sensitive_keys_from_db_rows(db_rows: &[AdminControlledSettingRow]) -> HashSet<String> {
     let mut keys = HashSet::new();
@@ -695,6 +775,9 @@ pub fn sensitive_keys_from_db_rows(db_rows: &[AdminControlledSettingRow]) -> Has
         if !kl.is_empty() {
             for alias in crate::commands::rbac::policy_key_aliases(&kl) {
                 keys.insert(alias.to_ascii_lowercase());
+            }
+            if is_salesforce_named_subfield_key(&kl) {
+                keys.insert("salesforce_instances_json".to_string());
             }
             keys.insert(kl);
         }
@@ -738,6 +821,7 @@ pub fn redact_connector_settings_with_db_rows(
     };
     apply_mask("splunk_host", &mut settings.splunk_base_url);
     apply_mask("ca_bundle", &mut settings.splunk_ca_bundle);
+    apply_mask("splunk_ca_bundle", &mut settings.splunk_ca_bundle);
     apply_mask("s1_console_url", &mut settings.s1_base_url);
     apply_mask("rf_base_url", &mut settings.rf_base_url);
     apply_mask("rf_llm_provider", &mut settings.llm_provider);

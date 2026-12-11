@@ -22,7 +22,8 @@ defender_list_incidents sentinel_query_kql cortex_list_incidents \
 wiz_search_issues proofpoint_get_siem_events \
 grafana_list_alerts grafana_get_alert_rule grafana_list_annotations \
 grafana_list_datasources grafana_search_dashboards grafana_get_dashboard \
-grafana_loki_query grafana_loki_labels grafana_promql_query grafana_promql_labels";
+grafana_loki_query grafana_loki_labels grafana_promql_query grafana_promql_labels \
+sf_search_cases sf_get_case sf_list_hydrated_users sf_list_hydrated_accounts sf_get_case_comments";
 
 pub fn make_kill_switch(engaged: bool) -> KillSwitchController {
     let ks = KillSwitchController::default();
@@ -102,6 +103,7 @@ pub fn safe_offline_args(tool_name: &str) -> Value {
         "grafana_get_dashboard" => json!({ "uid": "dash-soc-01" }),
         "grafana_loki_query" => json!({ "query": "{app=\"api\"} |= \"error\"" }),
         "grafana_promql_query" => json!({ "query": "up{job=\"api\"}" }),
+        "sf_get_case" | "sf_get_case_comments" => json!({ "case_id": "5005g00000CASE0001" }),
         _ => json!({}),
     }
 }

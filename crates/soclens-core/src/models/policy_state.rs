@@ -43,6 +43,8 @@ pub struct AIPolicyConfig {
     #[serde(default)]
     pub auto_grafana_learning_enabled: bool,
     #[serde(default)]
+    pub auto_salesforce_learning_enabled: bool,
+    #[serde(default)]
     pub disabled_tools: Vec<String>,
     #[serde(default = "default_max_identical_tool_calls")]
     pub max_identical_tool_calls: u32,
@@ -73,6 +75,7 @@ impl Default for AIPolicyConfig {
             auto_slack_learning_enabled: false,
             grafana_enabled: true,
             auto_grafana_learning_enabled: false,
+            auto_salesforce_learning_enabled: false,
             disabled_tools: Vec::new(),
             max_identical_tool_calls: default_max_identical_tool_calls(),
             max_same_tool_failures: default_max_same_tool_failures(),

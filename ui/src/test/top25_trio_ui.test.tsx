@@ -208,7 +208,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(inferCategoryAndCard("grafana")).toEqual({ category: "observability", card: "siem_notable" });
   });
 
-  it("exposes all 83 allowlisted read-only tools across 15 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
+  it("exposes all 88 allowlisted read-only tools across 16 groups in AiPolicyPanel with search and Company Trio learning switches", async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_available_tools") return [];
@@ -216,9 +216,9 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       return null;
     });
 
-    expect(READONLY_TOOL_GROUPS).toHaveLength(15);
-    expect(FALLBACK_TOOL_CATALOG).toHaveLength(83);
-    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(83);
+    expect(READONLY_TOOL_GROUPS).toHaveLength(16);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(88);
+    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(88);
 
     const expectedNewGroups = [
       "servicenow",
@@ -229,6 +229,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       "identity_edge",
       "enterprise_xdr_cnapp",
       "grafana",
+      "salesforce",
     ];
     for (const gid of expectedNewGroups) {
       expect(READONLY_TOOL_GROUPS.some((g) => g.id === gid)).toBe(true);
@@ -244,7 +245,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
-    expect(screen.getByText(/83 \/ 83 Enabled/i)).toBeInTheDocument();
+    expect(screen.getByText(/88 \/ 88 Enabled/i)).toBeInTheDocument();
     expect(screen.getByText("snow_search_incidents")).toBeInTheDocument();
     expect(screen.getByText("snow_lookup_contacts")).toBeInTheDocument();
     expect(screen.getByText("snow_search_cases_ritms")).toBeInTheDocument();

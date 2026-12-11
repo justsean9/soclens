@@ -327,9 +327,15 @@ pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
 pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
     let mut out = secret_key_aliases(spec_key);
     let key = spec_key.trim();
-    if key.eq_ignore_ascii_case("ca_bundle") || key.eq_ignore_ascii_case("grafana_ca_bundle") {
+    if key.eq_ignore_ascii_case("ca_bundle")
+        || key.eq_ignore_ascii_case("splunk_ca_bundle")
+        || key.eq_ignore_ascii_case("grafana_ca_bundle")
+        || key.eq_ignore_ascii_case("salesforce_ca_bundle")
+    {
         out.push("ca_bundle");
+        out.push("splunk_ca_bundle");
         out.push("grafana_ca_bundle");
+        out.push("salesforce_ca_bundle");
     }
     out
 }
@@ -425,6 +431,12 @@ pub(crate) fn webhook_target_secret_requires_admin(
     }
     false
 }
+
+/// Extract Salesforce instance IDs that have an analyst-locked secret row in `db_rows`.
+/// (Re-exported or defined in `salesforce_types` to keep modules modular.)
+pub(crate) use crate::commands::salesforce_types::{
+    locked_salesforce_instance_ids, salesforce_mutates_locked_instances,
+};
 
 /// Returns `Ok(true)` if switching from `baseline_raw` to `incoming_raw` introduces, removes,
 /// or modifies any privileged (`allow_private_network` / `allow_insecure_http`) or rule/lock-protected

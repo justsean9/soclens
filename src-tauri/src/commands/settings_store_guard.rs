@@ -22,6 +22,7 @@ pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
     "splunk_host",
     "splunk_verify_ssl",
     "ca_bundle",
+    "splunk_ca_bundle",
     "s1_console_url",
     "s1_verify_ssl",
     "rf_base_url",
@@ -293,6 +294,114 @@ pub(crate) fn webhook_mutates_db_locked_targets(
     })
 }
 
+/// Returns `true` when changing `current` to `incoming` modifies or deletes any Salesforce
+/// instance whose credentials are locked in `db_rows_a` or `db_rows_b`. When `check_sensitive`
+/// is `true`, any non-`"********"` incoming value on an `is_sensitive` Salesforce key triggers
+/// `true` unconditionally to eliminate confirmation oracles.
+pub(crate) fn salesforce_mutates_db_locked_instances(
+    current: &HashMap<String, String>,
+    incoming: &HashMap<String, String>,
+    db_rows_a: &[AdminControlledSettingRow],
+    db_rows_b: &[AdminControlledSettingRow],
+    check_sensitive: bool,
+) -> bool {
+    let mut locked_ids = crate::commands::rbac::locked_salesforce_instance_ids(db_rows_a);
+    locked_ids.extend(crate::commands::rbac::locked_salesforce_instance_ids(
+        db_rows_b,
+    ));
+    let mut sens = HashSet::new();
+    if check_sensitive {
+        sens.extend(crate::hydration::sensitive_keys_from_db_rows(db_rows_a));
+        sens.extend(crate::hydration::sensitive_keys_from_db_rows(db_rows_b));
+    }
+    crate::commands::rbac::salesforce_mutates_locked_instances(
+        current,
+        incoming,
+        &locked_ids,
+        &sens,
+    )
+}
+
+/// Returns `true` when explicit incoming `updates` or `clear_keys` touch any `is_sensitive`
+/// Salesforce key affecting a locked-credential instance without checking value equality.
+pub(crate) fn salesforce_has_sensitive_locked_input(
+    updates: &HashMap<String, String>,
+    clear_keys: &[String],
+    db_rows_a: &[AdminControlledSettingRow],
+    db_rows_b: &[AdminControlledSettingRow],
+) -> bool {
+    let mut locked_ids = crate::commands::rbac::locked_salesforce_instance_ids(db_rows_a);
+    locked_ids.extend(crate::commands::rbac::locked_salesforce_instance_ids(
+        db_rows_b,
+    ));
+    if locked_ids.is_empty() {
+        return false;
+    }
+    let mut sens = crate::hydration::sensitive_keys_from_db_rows(db_rows_a);
+    sens.extend(crate::hydration::sensitive_keys_from_db_rows(db_rows_b));
+    let any_sf_field_sens = [
+        "salesforce_name",
+        "salesforce_enabled",
+        "salesforce_api_url",
+        "salesforce_login_url",
+        "salesforce_web_base_url",
+        "salesforce_api_version",
+        "salesforce_auth_mode",
+        "salesforce_client_id",
+        "salesforce_username",
+        "salesforce_instances_json",
+    ]
+    .iter()
+    .any(|k| sens.contains(*k));
+    let named_locked: Vec<&String> = locked_ids.iter().filter(|id| *id != "primary").collect();
+    let touches_locked_key = |k: &str| {
+        matches!(
+            k,
+            "salesforce_name"
+                | "salesforce_enabled"
+                | "salesforce_api_url"
+                | "salesforce_login_url"
+                | "salesforce_web_base_url"
+                | "salesforce_api_version"
+                | "salesforce_auth_mode"
+                | "salesforce_client_id"
+                | "salesforce_username"
+                | "salesforce_instances_json"
+        ) && sens.contains(k)
+    };
+    if clear_keys.iter().any(|k| {
+        let kl = k.trim().to_ascii_lowercase();
+        touches_locked_key(&kl)
+            || (kl == "salesforce_instances_json" && !named_locked.is_empty() && any_sf_field_sens)
+    }) {
+        return true;
+    }
+    for (k, v) in updates {
+        let kl = k.trim().to_ascii_lowercase();
+        let vt = v.trim();
+        if vt == "********" {
+            continue;
+        }
+        if touches_locked_key(&kl) {
+            return true;
+        }
+        if kl == "salesforce_instances_json" && !named_locked.is_empty() && any_sf_field_sens {
+            let Ok(list) = soclens_connectors::salesforce::validate_salesforce_instances_json(vt)
+            else {
+                return true;
+            };
+            if named_locked
+                .iter()
+                .any(|id| list.iter().any(|m| &m.id == *id))
+                || vt.is_empty()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn map_db_config_changed(
     current: &HashMap<String, String>,
     incoming: &HashMap<String, String>,
@@ -337,7 +446,8 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
     Ok(())
 }
 
-/// Fail-closed validation for Slack/Teams targets, routing rules, API origins, and proxy URLs.
+/// Fail-closed validation for Slack/Teams targets, routing rules, Salesforce instances/URLs,
+/// API origins, and proxy URLs.
 pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "********" {
@@ -362,30 +472,115 @@ pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Resul
         "https_proxy" => {
             soclens_connectors::http_client::validate_https_proxy_url(trimmed).map(|_| ())
         }
+        "salesforce_api_url" => {
+            soclens_connectors::salesforce::validate_salesforce_url(trimmed, "API URL", false)
+                .map(|_| ())
+        }
+        "salesforce_login_url" => soclens_connectors::salesforce::validate_salesforce_url(
+            trimmed,
+            "OAuth login URL",
+            false,
+        )
+        .map(|_| ()),
+        "salesforce_web_base_url" => soclens_connectors::salesforce::validate_salesforce_url(
+            trimmed,
+            "Lightning web base URL",
+            false,
+        )
+        .map(|_| ()),
+        "salesforce_api_version" => {
+            soclens_connectors::salesforce::validate_salesforce_api_version(trimmed).map(|_| ())
+        }
+        "salesforce_name" => soclens_connectors::salesforce::validate_salesforce_config_text(
+            trimmed,
+            "instance name",
+            soclens_connectors::salesforce::MAX_SF_NAME_LEN,
+        )
+        .map(|_| ()),
+        "salesforce_client_id" => soclens_connectors::salesforce::validate_salesforce_config_text(
+            trimmed,
+            "client_id",
+            soclens_connectors::salesforce::MAX_SF_CLIENT_ID_LEN,
+        )
+        .map(|_| ()),
+        "salesforce_username" => soclens_connectors::salesforce::validate_salesforce_config_text(
+            trimmed,
+            "username",
+            soclens_connectors::salesforce::MAX_SF_USERNAME_LEN,
+        )
+        .map(|_| ()),
+        "salesforce_auth_mode" => {
+            let lc = trimmed.to_ascii_lowercase();
+            if matches!(
+                lc.as_str(),
+                "oauth2_client_credentials"
+                    | "oauth2_refresh_token"
+                    | "oauth2_password"
+                    | "bearer_token"
+            ) {
+                Ok(())
+            } else {
+                return Err(format!(
+                    "Validation error: unsupported Salesforce auth_mode '{}'.",
+                    soclens_core::redaction::redact_secrets(trimmed)
+                ));
+            }
+        }
+        "salesforce_instances_json" => {
+            soclens_connectors::salesforce::validate_salesforce_instances_json(trimmed).map(|_| ())
+        }
         _ => return Ok(()),
     };
     res.map_err(|e| format!("Validation error: {e}"))
 }
 
-/// Canonicalize structured JSON settings (`grafana_instances_json`, `slack_targets_json`,
-/// `teams_targets_json`) if `key_lc` matches; returns `Ok(None)` for unrelated keys.
+fn canonicalize_salesforce_url_setting(
+    trimmed: &str,
+    label: &str,
+) -> Result<Option<String>, String> {
+    if trimmed.is_empty() || trimmed == "********" {
+        Ok(Some(trimmed.to_string()))
+    } else {
+        soclens_connectors::salesforce::validate_salesforce_url(trimmed, label, false)
+            .map(Some)
+            .map_err(|e| format!("Validation error: {e}"))
+    }
+}
+
+/// Canonicalize structured JSON settings (`grafana_instances_json`, `salesforce_instances_json`,
+/// `slack_targets_json`, `teams_targets_json`) and Salesforce URL settings if `key_lc` matches;
+/// returns `Ok(None)` for unrelated keys.
 pub(crate) fn canonicalize_structured_json_setting(
     key_lc: &str,
     trimmed: &str,
 ) -> Result<Option<String>, String> {
     match key_lc {
         "grafana_instances_json" => {
-            if trimmed.is_empty() {
-                Ok(Some(String::new()))
+            if trimmed.is_empty() || trimmed == "********" {
+                Ok(Some(trimmed.to_string()))
             } else {
                 soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
                     .map(Some)
                     .map_err(|e| format!("Validation error: {e}"))
             }
         }
+        "salesforce_instances_json" => {
+            if trimmed.is_empty() || trimmed == "********" {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                soclens_connectors::salesforce::canonicalize_salesforce_instances_json(trimmed)
+                    .map(Some)
+                    .map_err(|e| format!("Validation error: {e}"))
+            }
+        }
+        "salesforce_api_url" => canonicalize_salesforce_url_setting(trimmed, "API URL"),
+        "salesforce_login_url" => canonicalize_salesforce_url_setting(trimmed, "OAuth login URL"),
+        "salesforce_web_base_url" => {
+            canonicalize_salesforce_url_setting(trimmed, "Lightning web base URL")
+        }
         "slack_targets_json" => {
-            if trimmed.is_empty() {
-                Ok(Some(String::new()))
+            if trimmed.is_empty() || trimmed == "********" {
+                Ok(Some(trimmed.to_string()))
             } else {
                 soclens_connectors::slack::canonicalize_slack_targets_json(trimmed)
                     .map(Some)
@@ -393,8 +588,8 @@ pub(crate) fn canonicalize_structured_json_setting(
             }
         }
         "teams_targets_json" => {
-            if trimmed.is_empty() {
-                Ok(Some(String::new()))
+            if trimmed.is_empty() || trimmed == "********" {
+                Ok(Some(trimmed.to_string()))
             } else {
                 soclens_connectors::teams::canonicalize_teams_targets_json(trimmed)
                     .map(Some)

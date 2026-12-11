@@ -9,8 +9,8 @@ use crate::commands::rbac::{
 use crate::commands::settings_store_guard::{
     build_locked_value_map, canonicalize_profile_map, effective_values_for_diff,
     ensure_not_system_identity, map_db_config_changed, map_privileged_differs,
-    merge_runtime_baseline, reject_locked_overrides, validate_profile_security_constraints,
-    webhook_mutates_db_locked_targets,
+    merge_runtime_baseline, reject_locked_overrides, salesforce_mutates_db_locked_instances,
+    validate_profile_security_constraints, webhook_mutates_db_locked_targets,
 };
 use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
 use crate::hydration::{rehydrate_state_from_storage, rehydrate_state_from_storage_with_cleared};
@@ -324,6 +324,18 @@ pub async fn rehydrate_settings_inner(
             &target_map,
             &current_db_rows,
             &db_rows,
+        ) || salesforce_mutates_db_locked_instances(
+            &prev_active_map,
+            &target_map,
+            &current_db_rows,
+            &db_rows,
+            false,
+        ) || salesforce_mutates_db_locked_instances(
+            &before_effective,
+            &after_effective,
+            &current_db_rows,
+            &db_rows,
+            false,
         ) || map_privileged_differs(&before_effective, &after_effective)
         {
             let _ = require_admin(state, "rehydrate_settings").await?;
@@ -356,6 +368,18 @@ pub async fn rehydrate_settings_inner(
             &target_map,
             &current_db_rows,
             &db_rows,
+        ) || salesforce_mutates_db_locked_instances(
+            &prev_active_map,
+            &target_map,
+            &current_db_rows,
+            &db_rows,
+            false,
+        ) || salesforce_mutates_db_locked_instances(
+            &before_effective,
+            &after_effective,
+            &current_db_rows,
+            &db_rows,
+            false,
         ) || map_privileged_differs(&prev_active_map, &target_map)
             || map_privileged_differs(&before_effective, &after_effective)
         {

@@ -57,7 +57,7 @@ fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> 
     match lower.trim().to_ascii_lowercase().as_str() {
         "splunk_host" => Some(settings.splunk_base_url.trim().to_string()),
         "splunk_verify_ssl" => Some(settings.splunk_verify_ssl.to_string()),
-        "ca_bundle" => Some(settings.splunk_ca_bundle.trim().to_string()),
+        "ca_bundle" | "splunk_ca_bundle" => Some(settings.splunk_ca_bundle.trim().to_string()),
         "s1_console_url" => Some(settings.s1_base_url.trim().to_string()),
         "s1_verify_ssl" => Some(settings.s1_verify_ssl.to_string()),
         "rf_base_url" => Some(settings.rf_base_url.trim().to_string()),
@@ -79,6 +79,29 @@ pub(crate) fn is_dedicated_struct_or_pref_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "soclens_timezone" | "soclens_analyst_id")
         || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
+}
+
+fn dedicated_alias_values(
+    current: &ConnectorSettings,
+    incoming: &ConnectorSettings,
+    canonical: &str,
+    aliases: &[&str],
+) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut pairs = Vec::new();
+    for k in std::iter::once(canonical).chain(aliases.iter().copied()) {
+        let kl = k.trim().to_ascii_lowercase();
+        if !seen.insert(kl.clone()) {
+            continue;
+        }
+        if let (Some(c), Some(n)) = (
+            dedicated_struct_setting_value(current, &kl),
+            dedicated_struct_setting_value(incoming, &kl),
+        ) {
+            pairs.push((c, n));
+        }
+    }
+    pairs
 }
 
 fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
@@ -188,7 +211,7 @@ pub async fn enforce_save_settings_rbac(
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let kl = row.key.trim().to_ascii_lowercase();
         if !kl.is_empty() {
-            for alias in secret_key_aliases(&kl) {
+            for alias in policy_key_aliases(&kl) {
                 locked_keys_lc.insert(alias.to_ascii_lowercase());
             }
             locked_keys_lc.insert(kl);
@@ -321,6 +344,35 @@ pub async fn enforce_save_settings_rbac(
         }
     }
 
+    let locked_sf_ids = crate::commands::salesforce_types::locked_salesforce_instance_ids(db_rows);
+    let sensitive_sf_keys = crate::hydration::sensitive_keys_from_db_rows(db_rows);
+    let no_sens = HashSet::new();
+    let before_sf_eff =
+        crate::commands::settings_store_guard::effective_values_for_diff(&baseline_cf, db_rows);
+    let after_sf_eff =
+        crate::commands::settings_store_guard::effective_values_for_diff(&seen_cf, db_rows);
+    if crate::commands::salesforce_types::salesforce_mutates_locked_instances(
+        &baseline_cf,
+        &seen_cf,
+        &locked_sf_ids,
+        &sensitive_sf_keys,
+    ) || crate::commands::salesforce_types::salesforce_mutates_locked_instances(
+        &before_sf_eff,
+        &after_sf_eff,
+        &locked_sf_ids,
+        &no_sens,
+    ) {
+        return deny_save_settings(
+            state,
+            actor,
+            "salesforce_instances_json",
+            "Non-admin attempted to modify a Salesforce instance with administrator-locked credentials",
+            "Permission denied: administrator role is required to modify Salesforce instances with locked credentials."
+                .into(),
+        )
+        .await;
+    }
+
     if let Some(ref incoming_secrets) = payload.secrets {
         for (k, v) in incoming_secrets {
             let (key, v_trim) = (k.trim(), v.trim());
@@ -388,27 +440,25 @@ pub async fn enforce_save_settings_rbac(
             }
             continue;
         }
+        let dedicated_pairs = dedicated_alias_values(
+            &current_settings,
+            &payload.settings,
+            &canonical,
+            &policy_aliases,
+        );
         if row.is_sensitive {
-            if let (Some(cur_s), Some(new_s)) = (
-                dedicated_struct_setting_value(&current_settings, &canonical),
-                dedicated_struct_setting_value(&payload.settings, &canonical),
-            ) {
+            for (cur_s, new_s) in &dedicated_pairs {
                 let allowed = new_s == "********" || (cur_s.is_empty() && new_s.is_empty());
                 if !allowed {
                     let d = format!("Non-admin attempted to overwrite locked sensitive `{key}`");
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
-                if has_non_masked_key_override(
-                    &payload.settings.custom_fields,
-                    key,
-                    &policy_aliases,
-                ) {
-                    let d = format!(
-                        "Non-admin attempted to shadow locked sensitive `{key}` via custom_fields"
-                    );
-                    return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
-                }
-                continue;
+            }
+            if has_non_masked_key_override(&payload.settings.custom_fields, key, &policy_aliases) {
+                let d = format!(
+                    "Non-admin attempted to shadow locked sensitive `{key}` via custom_fields"
+                );
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
             let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
             let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
@@ -427,10 +477,7 @@ pub async fn enforce_save_settings_rbac(
             continue;
         }
 
-        if let (Some(cur_s), Some(new_s)) = (
-            dedicated_struct_setting_value(&current_settings, &canonical),
-            dedicated_struct_setting_value(&payload.settings, &canonical),
-        ) {
+        for (cur_s, new_s) in &dedicated_pairs {
             if new_s != cur_s && new_s != locked_val {
                 let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
                 return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
@@ -446,16 +493,18 @@ pub async fn enforce_save_settings_rbac(
             let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
             return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
         }
-        let cur_cf_val = custom_field_ci(&current_settings.custom_fields, key).unwrap_or("");
         let cf_override = payload.settings.custom_fields.iter().any(|(k, v)| {
             let kt = k.trim();
             let v_trim = v.trim();
-            let is_alias_match = policy_aliases.iter().any(|a| kt.eq_ignore_ascii_case(a));
-            (kt.eq_ignore_ascii_case(key)
-                && (kt != canonical.as_str() || (v_trim != locked_val && v_trim != cur_cf_val)))
-                || (is_alias_match
-                    && (kt != kt.to_ascii_lowercase().as_str()
-                        || (v_trim != locked_val && v_trim != cur_cf_val)))
+            let is_exact = kt.eq_ignore_ascii_case(key);
+            let is_alias = policy_aliases.iter().any(|a| kt.eq_ignore_ascii_case(a));
+            if !is_exact && !is_alias {
+                return false;
+            }
+            let cur_alias_cf = custom_field_ci(&current_settings.custom_fields, kt).unwrap_or("");
+            (is_exact && kt != canonical.as_str())
+                || (is_alias && kt != kt.to_ascii_lowercase().as_str())
+                || (v_trim != locked_val && v_trim != cur_alias_cf)
         });
         if cf_override {
             let d = format!("Non-admin attempted to override locked `{key}` via custom_fields");

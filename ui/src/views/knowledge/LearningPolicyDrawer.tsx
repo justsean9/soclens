@@ -175,6 +175,20 @@ export function LearningPolicyDrawer({
                 />
                 <span>Auto-Learn Grafana</span>
               </label>
+              <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                <input
+                  type="checkbox"
+                  disabled={!isAdmin}
+                  checked={Boolean(policy.auto_salesforce_learning_enabled)}
+                  onChange={(e) =>
+                    void onUpdatePolicy({
+                      ...policy,
+                      auto_salesforce_learning_enabled: e.target.checked,
+                    })
+                  }
+                />
+                <span>Auto-Learn Salesforce</span>
+              </label>
             </div>
           </section>
 

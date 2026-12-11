@@ -23,6 +23,9 @@ pub(crate) mod queue_v2_ops;
 pub(crate) mod queue_v2_validate;
 pub mod rbac;
 pub(crate) mod rbac_settings;
+pub mod salesforce;
+pub(crate) mod salesforce_store;
+pub(crate) mod salesforce_types;
 pub mod servicenow;
 pub(crate) mod servicenow_read;
 pub(crate) mod servicenow_types;
@@ -86,6 +89,12 @@ mod rbac_settings_hardening_tests;
 mod rbac_store_hardening_tests;
 #[cfg(test)]
 mod rbac_vault_alias_tests;
+#[cfg(test)]
+mod salesforce_hardening_tests;
+#[cfg(test)]
+mod salesforce_security_tests;
+#[cfg(test)]
+mod salesforce_tests;
 #[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]

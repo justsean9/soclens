@@ -96,6 +96,11 @@ fn blocks_all_mutating_write_and_admin_tools_from_registration_or_invocation() {
         "snow_update_incident",
         "snow_close_incident",
         "slack_post_message",
+        "sf_assign_case",
+        "create_salesforce_case",
+        "update_salesforce_case",
+        "assign_salesforce_case",
+        "add_salesforce_case_comment",
         "admin_write_settings",
         "admin_revoke_token",
         "db_drop_table",
@@ -197,9 +202,9 @@ fn scoped_registry_and_canonical_catalog_invariants_hold() {
     assert!(scoped.authorize_tool("splunk_search").is_ok());
     assert!(scoped.authorize_tool("osint_lookup_ioc").is_err());
 
-    // Full registry authorizes all 83 canonical read-only tools and lists them sorted
+    // Full registry authorizes all 88 canonical read-only tools and lists them sorted
     let full = ReadOnlyToolRegistry::new();
-    assert_eq!(full.len(), 83);
+    assert_eq!(full.len(), 88);
     assert_eq!(list_readonly_tools().len(), READONLY_TOOL_CATALOG.len());
     let listed = full.list_tools();
     assert!(listed.windows(2).all(|w| w[0].name < w[1].name));
