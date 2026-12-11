@@ -2,6 +2,7 @@
 import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/alertProviders";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
+import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import {
   buildTrioDevPreviewHandlers,
   DEV_PREVIEW_HEALTH_CARDS,
@@ -1030,6 +1031,7 @@ function installDevPreviewIpc(): void {
     convert_sigma: () => [],
     export_sigma_bulk: () => ({ total_rules: 1, exported_rules: 1, generated_files: [] }),
     dry_run_splunk_query: () => ({ ok: true, rows: 3 }),
+    ...buildSigmaStudioDevPreviewHandlers(),
     lookup_ioc_intel: (a) => ({ indicator: String(a.indicator ?? ""), kind: "ip", feeds: [] }),
     sync_connectors_now: () => 0,
     sync_connectors_detailed: () => ({ total_synced: 0, tenants_discovered: discoveredTenants.length, sources: [] }),

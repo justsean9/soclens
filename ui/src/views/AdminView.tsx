@@ -24,6 +24,7 @@ import { AdminSettingsPanel } from "./admin/AdminSettingsPanel";
 import { AiPolicyPanel } from "./admin/AiPolicyPanel";
 import { PersonasPanel } from "./admin/PersonasPanel";
 import { SigmaStudioPanel } from "./admin/SigmaStudioPanel";
+import { SigmaStudioWorkbench } from "./admin/SigmaStudioWorkbench";
 
 export function AdminView({
   bootstrap,
@@ -142,6 +143,7 @@ export function AdminView({
               <TabsTrigger value="admin_settings">5. Admin Settings &amp; DB Sync</TabsTrigger>
               <TabsTrigger value="branding">6. Interface Branding</TabsTrigger>
               <TabsTrigger value="personas">7. Personas Studio</TabsTrigger>
+              <TabsTrigger value="sigma_studio">8. Sigma Studio</TabsTrigger>
             </TabsList>
           </div>
 
@@ -360,6 +362,10 @@ export function AdminView({
               onRefreshPersonas={onRefreshPersonas}
               onStatus={onStatus}
             />
+          </TabsContent>
+
+          <TabsContent value="sigma_studio">
+            <SigmaStudioWorkbench onStatus={onStatus} />
           </TabsContent>
         </Tabs>
       </Card>
