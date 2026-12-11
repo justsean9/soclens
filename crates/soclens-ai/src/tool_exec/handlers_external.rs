@@ -1,7 +1,6 @@
-use super::handlers_core_extra::s1_empty_out;
 use super::helpers::{
-    arg_first_str, arg_limit, arg_str, blocked_out, err_out, not_configured_out, ok_out,
-    osint_api_keys, secret_str, verify_ssl_flag,
+    arg_limit, arg_str, blocked_out, err_out, not_configured_out, ok_out, osint_api_keys,
+    secret_str, verify_ssl_flag,
 };
 use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
@@ -9,11 +8,7 @@ use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
 use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_http_options;
 use soclens_connectors::recorded_future::RecordedFutureConnector;
-use soclens_connectors::sentinelone::{
-    build_s1_threat_timeline_payload, S1ActivityFilter, S1TenantScope, SentinelOneConnector,
-};
 use soclens_connectors::splunk::{validate_readonly_spl, SplunkConnector};
-use soclens_connectors::transport::{HttpJsonTransport, ReqwestTransport};
 use soclens_connectors::ConnectorError;
 use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
 use soclens_core::{AlertQueueItem, SigmaEmbedCard};
@@ -110,157 +105,6 @@ pub(crate) fn splunk_connector(params: &ChatTurnParams) -> Option<SplunkConnecto
     })
 }
 
-pub(crate) fn s1_connector(params: &ChatTurnParams) -> Option<SentinelOneConnector> {
-    let base = params.settings.s1_base_url.trim();
-    let tok = secret_str(params, &["s1_token", "s1_api_token"]);
-    if base.is_empty() || tok.is_empty() {
-        return None;
-    }
-    Some(SentinelOneConnector {
-        base_url: base.to_string(),
-        api_token: tok,
-        verify_ssl: params.settings.s1_verify_ssl,
-    })
-}
-
-pub(crate) fn s1_reqwest_transport(
-    params: &ChatTurnParams,
-    conn: &SentinelOneConnector,
-) -> ReqwestTransport {
-    let (ca_bundle, https_proxy) = connector_http_options(params);
-    ReqwestTransport {
-        verify_ssl: conn.verify_ssl,
-        ca_bundle: ca_bundle.map(str::to_string),
-        https_proxy: https_proxy.map(str::to_string),
-        timeout_secs: 30,
-        allow_loopback_http: true,
-    }
-}
-
-/// Resolve SentinelOne site IDs for `active_tenant` (fails closed on zero matching sites).
-pub(crate) async fn resolve_s1_tenant_site_ids(
-    conn: &SentinelOneConnector,
-    active_tenant: &str,
-    tx: &dyn HttpJsonTransport,
-) -> Result<S1TenantScope, ConnectorError> {
-    conn.resolve_tenant_site_scope(active_tenant, tx).await
-}
-
-pub(crate) fn s1_map_err(summary: &str, err: ConnectorError) -> ToolExecutionOutput {
-    match err {
-        ConnectorError::GuardBlocked(r) => blocked_out(format!("{summary}: {r}"), r),
-        ConnectorError::NotConfigured(d) => not_configured_out("SentinelOne", &d),
-        other => err_out(summary, other),
-    }
-}
-
-pub(crate) async fn execute_external_tool(
-    params: &ChatTurnParams,
-    tool_name: &str,
-    args: &Value,
-) -> ToolExecutionOutput {
-    execute_external_tool_inner(params, tool_name, args, None).await
-}
-
-#[allow(dead_code)]
-pub(crate) async fn execute_external_tool_with_s1_transport(
-    params: &ChatTurnParams,
-    tool_name: &str,
-    args: &Value,
-    s1_tx: &dyn HttpJsonTransport,
-) -> ToolExecutionOutput {
-    execute_external_tool_inner(params, tool_name, args, Some(s1_tx)).await
-}
-
-async fn run_s1_threat_timeline(
-    params: &ChatTurnParams,
-    args: &Value,
-    s1_tx_override: Option<&dyn HttpJsonTransport>,
-) -> ToolExecutionOutput {
-    let tid = arg_first_str(args, &["threat_id", "id"]);
-    if tid.chars().any(char::is_control) {
-        return blocked_out(
-            "Blocked invalid SentinelOne threat_id",
-            "control characters rejected",
-        );
-    }
-    let Some(c) = s1_connector(params) else {
-        return not_configured_out("SentinelOne", "console URL or token required");
-    };
-    let default_tx = s1_reqwest_transport(params, &c);
-    let tx: &dyn HttpJsonTransport = s1_tx_override.unwrap_or(&default_tx);
-    let scope = match resolve_s1_tenant_site_ids(&c, &params.tenant_id, tx).await {
-        Ok(s) => s,
-        Err(e) => return s1_map_err("SentinelOne failed", e),
-    };
-    if scope.no_matching_sites {
-        return s1_empty_out(
-            "Fetched 0 SentinelOne threat timeline event(s)",
-            json!({ "count": 0, "threats": [], "activities": [], "notes": [], "timeline": [] }),
-        );
-    }
-    let limit = arg_limit(args, 15);
-    let raw_threats = match c
-        .fetch_threats_for_sites_with_transport(
-            "ws_default",
-            limit,
-            &scope.site_ids,
-            &scope.site_tenant_map,
-            tx,
-        )
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => return s1_map_err("SentinelOne failed", e),
-    };
-    if !tid.is_empty()
-        && raw_threats
-            .iter()
-            .any(|t| t.external_id == tid && !tenant_matches_scope(&t.tenant_id, &params.tenant_id))
-    {
-        return blocked_out(
-            "Blocked cross-tenant SentinelOne threat timeline access",
-            "Requested threat is outside the active tenant scope.",
-        );
-    }
-    let threats: Vec<_> = filter_threats_for_tenant(raw_threats, &params.tenant_id)
-        .into_iter()
-        .filter(|t| tid.is_empty() || t.external_id == tid)
-        .collect();
-    let act_filter = S1ActivityFilter {
-        threat_ids: if tid.is_empty() {
-            Vec::new()
-        } else {
-            vec![tid.clone()]
-        },
-        site_ids: scope.site_ids.clone(),
-        activity_types: Vec::new(),
-        limit: Some(limit),
-    };
-    let activities = match c.fetch_activities_with_transport(&act_filter, tx).await {
-        Ok(a) => scope.filter_activities(&params.tenant_id, a),
-        Err(e) => return s1_map_err("SentinelOne threat activities failed", e),
-    };
-    let notes = if !tid.is_empty() {
-        match c.list_threat_notes_with_transport(&tid, tx).await {
-            Ok(n) => n,
-            Err(e) => return s1_map_err("SentinelOne threat notes failed", e),
-        }
-    } else {
-        Vec::new()
-    };
-    let payload = build_s1_threat_timeline_payload(&threats, &activities, &notes, &tid);
-    ok_out(
-        format!(
-            "Fetched SentinelOne timeline: {} threat(s), {} activity(ies), {} note(s)",
-            threats.len(),
-            activities.len(),
-            notes.len()
-        ),
-        payload,
-    )
-}
-
 fn rf_alerts_out(
     label: &str,
     res: Result<Vec<AlertQueueItem>, ConnectorError>,
@@ -284,11 +128,10 @@ fn osint_blocked_out(summary: String, result_json: Value) -> ToolExecutionOutput
     }
 }
 
-async fn execute_external_tool_inner(
+pub(crate) async fn execute_external_tool(
     params: &ChatTurnParams,
     tool_name: &str,
     args: &Value,
-    s1_tx_override: Option<&dyn HttpJsonTransport>,
 ) -> ToolExecutionOutput {
     let (ca_bundle, https_proxy) = connector_http_options(params);
     match tool_name {
@@ -464,7 +307,6 @@ async fn execute_external_tool_inner(
                 Err(e) => blocked_out(format!("SPL blocked: {e}"), e),
             }
         }
-        "s1_get_threat_timeline" => run_s1_threat_timeline(params, args, s1_tx_override).await,
         "sigma_convert_rule" => {
             let yaml = arg_str(args, "yaml");
             match convert_sigma_yaml(&yaml, &params.sigma_profile) {

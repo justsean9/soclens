@@ -3,215 +3,28 @@
 pub mod client;
 pub mod deep_visibility;
 pub mod models;
+pub mod retry;
+pub mod scope;
+pub mod threats;
 
 pub use client::*;
 pub use deep_visibility::*;
 pub use models::*;
+pub use retry::*;
+pub use scope::*;
+pub use threats::*;
 
 use self::client::Res;
-use self::models::{join_clean_csv, rstr};
-use crate::email_util::redact_json_value;
+use self::models::join_clean_csv;
 use crate::http_client::validate_and_encode_path_segment;
-use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
+use crate::provider::CloseoutWritebackResult;
 use crate::splunk::notes::MAX_ALERT_NOTE_BYTES;
 use crate::transport::HttpJsonTransport;
 use crate::ConnectorError;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::{json, Value};
-use soclens_core::redaction::redact_secrets;
-use soclens_core::{
-    AlertNote, AlertQueueItem, AlertSource, EndpointEvidence, EvidenceFact,
-    NormalizedAlertEvidence, NormalizedObservable,
-};
+use soclens_core::{AlertNote, AlertQueueItem};
 use std::collections::HashMap;
-
-pub fn parse_s1_threat_row(
-    row: &Value,
-    workspace_id: &str,
-    site_tenant_map: &HashMap<String, String>,
-) -> AlertQueueItem {
-    let id = match rstr(row, &["/id"]) {
-        s if s.is_empty() => "unknown".into(),
-        s => s,
-    };
-    let title = match rstr(row, &["/threatInfo/threatName", "/title"]) {
-        s if s.is_empty() => "SentinelOne Threat".into(),
-        s => s,
-    };
-    let site_id = rstr(
-        row,
-        &[
-            "/agentRealtimeInfo/siteId",
-            "/agentDetectionInfo/siteId",
-            "/siteId",
-        ],
-    );
-    let site_name = rstr(
-        row,
-        &[
-            "/agentRealtimeInfo/siteName",
-            "/agentDetectionInfo/siteName",
-            "/siteName",
-        ],
-    );
-    let tenant_id = site_tenant_map
-        .get(&site_id)
-        .or_else(|| site_tenant_map.get(&site_name))
-        .cloned()
-        .or_else(|| (!site_name.is_empty()).then_some(site_name.clone()))
-        .unwrap_or_else(|| "global".into());
-
-    let confidence = rstr(row, &["/threatInfo/confidenceLevel", "/confidenceLevel"]).to_lowercase();
-    let severity = match confidence.as_str() {
-        "malicious" | "critical" => "critical",
-        "suspicious" | "high" => "high",
-        "medium" | "moderate" => "medium",
-        "low" => "low",
-        _ => "high",
-    }
-    .to_string();
-
-    let mut entities = Vec::new();
-    for ptr in [
-        "/agentRealtimeInfo/agentComputerName",
-        "/agentDetectionInfo/agentIpV4",
-        "/agentDetectionInfo/agentLastLoggedInUserName",
-        "/threatInfo/sha256",
-        "/threatInfo/sha1",
-    ] {
-        let val = rstr(row, &[ptr]);
-        if !val.is_empty() && !entities.iter().any(|e| e == &val) {
-            entities.push(val);
-        }
-    }
-
-    let classification = rstr(row, &["/threatInfo/classification"]);
-    let file_path = rstr(row, &["/threatInfo/filePath"]);
-    let summary = match (classification.is_empty(), file_path.is_empty()) {
-        (false, false) => format!("{classification} — {file_path}"),
-        (false, true) => classification.clone(),
-        (true, false) => file_path.clone(),
-        (true, true) => "Synced from SentinelOne Singularity Threats API".into(),
-    };
-
-    let occurred_at = row
-        .pointer("/threatInfo/createdAt")
-        .or_else(|| row.get("createdAt"))
-        .and_then(|v| v.as_str())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now);
-
-    let hostname = rstr(row, &["/agentRealtimeInfo/agentComputerName"]);
-    let sha256 = rstr(row, &["/threatInfo/sha256"]);
-    let sha1 = rstr(row, &["/threatInfo/sha1"]);
-    let net_status = rstr(row, &["/agentRealtimeInfo/agentNetworkStatus"]);
-    let is_isolated = net_status.eq_ignore_ascii_case("disconnected")
-        || net_status.eq_ignore_ascii_case("isolated");
-    let cmdline = rstr(row, &["/threatInfo/maliciousProcessArguments"]);
-    let endpoint_ev = EndpointEvidence {
-        hostname: hostname.clone(),
-        agent_id: rstr(row, &["/agentRealtimeInfo/agentId"]),
-        os_name: rstr(row, &["/agentRealtimeInfo/agentOsName"]),
-        site_name: site_name.clone(),
-        username: rstr(row, &["/agentDetectionInfo/agentLastLoggedInUserName"]),
-        process_name: rstr(row, &["/threatInfo/originatorProcess"]),
-        parent_process: cmdline.clone(),
-        command_line: cmdline,
-        file_path: file_path.clone(),
-        sha256: sha256.clone(),
-        sha1,
-        mitigation_status: rstr(row, &["/threatInfo/mitigationStatus"]),
-        classification: classification.clone(),
-        network_status: net_status,
-        is_isolated,
-    };
-    let mut observables = Vec::new();
-    if !hostname.is_empty() {
-        observables.push(NormalizedObservable {
-            kind: "host".into(),
-            value: hostname.clone(),
-            role: "endpoint".into(),
-            reputation: "unknown".into(),
-            detail: site_name,
-        });
-    }
-    if !sha256.is_empty() {
-        observables.push(NormalizedObservable {
-            kind: "sha256".into(),
-            value: sha256.clone(),
-            role: "binary".into(),
-            reputation: "malicious".into(),
-            detail: file_path,
-        });
-    }
-    let facts = vec![
-        EvidenceFact {
-            label: "Tenant".into(),
-            value: tenant_id.clone(),
-            group: "overview".into(),
-        },
-        EvidenceFact {
-            label: "Classification".into(),
-            value: classification.clone(),
-            group: "endpoint".into(),
-        },
-        EvidenceFact {
-            label: "Mitigation".into(),
-            value: endpoint_ev.mitigation_status.clone(),
-            group: "endpoint".into(),
-        },
-    ];
-    let fp_key = if !sha256.is_empty() {
-        sha256.as_str()
-    } else {
-        title.as_str()
-    };
-    let fingerprint = compute_alert_fingerprint(
-        &AlertSource::SentinelOne,
-        &tenant_id,
-        &[&hostname, fp_key, &classification],
-    );
-    let status = match rstr(row, &["/threatInfo/incidentStatus"]).to_lowercase() {
-        s if s.is_empty() => "unresolved".into(),
-        s => s,
-    };
-    let disposition = match rstr(row, &["/threatInfo/analystVerdict"]).to_lowercase() {
-        d if d.is_empty() => "undefined".into(),
-        d => d,
-    };
-
-    AlertQueueItem {
-        id: format!("s1_{id}"),
-        workspace_id: workspace_id.to_string(),
-        source: AlertSource::SentinelOne,
-        external_id: id,
-        title,
-        severity,
-        status,
-        disposition,
-        assignee: String::new(),
-        tenant_id,
-        entities,
-        summary,
-        raw_json: redact_json_value(row),
-        occurred_at,
-        updated_at: Utc::now(),
-        unread: true,
-        source_label: "SentinelOne".into(),
-        source_category: "edr".into(),
-        evidence: Some(NormalizedAlertEvidence {
-            ui_card_type: "endpoint_process".into(),
-            email: None,
-            endpoint: Some(endpoint_ev),
-            network: None,
-            facts,
-            observables,
-        }),
-        fingerprint,
-        ..AlertQueueItem::default()
-    }
-}
 
 impl SentinelOneConnector {
     pub async fn fetch_threats(
@@ -269,8 +82,15 @@ impl SentinelOneConnector {
         site_tenant_map: &HashMap<String, String>,
         tx: &dyn HttpJsonTransport,
     ) -> Res<Vec<AlertQueueItem>> {
-        self.fetch_threats_for_sites_with_transport(workspace_id, limit, &[], site_tenant_map, tx)
-            .await
+        self.fetch_threats_filtered_with_transport(
+            workspace_id,
+            limit,
+            &[],
+            &[],
+            site_tenant_map,
+            tx,
+        )
+        .await
     }
 
     pub async fn fetch_threats_for_sites_with_transport(
@@ -281,10 +101,34 @@ impl SentinelOneConnector {
         site_tenant_map: &HashMap<String, String>,
         tx: &dyn HttpJsonTransport,
     ) -> Res<Vec<AlertQueueItem>> {
+        self.fetch_threats_filtered_with_transport(
+            workspace_id,
+            limit,
+            &[],
+            site_ids,
+            site_tenant_map,
+            tx,
+        )
+        .await
+    }
+
+    /// Fetch SentinelOne threats optionally filtered by `ids` and `siteIds` (validated via CSV guard).
+    pub async fn fetch_threats_filtered_with_transport(
+        &self,
+        workspace_id: &str,
+        limit: usize,
+        threat_ids: &[String],
+        site_ids: &[String],
+        site_tenant_map: &HashMap<String, String>,
+        tx: &dyn HttpJsonTransport,
+    ) -> Res<Vec<AlertQueueItem>> {
         let mut query = vec![
             ("sortBy".into(), "createdAt".into()),
             ("sortOrder".into(), "desc".into()),
         ];
+        if let Some(csv) = join_clean_csv(threat_ids, "ids")? {
+            query.push(("ids".into(), csv));
+        }
         if let Some(csv) = join_clean_csv(site_ids, "siteIds")? {
             query.push(("siteIds".into(), csv));
         }
@@ -366,7 +210,7 @@ impl SentinelOneConnector {
         ] {
             let _ = self.post_s1_json(path, payload, tx).await?;
         }
-        let clean_note = redact_secrets(note.trim());
+        let clean_note = self.scrub_text(note.trim());
         if !clean_note.is_empty() {
             let _ = self
                 .post_s1_json(
@@ -454,7 +298,7 @@ impl SentinelOneConnector {
                 "SentinelOne note text exceeds 10,000 byte limit.".into(),
             ));
         }
-        let clean_text = redact_secrets(raw_text);
+        let clean_text = self.scrub_text(raw_text);
         if clean_text.len() > MAX_ALERT_NOTE_BYTES {
             return Err(ConnectorError::GuardBlocked(
                 "SentinelOne note text exceeds 10,000 byte limit.".into(),

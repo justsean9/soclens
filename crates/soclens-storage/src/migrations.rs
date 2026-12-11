@@ -168,6 +168,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     )",
     "CREATE TABLE IF NOT EXISTS containment_blocks (
         id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'default',
+        tenant_id TEXT NOT NULL DEFAULT 'global',
         action_id TEXT NOT NULL,
         provider TEXT NOT NULL,
         target TEXT NOT NULL,
@@ -207,6 +209,8 @@ const SQLITE_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN status_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN disposition_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN notes_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE containment_blocks ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'",
+    "ALTER TABLE containment_blocks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'",
 ];
 
 const POSTGRES_ALTER_COLUMNS: &[&str] = &[
@@ -231,6 +235,15 @@ const POSTGRES_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS status_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS disposition_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS notes_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default'",
+    "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'global'",
+];
+
+const POST_ALTER_INDEX_STATEMENTS: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_status ON containment_blocks (workspace_id, tenant_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_provider_target ON containment_blocks (workspace_id, tenant_id, provider, target)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_rule_id ON containment_blocks (workspace_id, tenant_id, provider, external_rule_id)",
+    "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_expires ON containment_blocks (workspace_id, tenant_id, status, expires_at)",
 ];
 
 const BACKFILL_STATEMENTS: &[&str] = &[
@@ -263,12 +276,18 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
             for &stmt in BACKFILL_STATEMENTS {
                 sqlx::query(stmt).execute(sq).await?;
             }
+            for &stmt in POST_ALTER_INDEX_STATEMENTS {
+                sqlx::query(stmt).execute(sq).await?;
+            }
         }
         DbPool::Postgres(pg) => {
             for &stmt in POSTGRES_ALTER_COLUMNS {
                 sqlx::query(stmt).execute(pg).await?;
             }
             for &stmt in BACKFILL_STATEMENTS {
+                sqlx::query(stmt).execute(pg).await?;
+            }
+            for &stmt in POST_ALTER_INDEX_STATEMENTS {
                 sqlx::query(stmt).execute(pg).await?;
             }
         }

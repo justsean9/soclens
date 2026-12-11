@@ -128,6 +128,9 @@ pub(crate) fn build_create_record_payload(
             "ServiceNow short_description cannot be empty.".into(),
         ));
     }
+    validate_opt_scale_digit(req.impact.as_deref(), "impact")?;
+    validate_opt_scale_digit(req.urgency.as_deref(), "urgency")?;
+    validate_opt_scale_digit(req.priority.as_deref(), "priority")?;
     let mut map = Map::new();
     map.insert(
         "short_description".into(),
@@ -216,7 +219,10 @@ pub(crate) fn build_create_record_payload(
     Ok(Value::Object(map))
 }
 
-fn validate_opt_scale_digit(opt: Option<&str>, field: &str) -> Result<(), ConnectorError> {
+pub(crate) fn validate_opt_scale_digit(
+    opt: Option<&str>,
+    field: &str,
+) -> Result<(), ConnectorError> {
     let Some(v) = opt.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };

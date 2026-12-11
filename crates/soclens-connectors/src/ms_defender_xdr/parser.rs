@@ -52,7 +52,7 @@ pub fn parse_defender_incident_row(
     ));
     let sev = p(&["/severity"]).to_ascii_lowercase();
     let severity = match sev.as_str() {
-        "high" | "low" => sev,
+        "critical" | "high" | "low" => sev,
         "informational" => "info".into(),
         _ => "medium".into(),
     };
@@ -124,5 +124,37 @@ pub fn parse_defender_incident_row(
         }),
         fingerprint: fp,
         ..AlertQueueItem::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_defender_incident_row_maps_critical_and_other_severities() {
+        for (raw, expected) in [
+            ("critical", "critical"),
+            ("Critical", "critical"),
+            ("high", "high"),
+            ("medium", "medium"),
+            ("low", "low"),
+            ("informational", "info"),
+            ("unknown", "medium"),
+        ] {
+            let row = json!({
+                "id": "inc-100",
+                "displayName": "Test Incident",
+                "severity": raw,
+                "status": "active",
+                "classification": "truePositive"
+            });
+            let alert = parse_defender_incident_row(&row, "ws_1", "tenant-a");
+            assert_eq!(
+                alert.severity, expected,
+                "expected Defender severity {raw:?} -> {expected:?}"
+            );
+        }
     }
 }

@@ -131,48 +131,50 @@ pub fn build_effective_profile(
 
     // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
     for row in db_admin_rows {
-        let key = row.key.trim();
+        let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
-        view.db_controlled_keys.insert(key.to_string());
+        view.db_controlled_keys.insert(key.clone());
         if row.locked_for_analysts {
-            view.locked_keys.insert(key.to_string());
+            view.locked_keys.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
             view.updated_by
-                .insert(key.to_string(), row.updated_by.trim().to_string());
+                .insert(key.clone(), row.updated_by.trim().to_string());
         }
         let val = row.value_text.trim();
         if !val.is_empty() {
-            view.values.insert(key.to_string(), val.to_string());
+            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key.to_string(), src.to_string());
+            view.sources.insert(key, src.to_string());
         }
     }
 
     // 2. Overlay local profile values for keys that are NOT locked by db_admin
     // (including locked rows whose administrator-enforced value is intentionally empty).
-    for (k, v) in local_profile {
-        let key = k.trim();
+    let mut local_entries: Vec<(&String, &String)> = local_profile.iter().collect();
+    local_entries.sort_by_key(|(a, _)| *a);
+    for (k, v) in local_entries {
+        let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
         if key.is_empty() || val.is_empty() {
             continue;
         }
-        if view.locked_keys.contains(key) {
+        if view.locked_keys.contains(&key) {
             continue;
         }
-        view.values.insert(key.to_string(), val.to_string());
+        view.values.insert(key.clone(), val.to_string());
         let src = if is_pam_reference(val) {
             "pam_ref"
         } else {
             "settings_file"
         };
-        view.sources.insert(key.to_string(), src.to_string());
+        view.sources.insert(key, src.to_string());
     }
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
@@ -181,22 +183,22 @@ pub fn build_effective_profile(
         if !row.locked_for_analysts {
             continue;
         }
-        let key = row.key.trim();
+        let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
         let val = row.value_text.trim();
         if val.is_empty() {
-            view.values.remove(key);
-            view.sources.insert(key.to_string(), "db_admin".to_string());
+            view.values.remove(&key);
+            view.sources.insert(key, "db_admin".to_string());
         } else {
-            view.values.insert(key.to_string(), val.to_string());
+            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key.to_string(), src.to_string());
+            view.sources.insert(key, src.to_string());
         }
     }
 
@@ -223,21 +225,22 @@ pub fn build_effective_profile(
     }
     // Also fill dynamic per-instance Grafana secret keys from vault/PAM, respecting locks.
     for (k, v) in vault_secrets {
-        let key = k.trim();
+        let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
         if val.is_empty()
-            || !is_grafana_instance_secret_key(key)
-            || view.locked_keys.contains(key)
-            || view.values.contains_key(key)
+            || !is_grafana_instance_secret_key(&key)
+            || view.locked_keys.contains(&key)
+            || view.values.contains_key(&key)
         {
             continue;
         }
-        view.values.insert(key.to_string(), val.to_string());
+        view.values.insert(key.clone(), val.to_string());
         let src = existing_secret_sources
-            .get(key)
+            .get(&key)
+            .or_else(|| existing_secret_sources.get(k.trim()))
             .cloned()
             .unwrap_or_else(|| "vault".to_string());
-        view.sources.insert(key.to_string(), src);
+        view.sources.insert(key, src);
     }
 
     view
@@ -433,11 +436,10 @@ pub fn apply_effective_to_runtime(
     // Never allow local clear_keys to clear keys currently supplied/locked by db_admin!
     let safe_cleared: Vec<String> = cleared_keys
         .iter()
-        .filter(|k| {
-            let clean = k.trim();
-            !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|clean| {
+            !clean.is_empty() && !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
         })
-        .cloned()
         .collect();
 
     if !eff.values.is_empty() || !safe_cleared.is_empty() {
@@ -450,7 +452,7 @@ pub fn apply_effective_to_runtime(
         secret_sources.insert(k, src);
     }
     for k in &safe_cleared {
-        secret_sources.remove(k.trim());
+        secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);

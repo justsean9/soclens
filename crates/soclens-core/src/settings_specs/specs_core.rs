@@ -335,7 +335,7 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "workspace",
         "Protected Email Domains",
         "",
-        "Comma/newline-separated protected domains (and subdomains) excluded from automated email sender/domain blocking.",
+        "Comma/newline-separated protected domains (and subdomains) excluded from automated email sender/domain blocking. Internationalized domain names (IDNs) require ASCII punycode (xn--...).",
     ),
     text(
         "max_ip_block_duration_days",

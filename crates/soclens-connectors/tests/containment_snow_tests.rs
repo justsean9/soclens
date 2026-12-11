@@ -101,6 +101,37 @@ fn containment_guard_cidr_math_allowlists_email_fqdn_and_duration() {
     assert!(ip_matches_cidr(rfc3849, "2001:db8::/32").unwrap());
     assert!(ip_matches_cidr("10.20.30.40".parse().unwrap(), "10.0.0.0/8").unwrap());
 
+    // MEDIUM-3: Strict IPv4 vs ::ffff:x.x.x.x symmetry across ALL IPv4 & IPv6 CIDRs (including < /96)
+    let v4_dns: IpAddr = "8.8.8.8".parse().unwrap();
+    let v6_mapped_dns: IpAddr = "::ffff:8.8.8.8".parse().unwrap();
+    for (cidr, expected) in [
+        ("0.0.0.0/0", true),
+        ("8.8.8.0/24", true),
+        ("1.1.1.0/24", false),
+        ("::/0", false),
+        ("::/64", false),
+        ("::ffff:0:0/80", false),
+        ("::ffff:0:0/96", true),
+        ("::ffff:8.8.8.0/120", true),
+        ("2001:4860::/32", false),
+    ] {
+        assert_eq!(
+            ip_matches_cidr(v4_dns, cidr).unwrap(),
+            expected,
+            "v4_dns against {cidr}"
+        );
+        assert_eq!(
+            ip_matches_cidr(v6_mapped_dns, cidr).unwrap(),
+            expected,
+            "v6_mapped_dns symmetry against {cidr}"
+        );
+    }
+    // MEDIUM-3: 6to4 embedded IPv4 matches IPv4 CIDRs as defense-in-depth
+    let six_to_four_1111: IpAddr = "2002:0101:0101::1".parse().unwrap();
+    assert!(ip_matches_cidr(six_to_four_1111, "1.1.1.0/24").unwrap());
+    assert!(!ip_matches_cidr(six_to_four_1111, "8.8.8.0/24").unwrap());
+    assert!(ip_matches_cidr(six_to_four_1111, "2002::/16").unwrap());
+
     // validate_containment_ip: allow public DNS IPs, block non-public/obfuscated/protected/malformed allowlist
     let prot_cidrs = vec!["1.1.1.0/24".into(), "2606:4700:4700::/48".into()];
     assert_eq!(
@@ -120,9 +151,18 @@ fn containment_guard_cidr_math_allowlists_email_fqdn_and_duration() {
         "::ffff:1.1.1.1",
         "2606:4700:4700::1111",
         "192.0.2.1",
+        "192.88.99.1",
+        "::ffff:192.88.99.1",
         "198.51.100.1",
         "203.0.113.1",
         "2001:db8::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2002:0101:0101::1",
+        "2002:0808:0808::1",
+        "3fff::1",
+        "3fff:0fff::1",
         "10.0.0.1",
         "172.16.0.1",
         "192.168.1.1",
@@ -343,14 +383,17 @@ async fn wazuh_guard_extracts_all_ip_pointers_and_blocks_protected_or_missing() 
     cfg.manager_password = "wazuh-mock-pass-01".into();
     let c = WazuhConnector::new(cfg);
 
+    let sent_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sent_c = sent_bodies.clone();
     let mock = MockJsonTransport::new();
-    mock.set_handler(|req| {
+    mock.set_handler(move |req| {
         if req.method == HttpMethod::Post
             && req.url.ends_with("/security/user/authenticate?raw=true")
         {
             return Ok(TransportResponse::new(200, "mock-jwt-01"));
         }
         if req.method == HttpMethod::Put && req.url.contains("/active-response?agents_list=007") {
+            sent_c.lock().unwrap().push(req_json(req));
             return ok_json(
                 200,
                 json!({"data":{"affected_items":["007"],"total_failed_items":0},"error":0}),
@@ -360,29 +403,83 @@ async fn wazuh_guard_extracts_all_ip_pointers_and_blocks_protected_or_missing() 
     });
 
     let prot = vec!["1.1.1.0/24".into()];
-    // Blocked before auth/PUT across all 4 pointers + missing IP + malformed allowlist
+    // Blocked before auth/PUT across all 4 pointers + non-string scalars + conflicts + missing IP + malformed allowlist
     for bad_alert in [
         Some(json!({"data": {"srcip": "1.1.1.1"}})),
         Some(json!({"data": {"src_ip": "192.0.2.10"}})),
         Some(json!({"srcip": "10.0.0.5"})),
         Some(json!({"target_ip": "010.0.0.1"})),
+        Some(json!({"data": {"srcip": 2130706433}})),
+        Some(json!({"data": {"src_ip": true}})),
+        Some(json!({"srcip": ["8.8.8.8"]})),
+        Some(json!({"target_ip": {"ip": "8.8.8.8"}})),
+        Some(json!({"data": {"srcip": "8.8.8.8"}, "srcip": "10.0.0.1"})),
+        Some(json!({"data": {"srcip": "8.8.8.8", "src_ip": "1.1.1.1"}})),
+        Some(json!({"data": {"srcip": "8.8.8.8"}, "target_ip": "9.9.9.9"})),
+        Some(json!({"data": {"srcip": "2002:0101:0101::1"}})),
+        Some(json!({})),
         None,
     ] {
-        assert!(is_guard(
-            c.trigger_active_response_with_guard_and_transport(
-                "007",
-                "!firewall-drop",
-                bad_alert,
-                &prot,
-                &mock
-            )
-            .await
-        ));
+        assert!(
+            is_guard(
+                c.trigger_active_response_with_guard_and_transport(
+                    "007",
+                    "firewall-drop",
+                    bad_alert,
+                    &prot,
+                    &mock
+                )
+                .await
+            ),
+            "expected GuardBlocked for bad_alert"
+        );
     }
+
+    // Unallowlisted commands (including custom !scripts and non-IP commands) blocked by default
+    for bad_cmd in [
+        "!firewall-drop",
+        "disable-account",
+        "restart-wazuh",
+        "!iptables-reject",
+        "!nftables-ban",
+        "!ban-host",
+        "!nullroute",
+        "!",
+        "bad;cmd",
+        "",
+    ] {
+        assert!(
+            is_guard(
+                c.trigger_active_response_guarded_with_transport(
+                    "007",
+                    bad_cmd,
+                    Some(json!({"target_ip": "8.8.8.8"})),
+                    &prot,
+                    &[],
+                    &mock,
+                )
+                .await
+            ),
+            "expected GuardBlocked for command {bad_cmd:?}"
+        );
+    }
+    // Malformed admin allowlist entry fails closed even when requested command is valid
+    assert!(is_guard(
+        c.trigger_active_response_guarded_with_transport(
+            "007",
+            "firewall-drop",
+            Some(json!({"target_ip": "8.8.8.8"})),
+            &prot,
+            &["firewall-drop".into(), "bad;entry".into()],
+            &mock,
+        )
+        .await
+    ));
+    // Malformed protected CIDR fails closed
     assert!(is_guard(
         c.trigger_active_response_with_guard_and_transport(
             "007",
-            "!firewall-drop",
+            "firewall-drop",
             Some(json!({"target_ip": "8.8.8.8"})),
             &["bad-cidr".into()],
             &mock,
@@ -391,18 +488,59 @@ async fn wazuh_guard_extracts_all_ip_pointers_and_blocks_protected_or_missing() 
     ));
     assert!(mock.recorded_requests().is_empty());
 
-    // Allowed public IP via `/target_ip` succeeds
+    // Allowed public IP via consistent multi-pointer mapped IPv6 succeeds with minimal sanitized alert body
     let ok = c
-        .trigger_active_response_with_guard_and_transport(
+        .trigger_active_response_guarded_with_transport(
             "007",
             "firewall-drop",
-            Some(json!({"target_ip": "8.8.8.8"})),
+            Some(json!({
+                "data": {"srcip": "::ffff:8.8.8.8", "raw_secret": "sensitive-alert-field-must-be-dropped"},
+                "target_ip": "8.8.8.8",
+                "smuggled_key": "must-be-dropped"
+            })),
             &prot,
+            &[],
             &mock,
         )
         .await
         .unwrap();
-    assert!(ok.synced && ok.upstream_action == "active_response_block");
+    assert!(ok.writeback.synced && ok.writeback.upstream_action == "active_response_block");
+    assert_eq!(ok.canonical_ip, "8.8.8.8");
+    assert_eq!(ok.command, "firewall-drop");
+
+    // Admin-configured allowlist permits explicit custom command with custom=true
+    let custom_allowed = vec!["firewall-drop".into(), "!custom-ip-block".into()];
+    let ok_custom = c
+        .trigger_active_response_guarded_with_transport(
+            "007",
+            "!custom-ip-block",
+            Some(json!({"srcip": "8.8.4.4"})),
+            &prot,
+            &custom_allowed,
+            &mock,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_custom.canonical_ip, "8.8.4.4");
+    assert_eq!(ok_custom.command, "!custom-ip-block");
+
+    let bodies = sent_bodies.lock().unwrap();
+    assert_eq!(
+        bodies[0],
+        json!({
+            "command": "firewall-drop",
+            "custom": false,
+            "alert": {"data": {"srcip": "8.8.8.8"}}
+        })
+    );
+    assert_eq!(
+        bodies[1],
+        json!({
+            "command": "!custom-ip-block",
+            "custom": true,
+            "alert": {"data": {"srcip": "8.8.4.4"}}
+        })
+    );
 }
 
 #[tokio::test]

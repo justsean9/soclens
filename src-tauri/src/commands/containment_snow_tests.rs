@@ -1,10 +1,14 @@
-//! Negative security & end-to-end tests for:
+//! End-to-end & negative security tests exercising `execute_provider_action_inner`
+//! and `execute_provider_action_with_transport` directly (no test-only dispatch shim):
 //! - Protected org allowlist / duration RBAC hardening (`is_privileged_setting_key` & `enforce_save_settings_rbac`)
-//! - `closeout_containment` (allowlist union/min, confirmation gates, verified identity, durable `containment_blocks`, audit redaction)
+//! - `closeout_containment` via `execute_provider_action_*` (allowlist union/min, confirmation gates,
+//!   verified identity, durable `(workspace_id, tenant_id)` `containment_blocks`, audit redaction)
 //! - ServiceNow `change_request` confirmation gate, payload fields, and `escalate_change` dispatch
 
-use crate::commands::closeout_containment::dispatch_containment_writeback_with_transport;
 use crate::commands::closeout_top25::dispatch_top25_writeback;
+use crate::commands::queue_v2::{
+    execute_provider_action_inner, execute_provider_action_with_transport,
+};
 use crate::commands::rbac::{is_privileged_setting_key, CallerRole};
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
 use crate::commands::top25_contract_tests::{hydrate_top25, synthetic_openai_key, TempDirGuard};
@@ -56,6 +60,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
         "protected_blocklist_cidrs",
         "protected_email_domains",
         "max_ip_block_duration_days",
+        "wazuh_allowed_active_response_commands",
     ] {
         assert!(
             is_privileged_setting_key(key),
@@ -72,12 +77,12 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     let base_prefs = state.preferences.lock().unwrap().clone();
     let base_branding = state.branding.lock().unwrap().clone();
 
-    // 1. Non-admin ADDING privileged setting in custom_fields denied even when admin_controlled_settings is empty.
     for (priv_key, priv_val) in [
         ("protected_blocklist_cidrs", "1.1.1.0/24"),
         ("protected_email_domains", "corp.example"),
         ("max_ip_block_duration_days", "365"),
         ("splunk_es_tenant_field", "custom_tenant"),
+        ("wazuh_allowed_active_response_commands", "!evil"),
     ] {
         let mut s_add = base_settings.clone();
         s_add.custom_fields.insert(priv_key.into(), priv_val.into());
@@ -100,7 +105,6 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
         );
     }
 
-    // Seed privileged key as admin, then drop back to Analyst and test MODIFY and REMOVE.
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
     {
         let mut s = state.settings.lock().unwrap();
@@ -145,7 +149,6 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     .unwrap_err()
     .contains("Permission denied"));
 
-    // Non-admin saving non-privileged custom_fields while keeping privileged key unchanged succeeds.
     let mut s_ok = state.settings.lock().unwrap().clone();
     s_ok.custom_fields
         .insert("soclens_timezone".into(), "UTC".into());
@@ -172,7 +175,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
 }
 
 #[tokio::test]
-async fn closeout_containment_enforces_allowlist_union_min_ttl_rbac_and_persists_blocks() {
+async fn closeout_containment_via_execute_provider_action_enforces_guards_and_persists_blocks() {
     let (_dir, st) = setup_state("containment_e2e").await;
     let tok = synthetic_openai_key();
     {
@@ -194,8 +197,6 @@ async fn closeout_containment_enforces_allowlist_union_min_ttl_rbac_and_persists
         rows.push(admin_row("max_ip_block_duration_days", "14"));
     }
 
-    let settings = st.settings.lock().unwrap().clone();
-    let secrets = st.effective_secrets_snapshot().unwrap();
     let mock = MockJsonTransport::new();
     mock.set_handler(|req| {
         let u = req.url.as_str();
@@ -251,82 +252,110 @@ async fn closeout_containment_enforces_allowlist_union_min_ttl_rbac_and_persists
         title: "CF Block".into(),
         ..AlertQueueItem::default()
     };
+    let wz_prot_alert = AlertQueueItem {
+        id: "alert_wz_prot".into(),
+        source: AlertSource::Wazuh,
+        external_id: "wz-prot".into(),
+        raw_json: json!({"agent": {"id": "009"}, "data": {"srcip": "1.1.1.1"}}),
+        ..AlertQueueItem::default()
+    };
+    let wz_ok_alert = AlertQueueItem {
+        id: "alert_wz_ok".into(),
+        source: AlertSource::Wazuh,
+        external_id: "wz-ok".into(),
+        raw_json: json!({"agent": {"id": "009"}, "data": {"srcip": "8.8.8.8"}}),
+        ..AlertQueueItem::default()
+    };
+    let mde_alert = AlertQueueItem {
+        id: "alert_mde_1".into(),
+        source: AlertSource::MicrosoftDefenderXdr,
+        external_id: "mde-1".into(),
+        ..AlertQueueItem::default()
+    };
+    for alert in [&cf_alert, &wz_prot_alert, &wz_ok_alert, &mde_alert] {
+        queue_repo::upsert_queue_item(&st.storage.pool, alert)
+            .await
+            .unwrap();
+    }
 
-    // 1. Unverified "system" identity denied before network.
+    // 1. Unverified "system" identity denied directly by `execute_provider_action_inner` BEFORE network.
     st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
-    let denied = dispatch_containment_writeback_with_transport(
+    let denied_err = execute_provider_action_inner(
         &st,
-        &settings,
-        &secrets,
-        &cf_alert,
-        "block_ip",
-        "block",
-        Some(&json!({"ip": "8.8.8.8", "confirm_destructive": true})),
-        Some(&mock),
+        "alert_cf_1".into(),
+        "block_ip".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "block".into(),
+        Some(false),
+        Some(json!({"ip": "8.8.8.8", "confirm_destructive": true})),
     )
     .await
-    .unwrap();
-    assert!(!denied.0 && denied.1.contains("Permission denied"));
+    .unwrap_err();
+    assert!(denied_err.contains("Permission denied"));
 
-    // 2. Unconfirmed containment actions denied before network.
+    // 2. Unconfirmed containment action denied directly by `execute_provider_action_inner` BEFORE network.
     st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.containment".into());
-    let unconf = dispatch_containment_writeback_with_transport(
+    let unconf_err = execute_provider_action_inner(
         &st,
-        &settings,
-        &secrets,
-        &cf_alert,
-        "block_ip",
-        "block",
-        Some(&json!({"ip": "8.8.8.8"})),
-        Some(&mock),
+        "alert_cf_1".into(),
+        "block_ip".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "block".into(),
+        Some(false),
+        Some(json!({"ip": "8.8.8.8"})),
     )
     .await
-    .unwrap();
-    assert!(!unconf.0 && unconf.1.contains("explicit confirmation"));
+    .unwrap_err();
+    assert!(unconf_err.contains("explicit confirmation"));
 
-    // 3. Protected CIDRs from BOTH settings (1.1.1.0/24) and db_admin_rows (2606:4700:4700::/48) block before HTTP,
-    //    and strictest min duration (14) rejects 20 days.
+    // 3. Protected CIDRs from BOTH settings and db_admin_rows + strictest min duration (14) reject before HTTP.
     for extra in [
         json!({"ip": "1.1.1.1", "confirm_destructive": true}),
         json!({"ip": "2606:4700:4700::1111", "confirm_destructive": true}),
         json!({"ip": "8.8.8.8", "duration_days": 20, "confirm_destructive": true}),
     ] {
-        let res = dispatch_containment_writeback_with_transport(
+        let res = execute_provider_action_with_transport(
             &st,
-            &settings,
-            &secrets,
-            &cf_alert,
-            "block_ip",
-            "n",
-            Some(&extra),
+            "alert_cf_1".into(),
+            "block_ip".into(),
+            "closed".into(),
+            "true_positive".into(),
+            "n".into(),
+            Some(false),
+            Some(extra.clone()),
             Some(&mock),
         )
         .await
         .unwrap();
         assert!(
-            !res.0,
+            !res.upstream_synced,
             "expected containment block failure for {extra}: {}",
-            res.1
+            res.upstream_message
         );
     }
     assert!(mock.recorded_requests().is_empty());
 
-    // 4. Allowed CF block_ip persists durable block (with redacted reason) and unblock_ip resolves rule_id & marks unblocked.
-    let cf_ok = dispatch_containment_writeback_with_transport(
+    // 4. Allowed CF block_ip persists durable scoped block (redacted reason) and unblock_ip resolves & marks unblocked.
+    let cf_ok = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &cf_alert,
-        "block_ip",
-        &format!("Confirmed C2 {tok}"),
-        Some(&json!({"ip": "8.8.8.8", "duration_days": 7, "ticket_number": "CHG001", "confirm_destructive": true})),
+        "alert_cf_1".into(),
+        "block_ip".into(),
+        "closed".into(),
+        "true_positive".into(),
+        format!("Confirmed C2 {tok}"),
+        Some(false),
+        Some(json!({"ip": "8.8.8.8", "duration_days": 7, "ticket_number": "CHG001", "confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(cf_ok.0);
+    assert!(cf_ok.upstream_synced);
     let cf_rows = containment_blocks_repo::list_containment_blocks(
         &st.storage.pool,
+        "ws_default",
+        "global",
         Some("active"),
         Some("cloudflare"),
         10,
@@ -338,64 +367,65 @@ async fn closeout_containment_enforces_allowlist_union_min_ttl_rbac_and_persists
     assert_eq!(cf_rows[0].ticket_number, "CHG001");
     assert!(!cf_rows[0].reason.contains(&tok));
 
-    let cf_unblk = dispatch_containment_writeback_with_transport(
+    let cf_unblk = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &cf_alert,
-        "unblock_ip",
-        "False positive cleared",
-        Some(&json!({"ip": "8.8.8.8", "confirm_destructive": true})),
+        "alert_cf_1".into(),
+        "unblock_ip".into(),
+        "closed".into(),
+        "false_positive".into(),
+        "False positive cleared".into(),
+        Some(false),
+        Some(json!({"ip": "8.8.8.8", "confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(cf_unblk.0);
-    let cf_after = containment_blocks_repo::get_containment_block(&st.storage.pool, &cf_rows[0].id)
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(cf_unblk.upstream_synced);
+    let cf_after = containment_blocks_repo::get_containment_block(
+        &st.storage.pool,
+        "ws_default",
+        "global",
+        &cf_rows[0].id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(cf_after.status, "unblocked");
 
-    // 5. Wazuh active_response_block validates IP and persists block.
-    let wz_alert = AlertQueueItem {
-        id: "alert_wz_1".into(),
-        source: AlertSource::Wazuh,
-        external_id: "wz-1".into(),
-        raw_json: json!({"agent": {"id": "009"}, "data": {"srcip": "1.1.1.1"}}),
-        ..AlertQueueItem::default()
-    };
-    let wz_blk = dispatch_containment_writeback_with_transport(
+    // 5. Wazuh active_response_block rejects protected IP and persists canonical IP on allowed IP.
+    let wz_blk = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &wz_alert,
-        "active_response_block",
-        "Drop protected IP attempt",
-        Some(&json!({"confirm_destructive": true})),
+        "alert_wz_prot".into(),
+        "active_response_block".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "Drop protected IP attempt".into(),
+        Some(false),
+        Some(json!({"confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(!wz_blk.0);
+    assert!(!wz_blk.upstream_synced);
 
-    let mut wz_ok_alert = wz_alert.clone();
-    wz_ok_alert.raw_json = json!({"agent": {"id": "009"}, "data": {"srcip": "8.8.8.8"}});
-    let wz_ok = dispatch_containment_writeback_with_transport(
+    let wz_ok = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &wz_ok_alert,
-        "active_response_block",
-        "Drop external scanner",
-        Some(&json!({"confirm_destructive": true})),
+        "alert_wz_ok".into(),
+        "active_response_block".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "Drop external scanner".into(),
+        Some(false),
+        Some(json!({"confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(wz_ok.0);
+    assert!(wz_ok.upstream_synced);
     let wz_rows = containment_blocks_repo::list_containment_blocks(
         &st.storage.pool,
+        "ws_default",
+        "global",
         Some("active"),
         Some("wazuh"),
         10,
@@ -406,55 +436,54 @@ async fn closeout_containment_enforces_allowlist_union_min_ttl_rbac_and_persists
     assert_eq!(wz_rows[0].target, "8.8.8.8");
 
     // 6. Defender XDR email threat block enforces protected_email_domains union & unblocks cleanly.
-    let mde_alert = AlertQueueItem {
-        id: "alert_mde_1".into(),
-        source: AlertSource::MicrosoftDefenderXdr,
-        external_id: "mde-1".into(),
-        ..AlertQueueItem::default()
-    };
-    let mde_prot = dispatch_containment_writeback_with_transport(
+    let mde_prot = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &mde_alert,
-        "block_email_sender",
-        "Block partner",
-        Some(&json!({"target": "user@mail.partner.example.org", "confirm_destructive": true})),
+        "alert_mde_1".into(),
+        "block_email_sender".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "Block partner".into(),
+        Some(false),
+        Some(json!({"target": "user@mail.partner.example.org", "confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(!mde_prot.0);
+    assert!(!mde_prot.upstream_synced);
 
-    let mde_ok = dispatch_containment_writeback_with_transport(
+    let mde_ok = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &mde_alert,
-        "block_email_sender",
-        &format!("Block phish {tok}"),
-        Some(&json!({"target": "phish@bad.example", "duration_days": 10, "confirm_destructive": true})),
+        "alert_mde_1".into(),
+        "block_email_sender".into(),
+        "closed".into(),
+        "true_positive".into(),
+        format!("Block phish {tok}"),
+        Some(false),
+        Some(json!({"target": "phish@bad.example", "duration_days": 10, "confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(mde_ok.0);
+    assert!(mde_ok.upstream_synced);
 
-    let mde_unblk = dispatch_containment_writeback_with_transport(
+    let mde_unblk = execute_provider_action_with_transport(
         &st,
-        &settings,
-        &secrets,
-        &mde_alert,
-        "unblock_email_sender",
-        "Cleared",
-        Some(&json!({"target": "phish@bad.example", "confirm_destructive": true})),
+        "alert_mde_1".into(),
+        "unblock_email_sender".into(),
+        "closed".into(),
+        "false_positive".into(),
+        "Cleared".into(),
+        Some(false),
+        Some(json!({"target": "phish@bad.example", "confirm_destructive": true})),
         Some(&mock),
     )
     .await
     .unwrap();
-    assert!(mde_unblk.0);
+    assert!(mde_unblk.upstream_synced);
     let mde_rows = containment_blocks_repo::list_containment_blocks(
         &st.storage.pool,
+        "ws_default",
+        "global",
         Some("unblocked"),
         Some("ms_defender_xdr"),
         10,
@@ -509,7 +538,6 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
         ),
     );
 
-    // 1. Unconfirmed change_request in escalate_to_servicenow_and_close_source denied BEFORE SNOW.
     let mut unconf = SnowEscalateAndCloseInput {
         alert_id: "alert_cf_chg_1".into(),
         table: "change_request".into(),
@@ -525,7 +553,6 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
     assert!(deny_err.contains("Confirmation required"));
     assert!(mock.recorded_requests().is_empty());
 
-    // 2. Unconfirmed `escalate_change` in dispatch_top25_writeback fails closed.
     let settings = st.settings.lock().unwrap().clone();
     let secrets = st.effective_secrets_snapshot().unwrap();
     let snow_alert = AlertQueueItem {
@@ -550,7 +577,6 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
     .unwrap();
     assert!(!need_conf.0 && need_conf.1.contains("explicit confirmation"));
 
-    // 3. Confirmed change_request forwards change fields, redacts secrets, and closes source alert.
     unconf.confirmed_snow = Some(true);
     unconf.change_type = Some("emergency".into());
     unconf.justification = Some(format!("Block C2 {tok}"));
@@ -571,7 +597,6 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
     assert_eq!(res.snow_number, "CHG0055001");
     assert!(res.closing_note.ends_with(". Escalated via CHG0055001"));
 
-    // 4. dispatch_snow_create_action_with_transport forwards change fields cleanly.
     let conn = crate::commands::connectors_top25::build_servicenow_connector(&settings, &secrets);
     let action_res = dispatch_snow_create_action_with_transport(
         &conn,

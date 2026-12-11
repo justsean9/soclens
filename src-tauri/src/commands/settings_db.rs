@@ -2,6 +2,9 @@
 
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{enforce_save_settings_rbac, redacted_audit_log, require_admin};
+use crate::commands::settings_store_guard::{
+    canonicalize_profile_map, sync_runtime_settings_into_profile_map,
+};
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
@@ -108,6 +111,7 @@ pub async fn save_settings_inner(
     }
 
     let mut clean_settings = payload.settings.clone();
+    clean_settings.custom_fields = canonicalize_profile_map(&clean_settings.custom_fields);
     clean_settings.custom_fields.remove("db_dsn");
     clean_settings.custom_fields.remove("postgres_url");
 
@@ -157,6 +161,15 @@ pub async fn save_settings_inner(
 
     if let Ok(mut s) = state.settings.lock() {
         *s = clean_settings.clone();
+    }
+    if let Ok(mut store) = state.settings_store.lock() {
+        let active = if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        };
+        let entry = store.profiles.entry(active).or_default();
+        sync_runtime_settings_into_profile_map(entry, &clean_settings, &payload.preferences);
     }
     state.invalidate_es_schema_cache();
     if is_admin {

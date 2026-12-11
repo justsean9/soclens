@@ -196,7 +196,51 @@ pub fn map_field_for_pipeline(
             "EventID" => "EventCode".into(),
             _ => field.to_string(),
         },
-        "splunk_cim" => match field {
+        "splunk_cim:network_traffic.all_traffic" => match field {
+            "Image" | "OriginalFileName" | "CommandLine" | "SourceImage" | "TargetImage" => {
+                "All_Traffic.app".into()
+            }
+            "User" => "All_Traffic.user".into(),
+            "ComputerName" | "Hostname" => "All_Traffic.src".into(),
+            "DestinationIp" => "All_Traffic.dest_ip".into(),
+            "DestinationPort" => "All_Traffic.dest_port".into(),
+            "DestinationHostname" => "All_Traffic.dest".into(),
+            "SourceIp" => "All_Traffic.src_ip".into(),
+            "SourcePort" => "All_Traffic.src_port".into(),
+            _ => field.to_string(),
+        },
+        "splunk_cim:network_resolution.dns" => match field {
+            "QueryName" => "DNS.query".into(),
+            "QueryResults" => "DNS.answer".into(),
+            "ComputerName" | "Hostname" | "SourceIp" => "DNS.src".into(),
+            "DestinationIp" => "DNS.dest".into(),
+            "Image" | "OriginalFileName" => "DNS.process_name".into(),
+            _ => field.to_string(),
+        },
+        "splunk_cim:endpoint.filesystem" => match field {
+            "TargetFilename" | "name" | "path" => "Filesystem.file_path".into(),
+            "PipeName" | "FileName" => "Filesystem.file_name".into(),
+            "User" => "Filesystem.user".into(),
+            "ComputerName" | "Hostname" => "Filesystem.dest".into(),
+            "Image" => "Filesystem.process_guid".into(),
+            _ => field.to_string(),
+        },
+        "splunk_cim:endpoint.registry" => match field {
+            "TargetObject" => "Registry.registry_path".into(),
+            "Details" => "Registry.registry_value_data".into(),
+            "User" => "Registry.user".into(),
+            "ComputerName" | "Hostname" => "Registry.dest".into(),
+            "Image" => "Registry.process_guid".into(),
+            _ => field.to_string(),
+        },
+        "splunk_cim:change.all_changes" => match field {
+            "eventSource" => "All_Changes.object_category".into(),
+            "eventName" => "All_Changes.command".into(),
+            "User" | "userIdentity" => "All_Changes.user".into(),
+            "ComputerName" | "Hostname" => "All_Changes.dest".into(),
+            _ => field.to_string(),
+        },
+        "splunk_cim" | "splunk_cim:endpoint.processes" => match field {
             "CommandLine" => "Processes.process".into(),
             "Image" => "Processes.process_path".into(),
             "OriginalFileName" => "Processes.process_name".into(),

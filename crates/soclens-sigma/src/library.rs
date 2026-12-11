@@ -163,6 +163,7 @@ logsource:
 tags:
   - attack.defense_evasion
   - attack.t1562.001
+  - attack.t1562.004
 detection:
   selection_defender:
     TargetObject|contains:
@@ -247,8 +248,9 @@ logsource:
   category: registry_event
   product: windows
 tags:
+  - attack.resource_development
   - attack.execution
-  - attack.t1059
+  - attack.t1588.002
 detection:
   selection:
     TargetObject|contains: '\Software\Sysinternals\'

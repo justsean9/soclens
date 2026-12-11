@@ -3,14 +3,15 @@
 //! Indexer `/wazuh-alerts-*/_search`, `/wazuh-states-vulnerabilities-*/_search`,
 //! and Active Response `PUT /active-response?agents_list={encoded_agent_id}`.
 
+mod active_response;
 mod parser;
 
+pub use active_response::{
+    extract_and_validate_wazuh_target_ip, validate_wazuh_active_response_command,
+    WazuhActiveResponseResult, DEFAULT_WAZUH_ALLOWED_COMMANDS, WAZUH_ALERT_IP_POINTERS,
+};
 pub use parser::{parse_wazuh_alert_hit, WazuhAgent, WazuhVulnerability};
 
-use crate::containment_guard::{
-    is_forbidden_invisible_unicode, parse_cidr, validate_containment_ip,
-};
-use crate::email_util::redact_json_value;
 use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
 use crate::provider::CloseoutWritebackResult;
 use crate::transport::{
@@ -276,106 +277,4 @@ impl WazuhConnector {
         let b = self.idx(t, HttpMethod::Post, p, Some(dsl)).await?;
         Ok(arr(&b, "/hits/hits").iter().map(parse_vuln).collect())
     }
-    pub async fn trigger_active_response(&self, id: &str, cmd: &str, a: Option<Value>) -> Res<Wb> {
-        let t = self.transport();
-        self.trigger_active_response_with_transport(id, cmd, a, &t)
-            .await
-    }
-    pub async fn trigger_active_response_with_transport(
-        &self,
-        id: &str,
-        cmd: &str,
-        alert: Option<Value>,
-        tx: Tx<'_>,
-    ) -> Res<Wb> {
-        self.trigger_active_response_with_guard_and_transport(id, cmd, alert, &[], tx)
-            .await
-    }
-    pub async fn trigger_active_response_with_guard(
-        &self,
-        id: &str,
-        cmd: &str,
-        alert: Option<Value>,
-        protected_cidrs: &[String],
-    ) -> Res<Wb> {
-        let t = self.transport();
-        self.trigger_active_response_with_guard_and_transport(id, cmd, alert, protected_cidrs, &t)
-            .await
-    }
-    pub async fn trigger_active_response_with_guard_and_transport(
-        &self,
-        id: &str,
-        cmd: &str,
-        alert: Option<Value>,
-        protected_cidrs: &[String],
-        tx: Tx<'_>,
-    ) -> Res<Wb> {
-        let enc = validate_and_encode_path_segment(id)?;
-        let c = cmd.trim();
-        if c.is_empty()
-            || c.chars().any(char::is_control)
-            || c.chars().any(is_forbidden_invisible_unicode)
-        {
-            return Err(ConnectorError::GuardBlocked("Invalid command.".into()));
-        }
-        if let Some(raw_ip) = extract_alert_target_ip(alert.as_ref()) {
-            let _ = validate_containment_ip(&raw_ip, protected_cidrs)?;
-        } else {
-            for cidr in protected_cidrs {
-                let _ = parse_cidr(cidr)?;
-            }
-            if is_ip_blocking_command(c) {
-                return Err(ConnectorError::GuardBlocked(
-                    "Wazuh IP-blocking active response requires a valid source or target IP in alert.".into(),
-                ));
-            }
-        }
-        let mut body = json!({"command": c, "custom": c.starts_with('!')});
-        if let Some(a) = alert {
-            body["alert"] = redact_json_value(&a);
-        }
-        let p = format!("/active-response?agents_list={enc}");
-        let res = self.mgr(tx, HttpMethod::Put, &p, Some(body)).await?;
-        let err = res.get("error").and_then(Value::as_i64).unwrap_or(0);
-        let fail = ptr(&res, "/data/total_failed_items");
-        if err != 0 || (!fail.is_empty() && fail != "0") {
-            let detail = self.scrub(&or_def(ptr(&res, "/message"), "Active response failed"));
-            return Err(ConnectorError::Upstream {
-                status: 502,
-                detail,
-            });
-        }
-        let msg = self.scrub(&format!(
-            "Wazuh Active Response '{c}' dispatched to agent {enc}"
-        ));
-        Ok(Wb {
-            synced: true,
-            message: msg,
-            upstream_action: "active_response_block".into(),
-        })
-    }
-}
-
-fn extract_alert_target_ip(alert: Option<&Value>) -> Option<String> {
-    let a = alert?;
-    for ptr_path in ["/data/srcip", "/data/src_ip", "/srcip", "/target_ip"] {
-        if let Some(ip) = a.pointer(ptr_path).and_then(Value::as_str).map(str::trim) {
-            if !ip.is_empty() {
-                return Some(ip.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn is_ip_blocking_command(cmd: &str) -> bool {
-    let norm = cmd.trim().trim_start_matches('!').to_ascii_lowercase();
-    norm.contains("firewall")
-        || norm.contains("host-deny")
-        || norm.contains("route-null")
-        || norm.contains("ip-block")
-        || norm.contains("block_ip")
-        || norm.contains("block-ip")
-        || norm.contains("drop")
-        || matches!(norm.as_str(), "pf" | "ipfw" | "npf" | "netsh")
 }

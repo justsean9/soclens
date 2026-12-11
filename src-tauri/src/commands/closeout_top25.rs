@@ -17,6 +17,7 @@ use serde_json::Value;
 use soclens_connectors::provider::CloseoutWritebackResult;
 use soclens_connectors::servicenow::ServiceNowCloseoutRequest;
 use soclens_connectors::slack::SlackCloseoutRequest;
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_connectors::xmatters::XMattersCloseoutRequest;
 use soclens_connectors::ConnectorError;
 use soclens_core::redaction::redact_secrets;
@@ -140,6 +141,7 @@ fn is_top25_source(source: &AlertSource) -> bool {
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_top25_writeback(
     state: &AppState,
@@ -151,6 +153,34 @@ pub(crate) async fn dispatch_top25_writeback(
     disposition: &str,
     clean_comment: &str,
     extra: Option<&Value>,
+) -> Option<(bool, String)> {
+    dispatch_top25_writeback_with_transport(
+        state,
+        settings,
+        secrets,
+        alert,
+        action_id,
+        status,
+        disposition,
+        clean_comment,
+        extra,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_top25_writeback_with_transport(
+    state: &AppState,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    alert: &AlertQueueItem,
+    action_id: &str,
+    status: &str,
+    disposition: &str,
+    clean_comment: &str,
+    extra: Option<&Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Option<(bool, String)> {
     if !is_top25_source(&alert.source) {
         return None;
@@ -207,7 +237,16 @@ pub(crate) async fn dispatch_top25_writeback(
         }
         AlertSource::Wazuh => {
             dispatch_wazuh(
-                state, settings, secrets, alert, &act, &note, extra, confirmed, &actor,
+                state,
+                settings,
+                secrets,
+                alert,
+                &act,
+                &note,
+                extra,
+                confirmed,
+                &actor,
+                tx_override,
             )
             .await
         }
@@ -230,7 +269,17 @@ pub(crate) async fn dispatch_top25_writeback(
         }
         AlertSource::Cloudflare => {
             dispatch_cloudflare(
-                state, settings, secrets, alert, &act, &disp, &note, extra, confirmed, &actor,
+                state,
+                settings,
+                secrets,
+                alert,
+                &act,
+                &disp,
+                &note,
+                extra,
+                confirmed,
+                &actor,
+                tx_override,
             )
             .await
         }
@@ -256,6 +305,7 @@ pub(crate) async fn dispatch_top25_writeback(
                 extra,
                 confirmed,
                 &actor,
+                tx_override,
             )
             .await
         }
@@ -442,9 +492,19 @@ async fn dispatch_wazuh(
     extra: Option<&Value>,
     confirmed: bool,
     actor: &str,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> (bool, String) {
     execute_provider_containment_with_transport(
-        state, s, sec, alert, act, note, extra, confirmed, actor, None,
+        state,
+        s,
+        sec,
+        alert,
+        act,
+        note,
+        extra,
+        confirmed,
+        actor,
+        tx_override,
     )
     .await
 }

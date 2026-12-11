@@ -44,6 +44,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "protected_blocklist_cidrs"
             | "protected_email_domains"
             | "max_ip_block_duration_days"
+            | "wazuh_allowed_active_response_commands"
     )
 }
 
@@ -183,18 +184,20 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     }
 
     let mut allowlist = rbac.admin_analysts;
-    if let Ok(rows) = state.db_admin_rows.lock() {
-        for row in rows.iter() {
-            if row.locked_for_analysts
-                && row
-                    .key
-                    .trim()
-                    .eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY)
-            {
-                allowlist.extend(parse_admin_analysts_csv(&row.value_text));
-            }
+    let Ok(rows) = state.db_admin_rows.lock() else {
+        return Ok(false);
+    };
+    for row in rows.iter() {
+        if row.locked_for_analysts
+            && row
+                .key
+                .trim()
+                .eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY)
+        {
+            allowlist.extend(parse_admin_analysts_csv(&row.value_text));
         }
     }
+    drop(rows);
 
     if !allowlist.is_empty() {
         return Ok(allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin));
@@ -283,8 +286,9 @@ fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) 
         }
         other => settings
             .custom_fields
-            .get(other)
-            .map(|v| v.trim().to_string()),
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(other))
+            .map(|(_, v)| v.trim().to_string()),
     }
 }
 
@@ -385,6 +389,31 @@ pub async fn enforce_save_settings_rbac(
         .map_err(|_| "Preferences state unavailable".to_string())?
         .clone();
 
+    // Reject duplicate case-variant keys with conflicting values in incoming custom_fields.
+    let mut incoming_cf_canon: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for (k, v) in &payload.settings.custom_fields {
+        let kl = k.trim().to_ascii_lowercase();
+        if kl.is_empty() {
+            continue;
+        }
+        let vt = v.trim().to_string();
+        if let Some(prev) = incoming_cf_canon.get(&kl) {
+            if prev != &vt {
+                return Err(deny_save_setting(
+                    state,
+                    &actor,
+                    &kl,
+                    &format!("Conflicting case-variant custom_fields key `{kl}`"),
+                    format!("Validation error: conflicting duplicate setting key `{kl}`."),
+                )
+                .await);
+            }
+        } else {
+            incoming_cf_canon.insert(kl, vt);
+        }
+    }
+
     let priv_keys: HashSet<String> = current_settings
         .custom_fields
         .keys()
@@ -399,10 +428,14 @@ pub async fn enforce_save_settings_rbac(
         map.iter()
             .find(|(k, _)| k.trim().to_ascii_lowercase() == lc_key)
             .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
     }
     for priv_key in priv_keys {
         if lookup_cf(&current_settings.custom_fields, &priv_key)
-            != lookup_cf(&payload.settings.custom_fields, &priv_key)
+            != incoming_cf_canon
+                .get(&priv_key)
+                .map(String::as_str)
+                .filter(|v| !v.is_empty())
         {
             return Err(deny_save_setting(
                 state,
@@ -418,24 +451,24 @@ pub async fn enforce_save_settings_rbac(
     }
 
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
-        let key = row.key.trim();
+        let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
         let locked_val = row.value_text.trim();
         if let Some(ref incoming_secrets) = payload.secrets {
-            let aliases = secret_key_aliases(key);
+            let aliases = secret_key_aliases(&key);
             for (k, v) in incoming_secrets {
                 let (k_trim, v_trim) = (k.trim(), v.trim());
                 if !v_trim.is_empty()
                     && v_trim != "********"
-                    && (k_trim.eq_ignore_ascii_case(key)
+                    && (k_trim.eq_ignore_ascii_case(&key)
                         || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a)))
                 {
                     return Err(deny_save_setting(
                         state,
                         &actor,
-                        key,
+                        &key,
                         &format!("Non-admin attempted to overwrite locked secret `{key}`"),
                         format!(
                             "Permission denied: setting `{key}` is locked by administrator policy."
@@ -452,22 +485,22 @@ pub async fn enforce_save_settings_rbac(
             return Err(deny_save_setting(
                 state,
                 &actor,
-                key,
+                &key,
                 &format!("Non-admin attempted to overwrite locked setting `{key}`"),
                 format!("Permission denied: setting `{key}` is locked by administrator policy."),
             )
             .await);
         }
         if !row.is_sensitive {
-            let cur = setting_value_in_connector_settings(&current_settings, key);
-            let new = setting_value_in_connector_settings(&payload.settings, key);
+            let cur = setting_value_in_connector_settings(&current_settings, &key);
+            let new = setting_value_in_connector_settings(&payload.settings, &key);
             if new.as_deref().unwrap_or("") != cur.as_deref().unwrap_or("")
                 && new.as_deref().unwrap_or("") != locked_val
             {
                 return Err(deny_save_setting(
                     state,
                     &actor,
-                    key,
+                    &key,
                     &format!("Non-admin attempted to overwrite locked setting `{key}`"),
                     format!(
                         "Permission denied: setting `{key}` is locked by administrator policy."

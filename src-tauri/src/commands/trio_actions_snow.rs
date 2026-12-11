@@ -89,6 +89,11 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
         return Err(msg);
     }
 
+    let alert = queue_repo::get_queue_item(&state.storage.pool, &clean_alert_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Not found: alert '{clean_alert_id}' not found."))?;
+
     if input.close_source {
         let eff_action = input
             .source_action_id
@@ -108,11 +113,8 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("true_positive");
-        let alert_opt = queue_repo::get_queue_item(&state.storage.pool, &clean_alert_id)
-            .await
-            .map_err(|e| e.to_string())?;
         let needs_confirm = source_action_requires_confirmation(
-            alert_opt.as_ref().map(|a| &a.source),
+            Some(&alert.source),
             eff_action,
             eff_status,
             eff_disp,

@@ -164,21 +164,23 @@ pub fn parse_cidr(raw: &str) -> Result<(IpAddr, u8), ConnectorError> {
     }
 }
 
-/// Check whether `ip` falls inside `cidr`, handling `/0` safely and normalizing IPv4-mapped IPv6.
+/// Check whether `ip` falls inside `cidr`, handling `/0` safely, normalizing IPv4-mapped IPv6
+/// symmetrically across all IPv4 and IPv6 CIDRs, and matching 6to4 embedded IPv4 against IPv4 CIDRs.
 pub fn ip_matches_cidr(ip: IpAddr, cidr: &str) -> Result<bool, ConnectorError> {
     let (net, prefix) = parse_cidr(cidr)?;
     let norm_ip = normalize_ip(ip);
     match (norm_ip, net) {
         (IpAddr::V4(a), IpAddr::V4(b)) => Ok(ipv4_matches(a, b, prefix)),
         (IpAddr::V6(a), IpAddr::V6(b)) => Ok(ipv6_matches(a, b, prefix)),
-        (IpAddr::V4(_), IpAddr::V6(b)) => {
-            if let IpAddr::V6(raw_v6) = ip {
-                Ok(ipv6_matches(raw_v6, b, prefix))
-            } else {
-                Ok(false)
+        (IpAddr::V6(a), IpAddr::V4(b)) => {
+            let seg = a.segments();
+            if seg[0] == 0x2002 {
+                let embedded = Ipv4Addr::from((u32::from(seg[1]) << 16) | u32::from(seg[2]));
+                return Ok(ipv4_matches(embedded, b, prefix));
             }
+            Ok(false)
         }
-        (IpAddr::V6(_), IpAddr::V4(_)) => Ok(false),
+        (IpAddr::V4(_), IpAddr::V6(_)) => Ok(false),
     }
 }
 

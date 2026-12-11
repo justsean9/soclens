@@ -17,6 +17,7 @@ use crate::commands::connectors_top25::{
 use crate::state::AppState;
 use serde_json::Value;
 use soclens_connectors::misp::{MISP_SIGHTING_FALSE_POSITIVE, MISP_SIGHTING_POSITIVE};
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::{AlertQueueItem, AlertSource, ConnectorSettings};
 use std::collections::HashMap;
 
@@ -274,6 +275,7 @@ pub(crate) async fn dispatch_cloudflare(
     extra: Option<&Value>,
     confirmed: bool,
     actor: &str,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> (bool, String) {
     let eff = match act {
         "block_ip" | "unblock_ip" | "close_true_positive" | "close_false_positive" => act,
@@ -282,7 +284,16 @@ pub(crate) async fn dispatch_cloudflare(
     };
     if matches!(eff, "block_ip" | "unblock_ip") {
         return execute_provider_containment_with_transport(
-            state, s, sec, alert, eff, note, extra, confirmed, actor, None,
+            state,
+            s,
+            sec,
+            alert,
+            eff,
+            note,
+            extra,
+            confirmed,
+            actor,
+            tx_override,
         )
         .await;
     }
@@ -333,6 +344,7 @@ pub(crate) async fn dispatch_commercial(
     extra: Option<&Value>,
     confirmed: bool,
     actor: &str,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> (bool, String) {
     let ext = alert.external_id.trim();
     let opt = (!note.is_empty()).then_some(note);
@@ -365,7 +377,16 @@ pub(crate) async fn dispatch_commercial(
         AlertSource::MicrosoftDefenderXdr => {
             if matches!(act, "block_email_sender" | "unblock_email_sender") {
                 return execute_provider_containment_with_transport(
-                    state, s, sec, alert, act, note, extra, confirmed, actor, None,
+                    state,
+                    s,
+                    sec,
+                    alert,
+                    act,
+                    note,
+                    extra,
+                    confirmed,
+                    actor,
+                    tx_override,
                 )
                 .await;
             }

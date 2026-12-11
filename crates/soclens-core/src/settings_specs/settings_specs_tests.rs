@@ -271,4 +271,17 @@ fn containment_allowlist_and_duration_specs_are_workspace_non_secret_with_defaul
         .expect("max_ip_block_duration_days item");
     assert_eq!(max_days.value, "30");
     assert_eq!(max_days.source, "default");
+
+    let email_dom_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "protected_email_domains")
+        .expect("protected_email_domains spec");
+    assert!(
+        email_dom_spec.description.contains("xn--")
+            && email_dom_spec
+                .description
+                .to_ascii_lowercase()
+                .contains("punycode"),
+        "protected_email_domains spec must document ASCII punycode requirement for IDNs"
+    );
 }

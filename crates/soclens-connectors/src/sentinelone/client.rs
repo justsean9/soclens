@@ -2,71 +2,26 @@
 
 use super::models::{
     clean_opt_text, join_clean_csv, parse_s1_activity_row, parse_s1_agent_package_row,
-    parse_s1_agent_row, parse_s1_site_rows, parse_s1_unified_exclusion_row, scrub_s1_text,
-    S1Activity, S1ActivityFilter, S1Agent, S1AgentFilter, S1AgentPackage, S1SiteInfo,
-    S1UnifiedExclusion, SentinelOneConnector,
+    parse_s1_agent_row, parse_s1_site_rows, parse_s1_unified_exclusion_row, scrub_s1_json_value,
+    scrub_s1_text, S1Activity, S1ActivityFilter, S1Agent, S1AgentFilter, S1AgentPackage,
+    S1SiteInfo, S1UnifiedExclusion, SentinelOneConnector,
+};
+pub use super::retry::{
+    compute_s1_retry_delay_ms, is_s1_status_retryable, parse_s1_retry_after_ms,
+    parse_s1_retry_after_ms_at, S1RetryPolicy, DEFAULT_S1_RETRY_BASE_DELAY_MS, MAX_S1_RETRIES,
+    MAX_S1_RETRY_DELAY_MS,
 };
 use crate::http_client::{validate_outbound_url, MAX_PAYLOAD_BYTES};
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportRequest};
 use crate::ConnectorError;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-pub const MAX_S1_RETRIES: usize = 3;
-pub const MAX_S1_RETRY_DELAY_MS: u64 = 10_000;
-pub const DEFAULT_S1_RETRY_BASE_DELAY_MS: u64 = 250;
 pub const MAX_S1_PAGES: usize = 25;
 pub const MAX_S1_TOTAL_LIMIT: usize = 2_500;
 pub(crate) type Res<T> = Result<T, ConnectorError>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct S1RetryPolicy {
-    pub max_retries: usize,
-    pub base_delay_ms: u64,
-    pub max_delay_ms: u64,
-    pub sleep_on_retry: bool,
-}
-
-impl Default for S1RetryPolicy {
-    fn default() -> Self {
-        Self {
-            max_retries: MAX_S1_RETRIES,
-            base_delay_ms: DEFAULT_S1_RETRY_BASE_DELAY_MS,
-            max_delay_ms: MAX_S1_RETRY_DELAY_MS,
-            sleep_on_retry: true,
-        }
-    }
-}
-
-/// Parse integer `Retry-After` seconds from HTTP headers, clamped to `MAX_S1_RETRY_DELAY_MS`.
-pub fn parse_s1_retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
-    let raw = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .map(|(_, v)| v.trim())?;
-    let secs = raw.parse::<u64>().ok()?;
-    Some(secs.saturating_mul(1_000).min(MAX_S1_RETRY_DELAY_MS))
-}
-
-/// Compute bounded retry backoff delay in milliseconds for transient S1 status codes.
-pub fn compute_s1_retry_delay_ms(
-    status: u16,
-    headers: &HashMap<String, String>,
-    attempt: usize,
-    base_delay_ms: u64,
-    max_delay_ms: u64,
-) -> u64 {
-    let cap = max_delay_ms.min(MAX_S1_RETRY_DELAY_MS);
-    if status == 429 {
-        if let Some(ms) = parse_s1_retry_after_ms(headers) {
-            return ms.min(cap);
-        }
-    }
-    let exp = 1u64.checked_shl(attempt as u32).unwrap_or(u64::MAX);
-    base_delay_ms.saturating_mul(exp).min(cap)
-}
 
 impl SentinelOneConnector {
     pub(crate) fn transport_with_options(
@@ -124,6 +79,15 @@ impl SentinelOneConnector {
                 "SentinelOne URL must not embed credentials.".into(),
             ));
         }
+        if parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || base_raw.contains('?')
+            || base_raw.contains('#')
+        {
+            return Err(ConnectorError::GuardBlocked(
+                "SentinelOne URL must not contain query parameters or fragments.".into(),
+            ));
+        }
         Ok((
             base_raw.trim_end_matches('/').to_string(),
             Zeroizing::new(format!("ApiToken {tok}")),
@@ -148,7 +112,7 @@ impl SentinelOneConnector {
                     "SentinelOne HTTP response exceeds maximum allowed size ({MAX_PAYLOAD_BYTES} bytes)."
                 )));
             }
-            if matches!(resp.status, 429 | 502 | 503 | 504) && attempt < max_retries {
+            if is_s1_status_retryable(req.method, resp.status) && attempt < max_retries {
                 let delay_ms = compute_s1_retry_delay_ms(
                     resp.status,
                     &resp.headers,
@@ -213,7 +177,10 @@ impl SentinelOneConnector {
         policy: S1RetryPolicy,
     ) -> Res<Vec<Value>> {
         let (base, auth) = self.validated_base_and_token()?;
-        let effective_limit = limit.clamp(1, MAX_S1_TOTAL_LIMIT);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let effective_limit = limit.min(MAX_S1_TOTAL_LIMIT);
         let mut rows = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors: HashSet<String> = HashSet::new();
@@ -239,7 +206,14 @@ impl SentinelOneConnector {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            rows.extend(page_rows);
+            if page_rows.is_empty() {
+                break;
+            }
+            rows.extend(
+                page_rows
+                    .iter()
+                    .map(|r| scrub_s1_json_value(r, &self.api_token)),
+            );
             if rows.len() >= effective_limit {
                 rows.truncate(effective_limit);
                 break;

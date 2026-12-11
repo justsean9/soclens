@@ -2,16 +2,13 @@
 
 use super::client::{Res, S1RetryPolicy};
 use super::models::{
-    join_clean_csv, scrub_s1_json_value, S1Activity, S1Agent, S1DeepVisibilityResult, S1DvOptions,
-    SentinelOneConnector,
+    join_clean_csv, scrub_s1_json_value, S1DeepVisibilityResult, S1DvOptions, SentinelOneConnector,
 };
 use crate::http_client::validate_and_encode_path_segment;
 use crate::transport::{HttpJsonTransport, TransportBody, TransportRequest};
 use crate::ConnectorError;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
-use soclens_core::{AlertNote, AlertQueueItem};
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const MAX_S1_DV_QUERY_BYTES: usize = 4096;
@@ -19,6 +16,7 @@ pub const MAX_S1_DV_LIMIT: usize = 100;
 pub const DEFAULT_S1_DV_POLLS: usize = 15;
 pub const MAX_S1_DV_POLLS: usize = 30;
 pub const MAX_S1_DV_TIMEOUT_MS: u64 = 120_000;
+pub const MAX_S1_DV_SPAN_DAYS: i64 = 30;
 
 fn is_forbidden_invisible_unicode(ch: char) -> bool {
     matches!(
@@ -59,6 +57,54 @@ pub fn validate_s1_dv_query(query: &str) -> Result<String, ConnectorError> {
         )));
     }
     Ok(trimmed.to_string())
+}
+
+fn parse_dv_rfc3339(raw: Option<&str>, label: &str) -> Res<Option<DateTime<Utc>>> {
+    let Some(orig) = raw else {
+        return Ok(None);
+    };
+    if orig
+        .chars()
+        .any(|c| c.is_control() || is_forbidden_invisible_unicode(c))
+    {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "SentinelOne DV {label} contains forbidden control or invisible characters."
+        )));
+    }
+    let s = orig.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let dt = DateTime::parse_from_rfc3339(s).map_err(|_| {
+        ConnectorError::GuardBlocked(format!(
+            "SentinelOne DV {label} must be a valid RFC 3339 timestamp."
+        ))
+    })?;
+    Ok(Some(dt.with_timezone(&Utc)))
+}
+
+/// Validate SentinelOne Deep Visibility `from_date` / `to_date` as RFC 3339, enforce
+/// `from_date <= to_date`, and cap maximum query span to `MAX_S1_DV_SPAN_DAYS` (30 days).
+pub fn validate_s1_dv_date_range(
+    from_date: Option<&str>,
+    to_date: Option<&str>,
+) -> Res<(String, String)> {
+    let now = Utc::now();
+    let parsed_from = parse_dv_rfc3339(from_date, "from_date")?;
+    let parsed_to = parse_dv_rfc3339(to_date, "to_date")?;
+    let to_dt = parsed_to.unwrap_or(now);
+    let from_dt = parsed_from.unwrap_or_else(|| to_dt - ChronoDuration::hours(24));
+    if from_dt > to_dt {
+        return Err(ConnectorError::GuardBlocked(
+            "SentinelOne DV from_date must be earlier than or equal to to_date.".into(),
+        ));
+    }
+    if to_dt - from_dt > ChronoDuration::days(MAX_S1_DV_SPAN_DAYS) {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "SentinelOne DV date range exceeds maximum allowed span of {MAX_S1_DV_SPAN_DAYS} days."
+        )));
+    }
+    Ok((from_dt.to_rfc3339(), to_dt.to_rfc3339()))
 }
 
 fn clean_list(values: &[String], label: &str) -> Res<Vec<String>> {
@@ -122,26 +168,8 @@ impl SentinelOneConnector {
         let site_ids = clean_list(&opts.site_ids, "siteIds")?;
         let account_ids = clean_list(&opts.account_ids, "accountIds")?;
 
-        let now = Utc::now();
-        let to_date = opts
-            .to_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| now.to_rfc3339());
-        let from_date = opts
-            .from_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| (now - ChronoDuration::hours(24)).to_rfc3339());
-        if from_date.chars().any(char::is_control) || to_date.chars().any(char::is_control) {
-            return Err(ConnectorError::GuardBlocked(
-                "SentinelOne DV date range contains control characters.".into(),
-            ));
-        }
+        let (from_date, to_date) =
+            validate_s1_dv_date_range(opts.from_date.as_deref(), opts.to_date.as_deref())?;
 
         let mut payload = Map::new();
         payload.insert("query".into(), json!(clean_query));
@@ -268,213 +296,4 @@ impl SentinelOneConnector {
             events,
         })
     }
-
-    /// Resolve matching SentinelOne site IDs for a specific tenant, failing closed
-    /// (`no_matching_sites = true`) when a non-global tenant matches zero sites.
-    pub async fn resolve_tenant_site_scope(
-        &self,
-        active_tenant: &str,
-        tx: &dyn HttpJsonTransport,
-    ) -> Res<S1TenantScope> {
-        let active = active_tenant.trim();
-        if active.is_empty() || active.eq_ignore_ascii_case("global") {
-            return Ok(S1TenantScope::default());
-        }
-        let sites = self.fetch_sites_with_transport(200, tx).await?;
-        let mut site_ids = Vec::new();
-        let mut site_tenant_map = HashMap::new();
-        for s in sites {
-            let (sid, sname, acct, tid) = (
-                s.site_id.trim(),
-                s.site_name.trim(),
-                s.account_name.trim(),
-                s.tenant_id.trim(),
-            );
-            let matches = tid.eq_ignore_ascii_case(active)
-                || sname.eq_ignore_ascii_case(active)
-                || acct.eq_ignore_ascii_case(active)
-                || sid.eq_ignore_ascii_case(active);
-            let mapped = if matches {
-                active.to_string()
-            } else if !tid.is_empty() {
-                tid.to_string()
-            } else if !acct.is_empty() {
-                acct.to_string()
-            } else if !sname.is_empty() {
-                sname.to_string()
-            } else {
-                "global".to_string()
-            };
-            if !sid.is_empty() {
-                site_tenant_map.insert(sid.to_string(), mapped.clone());
-            }
-            if !sname.is_empty() {
-                site_tenant_map.insert(sname.to_string(), mapped);
-            }
-            if matches && !sid.is_empty() && !site_ids.iter().any(|x| x == sid) {
-                site_ids.push(sid.to_string());
-            }
-        }
-        let no_matching_sites = site_ids.is_empty();
-        Ok(S1TenantScope {
-            site_ids,
-            site_tenant_map,
-            no_matching_sites,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct S1TenantScope {
-    pub site_ids: Vec<String>,
-    pub site_tenant_map: HashMap<String, String>,
-    pub no_matching_sites: bool,
-}
-
-fn s1_tenant_matches(item_tenant: &str, active_tenant: &str) -> bool {
-    let active = active_tenant.trim();
-    let item_t = item_tenant.trim();
-    let item_is_global = item_t.is_empty() || item_t.eq_ignore_ascii_case("global");
-    if active.is_empty() || active.eq_ignore_ascii_case("global") {
-        return item_is_global;
-    }
-    item_t.eq_ignore_ascii_case(active) || item_is_global
-}
-
-impl S1TenantScope {
-    pub fn row_matches(
-        &self,
-        site_id: &str,
-        site_name: &str,
-        account_name: &str,
-        explicit_tenant: &str,
-        active_tenant: &str,
-    ) -> bool {
-        if self.no_matching_sites {
-            return false;
-        }
-        let active = active_tenant.trim();
-        let is_global = active.is_empty() || active.eq_ignore_ascii_case("global");
-        let (sid, sname, acct, etid) = (
-            site_id.trim(),
-            site_name.trim(),
-            account_name.trim(),
-            explicit_tenant.trim(),
-        );
-        if !etid.is_empty() && !s1_tenant_matches(etid, active) {
-            return false;
-        }
-        if !sid.is_empty() {
-            if let Some(mapped) = self.site_tenant_map.get(sid) {
-                if !s1_tenant_matches(mapped, active) {
-                    return false;
-                }
-            }
-            if !is_global && !self.site_ids.is_empty() {
-                return self.site_ids.iter().any(|allowed| allowed == sid);
-            }
-            if is_global
-                && ((!sname.is_empty() && !sname.eq_ignore_ascii_case("global"))
-                    || (!acct.is_empty() && !acct.eq_ignore_ascii_case("global")))
-            {
-                return false;
-            }
-            return true;
-        }
-        if !sname.is_empty() {
-            let resolved = self
-                .site_tenant_map
-                .get(sname)
-                .map(String::as_str)
-                .unwrap_or(sname);
-            if !s1_tenant_matches(resolved, active) {
-                return false;
-            }
-        }
-        acct.is_empty() || s1_tenant_matches(acct, active)
-    }
-
-    pub fn filter_agents(&self, active_tenant: &str, agents: Vec<S1Agent>) -> Vec<S1Agent> {
-        agents
-            .into_iter()
-            .filter(|a| {
-                let et = a
-                    .raw
-                    .get("tenant_id")
-                    .or_else(|| a.raw.get("tenantId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                self.row_matches(&a.site_id, &a.site_name, &a.account_name, et, active_tenant)
-            })
-            .collect()
-    }
-
-    pub fn filter_activities(
-        &self,
-        active_tenant: &str,
-        activities: Vec<S1Activity>,
-    ) -> Vec<S1Activity> {
-        activities
-            .into_iter()
-            .filter(|a| {
-                let et = a
-                    .raw
-                    .get("tenant_id")
-                    .or_else(|| a.raw.get("tenantId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                self.row_matches(&a.site_id, &a.site_name, &a.account_name, et, active_tenant)
-            })
-            .collect()
-    }
-
-    pub fn filter_dv_events(&self, active_tenant: &str, events: Vec<Value>) -> Vec<Value> {
-        let pstr = |ev: &Value, ptrs: &[&str]| -> String {
-            ptrs.iter()
-                .find_map(|p| ev.pointer(p).and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string()
-        };
-        events
-            .into_iter()
-            .filter(|ev| {
-                self.row_matches(
-                    &pstr(ev, &["/siteId", "/agent/siteId", "/site/id"]),
-                    &pstr(ev, &["/siteName", "/agent/siteName", "/site/name"]),
-                    &pstr(ev, &["/accountName", "/agent/accountName"]),
-                    &pstr(ev, &["/tenant_id", "/tenantId"]),
-                    active_tenant,
-                )
-            })
-            .collect()
-    }
-}
-
-pub fn build_s1_threat_timeline_payload(
-    threats: &[AlertQueueItem],
-    activities: &[S1Activity],
-    notes: &[AlertNote],
-    threat_id: &str,
-) -> Value {
-    let mut timeline: Vec<Value> = threats
-        .iter()
-        .map(|t| json!({ "kind": "threat", "timestamp": t.occurred_at.to_rfc3339(), "threat_id": t.external_id, "title": t.title, "severity": t.severity, "status": t.status, "tenant_id": t.tenant_id }))
-        .chain(activities.iter().map(|a| json!({ "kind": "activity", "timestamp": a.created_at, "id": a.id, "activity_type": a.activity_type, "description": a.description, "threat_id": a.threat_id, "site_id": a.site_id })))
-        .chain(notes.iter().map(|n| json!({ "kind": "note", "timestamp": n.created_at, "id": n.id, "author": n.author, "text": n.text, "threat_id": threat_id })))
-        .collect();
-    fn ts(v: &Value) -> &str {
-        v.get("timestamp").and_then(Value::as_str).unwrap_or("")
-    }
-    timeline.sort_by(|a, b| ts(a).cmp(ts(b)));
-    let threat_rows: Vec<_> = threats
-        .iter()
-        .map(|t| json!({ "id": t.external_id, "title": t.title, "severity": t.severity, "status": t.status, "tenant_id": t.tenant_id, "entities": t.entities }))
-        .collect();
-    json!({
-        "count": timeline.len(),
-        "threats": threat_rows,
-        "activities": activities,
-        "notes": notes,
-        "timeline": timeline
-    })
 }
