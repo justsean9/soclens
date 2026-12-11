@@ -137,10 +137,17 @@ fn resolve_slack_connector(
         .find(|t| t.id == slug)
         .ok_or_else(|| format!("Unknown Slack notification target '{slug}'."))?;
     let (ca_bundle, https_proxy) = resolve_connector_http_options(s);
+    let raw_bot = sec_str(sec, &format!("slack_target_{slug}_bot_token"));
+    let raw_hook = sec_str(sec, &format!("slack_target_{slug}_webhook_url"));
+    let (bot_token, webhook_url) = match meta.delivery_mode.trim() {
+        "incoming_webhook" => (String::new(), raw_hook),
+        "bot_api" => (raw_bot, String::new()),
+        _ => (raw_bot, raw_hook),
+    };
     let conn = SlackConnector::new(SlackConfig {
         api_base_url: or_def(meta.api_base_url, "https://slack.com/api"),
-        bot_token: sec_str(sec, &format!("slack_target_{slug}_bot_token")),
-        webhook_url: sec_str(sec, &format!("slack_target_{slug}_webhook_url")),
+        bot_token,
+        webhook_url,
         alert_channel_id: meta.channel_id.clone(),
         default_escalation_channel_id: meta.channel_id,
         war_room_prefix: or_def(cf_str(s, "slack_war_room_prefix"), "inc-"),
@@ -274,13 +281,20 @@ pub async fn send_slack_notification_with_transport(
     confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<NotificationDispatchResult, String> {
-    let target_label = req
-        .target_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_string();
+    let target_label = {
+        let s = sanitize_audit_token(
+            req.target_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default"),
+        );
+        if s.is_empty() {
+            "default".to_string()
+        } else {
+            s
+        }
+    };
     let actor = resolve_verified_actor(state, "slack_notification_sent", &target_label).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: sending an outbound Slack notification requires explicit analyst confirmation.".to_string();
@@ -396,13 +410,20 @@ pub async fn send_teams_notification_with_transport(
     confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<NotificationDispatchResult, String> {
-    let target_label = req
-        .target_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_string();
+    let target_label = {
+        let s = sanitize_audit_token(
+            req.target_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default"),
+        );
+        if s.is_empty() {
+            "default".to_string()
+        } else {
+            s
+        }
+    };
     let actor = resolve_verified_actor(state, "teams_notification_sent", &target_label).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: sending an outbound Microsoft Teams notification requires explicit analyst confirmation.".to_string();
@@ -522,13 +543,22 @@ pub async fn send_test_notification_with_transport(
     confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<NotificationDispatchResult, String> {
-    let norm = platform.trim().to_ascii_lowercase();
-    let target_label = target_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_string();
+    let clean_platform = sanitize_audit_token(&platform);
+    let norm = clean_platform.to_ascii_lowercase();
+    let target_label = {
+        let s = sanitize_audit_token(
+            target_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default"),
+        );
+        if s.is_empty() {
+            "default".to_string()
+        } else {
+            s
+        }
+    };
     let audit_target = format!("{norm}:{target_label}");
     let actor = resolve_verified_actor(state, "notification_test_sent", &audit_target).await?;
     if confirmed != Some(true) {
@@ -763,8 +793,9 @@ pub async fn evaluate_notification_routing_inner(
     state: &AppState,
     ctx: RoutingAlertContext,
 ) -> Result<NotificationRoutingEvalResult, String> {
+    let clean_alert_id = sanitize_audit_token(&ctx.alert_id);
     let actor =
-        resolve_verified_actor(state, "notification_routing_evaluated", &ctx.alert_id).await?;
+        resolve_verified_actor(state, "notification_routing_evaluated", &clean_alert_id).await?;
     let ks = state.kill_switch.is_engaged();
     if ks {
         let msg = "Emergency AI Kill Switch is active; automated notification routing is blocked."
@@ -773,7 +804,7 @@ pub async fn evaluate_notification_routing_inner(
             state,
             &actor,
             "notification_routing_evaluated",
-            &ctx.alert_id,
+            &clean_alert_id,
             "blocked_kill_switch",
             &msg,
         )
@@ -790,12 +821,12 @@ pub async fn evaluate_notification_routing_inner(
         match parse_routing_rules_json(&cf_str(&settings, "notification_routing_rules_json")) {
             Ok(r) => r,
             Err(e) => {
-                let msg = redact_secrets(&e.to_string());
+                let msg = sanitize_audit_token(&e.to_string());
                 log_trio_audit(
                     state,
                     &actor,
                     "notification_routing_evaluated",
-                    &ctx.alert_id,
+                    &clean_alert_id,
                     "error",
                     &msg,
                 )
@@ -832,7 +863,6 @@ pub async fn evaluate_notification_routing_inner(
         .join(", ");
     let clean_source = sanitize_audit_token(&ctx.source);
     let clean_severity = sanitize_audit_token(&ctx.severity);
-    let clean_alert_id = sanitize_audit_token(&ctx.alert_id);
     let detail = if route_summary.is_empty() {
         format!("source={clean_source} severity={clean_severity} matched=0 suppressed=0")
     } else {

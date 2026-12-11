@@ -167,8 +167,8 @@ impl NotificationCooldownTracker {
         let effective_cd = if cooldown_secs == 0 {
             300
         } else {
-            cooldown_secs
-        } as i64;
+            cooldown_secs.min(i64::MAX as u64) as i64
+        };
         if let Some(&prev) = self.last_sent_epoch_secs.get(dedup_key) {
             if now_epoch_secs.saturating_sub(prev) < effective_cd {
                 return false;

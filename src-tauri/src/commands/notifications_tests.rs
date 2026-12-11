@@ -729,4 +729,75 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
         .expect("crlf routing audit log present");
     assert!(!crlf_log.target.contains('\n') && !crlf_log.target.contains('\r'));
     assert!(!crlf_log.detail.contains('\n') && !crlf_log.detail.contains('\r'));
+
+    // Early CRLF exit audit logs (unconfirmed target / unsupported platform / kill-switch) strip control chars too.
+    assert!(send_slack_notification_with_transport(
+        &st,
+        SlackNotificationRequest {
+            target_id: Some("bad-sl\r\nforged".into()),
+            title: "Test".into(),
+            ..Default::default()
+        },
+        None,
+        Some(&mock),
+    )
+    .await
+    .is_err());
+    assert!(send_test_notification_with_transport(
+        &st,
+        "badplat\r\nforged".into(),
+        Some("t\r\n1".into()),
+        None,
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .is_err());
+    st.kill_switch.set_engaged(true);
+    evaluate_notification_routing_inner(
+        &st,
+        RoutingAlertContext {
+            alert_id: "ks-crlf\r\nforged".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    st.kill_switch.set_engaged(false);
+
+    // Configured Slack target delivery_mode ("incoming_webhook") pins dispatch even if a bot token also exists.
+    st.secrets.lock().unwrap().insert(
+        "slack_target_ops-sec_bot_token".into(),
+        format!(
+            "{}-111111111111-222222222222-modepin01",
+            concat!("xox", "b")
+        ),
+    );
+    mock.enqueue(
+        RequestMatcher::new(HttpMethod::Post, "hooks.slack.example.com"),
+        MockResponse::Status(200, "ok".into()),
+    );
+    let pinned_res = send_slack_notification_with_transport(
+        &st,
+        SlackNotificationRequest {
+            target_id: Some("ops-sec".into()),
+            prefer_webhook: false,
+            title: "Pinned Mode Test".into(),
+            ..Default::default()
+        },
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap();
+    assert!(pinned_res.ok);
+    assert_eq!(pinned_res.delivery_mode, "incoming_webhook");
+
+    let all_logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
+        .await
+        .unwrap();
+    for entry in &all_logs {
+        assert!(!entry.target.contains('\r') && !entry.target.contains('\n'));
+        assert!(!entry.detail.contains('\r') && !entry.detail.contains('\n'));
+    }
 }

@@ -319,7 +319,7 @@ pub async fn save_structured_settings_inner(
         &db_rows,
         &effective_cleared,
         db_keys_changed,
-        false,
+        target_profile != active_profile_name,
     )
     .await?;
 
@@ -563,7 +563,7 @@ pub async fn import_settings_from_path_inner(
         &db_rows,
         &[],
         map_db_config_changed(&current_map, &active_map),
-        false,
+        active_profile != current_profile_name,
     )
     .await?;
 

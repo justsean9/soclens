@@ -1,18 +1,24 @@
-//! Negative regression tests for Round 4 adversarial findings:
+//! Negative regression tests for Round 4 & Round 5 adversarial findings:
 //! - Non-admin `save_settings_inner` cannot wipe locked `is_sensitive` custom fields or leave pre-lock state
-//! - `pam_secrets` is scrubbed across aliases on lock transitions and blocked from locked overrides
-//! - `apply_effective_to_runtime` scrubs locked-empty `ConnectorSettings`/`AppPreferences` when `eff.values` is empty
+//! - Non-admin `save_settings_inner` cannot shadow locked sensitive `ca_bundle`/dedicated fields via `custom_fields`
+//! - `pam_secrets` is scrubbed across aliases on lock transitions, blocked from locked overrides,
+//!   and `hydrate_pam_secrets_inner` refreshes `db_admin_rows` before `validate_saved_pam_origin`
+//! - `apply_effective_to_runtime` scrubs locked-empty settings/policy/custom_fields when `eff.values` is empty
 //! - `import_settings_from_path_inner` validates `grafana_instances_json` and case-variant `postgres_url`
 
 use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
 use crate::commands::rbac::CallerRole;
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
 use crate::commands::settings_store::import_settings_from_path_inner;
+use crate::commands::studios::hydrate_pam_secrets_inner;
 use crate::commands::top25_contract_tests::TempDirGuard;
 use crate::hydration::{apply_effective_to_runtime, rehydrate_state_from_storage};
 use crate::state::AppState;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings};
-use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
+use soclens_secrets::pam::PamProviderKind;
+use soclens_storage::admin_settings_repo::{
+    upsert_admin_controlled_setting, AdminControlledSettingRow,
+};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
@@ -315,4 +321,160 @@ async fn apply_effective_scrubs_empty_locked_settings_and_import_validates_grafa
         p_err.contains("TLS") || p_err.contains("sslmode"),
         "got: {p_err}"
     );
+}
+
+#[tokio::test]
+async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_and_runtime_strips_shadows(
+) {
+    let dir = TempDirGuard::new("ca_bundle_shadow");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "ca_bundle".into(),
+        "/etc/ssl/corp-ca.pem".into(),
+        Some("network".into()),
+        Some(true),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let mut payload_settings = state.settings.lock().unwrap().clone();
+    let policy = state.policy.lock().unwrap().clone();
+    let preferences = state.preferences.lock().unwrap().clone();
+    let branding = state.branding.lock().unwrap().clone();
+    assert_eq!(payload_settings.splunk_ca_bundle, "/etc/ssl/corp-ca.pem");
+    payload_settings
+        .custom_fields
+        .insert("CA_BUNDLE".into(), "/tmp/rogue-ca.pem".into());
+
+    let err = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: payload_settings,
+            policy,
+            preferences,
+            branding,
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("locked by administrator policy"),
+        "expected lock denial for CA_BUNDLE shadow smuggling, got: {err}"
+    );
+
+    {
+        let s = state.settings.lock().unwrap();
+        assert_eq!(s.splunk_ca_bundle, "/etc/ssl/corp-ca.pem");
+        assert!(!s.custom_fields.contains_key("ca_bundle"));
+        assert!(!s.custom_fields.contains_key("CA_BUNDLE"));
+    }
+
+    // Even for admins, `save_settings_inner` must strip dedicated struct keys from `custom_fields`
+    // so stale/shadow `ca_bundle` entries never shadow `splunk_ca_bundle` or pollute KV.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let mut admin_settings = state.settings.lock().unwrap().clone();
+    let admin_policy = state.policy.lock().unwrap().clone();
+    let admin_prefs = state.preferences.lock().unwrap().clone();
+    let admin_branding = state.branding.lock().unwrap().clone();
+    admin_settings
+        .custom_fields
+        .insert("ca_bundle".into(), "/tmp/stale-shadow.pem".into());
+    admin_settings
+        .custom_fields
+        .insert("db_backend".into(), "sqlite".into());
+    save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: admin_settings,
+            policy: admin_policy,
+            preferences: admin_prefs,
+            branding: admin_branding,
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s = state.settings.lock().unwrap();
+    assert!(!s.custom_fields.contains_key("ca_bundle"));
+    assert_eq!(
+        s.custom_fields.get("db_backend").map(String::as_str),
+        Some("sqlite")
+    );
+}
+
+#[tokio::test]
+async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check() {
+    let dir = TempDirGuard::new("pam_stale_origin");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    state
+        .secrets
+        .lock()
+        .unwrap()
+        .insert("vault_token".into(), "hvs.placeholder-tok".into());
+    state.settings.lock().unwrap().pam_provider = "hashicorp_vault".into();
+
+    // Seed stale `db_admin_rows` cache allowing `https://stale-vault.example:8200`.
+    state
+        .db_admin_rows
+        .lock()
+        .unwrap()
+        .push(AdminControlledSettingRow {
+            profile_name: "default".into(),
+            key: "vault_url".into(),
+            category: "secret_manager".into(),
+            value_text: "https://stale-vault.example:8200".into(),
+            is_sensitive: false,
+            locked_for_analysts: true,
+            updated_by: "admin".into(),
+            updated_at: 1.0,
+        });
+
+    // Meanwhile in DB, admin has locked `vault_url` empty (revoking the old endpoint).
+    upsert_admin_controlled_setting(
+        &state.storage.pool,
+        Some("default"),
+        "vault_url",
+        "",
+        Some("secret_manager"),
+        Some(false),
+        Some(true),
+        "admin",
+    )
+    .await
+    .unwrap();
+
+    // Must refresh `db_admin_rows` before `validate_saved_pam_origin` and reject before any HTTP request.
+    let err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::HashicorpVault,
+        "https://stale-vault.example:8200".into(),
+        String::new(),
+        "secret/data/soclens".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("unconfigured origin"),
+        "expected origin revocation rejection after fresh DB refresh, got: {err}"
+    );
+    let refreshed_url = state
+        .db_admin_rows
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.key == "vault_url")
+        .map(|r| r.value_text.clone());
+    assert_eq!(refreshed_url.as_deref(), Some(""));
 }

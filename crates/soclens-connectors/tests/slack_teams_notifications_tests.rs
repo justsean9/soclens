@@ -817,4 +817,10 @@ fn adversarial_target_url_proxy_and_routing_hardening() {
             "Expected parse_routing_rules_json to reject: {bad_rule}"
         );
     }
+
+    // Cooldown cast must clamp rather than wrap negative for > i64::MAX values.
+    let mut tracker = NotificationCooldownTracker::new();
+    assert!(tracker.check_and_record("overflow-key", u64::MAX, 1_000));
+    assert!(!tracker.check_and_record("overflow-key", u64::MAX, 1_050));
+    assert!(!tracker.check_and_record("overflow-key", (i64::MAX as u64) + 1, 2_000));
 }
