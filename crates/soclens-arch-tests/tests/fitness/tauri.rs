@@ -231,6 +231,8 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "set_kill_switch",
         "save_settings",
         "save_structured_settings",
+        "switch_or_create_profile",
+        "save_grafana_instances",
         "import_settings_from_path",
         "configure_database_backend",
         "test_database_connection",
@@ -256,7 +258,11 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         );
         if matches!(
             cmd,
-            "save_settings" | "save_structured_settings" | "import_settings_from_path"
+            "save_settings"
+                | "save_structured_settings"
+                | "switch_or_create_profile"
+                | "save_grafana_instances"
+                | "import_settings_from_path"
         ) {
             assert!(
                 code.contains("locked_for_analysts") || code.contains("locked_keys"),

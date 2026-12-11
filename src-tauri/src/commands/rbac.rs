@@ -243,9 +243,38 @@ pub fn redacted_audit_log(
     }
 }
 
+/// Refresh `state.db_admin_rows` for the active profile, failing closed on DB/crypto errors.
+pub(crate) async fn refresh_active_db_admin_rows(state: &AppState) -> Result<(), String> {
+    let active_profile = {
+        let store = state
+            .settings_store
+            .lock()
+            .map_err(|_| "Permission denied: settings store unavailable.".to_string())?;
+        if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        }
+    };
+    let admin_key = state.admin_key_clone();
+    let fresh_rows =
+        soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key(
+            &state.storage.pool,
+            Some(&active_profile),
+            admin_key.as_ref(),
+        )
+        .await
+        .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = fresh_rows;
+    }
+    Ok(())
+}
+
 /// Fail-closed administrator authorization guard for privileged IPC commands.
 pub async fn require_admin(state: &AppState, action: &str) -> Result<String, String> {
     let identity = resolve_verified_identity(state)?;
+    refresh_active_db_admin_rows(state).await?;
     if !is_caller_admin(state)? {
         let _ = audit_repo::append_audit_log(
             &state.storage.pool,
@@ -575,7 +604,7 @@ pub async fn enforce_save_settings_rbac(
             }
         }
 
-        if row.is_sensitive {
+        if row.is_sensitive || is_secret_store_key(&canonical) {
             if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
                 let d = format!("Non-admin attempted to smuggle locked secret `{key}`");
                 return deny_save_settings(state, actor, key, &d, lock_err(key)).await;

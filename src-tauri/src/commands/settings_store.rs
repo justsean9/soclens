@@ -7,14 +7,15 @@ pub use crate::commands::ui_prefs::*;
 use crate::commands::fs_guard::validate_settings_import_file;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, is_privileged_setting_key, redacted_audit_log, require_admin,
-    resolve_verified_identity,
+    is_caller_admin, is_privileged_setting_key, is_secret_store_key, redacted_audit_log,
+    require_admin, resolve_verified_identity,
 };
 pub(crate) use crate::commands::settings_store_guard::{
     apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_clear_keys,
     canonicalize_incoming_updates, canonicalize_profile_map, effective_values_for_diff,
-    load_profile_pair_db_rows, map_db_config_changed, map_privileged_differs,
-    merge_runtime_baseline, reject_locked_overrides, validate_postgres_dsn_in_map,
+    ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
+    map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
+    validate_profile_security_constraints,
 };
 use crate::hydration::build_sanitized_settings;
 use crate::state::AppState;
@@ -145,23 +146,7 @@ pub async fn save_structured_settings_inner(
 
     let actor = resolve_verified_identity(state)?.analyst_id;
     let canon_updates = canonicalize_incoming_updates(&updates)?;
-    if canon_updates
-        .get("soclens_analyst_id")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
-    {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &actor,
-                "save_structured_settings",
-                "soclens_analyst_id",
-                "denied",
-                "Attempted to persist reserved `system` analyst identity",
-            ),
-        )
-        .await;
-        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
-    }
+    ensure_not_system_identity(state, &actor, "save_structured_settings", &canon_updates).await?;
     let canon_clear = canonicalize_clear_keys(&clear_keys);
 
     let (active_profile_name, active_profile_map, existing_profile) = {
@@ -189,8 +174,8 @@ pub async fn save_structured_settings_inner(
         *guard = current_db_rows.clone();
     }
     let is_admin = is_caller_admin(state)?;
-    let locked_map = build_locked_value_map(&db_rows);
-    let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
+    let locked_policy = build_locked_value_map(&db_rows);
+    let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
 
     if !is_admin {
         reject_locked_overrides(
@@ -199,7 +184,7 @@ pub async fn save_structured_settings_inner(
             "save_structured_settings",
             &canon_updates,
             &canon_clear,
-            &locked_map,
+            &locked_policy,
         )
         .await?;
     }
@@ -219,7 +204,7 @@ pub async fn save_structured_settings_inner(
                     .is_some_and(|v| !v.trim().is_empty()))
         {
             direct_priv_mutation = true;
-            if k == "db_backend" || k == "db_dsn" {
+            if matches!(k.as_str(), "db_backend" | "db_dsn" | "postgres_url") {
                 db_keys_changed = true;
             }
         }
@@ -240,7 +225,7 @@ pub async fn save_structured_settings_inner(
             let cur_rt = runtime_baseline.get(key).map(|s| s.trim()).unwrap_or("");
             if cur_prof != trimmed || cur_rt != trimmed {
                 direct_priv_mutation = true;
-                if key == "db_backend" || key == "db_dsn" {
+                if matches!(key.as_str(), "db_backend" | "db_dsn" | "postgres_url") {
                     db_keys_changed = true;
                 }
             }
@@ -280,12 +265,26 @@ pub async fn save_structured_settings_inner(
         }
     }
 
+    ensure_not_system_identity(state, &actor, "save_structured_settings", &candidate).await?;
+    if !is_admin && target_profile != active_profile_name {
+        reject_locked_overrides(
+            state,
+            &actor,
+            "save_structured_settings",
+            &candidate,
+            &[],
+            &locked_policy,
+        )
+        .await?;
+    }
+
     let before_baseline = merge_runtime_baseline(&active_profile_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&candidate, &db_rows);
 
     let mutates_privileged = direct_priv_mutation
         || map_privileged_differs(&existing_profile, &candidate)
+        || map_privileged_differs(&active_profile_map, &candidate)
         || map_privileged_differs(&before_effective, &after_effective);
     db_keys_changed = db_keys_changed
         || map_db_config_changed(&existing_profile, &candidate)
@@ -294,19 +293,21 @@ pub async fn save_structured_settings_inner(
     if mutates_privileged {
         let _ = require_admin(state, "save_structured_settings").await?;
     }
-    validate_postgres_dsn_in_map(&candidate)?;
+    validate_profile_security_constraints(&candidate)?;
 
     let (active_map, new_summary) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
+        let mut next_store = store.clone();
+        next_store
             .profiles
             .insert(target_profile.clone(), candidate.clone());
-        store.active_profile = target_profile.clone();
+        next_store.active_profile = target_profile.clone();
         let summary = if persist_settings_file {
-            Some(save_original_settings_store(&store).map_err(|e| e.to_string())?)
+            Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
         } else {
             None
         };
+        *store = next_store;
         (candidate, summary)
     };
     if let Some(summary) = new_summary {
@@ -376,23 +377,7 @@ pub async fn switch_or_create_profile_inner(
         let tgt = canonicalize_profile_map(&store.profiles.get(clean).cloned().unwrap_or_default());
         (store.active_profile.clone(), cur, tgt)
     };
-    if target_map
-        .get("soclens_analyst_id")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
-    {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &actor,
-                "switch_or_create_profile",
-                "soclens_analyst_id",
-                "denied",
-                "Attempted to switch to profile with reserved `system` analyst identity",
-            ),
-        )
-        .await;
-        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
-    }
+    ensure_not_system_identity(state, &actor, "switch_or_create_profile", &target_map).await?;
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
@@ -411,27 +396,30 @@ pub async fn switch_or_create_profile_inner(
         let _ = require_admin(state, "switch_or_create_profile").await?;
     }
     if !is_admin {
-        let locked_map = build_locked_value_map(&db_rows);
+        let locked_policy = build_locked_value_map(&db_rows);
         reject_locked_overrides(
             state,
             &actor,
             "switch_or_create_profile",
             &target_map,
             &[],
-            &locked_map,
+            &locked_policy,
         )
         .await?;
     }
-    validate_postgres_dsn_in_map(&target_map)?;
+    validate_profile_security_constraints(&target_map)?;
 
     let active_map = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let map = canonicalize_profile_map(store.profiles.entry(clean.to_string()).or_default());
-        store.profiles.insert(clean.to_string(), map.clone());
-        store.active_profile = clean.to_string();
+        let mut next_store = store.clone();
+        let map =
+            canonicalize_profile_map(next_store.profiles.entry(clean.to_string()).or_default());
+        next_store.profiles.insert(clean.to_string(), map.clone());
+        next_store.active_profile = clean.to_string();
         if persist_settings_file {
-            let _ = save_original_settings_store(&store);
+            save_original_settings_store(&next_store).map_err(|e| e.to_string())?;
         }
+        *store = next_store;
         map
     };
     apply_profile_runtime_and_sync(
@@ -477,27 +465,13 @@ pub async fn import_settings_from_path_inner(
     let (mut imported, summary) =
         load_settings_from_path(&canonical_path, &keyfile, None).map_err(|e| e.to_string())?;
     for prof_map in imported.profiles.values_mut() {
-        *prof_map = canonicalize_profile_map(prof_map);
-        prof_map.retain(|_, v| v.trim() != "********");
-        if prof_map
-            .get("soclens_analyst_id")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
-        {
-            let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
-                &redacted_audit_log(
-                    &actor,
-                    "import_settings_from_path",
-                    "soclens_analyst_id",
-                    "denied",
-                    "Imported profile contains reserved `system` analyst identity",
-                ),
-            )
-            .await;
-            return Err(
-                "Permission denied: reserved identity `system` cannot be impersonated.".into(),
-            );
-        }
+        *prof_map = canonicalize_incoming_updates(prof_map)?;
+        prof_map.retain(|k, v| {
+            let trimmed = v.trim();
+            trimmed != "********" && !(trimmed.is_empty() && is_secret_store_key(k))
+        });
+        ensure_not_system_identity(state, &actor, "import_settings_from_path", prof_map).await?;
+        validate_profile_security_constraints(prof_map)?;
     }
     let active_profile = imported.active_profile.clone();
     let active_map = imported
@@ -529,31 +503,58 @@ pub async fn import_settings_from_path_inner(
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&active_map, &db_rows);
 
-    if map_privileged_differs(&current_map, &active_map)
-        || map_privileged_differs(&before_effective, &after_effective)
-    {
+    let mut import_mutates_privileged = map_privileged_differs(&current_map, &active_map)
+        || map_privileged_differs(&before_effective, &after_effective);
+    let admin_key = state.admin_key_clone();
+    for (prof_name, prof_map) in &imported.profiles {
+        let prof_rows = load_effective_admin_policy_rows_with_key(
+            &state.storage.pool,
+            Some(prof_name),
+            admin_key.as_ref(),
+        )
+        .await
+        .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
+        let prof_effective = effective_values_for_diff(prof_map, &prof_rows);
+        if map_privileged_differs(&current_map, prof_map)
+            || map_privileged_differs(&before_effective, &prof_effective)
+        {
+            import_mutates_privileged = true;
+        }
+        if !is_admin {
+            let prof_locked = build_locked_value_map(&prof_rows);
+            reject_locked_overrides(
+                state,
+                &actor,
+                "import_settings_from_path",
+                prof_map,
+                &[],
+                &prof_locked,
+            )
+            .await?;
+        }
+    }
+    if import_mutates_privileged {
         let _ = require_admin(state, "import_settings_from_path").await?;
     }
     if !is_admin {
-        let locked_map = build_locked_value_map(&db_rows);
+        let locked_policy = build_locked_value_map(&db_rows);
         reject_locked_overrides(
             state,
             &actor,
             "import_settings_from_path",
             &active_map,
             &[],
-            &locked_map,
+            &locked_policy,
         )
         .await?;
     }
-    validate_postgres_dsn_in_map(&active_map)?;
 
     {
+        if persist_settings_file {
+            save_original_settings_store(&imported).map_err(|e| e.to_string())?;
+        }
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         *store = imported;
-        if persist_settings_file {
-            let _ = save_original_settings_store(&store);
-        }
     }
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = summary;

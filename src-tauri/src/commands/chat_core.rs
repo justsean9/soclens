@@ -2,7 +2,8 @@
 
 use crate::commands::queue_v2;
 use crate::commands::rbac::{
-    is_caller_admin, is_secret_store_key, redacted_audit_log, resolve_verified_identity,
+    is_caller_admin, is_secret_store_key, redacted_audit_log, refresh_active_db_admin_rows,
+    resolve_verified_identity,
 };
 use crate::hydration::summarize_configured_secrets;
 use crate::state::AppState;
@@ -93,7 +94,10 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
-    let is_admin = is_caller_admin(state).unwrap_or(false);
+    let is_admin = match refresh_active_db_admin_rows(state).await {
+        Ok(()) => is_caller_admin(state).unwrap_or(false),
+        Err(_) => false,
+    };
 
     Ok(BootstrapState {
         workspaces,

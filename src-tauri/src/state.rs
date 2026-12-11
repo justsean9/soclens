@@ -398,11 +398,20 @@ pub fn apply_profile_to_runtime(
         {
             if has_pam_ref_prefix(val) {
                 secrets.remove(dst_key);
+                if src_key != dst_key {
+                    secrets.remove(src_key);
+                }
             } else {
                 secrets.insert(dst_key.to_string(), val.to_string());
+                if src_key != dst_key {
+                    secrets.remove(src_key);
+                }
             }
         } else if cleared_set.contains(src_key) || cleared_set.contains(dst_key) {
             secrets.remove(dst_key);
+            if src_key != dst_key {
+                secrets.remove(src_key);
+            }
         }
     }
 
@@ -433,11 +442,14 @@ pub fn apply_profile_to_runtime(
         .or_else(|| get("llm_api_key").filter(|v| *v != "********"))
     {
         if has_pam_ref_prefix(val) {
+            secrets.remove("rf_llm_api_key");
             secrets.remove("llm_api_key");
         } else {
+            secrets.insert("rf_llm_api_key".to_string(), val.to_string());
             secrets.insert("llm_api_key".to_string(), val.to_string());
         }
     } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {
+        secrets.remove("rf_llm_api_key");
         secrets.remove("llm_api_key");
     }
 }
