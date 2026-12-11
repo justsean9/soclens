@@ -246,6 +246,9 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     );
 
     expect(screen.getByText(/88 \/ 88 Enabled/i)).toBeInTheDocument();
+    // Tool groups start collapsed by default
+    expect(screen.queryByText("snow_search_incidents")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Expand All" }));
     expect(screen.getByText("snow_search_incidents")).toBeInTheDocument();
     expect(screen.getByText("snow_lookup_contacts")).toBeInTheDocument();
     expect(screen.getByText("snow_search_cases_ritms")).toBeInTheDocument();
@@ -546,6 +549,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     render(
       <SettingsView
         activeThemeId="default"
+        isAdmin={true}
         preferences={bootstrap.preferences}
         policy={bootstrap.policy}
         branding={bootstrap.branding}
@@ -556,23 +560,25 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
+    await user.click(await screen.findByTestId("settings-nav-integrations"));
+
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "ServiceNow ITSM / SecOps SIR" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Everbridge xMatters" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Slack (Outbound Web API)" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Wazuh SIEM / XDR" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Wiz CNAPP" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Proofpoint TAP" })).toBeInTheDocument();
+      expect(screen.getByText("ServiceNow ITSM / SecOps")).toBeInTheDocument();
+      expect(screen.getByText("Everbridge xMatters")).toBeInTheDocument();
+      expect(screen.getByText("Slack")).toBeInTheDocument();
+      expect(screen.getByText("Wazuh SIEM / XDR")).toBeInTheDocument();
+      expect(screen.getByText("Wiz CNAPP")).toBeInTheDocument();
+      expect(screen.getByText("Proofpoint TAP")).toBeInTheDocument();
     });
 
-    // Sidebar category filter narrows down cleanly
-    const filterInput = screen.getByLabelText("Filter settings categories");
+    // Integrations Hub search narrows down cleanly
+    const filterInput = screen.getByLabelText("Search integrations");
     await user.type(filterInput, "wazuh");
-    expect(screen.getByRole("button", { name: "Wazuh SIEM / XDR" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Wiz CNAPP" })).toBeNull();
+    expect(screen.getByText("Wazuh SIEM / XDR")).toBeInTheDocument();
+    expect(screen.queryByText("Wiz CNAPP")).toBeNull();
 
     // Selecting Wazuh shows its setting item and Test Connection button
-    await user.click(screen.getByRole("button", { name: "Wazuh SIEM / XDR" }));
+    await user.click(within(screen.getByTestId("integration-card-wazuh")).getByRole("button"));
     expect(await screen.findByText("Wazuh Manager URL")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Test Connection/i })).toBeInTheDocument();
   });

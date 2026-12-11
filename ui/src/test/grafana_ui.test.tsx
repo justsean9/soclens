@@ -281,6 +281,8 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Expand All" }));
+
     for (const tool of grafanaTools) {
       expect(screen.getByText(tool.name)).toBeInTheDocument();
     }

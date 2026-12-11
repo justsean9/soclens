@@ -262,7 +262,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(nav.className).toContain("flex-nowrap");
     expect(nav.className).not.toContain("flex-wrap");
 
-    // Brand + 6 views + right controls in Topbar
+    // Brand + 7 views + right controls in Topbar
     expect(within(header).getByText("SL")).toBeInTheDocument();
     expect(within(header).getByText("SOCLens")).toBeInTheDocument();
     expect(within(header).getByTitle("AI Threat Hunt (Alt+1)")).toBeInTheDocument();
@@ -271,6 +271,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(within(header).getByTitle("Admin (Alt+4)")).toBeInTheDocument();
     expect(within(header).getByTitle("Expanded Logs (Alt+5)")).toBeInTheDocument();
     expect(within(header).getByTitle("Knowledge (Alt+6)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Tools (Alt+7)")).toBeInTheDocument();
     expect(within(header).getByTitle("Open Command Palette (Ctrl/Cmd+K)")).toBeInTheDocument();
     expect(within(header).getByTitle("AI Kill Switch: OFF — click to engage")).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: /alice/i })).toBeInTheDocument();
@@ -584,13 +585,14 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     const header = await screen.findByRole("banner");
     const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
 
-    // Alt+1..6 view navigation
+    // Alt+1..7 view navigation
     const viewChecks: Array<[string, string]> = [
       ["2", "Queue & Closeout (Alt+2)"],
       ["3", "User Settings (Alt+3)"],
       ["4", "Admin (Alt+4)"],
       ["5", "Expanded Logs (Alt+5)"],
       ["6", "Knowledge (Alt+6)"],
+      ["7", "Tools (Alt+7)"],
       ["1", "AI Threat Hunt (Alt+1)"],
     ];
     for (const [key, title] of viewChecks) {

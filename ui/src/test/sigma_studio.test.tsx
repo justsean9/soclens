@@ -7,9 +7,8 @@ import {
   type SigmaValidateLiveResponse,
   type SigmaValidationTargetStatus,
 } from "../ipc/sigmaStudioApi";
-import type { BootstrapState } from "../types";
-import { AdminView } from "../views/AdminView";
-import { SigmaStudioWorkbench } from "../views/admin/SigmaStudioWorkbench";
+import { ToolsView } from "../views/ToolsView";
+import { SigmaStudioWorkbench } from "../views/tools/SigmaStudioWorkbench";
 
 const mockInvoke = vi.fn();
 
@@ -24,8 +23,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 const HEALTHY_TARGETS: SigmaValidationTargetStatus[] = [
   {
     target: "splunk",
-    label: "Splunk (splunk-dev-splunk-1)",
-    endpoint: "https://splunk-dev-splunk-1:8089",
+    label: "Splunk (splunk.example.invalid)",
+    endpoint: "https://splunk.example.invalid:8089",
     configured: true,
     healthy: true,
     message: "Connected (Splunk 9.x)",
@@ -71,72 +70,7 @@ const SAMPLE_TRANSPILE_RESPONSE: SigmaTranspileResponse = {
   ],
 };
 
-function makeBootstrap(): BootstrapState {
-  const ws = {
-    id: "ws_default",
-    name: "Default SOC",
-    slug: "default",
-    backend: "sqlite" as const,
-    description: "",
-  };
-  return {
-    workspaces: [ws],
-    active_workspace: ws,
-    channels: [],
-    queue_items: [],
-    identity: { analyst_id: "admin.soc", display_name: "SOC Admin", source: "os_auto" },
-    policy: {
-      kill_switch_engaged: false,
-      max_tool_steps: 12,
-      learning_mode: "manual",
-      env_tenant_fields: ["tenant"],
-      auto_splunk_learning_enabled: true,
-      auto_s1_learning_enabled: false,
-      auto_rf_learning_enabled: false,
-      disabled_tools: [],
-      max_identical_tool_calls: 2,
-      max_same_tool_failures: 10,
-    },
-    preferences: {
-      minimize_to_tray: true,
-      quit_on_close: false,
-      desktop_notifications: true,
-      timezone: "UTC",
-      show_thinking: true,
-      show_tools: true,
-      show_matched_findings: true,
-    },
-    branding: {
-      app_title: "SOCLens",
-      subtitle: "Native",
-      logo_text: "SL",
-      accent_color: "#38bdf8",
-      banner_text: "",
-      banner_tone: "info",
-    },
-    settings: {
-      splunk_base_url: "https://splunk-dev-splunk-1:8089",
-      splunk_verify_ssl: true,
-      splunk_ca_bundle: "",
-      s1_base_url: "https://s1.example.invalid",
-      s1_verify_ssl: true,
-      rf_base_url: "https://rf.example.invalid",
-      llm_provider: "openai",
-      llm_base_url: "https://openai.example.invalid/v1",
-      llm_model: "gpt-4.1",
-      copilot_transport: "graph",
-      copilot_tenant_id: "",
-      copilot_client_id: "",
-      pam_provider: "none",
-      pam_url: "",
-      pam_mount: "",
-      custom_fields: {},
-    },
-    active_runs: [],
-  };
-}
-
-describe("Sigma Studio IPC Contract & Admin UI", () => {
+describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
   beforeEach(() => {
     mockInvoke.mockReset();
   });
@@ -190,7 +124,7 @@ describe("Sigma Studio IPC Contract & Admin UI", () => {
     ]);
   });
 
-  it("registers the 8. Sigma Studio tab in AdminView and renders the workbench", async () => {
+  it("renders Sigma Studio inside Analyst ToolsView without requiring Admin privileges", async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "sigma_validation_targets") return HEALTHY_TARGETS;
@@ -198,30 +132,19 @@ describe("Sigma Studio IPC Contract & Admin UI", () => {
       return {};
     });
 
-    render(
-      <AdminView
-        bootstrap={makeBootstrap()}
-        activeThemeId="dark"
-        personas={[]}
-        providers={[]}
-        onSelectTheme={vi.fn()}
-        onRefresh={vi.fn()}
-        onBootstrapUpdated={vi.fn()}
-        onRefreshPersonas={vi.fn()}
-        onSaveCustomProvider={vi.fn()}
-        onDeleteCustomProvider={vi.fn()}
-        onStatus={vi.fn()}
-      />,
-    );
+    render(<ToolsView onStatus={vi.fn()} />);
 
-    const tab = screen.getByRole("tab", { name: "8. Sigma Studio" });
-    expect(tab).toBeInTheDocument();
-    await user.click(tab);
+    const sigmaTab = screen.getByTestId("tools-tab-sigma");
+    expect(sigmaTab).toBeInTheDocument();
+    expect(screen.getByTestId("tools-tab-osint")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByTestId("sigma-studio-workbench")).toBeInTheDocument();
-      expect(screen.getByText("Splunk (splunk-dev-splunk-1)")).toBeInTheDocument();
+      expect(screen.getByText("Splunk (splunk.example.invalid)")).toBeInTheDocument();
     });
+
+    await user.click(screen.getByTestId("tools-tab-osint"));
+    expect(screen.getByTestId("osint-lookup-panel")).toBeInTheDocument();
   });
 
   it("transpiles across all 4 dialects, renders warnings/errors, and copies query text", async () => {
@@ -242,7 +165,7 @@ describe("Sigma Studio IPC Contract & Admin UI", () => {
     render(<SigmaStudioWorkbench onStatus={onStatus} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Splunk (splunk-dev-splunk-1)")).toBeInTheDocument();
+      expect(screen.getByText("Splunk (splunk.example.invalid)")).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole("button", { name: /Transpile Rule/i }));
@@ -332,7 +255,7 @@ describe("Sigma Studio IPC Contract & Admin UI", () => {
     render(<SigmaStudioWorkbench onStatus={vi.fn()} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Splunk (splunk-dev-splunk-1)")).toBeInTheDocument();
+      expect(screen.getByText("Splunk (splunk.example.invalid)")).toBeInTheDocument();
     });
 
     // Buttons disabled before transpiling
@@ -395,7 +318,7 @@ describe("Sigma Studio IPC Contract & Admin UI", () => {
     const unconfiguredTargets: SigmaValidationTargetStatus[] = [
       {
         target: "splunk",
-        label: "Splunk (splunk-dev-splunk-1)",
+        label: "Splunk (splunk.example.invalid)",
         endpoint: "",
         configured: false,
         healthy: false,

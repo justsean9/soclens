@@ -43,6 +43,7 @@ const VIEW_LABELS: Record<ViewId, string> = {
   admin: "Admin",
   logs: "Expanded Logs",
   knowledge: "Knowledge",
+  tools: "Tools",
 };
 
 export function Topbar({
@@ -170,7 +171,7 @@ export function Topbar({
       badgeVariant: "default",
     },
     { id: "settings", label: "User Settings", shortcut: "Alt+3" },
-    { id: "admin", label: "Admin", shortcut: "Alt+4" },
+    ...(isAdmin ? [{ id: "admin" as ViewId, label: "Admin", shortcut: "Alt+4" }] : []),
     { id: "logs", label: "Expanded Logs", shortcut: "Alt+5" },
     {
       id: "knowledge",
@@ -179,6 +180,7 @@ export function Topbar({
       badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined,
       badgeVariant: "warn",
     },
+    { id: "tools", label: "Tools", shortcut: "Alt+7" },
   ];
 
   const userBadgeText = roleLabel || (identity.source === "manual" ? "MANUAL" : "AUTO");

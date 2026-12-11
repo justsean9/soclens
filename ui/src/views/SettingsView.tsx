@@ -1,42 +1,36 @@
 import { useEffect, useMemo, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
-import { Input } from "../components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
 import { soclensApi } from "../ipc/client";
-import {
-  buildInitialSettingsDraft,
-  computeDirtySettingUpdates,
-  isSettingDbControlled,
-  isSettingLocked,
-} from "../lib/settingsUtils";
-import type {
-  BootstrapState,
-  ConnectorHealthCard,
-  SettingsViewProps,
-  StructuredSettingsPayload,
-} from "../types";
-import { PamHydrationModal, resolvePamProviderBaseUrl } from "./settings/PamHydrationModal";
-import { AppearanceSection } from "./settings/AppearanceSection";
-import { SettingsCategoryPanel } from "./settings/SettingsCategoryPanel";
-import { SettingsCategorySidebar } from "./settings/SettingsCategorySidebar";
-import { SettingsHealthStrip } from "./settings/SettingsHealthStrip";
+import { isAdminSettingsSection, isKnownSettingsSection, type SettingsSectionId } from "../lib/navigation";
+import { buildInitialSettingsDraft, computeDirtySettingUpdates, isSettingDbControlled, isSettingLocked } from "../lib/settingsUtils";
+import { cn } from "../lib/utils";
+import type { BootstrapState, ConnectorHealthCard, SettingsViewProps, StructuredSettingsPayload } from "../types";
+import { resolveIntegrationDescriptors, summarizeIntegration } from "./settings/integrationCatalog";
+import { PamHydrationModal } from "./settings/PamHydrationModal";
+import { SettingsSectionRouter } from "./settings/SettingsSectionRouter";
+import { ADMIN_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
+import { StickySaveBar, UnsavedChangesDialog } from "./settings/StickySaveBar";
+
+const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "admin_locks", "diagnostics", "personas"]);
 
 export function SettingsView({
+  bootstrap,
   activeThemeId,
   preferences,
   policy,
   branding,
   settings,
+  isAdmin: isAdminProp,
+  personas = [],
+  providers = [],
   uiZoom,
   textScale,
+  initialSection,
+  initialIntegrationId = null,
+  navigationRevision = 0,
   onSelectTheme,
   onChangeUiZoom,
   onChangeTextScale,
@@ -44,45 +38,62 @@ export function SettingsView({
   onSaveDesktopPrefs,
   onSettingsUpdated,
   onBootstrapUpdated,
+  onRefreshPersonas,
+  onSaveCustomProvider,
+  onDeleteCustomProvider,
   onStatus,
-  onNavigateAdmin,
 }: SettingsViewProps) {
   const [data, setData] = useState<StructuredSettingsPayload | null>(null);
-  const [selectedCat, setSelectedCat] = useState("recorded_future");
+  const [selectedSection, setSelectedSection] = useState<SettingsSectionId>("profile");
+  const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null);
+  const [pendingNav, setPendingNav] = useState<{
+    section: SettingsSectionId;
+    integrationId: string | null;
+  } | null>(null);
+
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [clearKeys, setClearKeys] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [showSecrets, setShowSecrets] = useState(false);
-  const [importPath, setImportPath] = useState("");
-  const [newProfile, setNewProfile] = useState("");
-  const [showNewProfile, setShowNewProfile] = useState(false);
+  const [showTechnicalKeys, setShowTechnicalKeys] = useState(false);
   const [pamOpen, setPamOpen] = useState(false);
   const [healthCards, setHealthCards] = useState<ConnectorHealthCard[]>([]);
   const [healthLoading, setHealthLoading] = useState(false);
-  const [healthError, setHealthError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [rehydrating, setRehydrating] = useState(false);
-  const [statusMsg, setStatusMsg] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const reportStatus = (msg: string) => {
-    setStatusMsg(msg);
-    onStatus?.(msg);
-  };
+  const isAdmin = Boolean(isAdminProp ?? bootstrap?.is_admin ?? data?.is_admin);
+  const reportStatus = (msg: string) => onStatus?.(msg);
+
+  useEffect(() => {
+    if (!initialSection && !initialIntegrationId) return;
+    if (initialIntegrationId) {
+      setSelectedSection(isAdmin ? "integrations" : "connected_services");
+      setSelectedIntegrationId(isAdmin ? initialIntegrationId : null);
+      return;
+    }
+    if (isKnownSettingsSection(initialSection)) {
+      setSelectedSection(isAdminSettingsSection(initialSection) && !isAdmin ? "profile" : initialSection);
+      setSelectedIntegrationId(null);
+    }
+  }, [initialSection, initialIntegrationId, navigationRevision, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin && isAdminSettingsSection(selectedSection)) {
+      setSelectedSection("profile");
+      setSelectedIntegrationId(null);
+    }
+  }, [isAdmin, selectedSection]);
 
   const loadHealth = async () => {
     setHealthLoading(true);
-    setHealthError("");
     try {
       const cards = await soclensApi.testConnectorHealth();
-      if (Array.isArray(cards)) {
-        setHealthCards(cards);
-      }
+      if (Array.isArray(cards)) setHealthCards(cards);
     } catch (err) {
-      const msg = String(err);
-      setHealthError(msg);
-      reportStatus(`Connector health test failed: ${msg}`);
+      reportStatus(`Connector health test failed: ${String(err)}`);
     } finally {
       setHealthLoading(false);
     }
@@ -96,14 +107,6 @@ export function SettingsView({
     setDraft(nextDraft);
     setInitialValues(nextDraft);
     setClearKeys([]);
-    if (
-      selectedCat !== "_user_profile" &&
-      selectedCat !== "_appearance" &&
-      res.categories.length > 0 &&
-      !res.categories.some((c) => c.id === selectedCat)
-    ) {
-      setSelectedCat(res.categories[0].id);
-    }
   };
 
   useEffect(() => {
@@ -114,22 +117,24 @@ export function SettingsView({
   const dirtySummary = useMemo(
     () =>
       data
-        ? computeDirtySettingUpdates(data.settings, draft, initialValues, clearKeys)
+        ? computeDirtySettingUpdates(data.settings, draft, initialValues, clearKeys, {
+            allowLocked: isAdmin,
+          })
         : { updates: {}, effectiveClearKeys: [], dirtyCount: 0 },
-    [data, draft, initialValues, clearKeys],
+    [data, draft, initialValues, clearKeys, isAdmin],
   );
   const dirtyCount = dirtySummary.dirtyCount;
 
-  const hydrationStats = useMemo(() => {
-    if (!data) return { secretsCount: 0, dbManagedCount: 0 };
-    const secretsCount =
-      data.hydrated_secrets_count ??
-      data.settings.filter((s) => s.secret && s.configured).length;
+  const sidebarStats = useMemo(() => {
+    if (!data) return { connectedOrgCount: 0, dbManagedCount: 0 };
+    const descriptors = resolveIntegrationDescriptors(data.categories);
+    const connectedOrgCount = descriptors
+      .map((d) => summarizeIntegration(d, data.settings, healthCards))
+      .filter((s) => s.status !== "not_configured").length;
     const dbManagedCount =
-      data.db_controlled_count ??
-      data.settings.filter((s) => isSettingDbControlled(s)).length;
-    return { secretsCount, dbManagedCount };
-  }, [data]);
+      data.db_controlled_count ?? data.settings.filter((s) => isSettingDbControlled(s)).length;
+    return { connectedOrgCount, dbManagedCount };
+  }, [data, healthCards]);
 
   if (!data) {
     return (
@@ -137,7 +142,7 @@ export function SettingsView({
         {loadError ? (
           <Card className="max-w-lg space-y-2 border-destructive/60 bg-destructive-bg/40 p-4 text-foreground">
             <div className="font-semibold text-destructive-bright">
-              Failed to load structured settings
+              Failed to load encrypted settings
             </div>
             <div className="font-mono text-[11px] text-muted-foreground">{loadError}</div>
             <Button
@@ -156,18 +161,15 @@ export function SettingsView({
   }
 
   async function applyFreshBootstrap(next: BootstrapState, message: string) {
-    if (onBootstrapUpdated) {
-      onBootstrapUpdated(next);
-    } else {
-      await onSettingsUpdated();
-    }
+    if (onBootstrapUpdated) onBootstrapUpdated(next);
+    else await onSettingsUpdated();
     await loadSettings(data?.target_profile);
     await loadHealth();
     reportStatus(message);
   }
 
-  async function handleSaveStructured() {
-    if (!data) return;
+  async function handleSaveStructured(): Promise<boolean> {
+    if (!data) return false;
     setSaving(true);
     try {
       const { updates, effectiveClearKeys } = computeDirtySettingUpdates(
@@ -175,6 +177,7 @@ export function SettingsView({
         draft,
         initialValues,
         clearKeys,
+        { allowLocked: isAdmin },
       );
       const next = await soclensApi.saveStructuredSettings(
         data.target_profile,
@@ -185,33 +188,48 @@ export function SettingsView({
       await applyFreshBootstrap(
         next,
         changedTotal > 0
-          ? `Saved ${changedTotal} updated setting(s) cleanly without clobbering hydrated keys.`
+          ? `Saved ${changedTotal} updated setting(s) cleanly.`
           : "Settings verified (no local overrides modified).",
       );
+      return true;
     } catch (e) {
       reportStatus(String(e));
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleResetCategory() {
+  function handleDiscardChanges() {
+    setDraft({ ...initialValues });
+    setClearKeys([]);
+    reportStatus("Discarded unsaved edits.");
+  }
+
+  function requestNavigate(section: SettingsSectionId, integrationId: string | null = null) {
+    if (section === selectedSection && integrationId === selectedIntegrationId) return;
+    if (dirtyCount > 0) {
+      setPendingNav({ section, integrationId });
+      return;
+    }
+    setSelectedSection(section);
+    setSelectedIntegrationId(integrationId);
+    setSearchQuery("");
+  }
+
+  async function handleResetCategory(categoryId: string) {
     if (!data) return;
     const catKeys = data.settings
-      .filter((s) => s.category === selectedCat && !isSettingLocked(s))
+      .filter((s) => s.category === categoryId && (isAdmin || !isSettingLocked(s)))
       .map((s) => s.key);
     if (catKeys.length === 0) {
-      reportStatus(`No unlocked local keys to reset in ${selectedCat}.`);
+      reportStatus(`No unlocked local keys to reset in ${categoryId}.`);
       return;
     }
     setSaving(true);
     try {
-      const next = await soclensApi.saveStructuredSettings(
-        data.target_profile,
-        {},
-        catKeys,
-      );
-      await applyFreshBootstrap(next, `Reset ${catKeys.length} unlocked key(s) in ${selectedCat}.`);
+      const next = await soclensApi.saveStructuredSettings(data.target_profile, {}, catKeys);
+      await applyFreshBootstrap(next, `Reset ${catKeys.length} key(s) in ${categoryId}.`);
     } catch (e) {
       reportStatus(String(e));
     } finally {
@@ -219,7 +237,27 @@ export function SettingsView({
     }
   }
 
-  async function handleRehydrateFromDb() {
+  async function handleResetPersonalOverrides() {
+    if (!data) return;
+    const unlocked = data.settings
+      .filter((s) => s.scope === "personal" && !isSettingLocked(s) && s.configured)
+      .map((s) => s.key);
+    if (unlocked.length === 0) {
+      reportStatus("No unlocked personal overrides to reset.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const next = await soclensApi.saveStructuredSettings(data.target_profile, {}, unlocked);
+      await applyFreshBootstrap(next, `Cleared ${unlocked.length} local personal override(s).`);
+    } catch (e) {
+      reportStatus(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRehydrate() {
     if (!data) return;
     setRehydrating(true);
     try {
@@ -227,7 +265,7 @@ export function SettingsView({
       if (next && typeof next === "object" && "settings" in next) {
         await applyFreshBootstrap(
           next,
-          `Re-hydrated settings from ${data.db_backend || "storage"} (${next.configured_secrets?.length ?? 0} key(s) ready).`,
+          `Re-hydrated settings (${next.configured_secrets?.length ?? 0} key(s) ready).`,
         );
       } else {
         await loadSettings(data.target_profile);
@@ -241,313 +279,215 @@ export function SettingsView({
     }
   }
 
-  function handleClearUnsaved() {
-    setDraft({ ...initialValues });
-    setClearKeys([]);
-    reportStatus("Cleared unsaved edits.");
+  async function handleSwitchOrCreateProfile(name: string) {
+    try {
+      const next = await soclensApi.switchOrCreateProfile(name);
+      if (onBootstrapUpdated) onBootstrapUpdated(next);
+      else await onSettingsUpdated();
+      await loadSettings(name);
+      await loadHealth();
+      reportStatus(`Activated profile '${name}'.`);
+    } catch (e) {
+      reportStatus(`Profile switch failed: ${String(e)}`);
+    }
   }
 
-  async function handleSwitchProfile(val: string) {
-    const next = await soclensApi.switchOrCreateProfile(val);
-    if (onBootstrapUpdated) onBootstrapUpdated(next);
-    else await onSettingsUpdated();
-    await loadSettings(val);
-    await loadHealth();
-    reportStatus(`Switched to profile '${val}'.`);
+  async function handleImportPath(path: string) {
+    try {
+      const next = await soclensApi.importSettingsFromPath(path);
+      if (onBootstrapUpdated) onBootstrapUpdated(next);
+      else await onSettingsUpdated();
+      await loadSettings();
+      await loadHealth();
+      reportStatus("Imported encrypted settings store.");
+    } catch (e) {
+      reportStatus(`Import failed: ${String(e)}`);
+    }
   }
 
-  async function handleCreateProfile() {
-    const clean = newProfile.trim();
-    if (!clean) return;
-    const next = await soclensApi.switchOrCreateProfile(clean);
-    setNewProfile("");
-    setShowNewProfile(false);
-    if (onBootstrapUpdated) onBootstrapUpdated(next);
-    else await onSettingsUpdated();
-    await loadSettings(clean);
-    await loadHealth();
-    reportStatus(`Created & activated profile '${clean}'.`);
-  }
+  const onChangeDraft = (k: string, v: string) => {
+    setDraft((prev) => ({ ...prev, [k]: v }));
+    setClearKeys((prev) => prev.filter((x) => x !== k));
+  };
+
+  const onClearKey = (k: string) => {
+    setDraft((prev) => ({ ...prev, [k]: "" }));
+    setClearKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
+  };
+
+  const activeNavMeta =
+    [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS].find((n) => n.id === selectedSection) ??
+    PERSONAL_NAV_ITEMS[0];
+  const isConfigFormSection =
+    selectedSection === "integrations" ||
+    selectedSection === "ai_policy" ||
+    selectedSection === "network" ||
+    selectedSection === "secret_manager" ||
+    selectedSection === "workflow";
+  const isWide = WIDE_SECTIONS.has(selectedSection) && !selectedIntegrationId;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      {/* Top Toolbar */}
-      <div className="space-y-2 border-b border-border/60 bg-header px-4 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-xs font-bold text-bright">User Settings</strong>
-            <Badge variant="ok">STORE ENCRYPTED</Badge>
-            <Badge variant={hydrationStats.secretsCount > 0 ? "ok" : "warn"}>
-              {hydrationStats.secretsCount} API Key{hydrationStats.secretsCount === 1 ? "" : "s"} Ready
-            </Badge>
-            {hydrationStats.dbManagedCount > 0 && (
-              <Badge variant="cyan">{hydrationStats.dbManagedCount} DB Admin Managed</Badge>
+    <div className="flex h-full min-h-0 overflow-hidden bg-background" data-testid="settings-view">
+      <SettingsSidebar
+        isAdmin={isAdmin}
+        selectedSection={selectedSection}
+        searchQuery={searchQuery}
+        connectedOrgCount={sidebarStats.connectedOrgCount}
+        dbManagedCount={sidebarStats.dbManagedCount}
+        onSearchChange={setSearchQuery}
+        onSelectSection={(sec) => requestNavigate(sec, null)}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header/50 px-6 py-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-bright">
+              {searchQuery.trim() ? "Search Results" : activeNavMeta.label}
+            </h2>
+            {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
+              <Badge variant="cyan" className="text-[10px]">
+                Administration
+              </Badge>
             )}
-
-            <span className="text-[11px] text-muted-foreground">Profile:</span>
-            <Select value={data.target_profile} onValueChange={(v) => void handleSwitchProfile(v)}>
-              <SelectTrigger className="h-7 w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {data.profiles.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    {p === data.active_profile ? `${p} (Active)` : p}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {showNewProfile ? (
-              <div className="flex items-center gap-1">
-                <Input
-                  className="h-7 w-32"
-                  value={newProfile}
-                  onChange={(e) => setNewProfile(e.target.value)}
-                  placeholder="Profile name..."
-                />
-                <Button type="button" variant="default" size="xs" onClick={() => void handleCreateProfile()}>
-                  Create
-                </Button>
-                <Button type="button" variant="ghost" size="xs" onClick={() => setShowNewProfile(false)}>
-                  Cancel
-                </Button>
-              </div>
-            ) : (
-              <Button type="button" variant="outline" size="xs" onClick={() => setShowNewProfile(true)}>
-                + Profile
-              </Button>
-            )}
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={dirtyCount === 0}
-              onClick={handleClearUnsaved}
-            >
-              Clear
-            </Button>
-
-            <Button
-              type="button"
-              variant="destructive"
-              size="xs"
-              disabled={saving}
-              onClick={() => void handleResetCategory()}
-              title="Clear all saved keys in the active category"
-            >
-              Delete
-            </Button>
-
-            <Input
-              className="h-7 w-56"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Search ${data.settings.length} setting keys / ENV vars...`}
-            />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => setShowSecrets((prev) => !prev)}
-            >
-              {showSecrets ? "Mask Secrets: ON" : "Show Masked Refs: OFF"}
-            </Button>
-            <Button
-              type="button"
-              variant="cyan"
-              size="xs"
-              onClick={() => setPamOpen(true)}
-            >
-              Hydrate PAM / Vault
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={rehydrating}
-              onClick={() => void handleRehydrateFromDb()}
-              title="Re-pull PostgreSQL admin_controlled_settings and user_credentials"
-            >
-              {rehydrating ? "Hydrating..." : "Re-Hydrate DB"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={healthLoading}
-              onClick={() => {
-                void loadHealth();
-                reportStatus("Tested all connector health statuses.");
-              }}
-            >
-              {healthLoading ? "Testing..." : "Test All Connections"}
-            </Button>
-            <Button
-              type="button"
-              variant="ok"
-              size="xs"
-              disabled={saving}
-              onClick={() => void handleSaveStructured()}
-            >
-              {saving
-                ? "Saving..."
-                : dirtyCount > 0
-                  ? `Save Settings (${dirtyCount})`
-                  : "Save Settings"}
-            </Button>
-          </div>
-        </div>
-
-        {/* 6-Card Connection Health Strip */}
-        <SettingsHealthStrip
-          cards={healthCards}
-          loading={healthLoading}
-          error={healthError}
-          onJumpCategory={(catId) => {
-            setSearchQuery("");
-            setSelectedCat(catId);
-          }}
-          onRefreshHealth={() => void loadHealth()}
-        />
-      </div>
-
-      {/* Main Split Area */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <SettingsCategorySidebar
-          categories={data.categories}
-          settings={data.settings}
-          selectedCat={selectedCat}
-          searchQuery={searchQuery}
-          onSelectCategory={(catId) => {
-            setSearchQuery("");
-            setSelectedCat(catId);
-          }}
-          onNavigateAdmin={onNavigateAdmin}
-        />
-
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3.5 py-2.5">
-            <div className="text-[11px] text-muted-foreground">
-              Store: <code className="font-mono text-foreground">{data.settings_path}</code> •{" "}
-              {data.encryption_summary}
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                className="h-7 w-64"
-                value={importPath}
-                onChange={(e) => setImportPath(e.target.value)}
-                placeholder="Import settings.json from path..."
-              />
+          {(isConfigFormSection || Boolean(searchQuery.trim())) && (
+            <div className="flex items-center gap-1.5">
               <Button
                 type="button"
-                variant="cyan"
+                variant="ghost"
                 size="xs"
-                onClick={async () => {
-                  if (!importPath.trim()) return;
-                  try {
-                    const next = await soclensApi.importSettingsFromPath(importPath.trim());
-                    setImportPath("");
-                    await applyFreshBootstrap(next, "Imported settings.json successfully.");
-                  } catch (e) {
-                    reportStatus(String(e));
-                  }
-                }}
+                onClick={() => setShowTechnicalKeys((p) => !p)}
+                aria-pressed={showTechnicalKeys}
               >
-                Import settings.json
+                {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setShowSecrets((p) => !p)}
+                aria-pressed={showSecrets}
+              >
+                {showSecrets ? (
+                  <EyeOff className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-3 w-3" aria-hidden="true" />
+                )}
+                {showSecrets ? "Hide Secrets" : "Show Input"}
               </Button>
             </div>
-          </div>
-
-          {statusMsg && (
-            <Badge variant="default" className="px-3 py-1 text-xs">
-              {statusMsg}
-            </Badge>
           )}
+        </header>
 
-          {!searchQuery.trim() && selectedCat === "_appearance" ? (
-            <AppearanceSection
-              activeThemeId={activeThemeId}
-              preferences={preferences}
-              uiZoom={uiZoom}
-              textScale={textScale}
-              onSelectTheme={onSelectTheme}
-              onChangeUiZoom={onChangeUiZoom}
-              onChangeTextScale={onChangeTextScale}
-              onResetDisplayScale={onResetDisplayScale}
-              onSaveDesktopPrefs={onSaveDesktopPrefs}
-            />
-          ) : (
-            <SettingsCategoryPanel
+        <div className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5">
+          <div className={cn("mx-auto w-full space-y-4", isWide ? "max-w-5xl" : "max-w-3xl")}>
+            <SettingsSectionRouter
               data={data}
-              selectedCat={selectedCat}
+              bootstrap={bootstrap}
+              isAdmin={isAdmin}
+              selectedSection={selectedSection}
+              selectedIntegrationId={selectedIntegrationId}
               searchQuery={searchQuery}
               draft={draft}
               clearKeys={clearKeys}
               showSecrets={showSecrets}
+              showTechnicalKeys={showTechnicalKeys}
               saving={saving}
+              rehydrating={rehydrating}
               healthCards={healthCards}
               healthLoading={healthLoading}
-              onTestHealth={() => void loadHealth()}
               activeThemeId={activeThemeId}
               preferences={preferences}
               policy={policy}
               branding={branding}
               settings={settings}
-              onChangeDraft={(key, value) => {
-                setDraft((prev) => ({ ...prev, [key]: value }));
-                setClearKeys((prev) => prev.filter((k) => k !== key));
-              }}
-              onClearKey={(key) => {
-                setClearKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
-                setDraft((prev) => ({ ...prev, [key]: "" }));
-              }}
+              personas={personas}
+              providers={providers}
+              uiZoom={uiZoom}
+              textScale={textScale}
+              onRequestNavigate={requestNavigate}
+              onChangeDraft={onChangeDraft}
+              onClearKey={onClearKey}
               onSaveStructured={handleSaveStructured}
               onResetCategory={handleResetCategory}
+              onResetPersonalOverrides={handleResetPersonalOverrides}
               onAppliedBootstrap={applyFreshBootstrap}
               onSelectTheme={onSelectTheme}
+              onChangeUiZoom={onChangeUiZoom}
+              onChangeTextScale={onChangeTextScale}
+              onResetDisplayScale={onResetDisplayScale}
               onSaveDesktopPrefs={onSaveDesktopPrefs}
               onBootstrapUpdated={onBootstrapUpdated}
               onSettingsUpdated={onSettingsUpdated}
+              onRefreshPersonas={onRefreshPersonas}
+              onSaveCustomProvider={onSaveCustomProvider}
+              onDeleteCustomProvider={onDeleteCustomProvider}
+              onSwitchOrCreateProfile={handleSwitchOrCreateProfile}
+              onRehydrate={handleRehydrate}
+              onImportPath={handleImportPath}
+              onOpenPamModal={() => setPamOpen(true)}
+              onTestHealth={() => {
+                void loadHealth();
+                reportStatus("Tested all connector health statuses.");
+              }}
               onStatus={reportStatus}
             />
-          )}
+
+            <StickySaveBar
+              dirtyCount={dirtyCount}
+              saving={saving}
+              onDiscard={handleDiscardChanges}
+              onSave={() => void handleSaveStructured()}
+            />
+          </div>
         </div>
       </div>
 
       <PamHydrationModal
         open={pamOpen}
         onClose={() => setPamOpen(false)}
-        defaultProvider={draft.secret_provider || settings.pam_provider}
+        defaultProvider={draft.secret_provider || "hashicorp_vault"}
         providerUrls={{
-          hashicorp_vault: draft.vault_url,
-          onepassword_connect: draft.onepassword_url,
-          bitwarden: draft.bitwarden_url,
-          secret_server: draft.tss_url,
+          hashicorp_vault: draft.vault_addr,
+          onepassword_connect: draft.op_connect_host,
+          bitwarden: draft.bw_serve_url,
+          secret_server: draft.delinea_url,
           akeyless: draft.akeyless_url,
         }}
-        defaultBaseUrl={resolvePamProviderBaseUrl(
-          draft.secret_provider || settings.pam_provider,
-          {
-            hashicorp_vault: draft.vault_url,
-            onepassword_connect: draft.onepassword_url,
-            bitwarden: draft.bitwarden_url,
-            secret_server: draft.tss_url,
-            akeyless: draft.akeyless_url,
-          },
-          settings.pam_url,
-          settings.pam_provider,
-        )}
         onHydrated={(count) => {
-          void loadSettings(data.target_profile);
-          void loadHealth();
-          reportStatus(`Hydrated ${count} secret(s) into process memory (zero disk persistence).`);
+          void (async () => {
+            await onSettingsUpdated();
+            await loadSettings(data.target_profile);
+            await loadHealth();
+            reportStatus(`Hydrated ${count} secret(s) in memory from PAM.`);
+          })();
         }}
         onError={reportStatus}
+      />
+
+      <UnsavedChangesDialog
+        open={pendingNav !== null}
+        dirtyCount={dirtyCount}
+        onCancel={() => setPendingNav(null)}
+        onDiscardAndContinue={() => {
+          const target = pendingNav;
+          setPendingNav(null);
+          handleDiscardChanges();
+          if (target) {
+            setSelectedSection(target.section);
+            setSelectedIntegrationId(target.integrationId);
+          }
+        }}
+        onSaveAndContinue={async () => {
+          const target = pendingNav;
+          setPendingNav(null);
+          const ok = await handleSaveStructured();
+          if (ok && target) {
+            setSelectedSection(target.section);
+            setSelectedIntegrationId(target.integrationId);
+          }
+        }}
       />
     </div>
   );

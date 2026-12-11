@@ -614,7 +614,14 @@ export interface BootstrapState {
   caller_role?: CallerRole;
 }
 
-export type ViewId = "free-chat" | "queue-chat" | "settings" | "admin" | "logs" | "knowledge";
+export type ViewId =
+  | "free-chat"
+  | "queue-chat"
+  | "tools"
+  | "settings"
+  | "admin"
+  | "logs"
+  | "knowledge";
 
 export interface SettingCategoryInfo {
   id: string;
@@ -805,13 +812,20 @@ export interface QueueCloseoutViewProps {
 }
 
 export interface SettingsViewProps {
+  bootstrap?: BootstrapState;
   activeThemeId: string;
   preferences: AppPreferences;
   policy: AIPolicyConfig;
   branding: UiBranding;
   settings: ConnectorSettings;
+  isAdmin?: boolean;
+  personas?: Persona[];
+  providers?: ProviderDescriptor[];
   uiZoom?: number;
   textScale?: number;
+  initialSection?: string;
+  initialIntegrationId?: string | null;
+  navigationRevision?: number;
   onSelectTheme: (id: string) => void;
   onChangeUiZoom?: (zoom: number) => void;
   onChangeTextScale?: (scale: number) => void;
@@ -819,6 +833,10 @@ export interface SettingsViewProps {
   onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
   onSettingsUpdated: () => Promise<void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
+  onRefreshPersonas?: () => Promise<void>;
+  onSaveCustomProvider?: (config: CustomProviderConfig) => Promise<ProviderDescriptor | null>;
+  onDeleteCustomProvider?: (providerId: string) => Promise<boolean | void>;
+  onToggleKillSwitch?: (engaged: boolean) => void;
   onStatus?: (msg: string) => void;
   onNavigateAdmin?: () => void;
 }

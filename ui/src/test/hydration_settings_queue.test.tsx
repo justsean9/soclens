@@ -132,6 +132,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         { tenant_id: "FI-BETA", tenant_field: "tenant_code", source: "sentinel_one", last_seen_at: NOW_ISO },
         { tenant_id: "FI-GAMMA", tenant_field: "tenant_code", source: "recorded_future", last_seen_at: NOW_ISO },
       ],
+      is_admin: true,
     };
   }
 
@@ -409,22 +410,23 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
 
-    // Verify hydrated badges + health strip error visibility
+    await user.click(await screen.findByTestId("settings-nav-integrations"));
+    await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
+
+    // Verify DB-locked badge on Recorded Future
     await waitFor(() => {
-      expect(screen.getByText("3 API Keys Ready")).toBeTruthy();
-      expect(screen.getByText("14 DB Admin Managed")).toBeTruthy();
       expect(screen.getByText("DB ADMIN • LOCKED")).toBeTruthy();
-      expect(screen.getByText("401 Unauthorized")).toBeTruthy();
     });
 
-    // Switch to Splunk category, edit ONLY splunk_app, and save
-    await user.click(screen.getByRole("button", { name: "Splunk & Splunk ES" }));
+    // Return to Integrations Hub, open Splunk & Splunk ES, edit ONLY splunk_app, and save via StickySaveBar
+    await user.click(screen.getByRole("button", { name: /^Integrations$/i }));
+    await user.click(within(await screen.findByTestId("integration-card-splunk")).getByRole("button"));
     const appInput = await screen.findByDisplayValue("SplunkEnterpriseSecuritySuite");
     await user.clear(appInput);
     await user.type(appInput, "CustomESApp");
 
     mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /Save Settings \(1\)/i }));
+    await user.click(screen.getByRole("button", { name: /Save Changes/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("save_structured_settings", {
@@ -434,11 +436,11 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       });
     });
 
-    // Check User Profile displays Postgres user_credentials summary
-    await user.click(screen.getByRole("button", { name: /0\. User Profile/i }));
+    // Check Personal Credentials & Vault displays user_credentials summary
+    await user.click(screen.getByTestId("settings-nav-personal_vault"));
     await waitFor(() => {
-      expect(screen.getByText(/Hydrated Database User Credentials \(1\)/i)).toBeTruthy();
-      expect(screen.getByText("TOKEN STORED")).toBeTruthy();
+      expect(screen.getByText(/Hydrated User Credentials \(1\)/i)).toBeTruthy();
+      expect(screen.getByText("Stored")).toBeTruthy();
     });
   });
 
@@ -448,7 +450,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
 
     await waitFor(() => expect(screen.getByText("Admin")).toBeTruthy());
     await user.click(screen.getByText("Admin"));
-    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
+    await user.click(screen.getByRole("tab", { name: "Admin Locks & Sources" }));
 
     await waitFor(() => {
       expect(screen.getByText(/DB-Controlled Organization Settings/i)).toBeTruthy();
@@ -532,8 +534,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
 
-    // 1. User Profile screen: hydrates dropdown from list_splunk_es_users(false)
-    await user.click(await screen.findByRole("button", { name: /0\. User Profile/i }));
+    // 1. Settings lands on Profile & Identity: hydrates dropdown from list_splunk_es_users(false)
     const ownerSelect = (await screen.findByLabelText(
       "Splunk ES User Profile (Default Owner)",
     )) as HTMLSelectElement;
@@ -548,11 +549,10 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       expect(mockInvoke).toHaveBeenCalledWith("list_splunk_es_users", { refresh: true });
     });
 
-    // 3. Selecting a user & clicking Save User Profile persists splunk_es_user and clears dirty count
+    // 3. Selecting a user & clicking Save Profile persists splunk_es_user
     await user.selectOptions(ownerSelect, "daniel.brooks");
-    expect(screen.getByRole("button", { name: /Save Settings \(1\)/i })).toBeInTheDocument();
     mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /Save User Profile/i }));
+    await user.click(screen.getByRole("button", { name: /Save Profile/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_structured_settings",
@@ -562,11 +562,11 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         }),
       );
       expect(mockInvoke).toHaveBeenCalledWith("get_structured_settings", { profile: "default" });
-      expect(screen.getByRole("button", { name: /^Save Settings$/i })).toBeInTheDocument();
     });
 
-    // 4. Splunk & Splunk ES category ALSO renders hydrated dropdown
-    await user.click(screen.getByRole("button", { name: "Splunk & Splunk ES" }));
+    // 4. Integrations Hub -> Splunk & Splunk ES card ALSO renders hydrated dropdown
+    await user.click(screen.getByTestId("settings-nav-integrations"));
+    await user.click(within(await screen.findByTestId("integration-card-splunk")).getByRole("button"));
     const catSelect = (await screen.findByLabelText(
       "Splunk ES User Profile (Default Owner)",
     )) as HTMLSelectElement;

@@ -6,19 +6,19 @@ import { ShortcutsModal } from "./components/shell/ShortcutsModal";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
+import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
+import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
 import { ipcListen, soclensApi } from "./ipc/client";
-import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
 import {
-  applyUiZoomAndTextScale,
-  clampTextScale,
-  clampUiZoom,
-  DEFAULT_TEXT_SCALE,
-  DEFAULT_UI_ZOOM,
-  stepUiZoom,
-} from "./lib/uiZoom";
-import { applyTheme, SOCLENS_THEMES } from "./themes";
+  resolveNavigationForRole,
+  type NavigationTarget,
+  type SettingsSectionId,
+  type ToolsTabId,
+} from "./lib/navigation";
+import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
+import { DEFAULT_UI_ZOOM, stepUiZoom } from "./lib/uiZoom";
 import type {
   ActiveRunInfo,
   AIPolicyConfig,
@@ -33,7 +33,6 @@ import type {
   LiveChatState,
   PendingTileTarget,
   Persona,
-  QueueUiPrefs,
   ViewId,
   WorkspaceSyncEvent,
 } from "./types";
@@ -43,25 +42,30 @@ import { FreeChatView } from "./views/FreeChatView";
 import { KnowledgeView } from "./views/KnowledgeView";
 import { QueueCloseoutView } from "./views/QueueCloseoutView";
 import { SettingsView } from "./views/SettingsView";
-
-const DEFAULT_THEME_ID = SOCLENS_THEMES[0]?.id ?? "default";
-const VIEW_KEYS: Record<string, ViewId> = {
-  "1": "free-chat",
-  "2": "queue-chat",
-  "3": "settings",
-  "4": "admin",
-  "5": "logs",
-  "6": "knowledge",
-};
+import { ToolsView } from "./views/ToolsView";
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [activeView, setActiveView] = useState<ViewId>("free-chat");
-  const [navLayout, setNavLayout] = useState<"horizontal" | "vertical">("horizontal");
-  const [verticalNavOpen, setVerticalNavOpen] = useState(false);
-  const [activeThemeId, setActiveThemeId] = useState<string>(DEFAULT_THEME_ID);
-  const [uiZoom, setUiZoom] = useState<number>(DEFAULT_UI_ZOOM);
-  const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
+  const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
+  const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
+  const [navRevision, setNavRevision] = useState(0);
+  const {
+    navLayout,
+    verticalNavOpen,
+    setVerticalNavOpen,
+    activeThemeId,
+    uiZoom,
+    uiZoomRef,
+    textScale,
+    initialQueuePrefs,
+    handleSelectTheme,
+    handleToggleNavOrientation,
+    handleChangeUiZoom,
+    handleChangeTextScale,
+    handleResetDisplayScale,
+  } = useDisplayPrefs();
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
@@ -89,7 +93,6 @@ export function App() {
   const [focusedQueueContext, setFocusedQueueContext] = useState<FocusedQueueContext | null>(null);
   const [queueMessages, setQueueMessages] = useState<ChatMessage[]>([]);
   const [queueLiveStates, setQueueLiveStates] = useState<LiveChatState[]>([]);
-  const [initialQueuePrefs, setInitialQueuePrefs] = useState<Partial<QueueUiPrefs> | null>(null);
 
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
@@ -102,14 +105,8 @@ export function App() {
   selectedAlertIdRef.current = selectedAlert?.id ?? "";
   const activeQueueThreadRef = useRef(activeQueueThreadId);
   activeQueueThreadRef.current = activeQueueThreadId;
-  const activeThemeRef = useRef(activeThemeId);
-  activeThemeRef.current = activeThemeId;
-  const navLayoutRef = useRef(navLayout);
-  navLayoutRef.current = navLayout;
-  const uiZoomRef = useRef(uiZoom);
-  uiZoomRef.current = uiZoom;
-  const textScaleRef = useRef(textScale);
-  textScaleRef.current = textScale;
+  const isAdminRef = useRef(false);
+  isAdminRef.current = bootstrap?.is_admin === true;
   const startupSyncTriggeredRef = useRef(false);
 
   const loadPendingKnowledge = useCallback(async () => {
@@ -232,24 +229,6 @@ export function App() {
         if (Array.isArray(skills)) setChatSkills(skills);
       })
       .catch(() => { /* ignore */ });
-    void soclensApi
-      .getUiPrefs()
-      .then((prefs) => {
-        const themeId = prefs?.analyst_theme || DEFAULT_THEME_ID;
-        const zoom = clampUiZoom(prefs?.ui_zoom);
-        const scale = clampTextScale(prefs?.text_scale);
-        setActiveThemeId(themeId);
-        setNavLayout(prefs?.nav_layout === "vertical" ? "vertical" : "horizontal");
-        setUiZoom(zoom);
-        setTextScale(scale);
-        if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
-        applyTheme(themeId);
-        applyUiZoomAndTextScale(zoom, scale);
-      })
-      .catch(() => {
-        applyTheme(DEFAULT_THEME_ID);
-        applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
-      });
   }, []);
 
   const refreshFreeChat = useCallback(async (channelId: string) => {
@@ -397,49 +376,35 @@ export function App() {
     };
   }, [loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshFreeChat, refreshQueueChat]);
 
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (killSwitchDialog.isOpenRef.current) return;
-        e.preventDefault();
-        setCommandOpen((prev) => !prev);
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
-        e.preventDefault();
-        void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1));
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "-") {
-        e.preventDefault();
-        void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1));
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "0") {
-        e.preventDefault();
-        void handleChangeUiZoom(DEFAULT_UI_ZOOM);
-        return;
-      }
-      if (e.key === "Escape") {
-        setCommandOpen(false);
-        setShortcutsOpen(false);
-        setVerticalNavOpen(false);
-        return;
-      }
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
-      if (tag !== "input" && tag !== "textarea" && tag !== "select" && e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((prev) => !prev);
-        return;
-      }
-      if (e.altKey && VIEW_KEYS[e.key]) {
-        e.preventDefault();
-        setActiveView(VIEW_KEYS[e.key]);
-      }
+  const handleNavigate = useCallback((target: NavigationTarget) => {
+    const resolved = resolveNavigationForRole(target, isAdminRef.current);
+    if (resolved.view === "settings") {
+      setSettingsSection(resolved.settingsSection);
+      setSettingsIntegrationId(resolved.integrationId ?? null);
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    if (resolved.view === "tools" && resolved.toolsTab) {
+      setToolsTab(resolved.toolsTab);
+    }
+    setNavRevision((v) => v + 1);
+    setActiveView(resolved.view);
+    setVerticalNavOpen(false);
   }, []);
+
+  useAppKeyboardShortcuts({
+    isAdminRef,
+    uiZoomRef,
+    killSwitchOpenRef: killSwitchDialog.isOpenRef,
+    onSelectView: (v) => handleNavigate({ view: v }),
+    onToggleCommandPalette: () => setCommandOpen((prev) => !prev),
+    onToggleShortcuts: () => setShortcutsOpen((prev) => !prev),
+    onCloseModals: () => {
+      setCommandOpen(false);
+      setShortcutsOpen(false);
+      setVerticalNavOpen(false);
+    },
+    onChangeUiZoom: (z) => void handleChangeUiZoom(z),
+    onResetUiZoom: () => void handleChangeUiZoom(DEFAULT_UI_ZOOM),
+  });
 
   useEffect(() => {
     if (activeView !== "free-chat" || !activeChannelId || focusedQueueContext) return;
@@ -487,55 +452,6 @@ export function App() {
       );
       void soclensApi.markChannelRead(id).catch(() => {});
     }
-  }
-
-  async function handleSelectTheme(themeId: string) {
-    setActiveThemeId(themeId);
-    applyTheme(themeId);
-    try {
-      await soclensApi.saveUiPrefs(themeId, navLayoutRef.current, uiZoomRef.current, textScaleRef.current);
-    } catch { /* non-fatal */ }
-  }
-
-  async function handleToggleNavOrientation() {
-    const next = navLayout === "horizontal" ? "vertical" : "horizontal";
-    setNavLayout(next);
-    setVerticalNavOpen(false);
-    try {
-      await soclensApi.saveUiPrefs(activeThemeRef.current, next, uiZoomRef.current, textScaleRef.current);
-    } catch { /* non-fatal */ }
-  }
-
-  async function handleChangeUiZoom(nextZoom: number) {
-    const z = clampUiZoom(nextZoom);
-    setUiZoom(z);
-    applyUiZoomAndTextScale(z, textScaleRef.current);
-    try {
-      await soclensApi.saveUiPrefs(activeThemeRef.current, navLayoutRef.current, z, textScaleRef.current);
-    } catch { /* non-fatal */ }
-  }
-
-  async function handleChangeTextScale(nextScale: number) {
-    const t = clampTextScale(nextScale);
-    setTextScale(t);
-    applyUiZoomAndTextScale(uiZoomRef.current, t);
-    try {
-      await soclensApi.saveUiPrefs(activeThemeRef.current, navLayoutRef.current, uiZoomRef.current, t);
-    } catch { /* non-fatal */ }
-  }
-
-  async function handleResetDisplayScale() {
-    setUiZoom(DEFAULT_UI_ZOOM);
-    setTextScale(DEFAULT_TEXT_SCALE);
-    applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
-    try {
-      await soclensApi.saveUiPrefs(
-        activeThemeRef.current,
-        navLayoutRef.current,
-        DEFAULT_UI_ZOOM,
-        DEFAULT_TEXT_SCALE,
-      );
-    } catch { /* non-fatal */ }
   }
 
   async function handleSaveDesktopPrefs(prefs: AppPreferences) {
@@ -826,7 +742,7 @@ export function App() {
         activeRuns={activeRuns}
         focusedQueueContext={focusedQueueContext}
         onReturnToQueue={() => handleReturnToQueue()}
-        onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
+        onSelectView={(v) => handleNavigate({ view: v })}
         onToggleNavOrientation={() => void handleToggleNavOrientation()}
         onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
         onToggleKillSwitch={() =>
@@ -975,13 +891,20 @@ export function App() {
 
         {activeView === "settings" && (
           <SettingsView
+            bootstrap={bootstrap}
             activeThemeId={activeThemeId}
             preferences={bootstrap.preferences}
             policy={bootstrap.policy}
             branding={bootstrap.branding}
             settings={bootstrap.settings}
+            isAdmin={isAdmin}
+            personas={personas}
+            providers={queueActions.providers}
             uiZoom={uiZoom}
             textScale={textScale}
+            initialSection={settingsSection}
+            initialIntegrationId={settingsIntegrationId}
+            navigationRevision={navRevision}
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
             onChangeTextScale={(s) => void handleChangeTextScale(s)}
@@ -989,8 +912,11 @@ export function App() {
             onSaveDesktopPrefs={handleSaveDesktopPrefs}
             onSettingsUpdated={async () => { await loadBootstrap(); }}
             onBootstrapUpdated={applyBootstrap}
+            onRefreshPersonas={refreshPersonas}
+            onSaveCustomProvider={queueActions.saveCustomProvider}
+            onDeleteCustomProvider={queueActions.deleteCustomProvider}
             onStatus={setStatusBanner}
-            onNavigateAdmin={() => setActiveView("admin")}
+            onNavigateAdmin={() => handleNavigate({ view: "admin" })}
           />
         )}
 
@@ -1006,6 +932,17 @@ export function App() {
             onRefreshPersonas={refreshPersonas}
             onSaveCustomProvider={queueActions.saveCustomProvider}
             onDeleteCustomProvider={queueActions.deleteCustomProvider}
+            onStatus={setStatusBanner}
+            onOpenIntegrationsHub={() =>
+              handleNavigate({ view: "settings", settingsSection: "integrations" })
+            }
+          />
+        )}
+
+        {activeView === "tools" && (
+          <ToolsView
+            initialTab={toolsTab}
+            navigationRevision={navRevision}
             onStatus={setStatusBanner}
           />
         )}
@@ -1047,7 +984,7 @@ export function App() {
         onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
         onChangeTextScale={(s) => void handleChangeTextScale(s)}
         onResetDisplayScale={() => void handleResetDisplayScale()}
-        onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
+        onSelectView={(v) => handleNavigate({ view: v })}
         onToggleNavOrientation={() => void handleToggleNavOrientation()}
         onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
         onStopRun={handleStopRun}
@@ -1059,7 +996,13 @@ export function App() {
         open={commandOpen}
         isAdmin={isAdmin}
         onClose={() => setCommandOpen(false)}
-        onSelectView={setActiveView}
+        onSelectView={(v) => handleNavigate({ view: v })}
+        onNavigate={handleNavigate}
+        onNewHunt={() => {
+          setActiveView("free-chat");
+          void handleNewThread();
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onSelectTheme={(id) => void handleSelectTheme(id)}
         onToggleKillSwitch={() =>
           killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)

@@ -1,4 +1,5 @@
-import { SOCLENS_THEMES } from "../../themes";
+import { Fragment, useMemo } from "react";
+import type { NavigationTarget } from "../../lib/navigation";
 import type { ActiveRunInfo, ViewId } from "../../types";
 import {
   CommandDialog,
@@ -10,12 +11,16 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "../ui/command";
+import { buildCommandPaletteGroups, type PaletteCommand } from "./commandPaletteItems";
 
 interface Props {
   open: boolean;
   isAdmin?: boolean;
   onClose: () => void;
   onSelectView: (v: ViewId) => void;
+  onNavigate?: (target: NavigationTarget) => void;
+  onNewHunt?: () => void;
+  onOpenShortcuts?: () => void;
   onSelectTheme: (themeId: string) => void;
   onToggleKillSwitch: () => void;
   onSyncQueue: () => void;
@@ -32,6 +37,9 @@ export function CommandPaletteModal({
   isAdmin = false,
   onClose,
   onSelectView,
+  onNavigate,
+  onNewHunt,
+  onOpenShortcuts,
   onSelectTheme,
   onToggleKillSwitch,
   onSyncQueue,
@@ -42,99 +50,87 @@ export function CommandPaletteModal({
   activeRuns = [],
   onStopRun,
 }: Props) {
-  const runAndClose = (fn: () => void) => {
-    fn();
+  const groups = useMemo(
+    () =>
+      buildCommandPaletteGroups({
+        isAdmin,
+        activeRuns: onStopRun ? activeRuns : [],
+        hasNewHunt: Boolean(onNewHunt),
+        hasRefreshWorkspace: Boolean(onRefreshWorkspace),
+        hasZoom: Boolean(onZoomIn || onZoomOut || onZoomReset),
+        hasShortcuts: Boolean(onOpenShortcuts),
+      }),
+    [isAdmin, activeRuns, onStopRun, onNewHunt, onRefreshWorkspace, onZoomIn, onZoomOut, onZoomReset, onOpenShortcuts],
+  );
+
+  function executeCommand(cmd: PaletteCommand) {
+    const { action } = cmd;
+    switch (action.kind) {
+      case "navigate":
+        if (onNavigate) onNavigate(action.target);
+        else onSelectView(action.target.view);
+        break;
+      case "new_hunt":
+        onNewHunt?.();
+        break;
+      case "sync_queue":
+        onSyncQueue();
+        break;
+      case "refresh_workspace":
+        onRefreshWorkspace?.();
+        break;
+      case "toggle_kill_switch":
+        if (isAdmin) onToggleKillSwitch();
+        break;
+      case "zoom_in":
+        onZoomIn?.();
+        break;
+      case "zoom_out":
+        onZoomOut?.();
+        break;
+      case "zoom_reset":
+        onZoomReset?.();
+        break;
+      case "open_shortcuts":
+        onOpenShortcuts?.();
+        break;
+      case "theme":
+        onSelectTheme(action.themeId);
+        break;
+      case "stop_run":
+        void onStopRun?.(action.runId);
+        break;
+    }
     onClose();
-  };
+  }
 
   return (
     <CommandDialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <CommandInput placeholder="Type a command or search views & themes..." autoFocus />
+      <CommandInput
+        placeholder="Jump to views, Sigma Studio, OSINT, settings, integrations, or themes..."
+        autoFocus
+      />
       <CommandList>
         <CommandEmpty>No matching commands.</CommandEmpty>
-        <CommandGroup heading="Views">
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("free-chat"))}>
-            <span>View: AI Threat Hunt</span>
-            <CommandShortcut>Alt+1</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("queue-chat"))}>
-            <span>View: Queue &amp; Closeout</span>
-            <CommandShortcut>Alt+2</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("settings"))}>
-            <span>View: User Settings</span>
-            <CommandShortcut>Alt+3</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("admin"))}>
-            <span>View: Admin &amp; Sigma Studio</span>
-            <CommandShortcut>Alt+4</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("logs"))}>
-            <span>View: Expanded Logs</span>
-            <CommandShortcut>Alt+5</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => runAndClose(() => onSelectView("knowledge"))}>
-            <span>View: SOC Knowledge</span>
-            <CommandShortcut>Alt+6</CommandShortcut>
-          </CommandItem>
-        </CommandGroup>
-
-        <CommandSeparator />
-        <CommandGroup heading="Actions">
-          {isAdmin && (
-            <CommandItem onSelect={() => runAndClose(onToggleKillSwitch)}>
-              <span>Action: Toggle Emergency AI Kill Switch</span>
-            </CommandItem>
-          )}
-          <CommandItem onSelect={() => runAndClose(onSyncQueue)}>
-            <span>Action: Sync Connectors Queue Now</span>
-          </CommandItem>
-          {onRefreshWorkspace && (
-            <CommandItem onSelect={() => runAndClose(onRefreshWorkspace)}>
-              <span>Action: Refresh Workspace &amp; Re-hydrate Settings</span>
-            </CommandItem>
-          )}
-          {onZoomIn && (
-            <CommandItem onSelect={() => runAndClose(onZoomIn)}>
-              <span>Display: Zoom In</span>
-              <CommandShortcut>Ctrl/Cmd+=</CommandShortcut>
-            </CommandItem>
-          )}
-          {onZoomOut && (
-            <CommandItem onSelect={() => runAndClose(onZoomOut)}>
-              <span>Display: Zoom Out</span>
-              <CommandShortcut>Ctrl/Cmd+-</CommandShortcut>
-            </CommandItem>
-          )}
-          {onZoomReset && (
-            <CommandItem onSelect={() => runAndClose(onZoomReset)}>
-              <span>Display: Reset Zoom (100%)</span>
-              <CommandShortcut>Ctrl/Cmd+0</CommandShortcut>
-            </CommandItem>
-          )}
-          {onStopRun &&
-            activeRuns.map((run) => (
-              <CommandItem
-                key={run.run_id}
-                onSelect={() => runAndClose(() => void onStopRun(run.run_id))}
-              >
-                <span>
-                  Action: Stop AI Run ({run.scope_type}:{run.scope_id})
-                </span>
-                <CommandShortcut>{run.analyst}</CommandShortcut>
-              </CommandItem>
-            ))}
-        </CommandGroup>
-
-        <CommandSeparator />
-        <CommandGroup heading={`Themes (${SOCLENS_THEMES.length})`}>
-          {SOCLENS_THEMES.map((t) => (
-            <CommandItem key={t.id} onSelect={() => runAndClose(() => onSelectTheme(t.id))}>
-              <span>Theme: {t.name}</span>
-              <CommandShortcut>{t.mode}</CommandShortcut>
-            </CommandItem>
-          ))}
-        </CommandGroup>
+        {groups.map((group, idx) => (
+          <Fragment key={group.id}>
+            {idx > 0 && <CommandSeparator />}
+            <CommandGroup heading={group.heading}>
+              {group.items.map((item) => (
+                <CommandItem
+                  key={item.id}
+                  value={`${item.label} ${item.keywords}`}
+                  onSelect={() => executeCommand(item)}
+                >
+                  <span>{item.label}</span>
+                  {(item.shortcut || item.hint) && (
+                    <CommandShortcut>{item.shortcut ?? item.hint}</CommandShortcut>
+                  )}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </Fragment>
+        ))}
       </CommandList>
     </CommandDialog>
   );

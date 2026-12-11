@@ -145,6 +145,7 @@ function makeBootstrap(queueItems: AlertQueueItem[]) {
     branding: { app_title: "SOCLens", subtitle: "Native", logo_text: "SL", accent_color: "#5865f2", banner_text: "", banner_tone: "info" },
     settings: { splunk_base_url: "https://splunk.example.com:8089", splunk_verify_ssl: true, splunk_ca_bundle: "", s1_base_url: "https://s1.example.com", s1_verify_ssl: true, rf_base_url: "https://rf.example.com", llm_provider: "openai", llm_base_url: "https://openai.example.com/v1", llm_model: "gpt-4.1", copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "", pam_provider: "none", pam_url: "", pam_mount: "secret", custom_fields: {} },
     active_runs: [],
+    is_admin: true,
   };
 }
 
@@ -488,7 +489,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     render(<App />);
     await user.click(await screen.findByText("Admin"));
-    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
+    await user.click(screen.getByRole("tab", { name: "Admin Locks & Sources" }));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
     expect(screen.getByText("Splunk ES")).toBeInTheDocument();

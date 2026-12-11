@@ -627,8 +627,9 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
         onStatus={vi.fn()}
       />,
     );
-    const ksRow = await screen.findByText("AI Kill Switch Engaged");
-    const ksSwitch = within(ksRow.closest("label")!).getByRole("switch") as HTMLButtonElement;
+    const ksSwitch = (await screen.findByRole("switch", {
+      name: "AI Kill Switch Engaged",
+    })) as HTMLButtonElement;
     expect(ksSwitch.disabled).toBe(true);
     fireEvent.click(ksSwitch);
     expect(ksSwitch.getAttribute("aria-checked")).toBe("false");
@@ -642,8 +643,9 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
         onStatus={vi.fn()}
       />,
     );
-    const ksRowOmitted = await screen.findByText("AI Kill Switch Engaged");
-    const ksSwitchOmitted = within(ksRowOmitted.closest("label")!).getByRole("switch") as HTMLButtonElement;
+    const ksSwitchOmitted = (await screen.findByRole("switch", {
+      name: "AI Kill Switch Engaged",
+    })) as HTMLButtonElement;
     expect(ksSwitchOmitted.disabled).toBe(true);
   });
 });

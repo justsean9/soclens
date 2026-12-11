@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { Search, ShieldCheck } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import {
   Select,
@@ -19,6 +27,8 @@ import {
   TOOL_GROUP_LABELS,
 } from "../../lib/toolCatalog";
 import type { AIPolicyConfig, BootstrapState, ToolDefinition } from "../../types";
+import { StickySaveBar } from "../settings/StickySaveBar";
+import { AllowlistedToolsAccordion, type ToolGroupBucket } from "./AllowlistedToolsAccordion";
 
 export { READONLY_TOOL_GROUPS };
 
@@ -28,27 +38,33 @@ interface AiPolicyPanelProps {
   onStatus: (msg: string) => void;
 }
 
+function normalizePolicy(p: AIPolicyConfig): AIPolicyConfig {
+  return {
+    ...p,
+    grafana_enabled: p.grafana_enabled ?? true,
+    auto_grafana_learning_enabled: Boolean(p.auto_grafana_learning_enabled),
+    auto_salesforce_learning_enabled: Boolean(p.auto_salesforce_learning_enabled),
+    disabled_tools: p.disabled_tools ?? [],
+    max_identical_tool_calls: p.max_identical_tool_calls ?? 2,
+    max_same_tool_failures: p.max_same_tool_failures ?? 10,
+  };
+}
+
 export function AiPolicyPanel({
   bootstrap,
   onBootstrapUpdated,
   onStatus,
 }: AiPolicyPanelProps) {
-  const [draft, setDraft] = useState<AIPolicyConfig>(() => ({
-    ...bootstrap.policy,
-    grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
-    auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
-    auto_salesforce_learning_enabled: Boolean(bootstrap.policy.auto_salesforce_learning_enabled),
-    disabled_tools: bootstrap.policy.disabled_tools ?? [],
-    max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
-    max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
-  }));
+  const [draft, setDraft] = useState<AIPolicyConfig>(() => normalizePolicy(bootstrap.policy));
   const [tenantInput, setTenantInput] = useState(() =>
     (bootstrap.policy.env_tenant_fields ?? []).join(", "),
   );
   const [toolCatalog, setToolCatalog] = useState<ToolDefinition[]>(FALLBACK_TOOL_CATALOG);
   const [toolSearch, setToolSearch] = useState("");
+  const [killConfirmTarget, setKillConfirmTarget] = useState<boolean | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const isAdmin = bootstrap.is_admin === true;
 
   useEffect(() => {
     let cancelled = false;
@@ -66,15 +82,7 @@ export function AiPolicyPanel({
   }, []);
 
   useEffect(() => {
-    setDraft({
-      ...bootstrap.policy,
-      grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
-      auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
-      auto_salesforce_learning_enabled: Boolean(bootstrap.policy.auto_salesforce_learning_enabled),
-      disabled_tools: bootstrap.policy.disabled_tools ?? [],
-      max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
-      max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
-    });
+    setDraft(normalizePolicy(bootstrap.policy));
     setTenantInput((bootstrap.policy.env_tenant_fields ?? []).join(", "));
     setDirty(false);
   }, [bootstrap.policy]);
@@ -85,7 +93,7 @@ export function AiPolicyPanel({
   );
   const enabledCount = toolCatalog.filter((t) => !disabledSet.has(t.name.toLowerCase())).length;
 
-  const groupedTools = useMemo(() => {
+  const groupedTools = useMemo<ToolGroupBucket[]>(() => {
     const q = toolSearch.trim().toLowerCase();
     const filtered = q
       ? toolCatalog.filter(
@@ -105,7 +113,7 @@ export function AiPolicyPanel({
       byGroup.set(tool.group, list);
     }
 
-    const ordered: Array<{ id: string; label: string; tools: ToolDefinition[] }> = [];
+    const ordered: ToolGroupBucket[] = [];
     for (const group of READONLY_TOOL_GROUPS) {
       const items = byGroup.get(group.id);
       if (items && items.length > 0) {
@@ -163,10 +171,16 @@ export function AiPolicyPanel({
     }
   }
 
+  function handleDiscard() {
+    setDraft(normalizePolicy(bootstrap.policy));
+    setTenantInput((bootstrap.policy.env_tenant_fields ?? []).join(", "));
+    setDirty(false);
+  }
+
   return (
     <div className="space-y-4">
-      <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-3">
           <div className="flex flex-wrap items-center gap-2">
             <strong className="text-xs text-bright">
               Admin AI Policy &amp; {toolCatalog.length} Allowlisted Read-Only Tools
@@ -179,25 +193,26 @@ export function AiPolicyPanel({
             <Badge variant="cyan">
               {enabledCount} / {toolCatalog.length} Enabled
             </Badge>
-            <Button
-              type="button"
-              variant="ok"
-              size="xs"
-              disabled={saving}
-              onClick={() => void handleSavePolicy()}
-            >
-              {saving ? "Saving..." : dirty ? "Push AI Policy to DB *" : "Push AI Policy to DB"}
-            </Button>
+            {!dirty && (
+              <Button
+                type="button"
+                variant="ok"
+                size="xs"
+                disabled={saving}
+                onClick={() => void handleSavePolicy()}
+              >
+                {saving ? "Saving..." : "Push AI Policy to DB"}
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">
-              Max Autonomous Tool Steps (max_tool_steps, 1..500)
-            </label>
+            <label className="text-[11px] font-semibold text-bright">Max Tool Steps</label>
             <Input
               type="number"
+              className="max-w-[140px] font-mono text-xs"
               min={1}
               max={500}
               value={draft.max_tool_steps}
@@ -210,11 +225,10 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">
-              Max Identical Tool Calls (max_identical_tool_calls, 1..50)
-            </label>
+            <label className="text-[11px] font-semibold text-bright">Max Identical Calls</label>
             <Input
               type="number"
+              className="max-w-[140px] font-mono text-xs"
               min={1}
               max={50}
               value={draft.max_identical_tool_calls ?? 2}
@@ -227,11 +241,10 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">
-              Max Same Tool Failures (max_same_tool_failures, 1..100)
-            </label>
+            <label className="text-[11px] font-semibold text-bright">Max Same-Tool Failures</label>
             <Input
               type="number"
+              className="max-w-[140px] font-mono text-xs"
               min={1}
               max={100}
               value={draft.max_same_tool_failures ?? 10}
@@ -244,9 +257,7 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">
-              Self-Learning Governance Mode (learning_mode)
-            </label>
+            <label className="text-[11px] font-semibold text-bright">Learning Governance Mode</label>
             <Select
               value={draft.learning_mode || "manual"}
               onValueChange={(val) => {
@@ -270,7 +281,7 @@ export function AiPolicyPanel({
             Tenant / Grouping Field Auto-Detection (env_tenant_fields)
           </label>
           <Input
-            className="font-mono"
+            className="font-mono text-xs"
             value={tenantInput}
             onChange={(e) => {
               setTenantInput(e.target.value);
@@ -280,231 +291,135 @@ export function AiPolicyPanel({
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: Splunk</span>
-            <Switch
-              checked={draft.auto_splunk_learning_enabled}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_splunk_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: SentinelOne</span>
-            <Switch
-              checked={draft.auto_s1_learning_enabled}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_s1_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: RF</span>
-            <Switch
-              checked={draft.auto_rf_learning_enabled}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_rf_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: ServiceNow</span>
-            <Switch
-              checked={Boolean(draft.auto_servicenow_learning_enabled)}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_servicenow_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: xMatters</span>
-            <Switch
-              checked={Boolean(draft.auto_xmatters_learning_enabled)}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_xmatters_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: Slack</span>
-            <Switch
-              checked={Boolean(draft.auto_slack_learning_enabled)}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_slack_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Grafana AI Tools Enabled</span>
-            <Switch
-              checked={draft.grafana_enabled ?? true}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, grafana_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: Grafana</span>
-            <Switch
-              checked={Boolean(draft.auto_grafana_learning_enabled)}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_grafana_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
-            <span>Background Learning: Salesforce</span>
-            <Switch
-              checked={Boolean(draft.auto_salesforce_learning_enabled)}
-              onCheckedChange={(v) => {
-                setDraft((p) => ({ ...p, auto_salesforce_learning_enabled: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
-          <label
-            className={
-              draft.kill_switch_engaged
-                ? `flex ${bootstrap.is_admin === true ? "cursor-pointer" : "cursor-not-allowed opacity-75"} items-center justify-between rounded-md border border-destructive bg-destructive-bg px-3 py-2 text-xs sm:col-span-2`
-                : `flex ${bootstrap.is_admin === true ? "cursor-pointer" : "cursor-not-allowed opacity-75"} items-center justify-between rounded-md border border-border bg-deep px-3 py-2 text-xs sm:col-span-2`
-            }
-          >
-            <span className={draft.kill_switch_engaged ? "font-semibold text-destructive-bright" : "text-foreground"}>
-              AI Kill Switch Engaged
-            </span>
-            <Switch
-              checked={draft.kill_switch_engaged}
-              disabled={bootstrap.is_admin !== true}
-              onCheckedChange={(v) => {
-                if (bootstrap.is_admin !== true) return;
-                setDraft((p) => ({ ...p, kill_switch_engaged: v }));
-                setDirty(true);
-              }}
-            />
-          </label>
+        <div className="space-y-2 border-t border-border/40 pt-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Background Knowledge Learning &amp; Tool Gates
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {(
+              [
+                ["Background Learning: Splunk", draft.auto_splunk_learning_enabled, "auto_splunk_learning_enabled"],
+                ["Background Learning: SentinelOne", draft.auto_s1_learning_enabled, "auto_s1_learning_enabled"],
+                ["Background Learning: RF", draft.auto_rf_learning_enabled, "auto_rf_learning_enabled"],
+                ["Background Learning: ServiceNow", Boolean(draft.auto_servicenow_learning_enabled), "auto_servicenow_learning_enabled"],
+                ["Background Learning: xMatters", Boolean(draft.auto_xmatters_learning_enabled), "auto_xmatters_learning_enabled"],
+                ["Background Learning: Slack", Boolean(draft.auto_slack_learning_enabled), "auto_slack_learning_enabled"],
+                ["Grafana AI Tools Enabled", draft.grafana_enabled ?? true, "grafana_enabled"],
+                ["Background Learning: Grafana", Boolean(draft.auto_grafana_learning_enabled), "auto_grafana_learning_enabled"],
+                ["Background Learning: Salesforce", Boolean(draft.auto_salesforce_learning_enabled), "auto_salesforce_learning_enabled"],
+              ] as const
+            ).map(([label, checked, field]) => (
+              <label
+                key={field}
+                className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65"
+              >
+                <span>{label}</span>
+                <Switch
+                  checked={checked}
+                  onCheckedChange={(v) => {
+                    setDraft((p) => ({ ...p, [field]: v }));
+                    setDirty(true);
+                  }}
+                />
+              </label>
+            ))}
+          </div>
         </div>
       </Card>
 
-      <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-xs text-bright">
-              Allowlisted Read-Only Agent Tools ({groupedTools.length} Groups)
-            </strong>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative min-w-[200px]">
-              <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" />
-              <Input
-                type="search"
-                aria-label="Filter allowlisted tools"
-                value={toolSearch}
-                onChange={(e) => setToolSearch(e.target.value)}
-                placeholder={`Filter ${toolCatalog.length} tools or groups...`}
-                className="h-7 pl-7 text-[11px]"
-              />
+      <Card
+        data-testid="ai-policy-kill-switch-card"
+        className={
+          draft.kill_switch_engaged
+            ? "flex flex-wrap items-center justify-between gap-3 border-destructive bg-destructive-bg/40 p-4"
+            : "flex flex-wrap items-center justify-between gap-3 border-destructive/45 bg-card p-4"
+        }
+      >
+        <div className="flex items-start gap-2.5">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive-bright" aria-hidden="true" />
+          <div>
+            <div className="text-xs font-bold text-destructive-bright">
+              Emergency Control: AI Kill Switch {draft.kill_switch_engaged ? "(ENGAGED)" : "(Standby)"}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                setDraft((p) => ({ ...p, disabled_tools: [] }));
-                setDirty(true);
-              }}
-            >
-              Enable All {toolCatalog.length}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                setDraft((p) => ({
-                  ...p,
-                  disabled_tools: toolCatalog.map((t) => t.name),
-                }));
-                setDirty(true);
-              }}
-            >
-              Disable All
-            </Button>
+            <p className="text-[11px] text-muted-foreground">
+              Immediately blocks all outbound LLM calls across Threat Hunt and Queue Triage for every analyst.
+            </p>
           </div>
         </div>
-
-        <div className="divide-y divide-border/40">
-          {groupedTools.map((group) => {
-            const activeInGroup = group.tools.filter(
-              (t) => !disabledSet.has(t.name.toLowerCase()),
-            ).length;
-            return (
-              <div key={group.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
-                    <span className="text-[11px] font-bold text-bright">{group.label}</span>
-                    <span className="font-mono text-[10px] text-dim">({group.id})</span>
-                    <Badge variant="secondary" className="font-mono text-[9.5px]">
-                      {activeInGroup}/{group.tools.length}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => toggleGroupTools(group.tools, true)}
-                    >
-                      All
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => toggleGroupTools(group.tools, false)}
-                    >
-                      None
-                    </Button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {group.tools.map((tool) => {
-                    const enabled = !disabledSet.has(tool.name.toLowerCase());
-                    return (
-                      <label
-                        key={tool.name}
-                        title={tool.description}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded-md bg-surface px-2.5 py-2 text-xs transition-colors hover:bg-hover/70"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
-                            {tool.name}
-                          </div>
-                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
-                        </div>
-                        <Switch
-                          aria-label={`Allow tool ${tool.name}`}
-                          checked={enabled}
-                          onCheckedChange={(checked) => toggleTool(tool.name, checked)}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <Switch
+          aria-label="AI Kill Switch Engaged"
+          checked={draft.kill_switch_engaged}
+          disabled={!isAdmin}
+          onCheckedChange={(nextVal) => {
+            if (!isAdmin) return;
+            setKillConfirmTarget(nextVal);
+          }}
+        />
       </Card>
+
+      <AllowlistedToolsAccordion
+        totalToolsCount={toolCatalog.length}
+        groupedTools={groupedTools}
+        disabledSet={disabledSet}
+        toolSearch={toolSearch}
+        onToolSearchChange={setToolSearch}
+        onToggleTool={toggleTool}
+        onToggleGroupTools={toggleGroupTools}
+        onEnableAll={() => {
+          setDraft((p) => ({ ...p, disabled_tools: [] }));
+          setDirty(true);
+        }}
+        onDisableAll={() => {
+          setDraft((p) => ({ ...p, disabled_tools: toolCatalog.map((t) => t.name) }));
+          setDirty(true);
+        }}
+      />
+
+      <StickySaveBar
+        dirtyCount={dirty ? 1 : 0}
+        saving={saving}
+        label="Push AI Policy to DB"
+        onDiscard={handleDiscard}
+        onSave={() => void handleSavePolicy()}
+      />
+
+      <Dialog
+        open={killConfirmTarget !== null}
+        onOpenChange={(open) => !open && setKillConfirmTarget(null)}
+      >
+        <DialogContent className="max-w-md border-destructive/60">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sm text-destructive-bright">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              {killConfirmTarget ? "Engage Global AI Kill Switch?" : "Release Global AI Kill Switch?"}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {killConfirmTarget
+                ? "Engaging the Kill Switch stages an emergency halt on all outbound LLM calls once pushed to the database."
+                : "Releasing the Kill Switch restores AI Threat Hunt and Queue Copilot calls once pushed to the database."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="ghost" size="xs" onClick={() => setKillConfirmTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={killConfirmTarget ? "destructive" : "default"}
+              size="xs"
+              onClick={() => {
+                if (killConfirmTarget !== null) {
+                  setDraft((p) => ({ ...p, kill_switch_engaged: killConfirmTarget }));
+                  setDirty(true);
+                }
+                setKillConfirmTarget(null);
+              }}
+            >
+              Confirm Change
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

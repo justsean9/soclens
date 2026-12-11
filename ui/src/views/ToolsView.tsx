@@ -1,0 +1,60 @@
+import { useEffect, useState } from "react";
+import { FileCode2, Radar } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import type { ToolsTabId } from "../lib/navigation";
+import { OsintLookupPanel } from "./tools/OsintLookupPanel";
+import { SigmaStudioWorkbench } from "./tools/SigmaStudioWorkbench";
+
+export interface ToolsViewProps {
+  initialTab?: ToolsTabId;
+  navigationRevision?: number;
+  onStatus: (msg: string) => void;
+}
+
+export function ToolsView({
+  initialTab = "sigma",
+  navigationRevision = 0,
+  onStatus,
+}: ToolsViewProps) {
+  const [tab, setTab] = useState<ToolsTabId>(initialTab);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, navigationRevision]);
+
+  return (
+    <div className="h-full overflow-y-auto bg-background p-4" data-testid="tools-view">
+      <div className="mx-auto max-w-[1600px]">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as ToolsTabId)}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+            <div>
+              <h2 className="text-sm font-bold text-bright">Analyst Tools</h2>
+              <p className="text-xs text-muted-foreground">
+                Transpile &amp; validate Sigma detection rules across SPL, KQL, LogQL, and S1QL, or
+                run 16-feed passive IOC enrichment.
+              </p>
+            </div>
+            <TabsList>
+              <TabsTrigger value="sigma" data-testid="tools-tab-sigma" className="gap-1.5">
+                <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Sigma Studio
+              </TabsTrigger>
+              <TabsTrigger value="osint" data-testid="tools-tab-osint" className="gap-1.5">
+                <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+                IOC &amp; OSINT Lookup
+              </TabsTrigger>
+            </TabsList>
+          </div>
+
+          <TabsContent value="sigma">
+            <SigmaStudioWorkbench onStatus={onStatus} />
+          </TabsContent>
+
+          <TabsContent value="osint">
+            <OsintLookupPanel onStatus={onStatus} />
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  );
+}

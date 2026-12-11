@@ -345,6 +345,23 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
           },
         ];
       }
+      if (cmd === "sigma_validation_targets") {
+        return [];
+      }
+      if (cmd === "sigma_transpile") {
+        return {
+          rule_title: "Suspicious Encoded PowerShell Execution",
+          rule_id: "9f3c1e72",
+          results: [
+            {
+              target: "spl",
+              query: 'index=main Image="*\\\\powershell.exe"',
+              warnings: [],
+              error: null,
+            },
+          ],
+        };
+      }
       if (cmd === "convert_sigma") {
         return [
           {
@@ -456,7 +473,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
   });
 
-  it("renders 6-tab topbar, Sheet inspector drawer, Sigma Studio, and Settings", async () => {
+  it("renders 7-tab topbar, Sheet inspector drawer, Sigma Studio, and Settings", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -469,6 +486,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     expect(screen.getByText("Admin")).toBeTruthy();
     expect(screen.getByText("Expanded Logs")).toBeTruthy();
     expect(screen.getByTitle("Knowledge (Alt+6)")).toBeTruthy();
+    expect(screen.getByTitle("Tools (Alt+7)")).toBeTruthy();
 
     // Open Queue & Closeout and click alert row to open inspector
     await user.click(screen.getByText("Queue & Closeout"));
@@ -486,18 +504,24 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
 
     await user.keyboard("{Escape}");
 
-    // Switch to Admin and convert Sigma
-    await user.click(screen.getByText("Admin"));
+    // Switch to Tools and transpile Sigma
+    await user.click(screen.getByTitle("Tools (Alt+7)"));
     await waitFor(() => {
-      expect(screen.getByText("Convert Sigma")).toBeTruthy();
+      expect(screen.getByText("Transpile Rule")).toBeTruthy();
     });
-    await user.click(screen.getByText("Convert Sigma"));
+    await user.click(screen.getByText("Transpile Rule"));
     await waitFor(() => {
-      expect(screen.getByText(/Splunk CIM tstats/i)).toBeTruthy();
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "sigma_transpile",
+        expect.objectContaining({ yaml: expect.any(String) }),
+      );
+      expect(screen.getByText(/index=main Image=/i)).toBeTruthy();
     });
 
-    // Switch to User Settings and check structured settings
+    // Switch to User Settings -> Integrations Hub -> Recorded Future
     await user.click(screen.getByText("User Settings"));
+    await user.click(await screen.findByTestId("settings-nav-integrations"));
+    await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
     await waitFor(() => {
       expect(screen.getByText(/Recorded Future API Token/i)).toBeTruthy();
     });
@@ -655,17 +679,16 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
 
-    // 6-card Health Strip
+    // Integrations Hub: connectors render
+    await user.click(await screen.findByTestId("settings-nav-integrations"));
     await waitFor(() => {
-      expect(screen.getByText("Splunk Core")).toBeTruthy();
-      expect(screen.getByText("Splunk ES")).toBeTruthy();
-      expect(screen.getByText("SentinelOne")).toBeTruthy();
-      expect(screen.getAllByText("Database").length).toBeGreaterThan(0);
-      expect(screen.getByText("LLM Provider")).toBeTruthy();
+      expect(screen.getByText("Splunk & Splunk ES")).toBeTruthy();
+      expect(screen.getByText("SentinelOne EDR")).toBeTruthy();
+      expect(screen.getByText("Recorded Future")).toBeTruthy();
     });
 
     // AI & LLM category: dropdowns + Refresh Models
-    await user.click(screen.getByRole("button", { name: "AI & LLM" }));
+    await user.click(screen.getByTestId("settings-nav-ai_policy"));
     await waitFor(() => {
       expect(screen.getByText(/Default AI Provider/i)).toBeTruthy();
       expect(screen.getByText(/Default AI \/ LLM Model/i)).toBeTruthy();
@@ -679,9 +702,11 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       );
     });
 
-    // Save structured settings and verify NO save_settings clobber
+    // Change AI Reasoning Effort to trigger StickySaveBar and verify NO save_settings clobber
+    await user.click(screen.getByText("medium").closest("button")!);
+    await user.click(await screen.findByRole("option", { name: "high" }));
     mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /^Save AI Settings$/i }));
+    await user.click(screen.getByRole("button", { name: /Save Changes/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_structured_settings",
@@ -692,7 +717,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     expect(calledSaveSettings).toBe(false);
 
     // Database category: Test DB Connection & Save & Apply DSN
-    await user.click(screen.getByRole("button", { name: "Database" }));
+    await user.click(screen.getByTestId("settings-nav-database"));
     await waitFor(() => {
       expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
     });
@@ -712,28 +737,27 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
   });
 
-  it("verifies Admin Workbench 7 subtabs, AI Policy { payload } save, Admin Settings menu, and Personas Studio", async () => {
+  it("verifies Admin Workbench 5 subtabs, AI Policy { payload } save, and Personas Studio", async () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() => expect(screen.getByText("Admin")).toBeTruthy());
     await user.click(screen.getByText("Admin"));
 
-    // All 7 subtabs
+    // All 5 subtabs + Integrations Hub shortcut
     const subtabNames = [
-      "1. Diagnostics & DB",
-      "2. Detections & Sigma",
-      "3. IOC & OSINT",
-      "4. AI Policy & Tools (DB)",
-      "5. Admin Settings & DB Sync",
-      "6. Interface Branding",
-      "7. Personas Studio",
+      "Diagnostics & DB",
+      "AI Policy & Tools",
+      "Admin Locks & Sources",
+      "Interface Branding",
+      "Personas Studio",
     ];
     for (const label of subtabNames) {
       expect(screen.getByRole("tab", { name: label })).toBeTruthy();
     }
+    expect(screen.getByRole("button", { name: /Integrations Hub →/i })).toBeTruthy();
 
-    // 4. AI Policy & Tools (DB)
-    await user.click(screen.getByRole("tab", { name: "4. AI Policy & Tools (DB)" }));
+    // AI Policy & Tools
+    await user.click(screen.getByRole("tab", { name: "AI Policy & Tools" }));
     await waitFor(() => {
       expect(screen.getByText(/Allowlisted Read-Only Agent Tools/i)).toBeTruthy();
     });
@@ -744,23 +768,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       expect(Object.keys(saveCall?.[1] as Record<string, unknown>)).toEqual(["payload"]);
     });
 
-    // 5. Admin Settings & DB Sync (settings menu inside Admin window)
-    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
-    await waitFor(() => {
-      expect(screen.getByText(/Admin Settings & DB Sync \(/i)).toBeTruthy();
-      expect(screen.getByText(/Default AI Provider/i)).toBeTruthy();
-    });
-    mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /^Save Admin Settings$/i }));
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "save_structured_settings",
-        expect.objectContaining({ profile: "default" }),
-      );
-    });
-
-    // 7. Personas Studio
-    await user.click(screen.getByRole("tab", { name: "7. Personas Studio" }));
+    // Personas Studio
+    await user.click(screen.getByRole("tab", { name: "Personas Studio" }));
     await waitFor(() => expect(screen.getByText("Threat Hunter")).toBeTruthy());
     await user.click(screen.getByRole("button", { name: /Save Persona/i }));
     await waitFor(() => {
@@ -852,17 +861,17 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       return baseImpl(cmd, args);
     });
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Admin")).toBeTruthy());
-    await user.click(screen.getByText("Admin"));
+    await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
+    await user.click(screen.getByText("User Settings"));
 
-    await user.click(screen.getByRole("tab", { name: "5. Admin Settings & DB Sync" }));
+    await user.click(await screen.findByTestId("settings-nav-profiles"));
     await waitFor(() => {
-      expect(screen.getByPlaceholderText("New profile...")).toBeTruthy();
+      expect(screen.getByPlaceholderText("New profile name...")).toBeTruthy();
     });
 
     mockInvoke.mockClear();
-    await user.type(screen.getByPlaceholderText("New profile..."), "incident-ops");
-    await user.click(screen.getByRole("button", { name: "+ Profile" }));
+    await user.type(screen.getByPlaceholderText("New profile name..."), "incident-ops");
+    await user.click(screen.getByRole("button", { name: /Create Profile/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("switch_or_create_profile", {
@@ -893,15 +902,14 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "AI & LLM" })).toBeTruthy());
-    await user.click(screen.getByRole("button", { name: "AI & LLM" }));
+    await user.click(await screen.findByTestId("settings-nav-ai_policy"));
 
     const customInput = await screen.findByPlaceholderText(/Enter custom model identifier/i);
     await user.clear(customInput);
     expect(screen.getByPlaceholderText(/Enter custom model identifier/i)).toBeTruthy();
     await user.type(screen.getByPlaceholderText(/Enter custom model identifier/i), "gpt-4.1-custom");
 
-    await user.click(screen.getByRole("button", { name: /^Save AI Settings$/i }));
+    await user.click(screen.getByRole("button", { name: /Save Changes/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_structured_settings",
@@ -931,8 +939,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Database" })).toBeTruthy());
-    await user.click(screen.getByRole("button", { name: "Database" }));
+    await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
       expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
@@ -973,8 +980,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
     await user.click(screen.getByText("User Settings"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Database" })).toBeTruthy());
-    await user.click(screen.getByRole("button", { name: "Database" }));
+    await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
       expect(screen.getByText("Dialect: postgres")).toBeTruthy();
