@@ -1,0 +1,16 @@
+[package]
+name = "sigma-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone pure-Rust Sigma YAML parser and multi-dialect transpiler (SPL, KQL, LogQL, S1QL)"
+
+[dependencies]
+base64 = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+yaml-rust2 = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
