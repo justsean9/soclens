@@ -118,35 +118,64 @@ impl AppState {
     }
 
     /// Overlay PAM-fetched secrets strictly into process memory (`pam_secrets`).
-    /// Never persists PAM secrets to `vault.enc.json` or `settings.json`.
+    /// Never persists PAM secrets to `vault.enc.json` or `settings.json`, and refuses to
+    /// overwrite administrator-locked keys unless authorized via active `pam://` resolution.
     pub fn apply_pam_secrets_in_memory(
         &self,
         fetched: HashMap<String, String>,
     ) -> Result<usize, String> {
+        self.apply_pam_secrets_in_memory_scoped(fetched, false)
+    }
+
+    pub(crate) fn apply_pam_secrets_in_memory_scoped(
+        &self,
+        fetched: HashMap<String, String>,
+        allow_locked_pam_refs: bool,
+    ) -> Result<usize, String> {
+        let db_rows = self
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
+            .clone();
+        let mut blocked_keys: HashSet<String> = HashSet::new();
+        for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
+            let key_lc = row.key.trim().to_ascii_lowercase();
+            if key_lc.is_empty() {
+                continue;
+            }
+            let is_active_pam =
+                soclens_storage::admin_crypto::is_pam_reference(row.value_text.trim());
+            if !allow_locked_pam_refs || !is_active_pam {
+                blocked_keys.insert(key_lc.clone());
+                for alias in crate::commands::rbac::secret_key_aliases(&key_lc) {
+                    blocked_keys.insert(alias.to_ascii_lowercase());
+                }
+            }
+        }
+
         let mut pam_guard = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         let mut src_guard = self.secret_sources.lock().map_err(|e| e.to_string())?;
         let mut count = 0usize;
         for (k, v) in fetched {
-            let key = k.trim().to_string();
+            let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key.is_empty() || val.is_empty() || has_pam_ref_prefix(&val) {
                 continue;
             }
-            count += 1;
-            pam_guard.insert(key.clone(), Zeroizing::new(val.clone()));
-            src_guard.insert(key.clone(), "pam".to_string());
-            for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
-                if key == spec_key && runtime_key != spec_key {
-                    pam_guard.insert(runtime_key.to_string(), Zeroizing::new(val.clone()));
-                    src_guard.insert(runtime_key.to_string(), "pam".to_string());
-                } else if key == runtime_key && spec_key != runtime_key {
-                    pam_guard.insert(spec_key.to_string(), Zeroizing::new(val.clone()));
-                    src_guard.insert(spec_key.to_string(), "pam".to_string());
+            let mut targets = vec![key.clone()];
+            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                let alias_lc = alias.to_ascii_lowercase();
+                if !targets.contains(&alias_lc) {
+                    targets.push(alias_lc);
                 }
             }
-            if key == "rf_llm_api_key" {
-                pam_guard.insert("llm_api_key".to_string(), Zeroizing::new(val));
-                src_guard.insert("llm_api_key".to_string(), "pam".to_string());
+            if targets.iter().any(|t| blocked_keys.contains(t)) {
+                continue;
+            }
+            count += 1;
+            for target in targets {
+                pam_guard.insert(target.clone(), Zeroizing::new(val.clone()));
+                src_guard.insert(target, "pam".to_string());
             }
         }
         Ok(count)
@@ -162,34 +191,21 @@ impl AppState {
         }
     }
 
-    /// Remove a single setting key (and its mapped runtime alias) from memory-only `pam_secrets`.
+    /// Remove a single setting key (and all aliases, case-insensitively) from memory-only `pam_secrets`.
     pub fn remove_pam_secret_key(&self, raw_key: &str) {
-        let key = raw_key.trim();
+        let key = raw_key.trim().to_ascii_lowercase();
         if key.is_empty() {
             return;
         }
-        let mut keys_to_remove = vec![key.to_string()];
-        for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
-            if key == spec_key && runtime_key != spec_key {
-                keys_to_remove.push(runtime_key.to_string());
-            } else if key == runtime_key && spec_key != runtime_key {
-                keys_to_remove.push(spec_key.to_string());
-            }
-        }
-        if key == "rf_llm_api_key" {
-            keys_to_remove.push("llm_api_key".to_string());
+        let mut targets: HashSet<String> = HashSet::from([key.clone()]);
+        for alias in crate::commands::rbac::secret_key_aliases(&key) {
+            targets.insert(alias.to_ascii_lowercase());
         }
         if let Ok(mut pam) = self.pam_secrets.lock() {
-            for k in &keys_to_remove {
-                pam.remove(k);
-            }
+            pam.retain(|k, _| !targets.contains(&k.trim().to_ascii_lowercase()));
         }
         if let Ok(mut src) = self.secret_sources.lock() {
-            for k in &keys_to_remove {
-                if src.get(k).map(String::as_str) == Some("pam") {
-                    src.remove(k);
-                }
-            }
+            src.retain(|k, v| !(v == "pam" && targets.contains(&k.trim().to_ascii_lowercase())));
         }
     }
 
@@ -396,11 +412,20 @@ pub fn apply_profile_to_runtime(
         {
             if has_pam_ref_prefix(val) {
                 secrets.remove(dst_key);
+                if src_key != dst_key {
+                    secrets.remove(src_key);
+                }
             } else {
                 secrets.insert(dst_key.to_string(), val.to_string());
+                if src_key != dst_key {
+                    secrets.remove(src_key);
+                }
             }
         } else if cleared_set.contains(src_key) || cleared_set.contains(dst_key) {
             secrets.remove(dst_key);
+            if src_key != dst_key {
+                secrets.remove(src_key);
+            }
         }
     }
 
@@ -431,11 +456,14 @@ pub fn apply_profile_to_runtime(
         .or_else(|| get("llm_api_key").filter(|v| *v != "********"))
     {
         if has_pam_ref_prefix(val) {
+            secrets.remove("rf_llm_api_key");
             secrets.remove("llm_api_key");
         } else {
+            secrets.insert("rf_llm_api_key".to_string(), val.to_string());
             secrets.insert("llm_api_key".to_string(), val.to_string());
         }
     } else if cleared_set.contains("rf_llm_api_key") || cleared_set.contains("llm_api_key") {
+        secrets.remove("rf_llm_api_key");
         secrets.remove("llm_api_key");
     }
 }

@@ -216,3 +216,163 @@ detection:
     let err = parse_sigma_rule(bad_cond).unwrap_err();
     assert!(matches!(err, SigmaError::InvalidCondition { .. }));
 }
+
+#[test]
+fn rejects_logql_stream_selector_injection_vectors() {
+    let valid_rule = r#"
+title: Selector Injection Guard
+detection:
+  s:
+    host: 'web01'
+  condition: s
+"#;
+
+    let injection_vectors = [
+        r#"{a="b"} or {job=~".+"}"#,
+        r#"{a="b"} and {c="d"}"#,
+        r#"{a="b"} unless {c="d"}"#,
+        r#"{a="b"} + {c="d"}"#,
+        r#"{a="b"} or vector(1)"#,
+        r#"{a="b\\"} or {job=~".+"}"#,
+        r#"{a=`b\`} or {job=~`.*`}"#,
+        r#"{a="b"} | drop"#,
+        r#"{a="b"} |= "secret""#,
+        r#"{a="b"} # comment"#,
+        r#"{a="b" # comment }"#,
+        r#"count_over_time({a="b"}[5m])"#,
+        r#"({a="b"})"#,
+        r#"{a="b"}[5m]"#,
+        "{}",
+        r#"{{a="b"}}"#,
+        r#"{a="b"}}"#,
+        r#"{a="b" c="d"}"#,
+        r#"{1bad="v"}"#,
+        r#"{a=="b"}"#,
+        r#"{a='b'}"#,
+        "{a=\"b\"}\n| drop",
+        "{a=\"b\u{202E}\"}",
+        "\u{200B}{a=\"b\"}",
+        "\u{00A0}",
+        "\n",
+        "\0",
+        "\u{202E}",
+        r#"{a="\U00110000"}"#,
+        r#"{a="\U000E0001"}"#,
+        r#"{a="\u0007"}"#,
+        r#"{a="\007"}"#,
+        r#"{a="\0"}"#,
+        r#"{a="\089"}"#,
+        "{a=\"b\\",
+    ];
+
+    for selector in injection_vectors {
+        let opts = TranspileOptions {
+            logql_stream_selector: Some(selector.into()),
+            ..TranspileOptions::default()
+        };
+        let err = transpile_yaml(valid_rule, Dialect::Logql, &opts).unwrap_err();
+        assert!(
+            matches!(err, SigmaError::InvalidValue { ref field, .. } if field == "logql_stream_selector"),
+            "selector injection vector must be rejected: {selector:?}"
+        );
+    }
+
+    let bidi_logsource_rule = "title: BiDi Logsource\nlogsource:\n  product: \"win\u{202E}dows\"\ndetection:\n  s:\n    host: 'web01'\n  condition: s\n";
+    assert!(matches!(
+        transpile_yaml(
+            bidi_logsource_rule,
+            Dialect::Logql,
+            &TranspileOptions::default()
+        )
+        .unwrap_err(),
+        SigmaError::InvalidValue { .. }
+    ));
+}
+
+#[test]
+fn accepts_valid_custom_logql_stream_selectors() {
+    let valid_rule = r#"
+title: Valid Selector Test
+detection:
+  s:
+    host: 'web01'
+  condition: s
+"#;
+
+    let opts = TranspileOptions {
+        logql_stream_selector: Some(r#" { job = "syslog" , env != "dev" } "#.into()),
+        ..TranspileOptions::default()
+    };
+    let out = transpile_yaml(valid_rule, Dialect::Logql, &opts).unwrap();
+    assert!(out
+        .query
+        .starts_with(r#"{job="syslog", env!="dev"} | json | "#));
+
+    let pipe_in_regex_opts = TranspileOptions {
+        logql_stream_selector: Some(r#"{job=~"web|api"}"#.into()),
+        ..TranspileOptions::default()
+    };
+    let out_re = transpile_yaml(valid_rule, Dialect::Logql, &pipe_in_regex_opts).unwrap();
+    assert!(out_re.query.starts_with(r#"{job=~"web|api"} | json | "#));
+
+    let backtick_opts = TranspileOptions {
+        logql_stream_selector: Some(r#"{path=~`C:\Windows\.*`}"#.into()),
+        ..TranspileOptions::default()
+    };
+    let out_bt = transpile_yaml(valid_rule, Dialect::Logql, &backtick_opts).unwrap();
+    assert!(out_bt
+        .query
+        .starts_with(r#"{path=~"C:\\Windows\\.*"} | json | "#));
+
+    let escaped_opts = TranspileOptions {
+        logql_stream_selector: Some(r#"{a="b\"} or {job=~\".+"}"#.into()),
+        ..TranspileOptions::default()
+    };
+    let out_esc = transpile_yaml(valid_rule, Dialect::Logql, &escaped_opts).unwrap();
+    assert!(out_esc
+        .query
+        .starts_with(r#"{a="b\"} or {job=~\".+"} | json | "#));
+
+    let blank_opts = TranspileOptions {
+        logql_stream_selector: Some("  \t  ".into()),
+        ..TranspileOptions::default()
+    };
+    let out_blank = transpile_yaml(valid_rule, Dialect::Logql, &blank_opts).unwrap();
+    assert!(out_blank.query.starts_with(r#"{job=~".+"} | json | "#));
+
+    let empty_opts = TranspileOptions {
+        logql_stream_selector: Some(String::new()),
+        ..TranspileOptions::default()
+    };
+    let out_empty = transpile_yaml(valid_rule, Dialect::Logql, &empty_opts).unwrap();
+    assert!(out_empty.query.starts_with(r#"{job=~".+"} | json | "#));
+
+    // Exact positive boundary limits: max label length, max matcher count, and max byte length.
+    let max_label_sel = format!(
+        "{{ {}=\"v\" }}",
+        "a".repeat(sigma_studio::MAX_LOGQL_LABEL_LEN)
+    );
+    assert!(sigma_studio::validate_logql_stream_selector(&max_label_sel).is_ok());
+
+    let max_matchers_sel = format!(
+        "{{{}}}",
+        (0..sigma_studio::MAX_LOGQL_SELECTOR_MATCHERS)
+            .map(|i| format!("l{i}=\"v\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(sigma_studio::validate_logql_stream_selector(&max_matchers_sel).is_ok());
+
+    let max_bytes_sel = format!(
+        "{{a=\"{}\"}}",
+        "x".repeat(sigma_studio::MAX_LOGQL_SELECTOR_BYTES - 6)
+    );
+    assert_eq!(max_bytes_sel.len(), sigma_studio::MAX_LOGQL_SELECTOR_BYTES);
+    assert!(sigma_studio::validate_logql_stream_selector(&max_bytes_sel).is_ok());
+
+    let over_max_bytes_sel = format!(
+        "{{a=\"{}\"}}",
+        "x".repeat(sigma_studio::MAX_LOGQL_SELECTOR_BYTES - 5)
+    );
+    assert!(sigma_studio::validate_logql_stream_selector(&over_max_bytes_sel).is_err());
+}

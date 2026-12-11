@@ -9,7 +9,10 @@ use crate::commands::connectors::{
     sync_connectors_detailed, test_connector_health_mode_inner,
 };
 use crate::commands::fs_guard::{validate_existing_dir_contained, validate_output_dir_contained};
-use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::{
+    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, resolve_verified_identity,
+    secret_key_aliases,
+};
 use crate::state::AppState;
 use soclens_ai::copilot::{start_device_code_flow_with_http_options, DeviceCodePrompt};
 use soclens_ai::providers::{can_attach_provider_key, discover_ai_models};
@@ -664,7 +667,56 @@ pub async fn hydrate_pam_secrets_inner(
         .await
         .map_err(|e| scrub_pam_credential_error(&e.to_string(), resolved_token.as_str()))?;
 
-    let count = state.apply_pam_secrets_in_memory(fetched)?;
+    refresh_active_db_admin_rows(state).await?;
+    let is_admin = is_caller_admin(state)?;
+
+    if !is_admin {
+        let locked_keys: std::collections::HashSet<String> = state
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
+            .iter()
+            .filter(|r| r.locked_for_analysts)
+            .flat_map(|r| {
+                let k = r.key.trim().to_ascii_lowercase();
+                std::iter::once(k.clone()).chain(
+                    secret_key_aliases(&k)
+                        .into_iter()
+                        .map(|a| a.to_ascii_lowercase()),
+                )
+            })
+            .filter(|k| !k.is_empty())
+            .collect();
+        for (raw_k, raw_v) in &fetched {
+            let k_lc = raw_k.trim().to_ascii_lowercase();
+            let v_trim = raw_v.trim();
+            if k_lc.is_empty() || v_trim.is_empty() || crate::pam_auto::has_pam_ref_prefix(v_trim) {
+                continue;
+            }
+            let collides = locked_keys.contains(&k_lc)
+                || secret_key_aliases(&k_lc)
+                    .into_iter()
+                    .any(|a| locked_keys.contains(&a.to_ascii_lowercase()));
+            if collides {
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "hydrate_pam_secrets",
+                        &k_lc,
+                        "denied",
+                        &format!("Non-admin attempted to overwrite locked setting `{k_lc}` via PAM hydration"),
+                    ),
+                )
+                .await;
+                return Err(format!(
+                    "Permission denied: setting `{k_lc}` is locked by administrator policy."
+                ));
+            }
+        }
+    }
+
+    let count = state.apply_pam_secrets_in_memory_scoped(fetched, is_admin)?;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(

@@ -1,5 +1,7 @@
 use crate::commands::ensure_scope_access;
-use crate::commands::rbac::{is_caller_admin, redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::{
+    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, resolve_verified_identity,
+};
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_ai::naming::{generate_chat_title, slugify_title};
@@ -21,6 +23,7 @@ pub async fn update_channel_sharing_inner(
     shared_with: Vec<String>,
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     let updated = channels_repo::update_channel_sharing_as(
         &state.storage.pool,
@@ -177,6 +180,7 @@ pub async fn update_chat_group(
 
 pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     groups_repo::delete_chat_group_as(&state.storage.pool, &group_id, &actor, is_admin)
         .await
@@ -237,6 +241,7 @@ pub async fn rename_channel_inner(
     name: String,
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     let updated =
         channels_repo::rename_channel_as(&state.storage.pool, &channel_id, &actor, is_admin, &name)
@@ -486,6 +491,7 @@ pub async fn set_chat_tool_config(
 
 pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     channels_repo::delete_channel_as(&state.storage.pool, &channel_id, &actor, is_admin)
         .await
@@ -522,6 +528,7 @@ pub async fn clear_channel_messages_inner(
     channel_id: String,
 ) -> Result<(), String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     channels_repo::clear_channel_messages_as(&state.storage.pool, &channel_id, &actor, is_admin)
         .await
@@ -600,6 +607,7 @@ pub async fn set_channel_pinned(
 
 pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     let existing = queue_repo::get_triage_thread(&state.storage.pool, &thread_id)
         .await

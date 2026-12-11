@@ -6,11 +6,16 @@ use crate::commands::get_bootstrap_state_inner;
 use crate::commands::grafana::{
     GrafanaInstanceInput, GrafanaInstanceSecretInput, GrafanaInstanceSummary,
 };
-use crate::commands::rbac::{is_caller_admin, redacted_audit_log, resolve_verified_identity};
-use crate::commands::settings_store::{build_locked_value_map, reject_locked_overrides};
-use crate::commands::settings_store_guard::load_profile_pair_db_rows;
-use crate::hydration::apply_effective_to_runtime;
-use crate::state::{persist_runtime_settings_kv, AppState};
+use crate::commands::rbac::{
+    is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
+};
+use crate::commands::settings_store_guard::{
+    apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_profile_map,
+    effective_values_for_diff, ensure_not_system_identity, load_profile_pair_db_rows,
+    map_db_config_changed, map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
+    validate_profile_security_constraints,
+};
+use crate::state::AppState;
 use soclens_connectors::grafana::{
     canonicalize_grafana_instances_json, grafana_instance_password_secret_key,
     grafana_instance_token_secret_key, validate_grafana_instances_json, validate_instance_slug,
@@ -195,30 +200,38 @@ pub async fn save_grafana_instances_inner(
         profile.trim().to_string()
     };
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let active_profile = {
+    let (active_profile_name, active_profile_map, existing_profile) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        if store.active_profile.trim().is_empty() {
+        let active_name = if store.active_profile.trim().is_empty() {
             "default".to_string()
         } else {
             store.active_profile.clone()
-        }
+        };
+        let active_map = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&store.active_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let existing = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&target_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        (active_name, active_map, existing)
     };
+    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
-        load_profile_pair_db_rows(state, &active_profile, &target_profile).await?;
+        load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
     if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows;
+        *guard = current_db_rows.clone();
     }
     let is_admin = is_caller_admin(state)?;
-    let locked_map = build_locked_value_map(&db_rows);
-    let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
-    let existing_profile = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
-            .profiles
-            .get(&target_profile)
-            .cloned()
-            .unwrap_or_default()
-    };
+    let locked_policy = build_locked_value_map(&db_rows);
+    let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
 
     let mut primary_inst: Option<&GrafanaInstanceInput> = None;
     let mut named_metas: Vec<GrafanaInstanceMeta> = Vec::new();
@@ -378,53 +391,74 @@ pub async fn save_grafana_instances_inner(
             "save_grafana_instances",
             &updates,
             &clear_keys,
-            &locked_map,
+            &locked_policy,
         )
         .await?;
-    }
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
     }
 
     let mut effective_cleared: Vec<String> = clear_keys
         .iter()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty() && !locked_db_keys.contains(&k.to_ascii_lowercase()))
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty() && !locked_db_keys.contains(k))
         .collect();
+
+    let mut candidate = existing_profile.clone();
+    for k in &effective_cleared {
+        candidate.remove(k);
+    }
+    for (k, v) in &updates {
+        let key = k.trim().to_ascii_lowercase();
+        let trimmed = v.trim();
+        if trimmed == "********" || locked_db_keys.contains(&key) {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if candidate.remove(&key).is_some() {
+                effective_cleared.push(key);
+            }
+        } else {
+            candidate.insert(key, trimmed.to_string());
+        }
+    }
+
+    ensure_not_system_identity(state, &actor, "save_grafana_instances", &candidate).await?;
+    if !is_admin && target_profile != active_profile_name {
+        reject_locked_overrides(
+            state,
+            &actor,
+            "save_grafana_instances",
+            &candidate,
+            &[],
+            &locked_policy,
+        )
+        .await?;
+    }
+    validate_profile_security_constraints(&candidate)?;
+
+    let before_baseline = merge_runtime_baseline(&active_profile_map, &runtime_settings);
+    let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
+    let after_effective = effective_values_for_diff(&candidate, &db_rows);
+    if map_privileged_differs(&existing_profile, &candidate)
+        || map_privileged_differs(&active_profile_map, &candidate)
+        || map_privileged_differs(&before_effective, &after_effective)
+    {
+        let _ = require_admin(state, "save_grafana_instances").await?;
+    }
+    let db_changed = map_db_config_changed(&active_profile_map, &candidate);
 
     let (active_map, new_summary) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut candidate = store
-            .profiles
-            .get(&target_profile)
-            .cloned()
-            .unwrap_or_default();
-        for k in &effective_cleared {
-            candidate.remove(k);
-        }
-        for (k, v) in &updates {
-            let key = k.trim();
-            let trimmed = v.trim();
-            if trimmed == "********" || locked_db_keys.contains(&key.to_ascii_lowercase()) {
-                continue;
-            }
-            if trimmed.is_empty() {
-                if candidate.remove(key).is_some() {
-                    effective_cleared.push(key.to_string());
-                }
-            } else {
-                candidate.insert(key.to_string(), trimmed.to_string());
-            }
-        }
-        store
+        let mut next_store = store.clone();
+        next_store
             .profiles
             .insert(target_profile.clone(), candidate.clone());
-        store.active_profile = target_profile.clone();
+        next_store.active_profile = target_profile.clone();
         let summary = if persist_settings_file {
-            Some(save_original_settings_store(&store).map_err(|e| e.to_string())?)
+            Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
         } else {
             None
         };
+        *store = next_store;
         (candidate, summary)
     };
 
@@ -436,26 +470,15 @@ pub async fn save_grafana_instances_inner(
     for cleared in &effective_cleared {
         state.remove_pam_secret_key(cleared);
     }
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        apply_effective_to_runtime(
-            &active_map,
-            &db_rows,
-            &effective_cleared,
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut p,
-            &mut pol,
-        );
-    }
-    persist_runtime_settings_kv(state).await?;
-    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    apply_profile_runtime_and_sync(
+        state,
+        &active_map,
+        &db_rows,
+        &effective_cleared,
+        db_changed,
+        false,
+    )
+    .await?;
 
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,

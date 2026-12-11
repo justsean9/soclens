@@ -155,32 +155,61 @@ pub fn build_effective_profile(
 ) -> EffectiveProfileView {
     let mut view = EffectiveProfileView::default();
 
+    let direct_db_non_empty: HashSet<String> = db_admin_rows
+        .iter()
+        .filter(|r| !r.value_text.trim().is_empty())
+        .map(|r| r.key.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    let direct_locked_keys: HashSet<String> = db_admin_rows
+        .iter()
+        .filter(|r| r.locked_for_analysts)
+        .map(|r| r.key.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+
     // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
     for row in db_admin_rows {
         let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
+        let aliases = crate::commands::rbac::secret_key_aliases(&key);
         view.db_controlled_keys.insert(key.clone());
+        for alias in &aliases {
+            view.db_controlled_keys.insert(alias.to_ascii_lowercase());
+        }
         if row.locked_for_analysts {
-            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+            for alias in &aliases {
                 view.locked_keys.insert(alias.to_ascii_lowercase());
             }
             view.locked_keys.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
-            view.updated_by
-                .insert(key.clone(), row.updated_by.trim().to_string());
+            let updated_by = row.updated_by.trim().to_string();
+            for alias in &aliases {
+                view.updated_by
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert_with(|| updated_by.clone());
+            }
+            view.updated_by.insert(key.clone(), updated_by);
         }
         let val = row.value_text.trim();
         if !val.is_empty() {
-            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key, src.to_string());
+            view.values.insert(key.clone(), val.to_string());
+            view.sources.insert(key.clone(), src.to_string());
+            for alias in aliases {
+                let alias_lc = alias.to_ascii_lowercase();
+                if alias_lc != key && !direct_db_non_empty.contains(&alias_lc) {
+                    view.values.insert(alias_lc.clone(), val.to_string());
+                    view.sources.insert(alias_lc, src.to_string());
+                }
+            }
         }
     }
 
@@ -188,6 +217,12 @@ pub fn build_effective_profile(
     // (including locked rows whose administrator-enforced value is intentionally empty).
     let mut local_entries: Vec<(&String, &String)> = local_profile.iter().collect();
     local_entries.sort_by_key(|(a, _)| *a);
+    let direct_local_non_empty: HashSet<String> = local_entries
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, _)| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
     for (k, v) in local_entries {
         let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
@@ -203,7 +238,17 @@ pub fn build_effective_profile(
         } else {
             "settings_file"
         };
-        view.sources.insert(key, src.to_string());
+        view.sources.insert(key.clone(), src.to_string());
+        for alias in crate::commands::rbac::secret_key_aliases(&key) {
+            let alias_lc = alias.to_ascii_lowercase();
+            if alias_lc != key
+                && !view.locked_keys.contains(&alias_lc)
+                && !direct_local_non_empty.contains(&alias_lc)
+            {
+                view.values.insert(alias_lc.clone(), val.to_string());
+                view.sources.insert(alias_lc, src.to_string());
+            }
+        }
     }
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
@@ -216,21 +261,31 @@ pub fn build_effective_profile(
         if key.is_empty() {
             continue;
         }
+        let aliases = crate::commands::rbac::secret_key_aliases(&key);
         let val = row.value_text.trim();
         if val.is_empty() {
-            for alias in crate::commands::rbac::secret_key_aliases(&key) {
-                view.values.remove(&alias.to_ascii_lowercase());
+            for alias in aliases {
+                let alias_lc = alias.to_ascii_lowercase();
+                view.values.remove(&alias_lc);
+                view.sources.remove(&alias_lc);
             }
             view.values.remove(&key);
             view.sources.insert(key, "db_admin".to_string());
         } else {
-            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key, src.to_string());
+            view.values.insert(key.clone(), val.to_string());
+            view.sources.insert(key.clone(), src.to_string());
+            for alias in aliases {
+                let alias_lc = alias.to_ascii_lowercase();
+                if alias_lc != key && !direct_locked_keys.contains(&alias_lc) {
+                    view.values.insert(alias_lc.clone(), val.to_string());
+                    view.sources.insert(alias_lc, src.to_string());
+                }
+            }
         }
     }
 
@@ -240,16 +295,25 @@ pub fn build_effective_profile(
         if view.locked_keys.contains(*spec_key) || view.values.contains_key(*spec_key) {
             continue;
         }
-        let maybe_val = vault_secrets
-            .get(*runtime_key)
-            .or_else(|| vault_secrets.get(*spec_key))
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty());
+        let maybe_val = [*runtime_key, *spec_key]
+            .into_iter()
+            .chain(crate::commands::rbac::secret_key_aliases(spec_key))
+            .find_map(|k| {
+                vault_secrets
+                    .get(k)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+            });
         if let Some(val) = maybe_val {
             view.values.insert((*spec_key).to_string(), val.to_string());
             let src = existing_secret_sources
                 .get(*spec_key)
                 .or_else(|| existing_secret_sources.get(*runtime_key))
+                .or_else(|| {
+                    crate::commands::rbac::secret_key_aliases(spec_key)
+                        .into_iter()
+                        .find_map(|alias| existing_secret_sources.get(alias))
+                })
                 .cloned()
                 .unwrap_or_else(|| "vault".to_string());
             view.sources.insert((*spec_key).to_string(), src);
@@ -362,15 +426,39 @@ pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<
     let mut out = HashMap::new();
     for spec in SETTING_SPECS {
         if spec.secret {
-            if let Some(src) = view.sources.get(spec.key) {
-                if view
-                    .values
-                    .get(spec.key)
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false)
-                {
-                    out.insert(spec.key.to_string(), src.clone());
+            let has_val = view
+                .values
+                .get(spec.key)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+                || crate::commands::rbac::secret_key_aliases(spec.key)
+                    .into_iter()
+                    .any(|alias| {
+                        view.values
+                            .get(alias)
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false)
+                    });
+            if has_val {
+                if let Some(src) = view.sources.get(spec.key).cloned().or_else(|| {
+                    crate::commands::rbac::secret_key_aliases(spec.key)
+                        .into_iter()
+                        .find_map(|alias| view.sources.get(alias).cloned())
+                }) {
+                    out.insert(spec.key.to_string(), src);
                 }
+            }
+        }
+    }
+    for extra in ["db_dsn", "llm_api_key"] {
+        if view
+            .values
+            .get(extra)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            if let Some(src) = view.sources.get(extra) {
+                out.entry(extra.to_string()).or_insert_with(|| src.clone());
             }
         }
     }
@@ -471,12 +559,44 @@ pub fn apply_effective_to_runtime(
         .iter()
         .map(|k| k.trim().to_ascii_lowercase())
         .filter(|clean| {
-            !clean.is_empty() && !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
+            !clean.is_empty()
+                && !eff.values.contains_key(clean)
+                && !eff.locked_keys.contains(clean)
+                && !crate::commands::rbac::secret_key_aliases(clean)
+                    .into_iter()
+                    .any(|alias| {
+                        let alias_lc = alias.to_ascii_lowercase();
+                        eff.values.contains_key(&alias_lc) || eff.locked_keys.contains(&alias_lc)
+                    })
         })
         .collect();
 
-    if !eff.values.is_empty() || !safe_cleared.is_empty() {
+    if !eff.values.is_empty() || !safe_cleared.is_empty() || !eff.locked_keys.is_empty() {
         apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
+    }
+
+    // Scrub any runtime/vault secrets, sources, and custom fields for administrator-locked keys
+    // (and aliases) whose effective value is empty (intentionally cleared or undecryptable).
+    for locked_key in &eff.locked_keys {
+        let mut keys_to_check = vec![locked_key.clone()];
+        for alias in crate::commands::rbac::secret_key_aliases(locked_key) {
+            let alias_lc = alias.to_ascii_lowercase();
+            if !keys_to_check.contains(&alias_lc) {
+                keys_to_check.push(alias_lc);
+            }
+        }
+        let has_effective_value = keys_to_check
+            .iter()
+            .any(|k| eff.values.get(k).is_some_and(|v| !v.trim().is_empty()));
+        if !has_effective_value {
+            for k in &keys_to_check {
+                secrets.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                settings
+                    .custom_fields
+                    .retain(|ck, _| !ck.trim().eq_ignore_ascii_case(k));
+            }
+        }
     }
 
     // Update secret_sources for all secrets currently active in runtime.
@@ -486,10 +606,33 @@ pub fn apply_effective_to_runtime(
     }
     for k in &safe_cleared {
         secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+        for alias in crate::commands::rbac::secret_key_aliases(k) {
+            secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
+        }
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);
     eff
+}
+
+/// Scrub stale memory-only `pam_secrets` entries whenever DB/effective rows resolve a locked
+/// or DB-controlled setting to empty, undecryptable, or a non-`pam://` literal value.
+pub fn scrub_stale_pam_secrets_from_effective(
+    state: &AppState,
+    db_admin_rows: &[AdminControlledSettingRow],
+    eff: &EffectiveProfileView,
+) {
+    for locked_key in &eff.locked_keys {
+        if eff.sources.get(locked_key).map(String::as_str) != Some("pam_ref") {
+            state.remove_pam_secret_key(locked_key);
+        }
+    }
+    for row in db_admin_rows {
+        let key = row.key.trim();
+        if !key.is_empty() && !is_pam_reference(row.value_text.trim()) {
+            state.remove_pam_secret_key(key);
+        }
+    }
 }
 
 async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
@@ -583,14 +726,14 @@ pub async fn rehydrate_state_from_storage(
         *guard = db_rows.clone();
     }
 
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
         state.settings.lock(),
         state.secrets.lock(),
         state.secret_sources.lock(),
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        apply_effective_to_runtime(
+        Some(apply_effective_to_runtime(
             &local_profile,
             &db_rows,
             &[],
@@ -599,7 +742,12 @@ pub async fn rehydrate_state_from_storage(
             &mut src,
             &mut pr,
             &mut pol,
-        );
+        ))
+    } else {
+        None
+    };
+    if let Some(eff) = eff_opt {
+        scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
     }
 
     state.invalidate_es_schema_cache();
