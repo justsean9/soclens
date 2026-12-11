@@ -2,7 +2,7 @@
 //! guards shared by `settings_store` and `settings_db`.
 
 use crate::commands::rbac::{
-    is_privileged_setting_key, is_secret_store_key, redacted_audit_log, secret_key_aliases,
+    is_privileged_setting_key, is_secret_store_key, policy_key_aliases, redacted_audit_log,
 };
 use crate::hydration::{
     apply_effective_to_runtime, build_effective_profile, scrub_stale_pam_secrets_from_effective,
@@ -126,7 +126,7 @@ pub(crate) fn build_locked_value_map(db_rows: &[AdminControlledSettingRow]) -> L
         if !key_lc.is_empty() {
             let val = row.value_text.trim().to_string();
             let is_sensitive = row.is_sensitive || is_secret_store_key(&key_lc);
-            for alias in secret_key_aliases(&key_lc) {
+            for alias in policy_key_aliases(&key_lc) {
                 let alias_lc = alias.to_ascii_lowercase();
                 values
                     .entry(alias_lc.clone())
@@ -186,7 +186,7 @@ pub(crate) fn map_privileged_differs(
     for k in keys {
         let cur = cur_canon.get(k).map(|v| v.trim()).unwrap_or("");
         let inc = inc_canon.get(k).map(|v| v.trim()).unwrap_or("");
-        if inc != "********" && cur != inc {
+        if (inc != "********" || !is_secret_store_key(k)) && cur != inc {
             return true;
         }
     }

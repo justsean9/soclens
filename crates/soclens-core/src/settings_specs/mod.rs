@@ -384,6 +384,25 @@ pub fn sanitize_effective_settings(
     db_controlled_keys: &HashSet<String>,
     updated_by_map: &HashMap<String, String>,
 ) -> Vec<SanitizedSettingItem> {
+    let empty_sensitive = HashSet::new();
+    sanitize_effective_settings_with_sensitive(
+        effective_map,
+        source_map,
+        locked_keys,
+        db_controlled_keys,
+        updated_by_map,
+        &empty_sensitive,
+    )
+}
+
+pub fn sanitize_effective_settings_with_sensitive(
+    effective_map: &HashMap<String, String>,
+    source_map: &HashMap<String, String>,
+    locked_keys: &HashSet<String>,
+    db_controlled_keys: &HashSet<String>,
+    updated_by_map: &HashMap<String, String>,
+    sensitive_keys: &HashSet<String>,
+) -> Vec<SanitizedSettingItem> {
     SETTING_SPECS
         .iter()
         .map(|spec| {
@@ -393,8 +412,9 @@ pub fn sanitize_effective_settings(
                 .get(spec.key)
                 .map(|s| s.as_str())
                 .unwrap_or("settings_file");
+            let is_masked = spec.secret || sensitive_keys.contains(spec.key);
             let (value, source) = if configured {
-                if spec.secret {
+                if is_masked {
                     ("********".to_string(), resolved_src.to_string())
                 } else if spec.value_type == "url" || spec.key == "https_proxy" {
                     let sanitized_url = crate::redaction::redact_secrets(&redact_url_userinfo(raw));

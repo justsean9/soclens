@@ -381,6 +381,16 @@ pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     out
 }
 
+pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
+    let mut out = secret_key_aliases(spec_key);
+    let key = spec_key.trim();
+    if key.eq_ignore_ascii_case("ca_bundle") || key.eq_ignore_ascii_case("grafana_ca_bundle") {
+        out.push("ca_bundle");
+        out.push("grafana_ca_bundle");
+    }
+    out
+}
+
 fn lock_clone<T: Clone>(m: &Mutex<T>, label: &str) -> Result<T, String> {
     m.lock()
         .map(|g| g.clone())
@@ -576,12 +586,13 @@ pub async fn enforce_save_settings_rbac(
         }
         let canonical = key.to_ascii_lowercase();
         let locked_val = row.value_text.trim();
-        let aliases = secret_key_aliases(key);
+        let secret_aliases = secret_key_aliases(key);
+        let policy_aliases = policy_key_aliases(key);
 
         if payload
             .secrets
             .as_ref()
-            .is_some_and(|s| has_non_masked_key_override(s, key, &aliases))
+            .is_some_and(|s| has_non_masked_key_override(s, key, &secret_aliases))
         {
             let d = format!("Non-admin attempted to overwrite locked secret `{key}`");
             return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
@@ -589,7 +600,7 @@ pub async fn enforce_save_settings_rbac(
         if key.eq_ignore_ascii_case("soclens_timezone") {
             let tz = payload.preferences.timezone.trim();
             let allowed = if row.is_sensitive {
-                tz == current_prefs.timezone.trim()
+                tz == "********" || (current_prefs.timezone.trim().is_empty() && tz.is_empty())
             } else {
                 tz == locked_val || tz == current_prefs.timezone.trim()
             };
@@ -600,7 +611,7 @@ pub async fn enforce_save_settings_rbac(
         }
         if key.eq_ignore_ascii_case("soclens_analyst_id") {
             let allowed = if row.is_sensitive {
-                new_manual == cur_manual
+                new_manual == "********" || (cur_manual.is_empty() && new_manual.is_empty())
             } else {
                 new_manual == locked_val || new_manual == cur_manual
             };
@@ -610,7 +621,7 @@ pub async fn enforce_save_settings_rbac(
             }
         }
         if is_secret_store_key(&canonical) {
-            if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
+            if has_non_masked_key_override(&payload.settings.custom_fields, key, &secret_aliases) {
                 let d = format!("Non-admin attempted to smuggle locked secret `{key}`");
                 return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
@@ -621,11 +632,16 @@ pub async fn enforce_save_settings_rbac(
                 dedicated_struct_setting_value(&current_settings, &canonical),
                 dedicated_struct_setting_value(&payload.settings, &canonical),
             ) {
-                if new_s != cur_s {
+                let allowed = new_s == "********" || (cur_s.is_empty() && new_s.is_empty());
+                if !allowed {
                     let d = format!("Non-admin attempted to overwrite locked sensitive `{key}`");
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
-                if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
+                if has_non_masked_key_override(
+                    &payload.settings.custom_fields,
+                    key,
+                    &policy_aliases,
+                ) {
                     let d = format!(
                         "Non-admin attempted to shadow locked sensitive `{key}` via custom_fields"
                     );
@@ -635,12 +651,9 @@ pub async fn enforce_save_settings_rbac(
             }
             let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
             let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
+            // Require `"********"` when sensitive custom field is populated (zero exact-match oracle).
             let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
-                // Reject omission, empty string, or changed unmasked value (zero oracle).
-                match new_cf_opt {
-                    None => true,
-                    Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
-                }
+                new_cf_opt != Some("********")
             } else {
                 new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
             };
@@ -674,10 +687,13 @@ pub async fn enforce_save_settings_rbac(
         }
         let cur_cf_val = custom_field_ci(&current_settings.custom_fields, key).unwrap_or("");
         let cf_override = payload.settings.custom_fields.iter().any(|(k, v)| {
-            k.trim().eq_ignore_ascii_case(key) && {
-                let v_trim = v.trim();
-                v_trim != locked_val && v_trim != cur_cf_val
-            }
+            let kt = k.trim();
+            (kt.eq_ignore_ascii_case(key)
+                || policy_aliases.iter().any(|a| kt.eq_ignore_ascii_case(a)))
+                && {
+                    let v_trim = v.trim();
+                    v_trim != locked_val && v_trim != cur_cf_val
+                }
         });
         if cf_override {
             let d = format!("Non-admin attempted to override locked `{key}` via custom_fields");
