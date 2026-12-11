@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandPaletteModal } from "./components/shell/CommandPaletteModal";
+import { KillSwitchConfirmDialog } from "./components/shell/KillSwitchConfirmDialog";
+import { ShellDialogs } from "./components/shell/ShellDialogs";
 import { ShortcutsModal } from "./components/shell/ShortcutsModal";
+import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
+import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
 import { ipcListen, soclensApi } from "./ipc/client";
 import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
@@ -60,6 +64,8 @@ export function App() {
   const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
+  const [timezoneDialogOpen, setTimezoneDialogOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState("");
   const [bootstrapError, setBootstrapError] = useState("");
   const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
@@ -157,6 +163,13 @@ export function App() {
     onStatus: setStatusBanner,
     onRefreshBootstrap: loadBootstrap,
     onAlertMutated: handleAlertMutated,
+  });
+
+  const killSwitchDialog = useKillSwitchDialog({
+    bootstrap,
+    onLoadBootstrap: loadBootstrap,
+    onRefreshActiveRuns: refreshActiveRuns,
+    onStatus: setStatusBanner,
   });
 
   const runLiveConnectorSync = useCallback(async (silentOnZero = false) => {
@@ -321,7 +334,12 @@ export function App() {
       } else if (evt.scope_type === "knowledge" || evt.event_type === "knowledge_updated") {
         void loadPendingKnowledge();
         setSyncRevision((v) => v + 1);
-      } else if (evt.event_type === "queue_updated" || evt.event_type === "alert_updated") {
+      } else if (
+        evt.event_type === "queue_updated" ||
+        evt.event_type === "alert_updated" ||
+        evt.event_type === "policy_updated" ||
+        evt.event_type === "settings_updated"
+      ) {
         void loadBootstrap();
       }
 
@@ -382,6 +400,7 @@ export function App() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (killSwitchDialog.isOpenRef.current) return;
         e.preventDefault();
         setCommandOpen((prev) => !prev);
         return;
@@ -519,19 +538,6 @@ export function App() {
     } catch { /* non-fatal */ }
   }
 
-  async function handleToggleKillSwitch() {
-    if (!bootstrap) return;
-    try {
-      const next = !bootstrap.policy.kill_switch_engaged;
-      await soclensApi.setKillSwitch(next);
-      await loadBootstrap();
-      await refreshActiveRuns();
-      setStatusBanner(next ? "Global AI Kill Switch ENGAGED." : "Global AI Kill Switch released.");
-    } catch (err) {
-      setStatusBanner(`Kill Switch toggle failed: ${String(err)}`);
-    }
-  }
-
   async function handleSaveDesktopPrefs(prefs: AppPreferences) {
     if (!bootstrap) return;
     try {
@@ -631,6 +637,8 @@ export function App() {
     try {
       await soclensApi.stopAiRun(runId);
       setStatusBanner(`Stop signal sent for AI run ${runId.slice(0, 12)}.`);
+    } catch (err) {
+      setStatusBanner(`Failed to stop AI run ${runId.slice(0, 12)}: ${String(err)}`);
     } finally {
       await refreshActiveRuns();
       setSyncRevision((v) => v + 1);
@@ -801,6 +809,7 @@ export function App() {
   }
 
   const keyReadiness = computeKeyReadiness(bootstrap);
+  const isAdmin = bootstrap.is_admin === true;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
@@ -809,41 +818,38 @@ export function App() {
         navLayout={navLayout}
         verticalNavOpen={verticalNavOpen}
         branding={bootstrap.branding}
-        workspace={bootstrap.active_workspace}
         identity={bootstrap.identity}
-        timezone={bootstrap.preferences.timezone}
         queueCount={bootstrap.queue_items.length}
         pendingKnowledgeCount={pendingKnowledgeCount}
+        isAdmin={isAdmin}
         killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
         activeRuns={activeRuns}
-        keysConfigured={keyReadiness.keysReady}
-        configuredSecretsCount={keyReadiness.configuredSecretCount}
-        keysTooltip={keyReadiness.tooltip}
-        refreshing={refreshingWorkspace}
-        uiZoom={uiZoom}
-        textScale={textScale}
-        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-        onChangeTextScale={(s) => void handleChangeTextScale(s)}
-        onResetDisplayScale={() => void handleResetDisplayScale()}
         focusedQueueContext={focusedQueueContext}
         onReturnToQueue={() => handleReturnToQueue()}
         onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
         onToggleNavOrientation={() => void handleToggleNavOrientation()}
         onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
-        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onToggleKillSwitch={() =>
+          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
+        }
         onStopRun={handleStopRun}
         onJumpToRun={handleJumpToRun}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
-        onRefresh={() => void handleWorkspaceRefresh()}
-        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
-        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+        onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
+        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
       />
 
       {bootstrap.policy.kill_switch_engaged && (
         <div id="killSwitchBanner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
           <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
-          <Button variant="outline" size="xs" onClick={() => void handleToggleKillSwitch()}>Release Kill Switch</Button>
+          {isAdmin ? (
+            <Button variant="outline" size="xs" onClick={() => killSwitchDialog.requestKillSwitch(false)}>
+              Release Kill Switch
+            </Button>
+          ) : (
+            <span className="text-[11px] font-medium">Contact an administrator to release.</span>
+          )}
         </div>
       )}
 
@@ -1016,6 +1022,8 @@ export function App() {
           <KnowledgeView
             policy={bootstrap.policy}
             discoveredTenants={bootstrap.discovered_tenants}
+            isAdmin={bootstrap.is_admin ?? true}
+            timezone={bootstrap.preferences.timezone}
             onUpdatePolicy={handleUpdatePolicy}
             onRefreshBootstrap={async () => { await loadBootstrap(); }}
             onStatus={setStatusBanner}
@@ -1025,13 +1033,39 @@ export function App() {
         )}
       </main>
 
+      <StatusBar
+        workspace={bootstrap.active_workspace}
+        timezone={bootstrap.preferences.timezone}
+        navLayout={navLayout}
+        activeRuns={activeRuns}
+        keysConfigured={keyReadiness.keysReady}
+        configuredSecretsCount={keyReadiness.configuredSecretCount}
+        keysTooltip={keyReadiness.tooltip}
+        refreshing={refreshingWorkspace}
+        uiZoom={uiZoom}
+        textScale={textScale}
+        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+        onChangeTextScale={(s) => void handleChangeTextScale(s)}
+        onResetDisplayScale={() => void handleResetDisplayScale()}
+        onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
+        onToggleNavOrientation={() => void handleToggleNavOrientation()}
+        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+        onStopRun={handleStopRun}
+        onJumpToRun={handleJumpToRun}
+        onRefresh={() => void handleWorkspaceRefresh()}
+      />
+
       <CommandPaletteModal
         open={commandOpen}
+        isAdmin={isAdmin}
         onClose={() => setCommandOpen(false)}
         onSelectView={setActiveView}
         onSelectTheme={(id) => void handleSelectTheme(id)}
-        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onToggleKillSwitch={() =>
+          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
+        }
         onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
+        onRefreshWorkspace={() => void handleWorkspaceRefresh()}
         onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
         onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
         onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
@@ -1039,7 +1073,25 @@ export function App() {
         onStopRun={handleStopRun}
       />
 
+      <KillSwitchConfirmDialog
+        targetEngaged={killSwitchDialog.targetEngaged}
+        submitting={killSwitchDialog.submitting}
+        onClose={killSwitchDialog.closeDialog}
+        onConfirm={killSwitchDialog.confirmKillSwitch}
+      />
+
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ShellDialogs
+        analystOpen={analystDialogOpen}
+        onAnalystOpenChange={setAnalystDialogOpen}
+        identity={bootstrap.identity}
+        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
+        timezoneOpen={timezoneDialogOpen}
+        onTimezoneOpenChange={setTimezoneDialogOpen}
+        timezone={bootstrap.preferences.timezone}
+        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+      />
     </div>
   );
 }

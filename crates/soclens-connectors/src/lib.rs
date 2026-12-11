@@ -3,6 +3,7 @@
 
 pub mod checkpoint_email;
 pub mod cloudflare;
+pub mod containment_guard;
 pub mod cortex_xdr;
 pub mod crowdstrike;
 pub mod dfir_iris;
@@ -50,4 +51,13 @@ pub enum ConnectorError {
     Http(String),
     #[error("Upstream API error ({status}): {detail}")]
     Upstream { status: u16, detail: String },
+}
+
+impl From<soclens_guards::GuardError> for ConnectorError {
+    fn from(err: soclens_guards::GuardError) -> Self {
+        match err {
+            soclens_guards::GuardError::QueryBlocked(msg) => ConnectorError::GuardBlocked(msg),
+            other => ConnectorError::GuardBlocked(other.to_string()),
+        }
+    }
 }

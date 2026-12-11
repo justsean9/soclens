@@ -5,152 +5,20 @@ use super::models::{
     WebhookDeliveryResult, WebhookMethod, WebhookTargetConfig, WebhookTargetKind,
     DEFAULT_SIGNATURE_HEADER, MAX_RETRIES_CAP, MAX_TIMEOUT_SECS,
 };
+use super::ssrf::{validate_webhook_url, WebhookPinnedTransport};
 use super::template::{
     build_default_webhook_payload, build_xmatters_flow_notification_payload,
     compute_hmac_sha256_signature, render_webhook_template,
 };
-use crate::http_client::{is_public_ip, validate_public_https_url, TLS_VERIFICATION_REQUIRED_MSG};
+use crate::http_client::TLS_VERIFICATION_REQUIRED_MSG;
 use crate::tenable::scrub_secrets_err;
-use crate::transport::{
-    HttpJsonTransport, HttpMethod, ReqwestTransport, TransportBody, TransportRequest,
-};
+use crate::transport::{HttpJsonTransport, HttpMethod, TransportBody, TransportRequest};
 use crate::ConnectorError;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
-use std::net::IpAddr;
 use std::time::Duration;
-use url::{Host, Url};
 use zeroize::Zeroizing;
-
-const MAX_URL_LEN: usize = 2048;
-
-fn is_metadata_or_link_local_host(raw_host: &str) -> bool {
-    let lower = raw_host.trim().to_ascii_lowercase();
-    let bare = lower
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    if bare == "metadata"
-        || bare == "metadata.google.internal"
-        || bare == "instance-data"
-        || bare.ends_with(".metadata.google.internal")
-    {
-        return true;
-    }
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()
-            }
-            IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    v4.is_link_local() || v4.is_unspecified()
-                } else {
-                    let seg = v6.segments();
-                    let is_ll = (seg[0] & 0xffc0) == 0xfe80;
-                    v6.is_unspecified() || v6.is_multicast() || is_ll
-                }
-            }
-        };
-    }
-    false
-}
-
-/// Validate an outbound webhook/xMatters endpoint URL against SSRF vectors.
-///
-/// - Default (`allow_private_network = false`, `allow_insecure_http = false`): strictly enforces
-///   `validate_public_https_url` (HTTPS only, public routable host/IP, no embedded creds).
-/// - Per-target opt-in `allow_private_network = true`: permits private/internal hosts/RFC 1918,
-///   while still blocking cloud metadata endpoints, link-local (`169.254.0.0/16`, `fe80::/10`),
-///   unspecified addresses (`0.0.0.0`, `::`), embedded credentials, and non-HTTP(S) schemes.
-/// - Per-target opt-in `allow_insecure_http = true`: permits `http://` only for that target,
-///   still enforcing all host/SSRF checks above.
-pub fn validate_webhook_url(
-    raw: &str,
-    allow_private_network: bool,
-    allow_insecure_http: bool,
-) -> Result<Url, ConnectorError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(ConnectorError::NotConfigured(
-            "Webhook target URL cannot be empty.".into(),
-        ));
-    }
-    if trimmed.len() > MAX_URL_LEN || trimmed.chars().any(char::is_control) {
-        return Err(ConnectorError::GuardBlocked(
-            "Webhook URL exceeds length cap or contains control characters.".into(),
-        ));
-    }
-    if !allow_private_network && !allow_insecure_http {
-        return validate_public_https_url(trimmed);
-    }
-    let parsed = Url::parse(trimmed).map_err(|e| {
-        ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid webhook URL: {e}")))
-    })?;
-    match parsed.scheme() {
-        "https" => {}
-        "http" if allow_insecure_http => {}
-        "http" => {
-            return Err(ConnectorError::GuardBlocked(
-                "Plaintext http:// requires explicit allow_insecure_http opt-in on this target."
-                    .into(),
-            ));
-        }
-        other => {
-            return Err(ConnectorError::GuardBlocked(format!(
-                "Unsupported webhook URL scheme '{other}'; only https (or opt-in http) is allowed."
-            )));
-        }
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(ConnectorError::GuardBlocked(
-            "Webhook URL must not contain embedded credentials.".into(),
-        ));
-    }
-    let host_str = parsed.host_str().ok_or_else(|| {
-        ConnectorError::GuardBlocked("Webhook URL is missing a valid host.".into())
-    })?;
-    if is_metadata_or_link_local_host(host_str) {
-        return Err(ConnectorError::GuardBlocked(
-            "Webhook URL targets a blocked cloud metadata or link-local address.".into(),
-        ));
-    }
-    if !allow_private_network {
-        match parsed.host() {
-            Some(Host::Ipv4(v4)) if !is_public_ip(IpAddr::V4(v4)) => {
-                return Err(ConnectorError::GuardBlocked(
-                    "Webhook URL targets a non-public IPv4 address without allow_private_network opt-in."
-                        .into(),
-                ));
-            }
-            Some(Host::Ipv6(v6)) if !is_public_ip(IpAddr::V6(v6)) => {
-                return Err(ConnectorError::GuardBlocked(
-                    "Webhook URL targets a non-public IPv6 address without allow_private_network opt-in."
-                        .into(),
-                ));
-            }
-            Some(Host::Domain(dom)) => {
-                let bare = dom.trim().to_ascii_lowercase();
-                let bare = bare.trim_end_matches('.');
-                if bare == "localhost"
-                    || bare.ends_with(".localhost")
-                    || bare.ends_with(".local")
-                    || bare.ends_with(".internal")
-                    || bare.ends_with(".home.arpa")
-                    || !bare.contains('.')
-                {
-                    return Err(ConnectorError::GuardBlocked(
-                        "Webhook URL targets a local/internal host without allow_private_network opt-in."
-                            .into(),
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(parsed)
-}
 
 #[derive(Debug, Clone)]
 pub struct WebhookDispatcher {
@@ -177,13 +45,14 @@ impl WebhookDispatcher {
         }
     }
 
-    pub fn transport_for(&self, target: &WebhookTargetConfig) -> ReqwestTransport {
-        ReqwestTransport {
+    pub fn transport_for(&self, target: &WebhookTargetConfig) -> WebhookPinnedTransport {
+        WebhookPinnedTransport {
             verify_ssl: target.verify_ssl,
             ca_bundle: target.ca_bundle.clone(),
             https_proxy: target.https_proxy.clone(),
             timeout_secs: target.timeout_secs.clamp(1, MAX_TIMEOUT_SECS),
-            allow_loopback_http: target.allow_insecure_http && target.allow_private_network,
+            allow_private_network: target.allow_private_network,
+            allow_insecure_http: target.allow_insecure_http,
         }
     }
 
@@ -264,6 +133,15 @@ impl WebhookDispatcher {
     ) -> Result<WebhookDeliveryResult, ConnectorError> {
         let tx = self.transport_for(target);
         self.send_with(&tx, target, ctx).await
+    }
+
+    pub async fn send_test(
+        &self,
+        target: &WebhookTargetConfig,
+        analyst: &str,
+    ) -> Result<WebhookDeliveryResult, ConnectorError> {
+        let tx = self.transport_for(target);
+        self.send_test_with(&tx, target, analyst).await
     }
 
     pub async fn send_test_with(

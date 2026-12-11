@@ -1,31 +1,47 @@
-import { useMemo, useState } from "react";
-import { Check, Copy, ExternalLink, Search, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, Copy, ExternalLink, Pencil, Save, Search, ShieldCheck, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { Textarea } from "../../components/ui/textarea";
 import type { AIPolicyConfig, DiscoveredTenant, SocLearningEntry } from "../../types";
+import {
+  KNOWLEDGE_CATEGORIES,
+  evaluateLessonGuard,
+  formatEntryCount,
+  formatKnowledgeTimestamp,
+} from "./knowledgeUtils";
 
 interface KnowledgeInspectorProps {
   selectedEntry: SocLearningEntry | null;
   allEntries: SocLearningEntry[];
   discoveredTenants?: DiscoveredTenant[];
   policy: AIPolicyConfig;
+  isAdmin?: boolean;
+  timezone?: string;
   onReview: (id: string, status: "approved" | "rejected") => Promise<void>;
+  onUpdateLesson?: (args: {
+    id: string;
+    category: string;
+    title: string;
+    lesson: string;
+    tags: string[];
+  }) => Promise<void>;
   onFilterTenant: (tenantId: string) => void;
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }
-
-const SPECULATIVE_TERMS = ["maybe", "probably", "might be", "consider checking", "could possibly"];
-const SECRET_PATTERN = /(sk-[a-z0-9]{10,}|ghp_[a-z0-9]{10,}|xoxb-[a-z0-9-]+|bearer\s+[a-z0-9._-]{12,})/i;
 
 export function KnowledgeInspector({
   selectedEntry,
   allEntries,
   discoveredTenants = [],
   policy,
+  isAdmin = true,
+  timezone,
   onReview,
+  onUpdateLesson,
   onFilterTenant,
   onUseInThreatHunt,
 }: KnowledgeInspectorProps) {
@@ -34,13 +50,94 @@ export function KnowledgeInspector({
   const [simTenant, setSimTenant] = useState("global");
   const [simQuery, setSimQuery] = useState("");
 
+  const [isEditing, setIsEditing] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftLesson, setDraftLesson] = useState("");
+  const [draftCategory, setDraftCategory] = useState("environment_fact");
+  const [draftTagsRaw, setDraftTagsRaw] = useState("");
+
+  useEffect(() => {
+    setIsEditing(false);
+    setEditError("");
+    setSavingEdit(false);
+  }, [selectedEntry?.id]);
+
+  function startEditing() {
+    if (!selectedEntry) return;
+    setDraftTitle(selectedEntry.title);
+    setDraftLesson(selectedEntry.lesson);
+    setDraftCategory(selectedEntry.category || "environment_fact");
+    setDraftTagsRaw(selectedEntry.tags.join(", "));
+    setEditError("");
+    setIsEditing(true);
+  }
+
+  function cancelEditing() {
+    setIsEditing(false);
+    setEditError("");
+  }
+
+  const categoryOptions = useMemo(() => {
+    const list: string[] = [...KNOWLEDGE_CATEGORIES];
+    if (selectedEntry?.category && !list.includes(selectedEntry.category)) {
+      list.unshift(selectedEntry.category);
+    }
+    return list;
+  }, [selectedEntry?.category]);
+
+  const activeGuard = useMemo(() => {
+    if (!selectedEntry) return { hasSecret: false, issues: [] as string[] };
+    if (isEditing) {
+      return evaluateLessonGuard(draftTitle, draftLesson);
+    }
+    return evaluateLessonGuard(selectedEntry.title, selectedEntry.lesson);
+  }, [selectedEntry, isEditing, draftTitle, draftLesson]);
+
+  async function handleSaveEdit() {
+    if (!selectedEntry || !onUpdateLesson) return;
+    const cleanTitle = draftTitle.trim();
+    const cleanLesson = draftLesson.trim();
+    if (!cleanTitle || !cleanLesson) {
+      setEditError("Lesson title and body are required.");
+      return;
+    }
+    if (activeGuard.hasSecret) {
+      setEditError("Redact potential secret or token strings before saving.");
+      return;
+    }
+    const tags = draftTagsRaw
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      await onUpdateLesson({
+        id: selectedEntry.id,
+        category: draftCategory,
+        title: cleanTitle,
+        lesson: cleanLesson,
+        tags,
+      });
+      setIsEditing(false);
+    } catch (err) {
+      setEditError(String(err));
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   const distinctTenants = useMemo(
     () =>
       Array.from(
-        new Set([
-          ...discoveredTenants.map((d) => d.tenant_id),
-          ...allEntries.map((e) => e.tenant_id),
-        ].filter((t) => t && t.toLowerCase() !== "global")),
+        new Set(
+          [
+            ...discoveredTenants.map((d) => d.tenant_id),
+            ...allEntries.map((e) => e.tenant_id),
+          ].filter((t) => t && t.toLowerCase() !== "global"),
+        ),
       ).sort(),
     [allEntries, discoveredTenants],
   );
@@ -95,24 +192,9 @@ export function KnowledgeInspector({
     setTimeout(() => setCopied(false), 1200);
   }
 
-  const guardIssues = useMemo(() => {
-    if (!selectedEntry) return [];
-    const issues: string[] = [];
-    if (SECRET_PATTERN.test(selectedEntry.lesson) || SECRET_PATTERN.test(selectedEntry.title)) {
-      issues.push("Potential secret/token string detected — verify redaction before approval.");
-    }
-    for (const term of SPECULATIVE_TERMS) {
-      if (selectedEntry.lesson.toLowerCase().includes(term)) {
-        issues.push(`Speculative phrasing detected ("${term}") — prefer deterministic facts.`);
-        break;
-      }
-    }
-    return issues;
-  }, [selectedEntry]);
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2">
         <strong className="truncate text-xs text-bright">
           Knowledge Inspector — {selectedEntry ? selectedEntry.title : "Environment & Guard"}
         </strong>
@@ -151,7 +233,7 @@ export function KnowledgeInspector({
         onValueChange={(v) => setTab(v as typeof tab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="border-b border-border bg-bar px-3 py-1.5">
+        <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
             <TabsTrigger value="editor">1. Lesson Editor &amp; Guard</TabsTrigger>
             <TabsTrigger value="simulator">2. AI Retrieval Simulator</TabsTrigger>
@@ -162,101 +244,240 @@ export function KnowledgeInspector({
         <TabsContent value="editor" className="flex-1 space-y-3 overflow-y-auto p-3.5">
           {!selectedEntry ? (
             <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-              Select a knowledge lesson on the left to inspect its guard check and tenant scope.
+              Select a knowledge lesson on the left to inspect, edit, or run guard checks.
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-                <div className="rounded border border-border bg-card p-2">
+              <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 text-xs sm:grid-cols-3">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Entry ID</div>
-                  <div className="truncate font-mono text-[11px] text-bright">{selectedEntry.id}</div>
+                  <div className="truncate font-mono text-[11px] text-bright" title={selectedEntry.id}>
+                    {selectedEntry.id}
+                  </div>
                 </div>
-                <div className="rounded border border-border bg-card p-2">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Tenant / Scope</div>
-                  <div className="font-mono text-[11px] text-cyan-bright">
+                  <div className="truncate font-mono text-[11px] text-cyan-bright">
                     {selectedEntry.tenant_id || "global"} ({selectedEntry.tenant_scope})
                   </div>
                 </div>
-                <div className="rounded border border-border bg-card p-2">
+                <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Category / Field</div>
-                  <div className="font-mono text-[11px] text-bright">
-                    {selectedEntry.category} • {selectedEntry.tenant_field}
+                  <div className="truncate font-mono text-[11px] text-bright">
+                    {selectedEntry.category} • {selectedEntry.tenant_field || "tenant"}
                   </div>
                 </div>
               </div>
 
-              <Card className="sl-card space-y-2 border-border bg-card p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <strong className="text-xs text-bright">{selectedEntry.title}</strong>
-                  <Badge
-                    variant={
-                      selectedEntry.status === "approved"
-                        ? "ok"
-                        : selectedEntry.status === "rejected"
-                          ? "destructive"
-                          : "warn"
-                    }
-                  >
-                    {selectedEntry.status}
-                  </Badge>
-                </div>
-                <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
-                  {selectedEntry.lesson}
-                </p>
-                {selectedEntry.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {selectedEntry.tags.map((tag) => (
-                      <Badge key={tag} variant="secondary" className="font-mono text-[10px]">
-                        {tag}
+              <Card className="sl-card space-y-2.5 border-border/60 bg-card p-3">
+                {isEditing ? (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-xs text-bright">Edit Institutional Lesson</strong>
+                      <Badge variant="cyan" className="font-mono text-[10px]">
+                        Scope locked: {selectedEntry.tenant_id || "global"}
                       </Badge>
-                    ))}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                  <span className="text-[11px] text-dim">
-                    Source: {selectedEntry.source} • Created: {selectedEntry.created_at}
-                  </span>
-                  <div className="ml-auto flex gap-1.5">
-                    {selectedEntry.status !== "approved" && (
+                    </div>
+
+                    {editError && (
+                      <div
+                        role="alert"
+                        className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+                      >
+                        {editError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div className="space-y-1 sm:col-span-2">
+                        <label htmlFor="kb-edit-title" className="font-semibold text-muted-foreground">
+                          Lesson Title
+                        </label>
+                        <Input
+                          id="kb-edit-title"
+                          aria-label="Lesson Title"
+                          value={draftTitle}
+                          onChange={(e) => setDraftTitle(e.target.value)}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="kb-edit-category" className="font-semibold text-muted-foreground">
+                          Category
+                        </label>
+                        <select
+                          id="kb-edit-category"
+                          aria-label="Edit Lesson Category"
+                          value={draftCategory}
+                          onChange={(e) => setDraftCategory(e.target.value)}
+                          className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+                        >
+                          {categoryOptions.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="kb-edit-body" className="font-semibold text-muted-foreground">
+                        Factual Lesson
+                      </label>
+                      <Textarea
+                        id="kb-edit-body"
+                        aria-label="Factual Lesson"
+                        rows={4}
+                        value={draftLesson}
+                        onChange={(e) => setDraftLesson(e.target.value)}
+                        className="text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="kb-edit-tags" className="font-semibold text-muted-foreground">
+                        Tags (comma-separated)
+                      </label>
+                      <Input
+                        id="kb-edit-tags"
+                        aria-label="Edit Lesson Tags"
+                        value={draftTagsRaw}
+                        onChange={(e) => setDraftTagsRaw(e.target.value)}
+                        placeholder="splunk_es, baseline, scanner"
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
+
+                    {!isAdmin && selectedEntry.status === "approved" && (
+                      <div className="text-[11px] text-warn-bright">
+                        Note: Editing an approved lesson as a non-admin re-stages it for administrator review.
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={savingEdit}
+                        onClick={cancelEditing}
+                      >
+                        <X className="h-3 w-3" />
+                        Cancel
+                      </Button>
                       <Button
                         size="xs"
                         variant="ok"
-                        onClick={() => void onReview(selectedEntry.id, "approved")}
+                        disabled={savingEdit || activeGuard.hasSecret || !draftTitle.trim() || !draftLesson.trim()}
+                        onClick={() => void handleSaveEdit()}
                       >
-                        Approve Lesson
+                        <Save className="h-3 w-3" />
+                        {savingEdit ? "Saving..." : "Save Changes"}
                       </Button>
-                    )}
-                    {selectedEntry.status !== "rejected" && (
-                      <Button
-                        size="xs"
-                        variant="destructive"
-                        onClick={() => void onReview(selectedEntry.id, "rejected")}
-                      >
-                        Reject Lesson
-                      </Button>
-                    )}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-xs text-bright">{selectedEntry.title}</strong>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {onUpdateLesson && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={startEditing}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit Lesson
+                          </Button>
+                        )}
+                        <Badge
+                          variant={
+                            selectedEntry.status === "approved"
+                              ? "ok"
+                              : selectedEntry.status === "rejected"
+                                ? "destructive"
+                                : "warn"
+                          }
+                        >
+                          {selectedEntry.status}
+                        </Badge>
+                      </div>
+                    </div>
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+                      {selectedEntry.lesson}
+                    </p>
+                    {selectedEntry.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {selectedEntry.tags.map((tag) => (
+                          <Badge key={tag} variant="subtle" className="font-mono text-[10px]">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                      <span className="text-[11px] text-dim">
+                        Source: {selectedEntry.source} • Created:{" "}
+                        <time dateTime={selectedEntry.created_at} title={selectedEntry.created_at}>
+                          {formatKnowledgeTimestamp(selectedEntry.created_at, timezone)}
+                        </time>
+                      </span>
+                      <div className="ml-auto flex gap-1.5">
+                        {selectedEntry.status !== "approved" && (
+                          <Button
+                            size="xs"
+                            variant="ok"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required to approve lessons"}
+                            onClick={() => void onReview(selectedEntry.id, "approved")}
+                          >
+                            Approve Lesson
+                          </Button>
+                        )}
+                        {selectedEntry.status !== "rejected" && (
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required to reject lessons"}
+                            onClick={() => void onReview(selectedEntry.id, "rejected")}
+                          >
+                            Reject Lesson
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
               </Card>
 
               <Card
                 className={
-                  guardIssues.length > 0
-                    ? "sl-card space-y-1 border-warn/60 bg-warn-bg p-3"
-                    : "sl-card space-y-1 border-ok/50 bg-ok-bg p-3"
+                  activeGuard.hasSecret
+                    ? "sl-card space-y-1 border-destructive/60 bg-destructive-bg p-3"
+                    : activeGuard.issues.length > 0
+                      ? "sl-card space-y-1 border-warn/45 bg-warn-bg p-3"
+                      : "sl-card space-y-1 border-ok/40 bg-ok-bg p-3"
                 }
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold text-bright">
                   <ShieldCheck className="h-3.5 w-3.5" />
                   Factual &amp; Secret Guard Check
                 </div>
-                {guardIssues.length === 0 ? (
+                {activeGuard.issues.length === 0 ? (
                   <div className="text-[11px] text-ok-bright">
                     Passed deterministic guard: no unredacted tokens or speculative advice detected.
                   </div>
                 ) : (
-                  <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-warn-bright">
-                    {guardIssues.map((iss) => (
+                  <ul
+                    className={
+                      activeGuard.hasSecret
+                        ? "list-disc space-y-0.5 pl-4 text-[11px] text-destructive-bright"
+                        : "list-disc space-y-0.5 pl-4 text-[11px] text-warn-bright"
+                    }
+                  >
+                    {activeGuard.issues.map((iss) => (
                       <li key={iss}>{iss}</li>
                     ))}
                   </ul>
@@ -267,7 +488,7 @@ export function KnowledgeInspector({
         </TabsContent>
 
         <TabsContent value="simulator" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-2 border-border bg-card p-3">
+          <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
             <div className="text-xs font-bold text-bright">
               AI Retrieval &amp; Cross-Tenant Isolation Simulator
             </div>
@@ -309,7 +530,7 @@ export function KnowledgeInspector({
             ) : (
               <div className="space-y-1.5">
                 {simResults.allowed.map((e) => (
-                  <div key={e.id} className="rounded border border-border bg-deep p-2 text-[11px]">
+                  <div key={e.id} className="rounded-md bg-surface/85 p-2 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-bright">{e.title}</strong>
                       <Badge variant="outline" className="font-mono text-[9.5px]">
@@ -331,7 +552,7 @@ export function KnowledgeInspector({
               </div>
               <div className="space-y-1 text-[11px] text-muted-foreground">
                 {simResults.blockedCrossTenant.map((e) => (
-                  <div key={e.id} className="flex items-center justify-between rounded border border-border bg-deep px-2 py-1">
+                  <div key={e.id} className="flex items-center justify-between rounded-md bg-surface/85 px-2 py-1">
                     <span className="truncate">{e.title}</span>
                     <Badge variant="secondary" className="font-mono text-[9.5px]">
                       {e.tenant_id}
@@ -344,7 +565,7 @@ export function KnowledgeInspector({
         </TabsContent>
 
         <TabsContent value="envmap" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-1 border-border bg-card p-3 text-xs">
+          <Card className="sl-card space-y-1 border-border/60 bg-card p-3 text-xs">
             <strong className="text-bright">Environment Map &amp; Tenant Auto-Detection</strong>
             <div className="text-[11px] text-muted-foreground">
               Tenant Fields:{" "}
@@ -360,10 +581,10 @@ export function KnowledgeInspector({
 
           <div className="space-y-2">
             {envMapByTenant.map(([tid, list]) => (
-              <Card key={tid} className="sl-card space-y-1.5 border-border bg-card p-3">
+              <Card key={tid} className="sl-card space-y-1.5 border-border/60 bg-card p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="font-mono text-xs text-cyan-bright">
-                    tenant={tid} ({list.length} knowledge entries)
+                    tenant={tid} ({formatEntryCount(list.length)})
                   </strong>
                   <div className="flex items-center gap-1.5">
                     <Button size="xs" variant="outline" onClick={() => onFilterTenant(tid)}>

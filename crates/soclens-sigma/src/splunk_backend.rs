@@ -25,8 +25,8 @@ pub fn render_spl(
             .eq_ignore_ascii_case("splunk_windows_sysmon")
     {
         if let Some(cat) = rule.logsource.category.as_deref() {
-            if cat.eq_ignore_ascii_case("process_creation") {
-                prefix_parts.push("(EventCode=4688 OR EventCode=1)".into());
+            if let Some(ec_clause) = sysmon_eventcode_clause(cat, &profile.pipeline) {
+                prefix_parts.push(ec_clause.into());
             }
         }
     }
@@ -275,4 +275,34 @@ pub fn escape_spl_str(input: &str) -> String {
         .replace('"', "\\\"")
         .replace('`', "")
         .replace(['\r', '\n'], " ")
+}
+
+fn sysmon_eventcode_clause(category: &str, pipeline: &str) -> Option<&'static str> {
+    let cat = category.trim().to_ascii_lowercase();
+    let is_sysmon_only = pipeline.eq_ignore_ascii_case("splunk_windows_sysmon");
+    match cat.as_str() {
+        "process_creation" => {
+            if is_sysmon_only {
+                Some("EventCode=1")
+            } else {
+                Some("(EventCode=4688 OR EventCode=1)")
+            }
+        }
+        "network_connection" => Some("EventCode=3"),
+        "process_termination" => Some("EventCode=5"),
+        "driver_load" => Some("EventCode=6"),
+        "image_load" => Some("EventCode=7"),
+        "create_remote_thread" => Some("EventCode=8"),
+        "process_access" => Some("EventCode=10"),
+        "file_event" => Some("EventCode=11"),
+        "registry_event" | "registry_add" | "registry_delete" | "registry_set"
+        | "registry_rename" => Some("(EventCode=12 OR EventCode=13 OR EventCode=14)"),
+        "create_stream_hash" => Some("EventCode=15"),
+        "pipe_created" => Some("(EventCode=17 OR EventCode=18)"),
+        "wmi_event" => Some("(EventCode=19 OR EventCode=20 OR EventCode=21)"),
+        "dns_query" => Some("EventCode=22"),
+        "file_delete" => Some("(EventCode=23 OR EventCode=26)"),
+        "process_tampering" => Some("EventCode=25"),
+        _ => None,
+    }
 }

@@ -15,6 +15,7 @@ export const MIN_DOCKED_WIDTH = 360;
 export const MAX_DOCKED_WIDTH = 680;
 export const FLOATING_MARGIN = 16;
 export const FLOATING_TOP_MARGIN = 52;
+export const FLOATING_BOTTOM_MARGIN = 34;
 export const FALLBACK_PROVIDERS = [
   "ollama", "openai", "anthropic", "gemini",
   "m365_copilot", "copilot_studio", "copilot_directline", "security_copilot",
@@ -56,9 +57,9 @@ export function clampFloatingRect(rect: QueueFloatingRect, viewportW: number, vi
   const vw = Number.isFinite(viewportW) && viewportW >= 200 ? viewportW : 1280;
   const vh = Number.isFinite(viewportH) && viewportH >= 200 ? viewportH : 800;
   const width = Math.round(Math.min(Math.max(MIN_FLOATING_WIDTH, rect.width || 440), Math.max(MIN_FLOATING_WIDTH, vw - FLOATING_MARGIN * 2)));
-  const height = Math.round(Math.min(Math.max(MIN_FLOATING_HEIGHT, rect.height || 580), Math.max(MIN_FLOATING_HEIGHT, vh - FLOATING_TOP_MARGIN - FLOATING_MARGIN)));
+  const height = Math.round(Math.min(Math.max(MIN_FLOATING_HEIGHT, rect.height || 580), Math.max(MIN_FLOATING_HEIGHT, vh - FLOATING_TOP_MARGIN - FLOATING_BOTTOM_MARGIN)));
   const x = Math.round(Math.min(Math.max(FLOATING_MARGIN, rect.x), Math.max(FLOATING_MARGIN, vw - width - FLOATING_MARGIN)));
-  const y = Math.round(Math.min(Math.max(FLOATING_TOP_MARGIN, rect.y), Math.max(FLOATING_TOP_MARGIN, vh - height - FLOATING_MARGIN)));
+  const y = Math.round(Math.min(Math.max(FLOATING_TOP_MARGIN, rect.y), Math.max(FLOATING_TOP_MARGIN, vh - height - FLOATING_BOTTOM_MARGIN)));
   return { x, y, width, height };
 }
 
@@ -66,8 +67,10 @@ export function computeExpandedFloatingRect(viewportW: number, viewportH: number
   const vw = Number.isFinite(viewportW) && viewportW >= 200 ? viewportW : 1280;
   const vh = Number.isFinite(viewportH) && viewportH >= 200 ? viewportH : 800;
   const width = Math.round(Math.min(760, Math.max(MIN_FLOATING_WIDTH, vw - 40)));
-  const height = Math.round(Math.min(760, Math.max(MIN_FLOATING_HEIGHT, vh - 84)));
-  return { x: Math.round(Math.max(20, vw - width - 20)), y: Math.round(Math.max(FLOATING_TOP_MARGIN, Math.floor((vh - height) / 2))), width, height };
+  const height = Math.round(Math.min(760, Math.max(MIN_FLOATING_HEIGHT, vh - FLOATING_TOP_MARGIN - FLOATING_BOTTOM_MARGIN)));
+  const maxY = Math.max(FLOATING_TOP_MARGIN, vh - height - FLOATING_BOTTOM_MARGIN);
+  const y = Math.round(Math.min(Math.max(FLOATING_TOP_MARGIN, Math.floor((vh - height) / 2)), maxY));
+  return { x: Math.round(Math.max(20, vw - width - 20)), y, width, height };
 }
 
 export function clampDockedWidth(width: number): number {

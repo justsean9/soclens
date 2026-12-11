@@ -682,6 +682,8 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
     )
     .await
     .is_err());
+    // When a custom base URL is saved for `openai`, official `api.openai.com` is rejected
+    // so custom-gateway credentials cannot leak to the official vendor origin.
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
@@ -689,11 +691,32 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
         Some(false),
     )
     .await
-    .is_ok());
+    .is_err());
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
         Some("https://llm-gateway.example.com/v1".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+    assert!(list_ai_models_inner(
+        &state,
+        Some("anthropic".into()),
+        Some("https://api.anthropic.com/v1".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+    // When no custom base URL is configured for `openai`, its official HTTPS origin is permitted.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.llm_base_url.clear();
+    }
+    assert!(list_ai_models_inner(
+        &state,
+        Some("openai".into()),
+        Some("https://api.openai.com/v1".into()),
         Some(false),
     )
     .await
@@ -827,4 +850,47 @@ async fn vault_encryption_requires_keyring_or_explicit_passphrase_and_never_uses
         let err = res.unwrap_err();
         assert!(err.contains("explicit master passphrase"));
     }
+}
+
+#[tokio::test]
+async fn bootstrap_state_reports_fail_closed_is_admin_hint_matching_rbac() {
+    let dir = TempDir::new("bootstrap_rbac_hint");
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
+
+    set_role(&state, CallerRole::Admin);
+    let admin_bs = get_bootstrap_state_inner(&state).await.unwrap();
+    assert!(
+        admin_bs.is_admin,
+        "admin caller should receive is_admin=true in BootstrapState"
+    );
+
+    set_role(&state, CallerRole::Analyst);
+    let analyst_bs = get_bootstrap_state_inner(&state).await.unwrap();
+    assert!(
+        !analyst_bs.is_admin,
+        "non-admin analyst must receive is_admin=false in BootstrapState"
+    );
+
+    // Shared DB mode with non-admin DB role and no role_override must also fail closed.
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.role_override = None;
+        rbac.shared_db_mode = true;
+        rbac.db_role_is_admin = false;
+        rbac.admin_analysts.clear();
+    }
+    let shared_non_admin_bs = get_bootstrap_state_inner(&state).await.unwrap();
+    assert!(
+        !shared_non_admin_bs.is_admin,
+        "shared DB non-admin session without override must fail closed to is_admin=false"
+    );
+
+    // Omitting `is_admin` from serialized BootstrapState must deserialize fail-closed as false.
+    let mut val = serde_json::to_value(&admin_bs).unwrap();
+    val.as_object_mut().unwrap().remove("is_admin");
+    let parsed: soclens_core::BootstrapState = serde_json::from_value(val).unwrap();
+    assert!(
+        !parsed.is_admin,
+        "missing is_admin field must default fail-closed to false"
+    );
 }

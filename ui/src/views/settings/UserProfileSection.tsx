@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { soclensApi } from "../../ipc/client";
-import { describeSettingSource } from "../../lib/settingsUtils";
+import { describeSettingSource, isSettingLocked } from "../../lib/settingsUtils";
 import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 import type {
   AIPolicyConfig,
@@ -55,7 +55,8 @@ export function UserProfileSection({
   const s1Spec = itemByKey.get("s1_api_token");
   const splunkSpec = itemByKey.get("splunk_token");
   const rfSpec = itemByKey.get("rf_api_token");
-  const esUserLocked = Boolean(itemByKey.get("splunk_es_user")?.locked) && !allowLocked;
+  const esUserItem = itemByKey.get("splunk_es_user");
+  const esUserLocked = Boolean(esUserItem && isSettingLocked(esUserItem)) && !allowLocked;
   const [analystId, setAnalystId] = useState(
     preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "",
   );
@@ -169,7 +170,7 @@ export function UserProfileSection({
         custom_fields: {
           ...settings.custom_fields,
           display_name: displayName.trim(),
-          splunk_es_user: esOwner.trim(),
+          ...(esUserLocked ? {} : { splunk_es_user: esOwner.trim() }),
           rf_user_account: rfUser.trim(),
           token_expiry_warning_days: expiryDays.trim() || "14",
         },
@@ -205,7 +206,7 @@ export function UserProfileSection({
 
   return (
     <div className="space-y-3">
-      <Card className="sl-card space-y-2.5 border-warn/40 p-4">
+      <Card className="sl-card space-y-2.5 border-warn/35 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">
@@ -241,7 +242,7 @@ export function UserProfileSection({
         </div>
       </Card>
 
-      <Card className="sl-card space-y-3 p-4">
+      <Card className="sl-card space-y-3 border-border/60 p-4">
         <strong className="text-xs text-bright">
           User Profile, Splunk ES &amp; Recorded Future Assignee
         </strong>
@@ -316,7 +317,7 @@ export function UserProfileSection({
         </div>
       </Card>
 
-      <Card className="sl-card space-y-3 p-4">
+      <Card className="sl-card space-y-3 border-border/60 p-4">
         <strong className="text-xs text-bright">Personal API Token Overrides</strong>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div className="space-y-1">
@@ -386,7 +387,7 @@ export function UserProfileSection({
       </Card>
 
       {userCredentials.length > 0 && (
-        <Card className="sl-card space-y-2 p-4">
+        <Card className="sl-card space-y-2 border-border/60 p-4">
           <div className="flex items-center justify-between gap-2">
             <strong className="text-xs text-bright">
               Hydrated Database User Credentials ({userCredentials.length})
@@ -397,7 +398,7 @@ export function UserProfileSection({
             {userCredentials.map((cred) => (
               <div
                 key={`${cred.service}-${cred.instance_id}-${cred.username}`}
-                className="rounded border border-border bg-deep p-2.5 text-[11px]"
+                className="rounded-md bg-surface p-2.5 text-[11px]"
               >
                 <div className="flex items-center justify-between gap-1">
                   <strong className="font-mono text-bright">{cred.service}</strong>

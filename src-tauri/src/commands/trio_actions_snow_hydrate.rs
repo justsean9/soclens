@@ -94,6 +94,19 @@ pub(crate) async fn dispatch_snow_create_action(
     note: &str,
     extra: Option<&Value>,
 ) -> (bool, String) {
+    dispatch_snow_create_action_with_transport(conn, settings, alert, table, note, extra, None)
+        .await
+}
+
+pub(crate) async fn dispatch_snow_create_action_with_transport(
+    conn: &ServiceNowConnector,
+    settings: &ConnectorSettings,
+    alert: &AlertQueueItem,
+    table: &str,
+    note: &str,
+    extra: Option<&Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> (bool, String) {
     let urgency = match clean_scale_digit(extra_str(extra, "urgency").as_deref(), "urgency") {
         Ok(v) => v,
         Err(e) => return (false, format!("Saved locally; {}", redact_secrets(&e))),
@@ -124,12 +137,22 @@ pub(crate) async fn dispatch_snow_create_action(
         urgency,
         impact,
         cat_item: extra_str(extra, "cat_item").or_else(|| extra_str(extra, "cat_item_sys_id")),
+        change_type: extra_str(extra, "change_type"),
+        justification: extra_str(extra, "justification"),
+        backout_plan: extra_str(extra, "backout_plan"),
+        implementation_plan: extra_str(extra, "implementation_plan"),
+        test_plan: extra_str(extra, "test_plan"),
+        risk_impact_analysis: extra_str(extra, "risk_impact_analysis"),
         correlation_id: Some(redact_secrets(&alert.id)),
         correlation_display: Some("SOCLens".into()),
         work_notes: (!note.is_empty()).then(|| note.into()),
         ..ServiceNowCreateRecordRequest::default()
     };
-    match conn.create_record(&req).await {
+    let res = match tx_override {
+        Some(tx) => conn.create_record_with(tx, &req).await,
+        None => conn.create_record(&req).await,
+    };
+    match res {
         Ok(rec) => (
             true,
             redact_secrets(&format!(

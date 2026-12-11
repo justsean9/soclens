@@ -444,6 +444,13 @@ export const soclensApi = {
     tags: string[];
     status?: string;
   }) => ipcInvoke<SocLearningEntry>("add_knowledge_entry", args),
+  updateKnowledgeEntry: (args: {
+    id: string;
+    category: string;
+    title: string;
+    lesson: string;
+    tags: string[];
+  }) => ipcInvoke<SocLearningEntry>("update_knowledge_entry", args),
   reviewKnowledgeItem: (id: string, status: string) =>
     ipcInvoke<void>("review_knowledge_item", { id, status }),
   commitLearningProposals: (

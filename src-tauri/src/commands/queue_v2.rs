@@ -2,7 +2,7 @@ use crate::commands::connectors::get_or_fetch_es_closing_schema;
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
 use crate::commands::queue_v2_ops::{
     append_audit, dispatch_add_alert_note, dispatch_fetch_alert_notes,
-    dispatch_upstream_writeback_with_schema, ensure_custom_providers_unlocked,
+    dispatch_upstream_writeback_with_schema_and_transport, ensure_custom_providers_unlocked,
     maybe_record_closeout_learning, resolve_bulk_item_fields, save_custom_providers,
     MAX_BULK_CLOSEOUT_ALERTS, MAX_CUSTOM_PROVIDERS, MAX_IMPORT_PAYLOAD_BYTES,
 };
@@ -27,6 +27,7 @@ use soclens_ai::triage::{
 use soclens_connectors::generic_ingest::import_alert_payload as ingest_alert_payload;
 use soclens_connectors::provider::{descriptor_from_custom_config, list_all_provider_descriptors};
 use soclens_connectors::splunk::normalize_and_dedupe_notes;
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AlertNote, AlertQueueItem, AlertSource, CloseoutActionResult, CustomProviderConfig,
@@ -353,6 +354,32 @@ pub async fn execute_provider_action_inner(
     teach_knowledge: Option<bool>,
     extra_params: Option<Value>,
 ) -> Result<CloseoutActionResult, String> {
+    execute_provider_action_with_transport(
+        state,
+        alert_id,
+        action_id,
+        status,
+        disposition,
+        comment,
+        teach_knowledge,
+        extra_params,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_provider_action_with_transport(
+    state: &AppState,
+    alert_id: String,
+    action_id: String,
+    status: String,
+    disposition: String,
+    comment: String,
+    teach_knowledge: Option<bool>,
+    extra_params: Option<Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> Result<CloseoutActionResult, String> {
     let actor = resolve_actor(state)?;
     if is_destructive_action(&action_id, extra_params.as_ref())
         && !has_destructive_confirmation(extra_params.as_ref())
@@ -412,18 +439,20 @@ pub async fn execute_provider_action_inner(
         None
     };
 
-    let (upstream_synced, upstream_message) = dispatch_upstream_writeback_with_schema(
-        state,
-        &alert,
-        &action_id,
-        eff_status,
-        eff_disp,
-        &clean_comment,
-        extra_params.as_ref(),
-        es_schema.as_ref(),
-        Some(effective_owner.as_str()),
-    )
-    .await;
+    let (upstream_synced, upstream_message) =
+        dispatch_upstream_writeback_with_schema_and_transport(
+            state,
+            &alert,
+            &action_id,
+            eff_status,
+            eff_disp,
+            &clean_comment,
+            extra_params.as_ref(),
+            es_schema.as_ref(),
+            Some(effective_owner.as_str()),
+            tx_override,
+        )
+        .await;
 
     let (status_label, disp_label, is_closing) = if let Some(schema) = es_schema.as_ref() {
         let (sl, _) = schema.resolve_status(eff_status);

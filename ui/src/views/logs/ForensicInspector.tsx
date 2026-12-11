@@ -1,48 +1,99 @@
-import { useState } from "react";
-import { Check, Copy, Filter } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Check, Copy, Filter } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { JsonCodeBlock } from "../../components/ui/JsonCodeBlock";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import type { ForensicAuditLog } from "../../types";
-import type { LogStreamKind } from "./LogsFilterBar";
+import type { NormalizedLogEntry } from "./logUtils";
 
-export interface NormalizedLogEntry {
-  raw: ForensicAuditLog;
-  id: string;
-  stream: Exclude<LogStreamKind, "ALL">;
-  level: "INFO" | "WARN" | "ERROR" | "BLOCKED" | "AUDIT";
-  blocked: boolean;
-  service: string;
-  module: string;
-  runId: string;
-  formattedTime: string;
-  ocsf: Record<string, unknown>;
-}
+export type { NormalizedLogEntry };
 
 interface ForensicInspectorProps {
   entry: NormalizedLogEntry | null;
   onFilterByRunId: (runId: string) => void;
 }
 
+type CopyTarget = "raw" | "ocsf";
+
+interface CopyState {
+  target: CopyTarget;
+  status: "copied" | "failed";
+}
+
+const COPY_FEEDBACK_MS = 1600;
+
 export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorProps) {
   const [tab, setTab] = useState<"overview" | "payload" | "raw">("overview");
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<CopyState | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copySeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  function clearCopyTimer() {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      clearCopyTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    setCopyState(null);
+    clearCopyTimer();
+  }, [entry?.id]);
 
   if (!entry) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        Select a forensic audit record on the left to inspect provenance, detail payload, and raw JSON.
+        Select a forensic audit record to inspect provenance, detail payload, and raw JSON.
       </div>
     );
   }
 
-  function handleCopyJson() {
-    if (!entry) return;
-    void navigator.clipboard?.writeText(JSON.stringify(entry.raw, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
+  async function copyPayload(target: CopyTarget, payload: unknown) {
+    const seq = ++copySeqRef.current;
+    clearCopyTimer();
+
+    const hasClipboard =
+      typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
+
+    if (!hasClipboard) {
+      setCopyState({ target, status: "failed" });
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current && copySeqRef.current === seq) setCopyState(null);
+        copyTimerRef.current = null;
+      }, COPY_FEEDBACK_MS);
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      if (!mountedRef.current || copySeqRef.current !== seq) return;
+      setCopyState({ target, status: "copied" });
+    } catch {
+      if (!mountedRef.current || copySeqRef.current !== seq) return;
+      setCopyState({ target, status: "failed" });
+    }
+
+    clearCopyTimer();
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current && copySeqRef.current === seq) setCopyState(null);
+      copyTimerRef.current = null;
+    }, COPY_FEEDBACK_MS);
   }
+
+  const rawStatus = copyState?.target === "raw" ? copyState.status : "idle";
+  const ocsfStatus = copyState?.target === "ocsf" ? copyState.status : "idle";
 
   const kvItems: [string, string][] = [
     ["Timestamp", entry.formattedTime],
@@ -59,35 +110,61 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
     ["Audit Entry ID", entry.id],
   ];
 
+  const liveAnnouncement =
+    copyState?.status === "copied"
+      ? copyState.target === "ocsf"
+        ? "OCSF JSON copied to clipboard"
+        : "Raw JSON copied to clipboard"
+      : copyState?.status === "failed"
+        ? "Clipboard copy failed"
+        : "";
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2">
         <div className="min-w-0">
           <strong className="block truncate text-xs text-bright">
-            Forensic Inspector — {entry.raw.action} ({entry.id.slice(0, 12)})
+            Forensic Inspector — {entry.raw.action} ({(entry.id || "").slice(0, 12)})
           </strong>
         </div>
         <div className="flex items-center gap-1.5">
           {entry.runId && (
             <Button
+              type="button"
               size="xs"
               variant="cyan"
               className="sl-win98-btn"
               onClick={() => onFilterByRunId(entry.runId)}
             >
-              <Filter className="h-3 w-3" />
+              <Filter className="h-3 w-3" aria-hidden="true" />
               Filter Run ID
             </Button>
           )}
           <Button
+            type="button"
             size="xs"
-            variant="outline"
+            variant={rawStatus === "failed" ? "destructive" : "outline"}
             className="sl-win98-btn"
-            onClick={handleCopyJson}
+            onClick={() => void copyPayload("raw", entry.raw)}
           >
-            {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
-            {copied ? "Copied" : "Copy Raw JSON"}
+            {rawStatus === "copied" ? (
+              <Check className="h-3 w-3 text-ok-bright" aria-hidden="true" />
+            ) : rawStatus === "failed" ? (
+              <AlertCircle className="h-3 w-3 text-destructive-bright" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3" aria-hidden="true" />
+            )}
+            <span>
+              {rawStatus === "copied"
+                ? "Copied"
+                : rawStatus === "failed"
+                  ? "Copy failed"
+                  : "Copy Raw JSON"}
+            </span>
           </Button>
+          <span role="status" aria-live="polite" className="sr-only">
+            {liveAnnouncement}
+          </span>
         </div>
       </div>
 
@@ -96,7 +173,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         onValueChange={(v) => setTab(v as typeof tab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="border-b border-border bg-bar px-3 py-1.5">
+        <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
             <TabsTrigger value="overview">1. Overview &amp; Provenance</TabsTrigger>
             <TabsTrigger value="payload">2. Detail &amp; Payload</TabsTrigger>
@@ -105,23 +182,20 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         </div>
 
         <TabsContent value="overview" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 sm:grid-cols-3">
             {kvItems.map(([k, v]) => (
-              <div
-                key={k}
-                className="rounded border border-border bg-card px-2.5 py-2"
-              >
-                <div className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
+              <div key={k} className="bg-card px-2.5 py-2">
+                <dt className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
                   {k}
-                </div>
-                <div className="mt-0.5 break-all font-mono text-[11px] font-semibold text-bright">
+                </dt>
+                <dd className="mt-0.5 break-all font-mono text-[11px] font-semibold text-bright">
                   {v}
-                </div>
+                </dd>
               </div>
             ))}
-          </div>
+          </dl>
 
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <div className="flex items-center justify-between">
               <strong className="text-xs text-accent-soft">Summary &amp; Reason</strong>
               <Badge variant={entry.blocked ? "destructive" : "secondary"}>{entry.raw.status}</Badge>
@@ -133,26 +207,54 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         </TabsContent>
 
         <TabsContent value="payload" className="flex-1 space-y-3 overflow-y-auto p-3.5">
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <strong className="text-xs text-accent-soft">Event Detail Payload</strong>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
               {entry.raw.detail || "(empty)"}
             </pre>
           </Card>
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
-            <strong className="text-xs text-cyan-bright">OCSF v1.3.0 Canonical Mapping</strong>
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
-              {JSON.stringify(entry.ocsf, null, 2)}
-            </pre>
+          <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-xs text-cyan-bright">OCSF v1.3.0 Canonical Mapping</strong>
+              <Button
+                type="button"
+                size="xs"
+                variant={ocsfStatus === "failed" ? "destructive" : "outline"}
+                className="sl-win98-btn h-6 px-2 text-[10.5px]"
+                onClick={() => void copyPayload("ocsf", entry.ocsf)}
+              >
+                {ocsfStatus === "copied" ? (
+                  <Check className="h-3 w-3 text-ok-bright" aria-hidden="true" />
+                ) : ocsfStatus === "failed" ? (
+                  <AlertCircle className="h-3 w-3 text-destructive-bright" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>
+                  {ocsfStatus === "copied"
+                    ? "Copied OCSF"
+                    : ocsfStatus === "failed"
+                      ? "Copy failed"
+                      : "Copy OCSF"}
+                </span>
+              </Button>
+            </div>
+            <JsonCodeBlock
+              key={`${entry.id}-ocsf`}
+              data={entry.ocsf}
+              ariaLabel="OCSF v1.3.0 Canonical Mapping JSON"
+            />
           </Card>
         </TabsContent>
 
         <TabsContent value="raw" className="flex-1 overflow-auto p-3.5">
-          <Card className="sl-card space-y-1.5 border-border bg-card p-3">
+          <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
             <strong className="text-xs text-accent-soft">Raw Forensic Record (JSON)</strong>
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2.5 font-mono text-[11px] text-foreground">
-              {JSON.stringify(entry.raw, null, 2)}
-            </pre>
+            <JsonCodeBlock
+              key={`${entry.id}-raw`}
+              data={entry.raw}
+              ariaLabel="Raw Forensic Record JSON"
+            />
           </Card>
         </TabsContent>
       </Tabs>

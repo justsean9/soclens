@@ -1,0 +1,506 @@
+mod catalog_core;
+mod catalog_integrations;
+
+use crate::GuardError;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Maximum serialized JSON byte size permitted for tool call arguments.
+pub const MAX_TOOL_ARGS_BYTES: usize = 65_536;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ToolDefinition {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+const TOTAL_READONLY_TOOLS: usize = catalog_core::CORE_READONLY_TOOLS.len()
+    + catalog_integrations::INTEGRATION_READONLY_TOOLS.len();
+
+const fn build_readonly_tool_catalog() -> [ToolDefinition; TOTAL_READONLY_TOOLS] {
+    let mut out = [catalog_core::CORE_READONLY_TOOLS[0]; TOTAL_READONLY_TOOLS];
+    let mut i = 0;
+    while i < catalog_core::CORE_READONLY_TOOLS.len() {
+        out[i] = catalog_core::CORE_READONLY_TOOLS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < catalog_integrations::INTEGRATION_READONLY_TOOLS.len() {
+        out[i + j] = catalog_integrations::INTEGRATION_READONLY_TOOLS[j];
+        j += 1;
+    }
+    out
+}
+
+static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
+    build_readonly_tool_catalog();
+
+/// Canonical 83 allowlisted read-only SOC tools (35 core + 48 integration tools)
+/// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
+pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
+
+/// Mutating Grafana method names strictly forbidden from AI tool execution.
+pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
+    "grafana_create_alert_rule",
+    "grafana_update_alert_rule",
+    "grafana_delete_alert_rule",
+    "grafana_create_silence",
+    "grafana_delete_silence",
+    "grafana_create_dashboard",
+    "grafana_update_dashboard",
+    "grafana_delete_dashboard",
+    "grafana_create_datasource",
+    "grafana_update_datasource",
+    "grafana_delete_datasource",
+    "grafana_create_annotation",
+    "grafana_update_annotation",
+    "grafana_delete_annotation",
+    "grafana_create_api_key",
+    "grafana_delete_api_key",
+    "grafana_create_service_account",
+    "grafana_create_service_account_token",
+    "grafana_delete_service_account_token",
+    "grafana_acknowledge_alert",
+    "send_webhook_notification",
+    "dispatch_webhook",
+    "trigger_webhook",
+    "test_webhook_target",
+    "send_xmatters_notification",
+    "trigger_xmatters_flow",
+    "xmatters_create_incident",
+    "xmatters_page_on_call",
+    "xmatters_update_incident",
+    "xmatters_terminate_event",
+    "evaluate_notification_rules",
+    "save_webhook_targets",
+    "save_notification_rules",
+];
+
+const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
+    "create",
+    "update",
+    "delete",
+    "remove",
+    "post",
+    "put",
+    "patch",
+    "write",
+    "silence",
+    "acknowledge",
+    "revoke",
+    "upsert",
+    "modify",
+    "mutate",
+    "drop",
+    "destroy",
+    "set",
+    "add",
+    "import",
+    "provision",
+    "rotate",
+    "pause",
+    "unpause",
+    "resolve",
+    "close",
+];
+
+const GENERAL_MUTATING_VERB_TOKENS: &[&str] = &[
+    "delete",
+    "remove",
+    "update",
+    "create",
+    "isolate",
+    "unisolate",
+    "contain",
+    "suspend",
+    "revoke",
+    "block",
+    "terminate",
+    "resolve",
+    "close",
+    "post",
+    "write",
+    "drop",
+    "quarantine",
+    "restore",
+];
+
+pub fn list_readonly_tools() -> &'static [ToolDefinition] {
+    READONLY_TOOL_CATALOG
+}
+
+pub fn is_known_readonly_tool(name: &str) -> bool {
+    let trimmed = name.trim();
+    READONLY_TOOL_CATALOG
+        .iter()
+        .any(|t| t.name.eq_ignore_ascii_case(trimmed))
+}
+
+/// Returns true if `name` is an explicitly forbidden mutating method or any
+/// `grafana_*` identifier carrying a mutating verb token.
+pub fn is_forbidden_mutating_method(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if FORBIDDEN_MUTATING_METHOD_NAMES
+        .iter()
+        .any(|forbidden| forbidden.eq_ignore_ascii_case(trimmed))
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("grafana_") || lower.starts_with("grafana-") {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .skip(1)
+            .any(|tok| GRAFANA_MUTATING_VERB_TOKENS.contains(&tok));
+    }
+    if lower.starts_with("webhook_")
+        || lower.starts_with("webhook-")
+        || lower.starts_with("xmatters_")
+        || lower.starts_with("xmatters-")
+        || lower.starts_with("xm_")
+        || lower.starts_with("xm-")
+    {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .skip(1)
+            .any(|tok| {
+                GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
+                    || matches!(
+                        tok,
+                        "send"
+                            | "dispatch"
+                            | "trigger"
+                            | "page"
+                            | "terminate"
+                            | "mitigate"
+                            | "notify"
+                            | "save"
+                            | "evaluate"
+                    )
+            });
+    }
+    false
+}
+
+fn contains_mutating_verb_token(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| GENERAL_MUTATING_VERB_TOKENS.contains(&tok))
+}
+
+/// Fail-closed registry of strictly read-only SOC tools.
+///
+/// Only tools present in the canonical `READONLY_TOOL_CATALOG` may be registered
+/// or authorized. Unknown tools, case-variant names, whitespace-padded names,
+/// mutating methods, non-object arguments, and oversized argument payloads are
+/// deterministically rejected.
+#[derive(Debug, Clone)]
+pub struct ReadOnlyToolRegistry {
+    tools: BTreeMap<&'static str, &'static ToolDefinition>,
+    max_args_bytes: usize,
+}
+
+impl Default for ReadOnlyToolRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReadOnlyToolRegistry {
+    /// Build a registry pre-populated with all 83 canonical read-only SOC tools.
+    pub fn new() -> Self {
+        let mut tools = BTreeMap::new();
+        for def in READONLY_TOOL_CATALOG {
+            tools.insert(def.name, def);
+        }
+        Self {
+            tools,
+            max_args_bytes: MAX_TOOL_ARGS_BYTES,
+        }
+    }
+
+    /// Build an empty fail-closed registry; tools must be explicitly registered
+    /// from the canonical read-only catalog.
+    pub fn empty() -> Self {
+        Self {
+            tools: BTreeMap::new(),
+            max_args_bytes: MAX_TOOL_ARGS_BYTES,
+        }
+    }
+
+    /// Build a scoped registry containing only the specified allowlisted tools.
+    /// Fails closed if any requested tool is unknown, case-variant, or mutating.
+    pub fn from_allowed<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, GuardError> {
+        let mut reg = Self::empty();
+        for name in names {
+            reg.register(name)?;
+        }
+        Ok(reg)
+    }
+
+    /// Override the maximum serialized JSON argument size (capped to >= 1 byte).
+    pub fn with_max_args_bytes(mut self, max_args_bytes: usize) -> Self {
+        self.max_args_bytes = max_args_bytes.max(1);
+        self
+    }
+
+    pub fn max_args_bytes(&self) -> usize {
+        self.max_args_bytes
+    }
+
+    /// Register a tool by exact canonical name from `READONLY_TOOL_CATALOG`.
+    /// Rejects mutating methods, unknown names, and case-variant names.
+    pub fn register(&mut self, name: &str) -> Result<&'static ToolDefinition, GuardError> {
+        if is_forbidden_mutating_method(name) || contains_mutating_verb_token(name) {
+            return Err(GuardError::ForbiddenMutatingTool(name.trim().to_string()));
+        }
+        let def = READONLY_TOOL_CATALOG
+            .iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| GuardError::UnknownTool(name.to_string()))?;
+        self.tools.insert(def.name, def);
+        Ok(def)
+    }
+
+    /// Return all registered tools in deterministic alphabetical order.
+    pub fn list_tools(&self) -> Vec<&'static ToolDefinition> {
+        self.tools.values().copied().collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tools.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&'static ToolDefinition> {
+        self.tools.get(name).copied()
+    }
+
+    /// Fail-closed authorization check for a tool invocation by exact name.
+    pub fn authorize_tool(&self, name: &str) -> Result<&'static ToolDefinition, GuardError> {
+        if is_forbidden_mutating_method(name) || contains_mutating_verb_token(name) {
+            return Err(GuardError::ForbiddenMutatingTool(name.trim().to_string()));
+        }
+        if name.is_empty() || name.trim() != name {
+            return Err(GuardError::UnknownTool(name.to_string()));
+        }
+        self.tools
+            .get(name)
+            .copied()
+            .ok_or_else(|| GuardError::UnknownTool(name.to_string()))
+    }
+
+    /// Validate both tool authorization and argument envelope (must be a JSON
+    /// object within `max_args_bytes`).
+    pub fn validate_call(
+        &self,
+        name: &str,
+        args: &Value,
+    ) -> Result<&'static ToolDefinition, GuardError> {
+        let def = self.authorize_tool(name)?;
+        if !args.is_object() {
+            return Err(GuardError::InvalidArguments {
+                tool: def.name.to_string(),
+                reason: "Tool arguments must be a JSON object.".into(),
+            });
+        }
+        let encoded_len = serde_json::to_vec(args)
+            .map(|buf| buf.len())
+            .map_err(|err| GuardError::InvalidArguments {
+                tool: def.name.to_string(),
+                reason: format!("Failed to serialize arguments: {err}"),
+            })?;
+        if encoded_len > self.max_args_bytes {
+            return Err(GuardError::InvalidArguments {
+                tool: def.name.to_string(),
+                reason: format!(
+                    "Arguments payload ({encoded_len} bytes) exceeds limit ({} bytes).",
+                    self.max_args_bytes
+                ),
+            });
+        }
+        Ok(def)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    #[test]
+    fn catalog_contains_83_unique_readonly_tools() {
+        assert_eq!(READONLY_TOOL_CATALOG.len(), 83);
+        let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
+        assert_eq!(names.len(), 83);
+
+        assert!(is_known_readonly_tool("sigma_convert_rule"));
+        assert!(is_known_readonly_tool("splunk_es_list_notables"));
+        assert!(is_known_readonly_tool("osint_lookup_ioc"));
+        assert!(is_known_readonly_tool("grafana_loki_query"));
+        assert!(is_known_readonly_tool("grafana_promql_query"));
+        assert!(!is_known_readonly_tool("unknown_tool"));
+    }
+
+    #[test]
+    fn zero_overlap_between_readonly_catalog_and_forbidden_mutating_methods() {
+        let readonly_names: HashSet<String> = READONLY_TOOL_CATALOG
+            .iter()
+            .map(|t| t.name.to_ascii_lowercase())
+            .collect();
+
+        for tool in READONLY_TOOL_CATALOG {
+            assert!(
+                !is_forbidden_mutating_method(tool.name),
+                "Read-only tool '{}' must not be flagged as forbidden mutating method",
+                tool.name
+            );
+        }
+
+        for forbidden in FORBIDDEN_MUTATING_METHOD_NAMES {
+            assert!(!readonly_names.contains(&forbidden.to_ascii_lowercase()));
+            assert!(!is_known_readonly_tool(forbidden));
+            assert!(is_forbidden_mutating_method(forbidden));
+            assert!(is_forbidden_mutating_method(
+                &forbidden.to_ascii_uppercase()
+            ));
+        }
+
+        for adhoc_mutating in [
+            "grafana_post_annotation",
+            "grafana_put_dashboard",
+            "grafana_patch_folder",
+            "grafana_write_alert",
+            "grafana_remove_user",
+            "grafana_revoke_token",
+            "grafana_silence_alert",
+            "GRAFANA_ACKNOWLEDGE_INCIDENT",
+        ] {
+            assert!(is_forbidden_mutating_method(adhoc_mutating));
+        }
+    }
+
+    #[test]
+    fn catalog_rejects_mutating_or_destructive_tool_verbs() {
+        for tool in READONLY_TOOL_CATALOG {
+            assert!(
+                !contains_mutating_verb_token(tool.name),
+                "Read-only tool '{}' contains forbidden mutating token",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn registry_fails_closed_on_unknown_case_variant_mutating_and_bad_args() {
+        let reg = ReadOnlyToolRegistry::new();
+        assert_eq!(reg.len(), 83);
+        assert!(reg.authorize_tool("splunk_search").is_ok());
+        assert!(reg.authorize_tool("grafana_loki_query").is_ok());
+        assert!(reg.authorize_tool("grafana_promql_query").is_ok());
+
+        // Unknown, case-variant, and padded names fail closed.
+        assert!(matches!(
+            reg.authorize_tool("unknown_tool"),
+            Err(GuardError::UnknownTool(_))
+        ));
+        assert!(matches!(
+            reg.authorize_tool("SPLUNK_SEARCH"),
+            Err(GuardError::UnknownTool(_))
+        ));
+        assert!(matches!(
+            reg.authorize_tool(" splunk_search "),
+            Err(GuardError::UnknownTool(_))
+        ));
+        assert!(matches!(
+            reg.authorize_tool(""),
+            Err(GuardError::UnknownTool(_))
+        ));
+
+        // Mutating tools fail closed with ForbiddenMutatingTool.
+        assert!(matches!(
+            reg.authorize_tool("grafana_delete_dashboard"),
+            Err(GuardError::ForbiddenMutatingTool(_))
+        ));
+        assert!(matches!(
+            reg.authorize_tool("GRAFANA_CREATE_SILENCE"),
+            Err(GuardError::ForbiddenMutatingTool(_))
+        ));
+        for mutating in [
+            "send_webhook_notification",
+            "dispatch_webhook",
+            "trigger_webhook",
+            "test_webhook_target",
+            "send_xmatters_notification",
+            "trigger_xmatters_flow",
+            "xmatters_create_incident",
+            "xmatters_page_on_call",
+            "xmatters_update_incident",
+            "xmatters_terminate_event",
+            "evaluate_notification_rules",
+            "save_webhook_targets",
+            "save_notification_rules",
+            "webhook_send_alert",
+            "xm_page_on_call",
+        ] {
+            assert!(
+                is_forbidden_mutating_method(mutating),
+                "is_forbidden_mutating_method must block '{mutating}'"
+            );
+            assert!(
+                matches!(
+                    reg.authorize_tool(mutating),
+                    Err(GuardError::ForbiddenMutatingTool(_))
+                ),
+                "ReadOnlyToolRegistry must block '{mutating}' with ForbiddenMutatingTool"
+            );
+        }
+        assert!(reg.authorize_tool("xm_list_on_call").is_ok());
+
+        // Arguments envelope checks.
+        assert!(reg
+            .validate_call("splunk_search", &json!({"query": "index=main"}))
+            .is_ok());
+        assert!(matches!(
+            reg.validate_call("splunk_search", &Value::Null),
+            Err(GuardError::InvalidArguments { .. })
+        ));
+        assert!(matches!(
+            reg.validate_call("splunk_search", &json!([1, 2, 3])),
+            Err(GuardError::InvalidArguments { .. })
+        ));
+
+        let small_reg = ReadOnlyToolRegistry::new().with_max_args_bytes(32);
+        assert!(matches!(
+            small_reg.validate_call("splunk_search", &json!({"query": "a".repeat(64)})),
+            Err(GuardError::InvalidArguments { .. })
+        ));
+
+        // Subset registration fails closed on write/unknown tools.
+        let subset = ReadOnlyToolRegistry::from_allowed([
+            "splunk_search",
+            "grafana_loki_query",
+            "grafana_promql_query",
+        ])
+        .unwrap();
+        assert_eq!(subset.len(), 3);
+        assert!(subset.authorize_tool("splunk_search").is_ok());
+        assert!(subset.authorize_tool("osint_lookup_ioc").is_err());
+        assert!(ReadOnlyToolRegistry::from_allowed(["splunk_delete_index"]).is_err());
+    }
+}

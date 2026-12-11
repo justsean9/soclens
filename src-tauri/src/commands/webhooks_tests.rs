@@ -1,7 +1,9 @@
 //! Unit, RBAC, audit, and pure-Rust mock transport tests for Outbound Webhooks
 //! and xMatters notification Tauri IPC commands.
 
+use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
 use crate::commands::rbac::CallerRole;
+use crate::commands::settings_store::save_structured_settings_inner;
 use crate::commands::webhooks::{
     evaluate_notification_rules_with_transport, list_notification_rules_inner,
     list_webhook_targets_inner, list_xmatters_recipients_with_transport,
@@ -9,6 +11,7 @@ use crate::commands::webhooks::{
     send_webhook_notification_with_transport, test_webhook_target_with_transport,
     WebhookTargetInput, WebhookTargetSecretInput,
 };
+use crate::commands::{save_settings_inner, SaveSettingsPayload};
 use crate::hydration::is_webhook_target_secret_key;
 use crate::state::AppState;
 use soclens_connectors::transport::mock::MockJsonTransport;
@@ -17,6 +20,7 @@ use soclens_connectors::webhooks::{
     verify_hmac_sha256_signature, NotificationContext, NotificationCooldownTracker,
     NotificationRule, DEFAULT_SIGNATURE_HEADER,
 };
+use soclens_core::settings_specs::is_secret_setting_key;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -66,6 +70,7 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
         "webhook_target_soc1_signing_secret"
     ));
     assert!(is_webhook_target_secret_key("webhook_target_soc1_url"));
+    assert!(is_secret_setting_key("webhook_target_soc1_url"));
     assert!(!is_webhook_target_secret_key("webhook_targets_json"));
 
     let mut secrets = HashMap::new();
@@ -109,7 +114,7 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
     .unwrap_err();
     assert!(denied.contains("Confirmation required"));
 
-    // Confirmed send + test dispatch over MockJsonTransport
+    // Unconfirmed test dispatch fails closed with zero outbound requests and audits denial
     let mock = MockJsonTransport::new();
     let sig_seen = Arc::new(Mutex::new(false));
     let sig_ref = sig_seen.clone();
@@ -127,9 +132,19 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
         Ok(TransportResponse::new(200, r#"{"requestId":"ipc-req-1"}"#))
     });
 
-    let test_res = test_webhook_target_with_transport(&state, "soc-hook".into(), Some(&mock))
-        .await
-        .expect("test webhook");
+    for bad_confirm in [None, Some(false)] {
+        let err =
+            test_webhook_target_with_transport(&state, "soc-hook".into(), bad_confirm, Some(&mock))
+                .await
+                .unwrap_err();
+        assert!(err.contains("Confirmation required"));
+    }
+    assert!(mock.recorded_requests().is_empty());
+
+    let test_res =
+        test_webhook_target_with_transport(&state, "soc-hook".into(), Some(true), Some(&mock))
+            .await
+            .expect("test webhook");
     assert!(test_res.ok);
     assert!(test_res.signed);
     assert!(*sig_seen.lock().unwrap());
@@ -155,6 +170,9 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
     assert!(logs
         .iter()
         .any(|l| l.action == "webhook_notification_sent" && l.status == "ok"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "webhook_test_sent" && l.status == "denied"));
     assert!(logs
         .iter()
         .any(|l| l.action == "webhook_test_sent" && l.status == "ok"));
@@ -259,12 +277,32 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
     };
     let tracker = Mutex::new(NotificationCooldownTracker::new());
 
+    // Unconfirmed rule evaluation fails closed before touching tracker or transport and audits denial
+    for bad_confirm in [None, Some(false)] {
+        let err = evaluate_notification_rules_with_transport(
+            &state,
+            ctx.clone(),
+            bad_confirm,
+            &tracker,
+            Some(&mock),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Confirmation required"));
+    }
+    assert!(mock.recorded_requests().is_empty());
+
     // Kill switch engaged -> suppressed, zero deliveries
     state.kill_switch.set_engaged(true);
-    let ks_rep =
-        evaluate_notification_rules_with_transport(&state, ctx.clone(), &tracker, Some(&mock))
-            .await
-            .unwrap();
+    let ks_rep = evaluate_notification_rules_with_transport(
+        &state,
+        ctx.clone(),
+        Some(true),
+        &tracker,
+        Some(&mock),
+    )
+    .await
+    .unwrap();
     assert!(ks_rep.kill_switch_active);
     assert!(ks_rep.deliveries.is_empty());
     assert_eq!(
@@ -274,12 +312,20 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
 
     // Disengage kill switch -> dispatches
     state.kill_switch.set_engaged(false);
-    let ok_rep = evaluate_notification_rules_with_transport(&state, ctx, &tracker, Some(&mock))
-        .await
-        .unwrap();
+    let ok_rep =
+        evaluate_notification_rules_with_transport(&state, ctx, Some(true), &tracker, Some(&mock))
+            .await
+            .unwrap();
     assert!(!ok_rep.kill_switch_active);
     assert_eq!(ok_rep.deliveries.len(), 1);
     assert!(ok_rep.deliveries[0].ok);
+
+    // Disabled xMatters recipient lookup emits denied audit log
+    let disabled_recips =
+        list_xmatters_recipients_with_transport(&state, Some("SOC".into()), Some(&mock))
+            .await
+            .unwrap();
+    assert!(!disabled_recips.ok);
 
     // xMatters recipient hydration when REST credentials are configured
     {
@@ -299,4 +345,160 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
         .unwrap();
     assert!(recips.ok);
     assert_eq!(recips.recipients.len(), 2);
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "notification_rule_evaluated" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "xmatters_recipients_listed" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "xmatters_recipients_listed" && l.status == "ok"));
+    for log in &logs {
+        assert!(!log.detail.contains("mock-xm-key"));
+        assert!(!log.detail.contains("mock-xm-sec"));
+    }
+}
+
+#[tokio::test]
+async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
+    let dir = TempDirGuard::new("webhooks_save_rbac");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // Seed an admin-configured private webhook target and locked webhook_rules_json
+    let mut priv_target = sample_target_input("corp-hook", "https://10.20.30.40/hook");
+    priv_target.allow_private_network = true;
+    save_webhook_targets_inner(&state, "default".into(), vec![priv_target], None, false)
+        .await
+        .expect("admin can save private-network webhook target");
+
+    let locked_rules = vec![NotificationRule {
+        id: "locked-rule".into(),
+        name: "Locked Rule".into(),
+        enabled: true,
+        target_ids: vec!["corp-hook".into()],
+        min_severity: "critical".into(),
+        ..NotificationRule::default()
+    }];
+    let locked_rules_json = serde_json::to_string(&locked_rules).unwrap();
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "webhook_rules_json".into(),
+        locked_rules_json.clone(),
+        Some("webhooks".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .expect("admin locks webhook_rules_json");
+
+    // Even an admin cannot overwrite a locked webhook_rules_json via save_notification_rules_inner
+    let altered_rules = vec![NotificationRule {
+        id: "rogue-rule".into(),
+        name: "Rogue Rule".into(),
+        enabled: true,
+        target_ids: vec!["corp-hook".into()],
+        min_severity: "info".into(),
+        ..NotificationRule::default()
+    }];
+    let lock_err = save_notification_rules_inner(&state, "default".into(), altered_rules, false)
+        .await
+        .unwrap_err();
+    assert!(lock_err.contains("locked by administrator policy"));
+    assert_eq!(list_notification_rules_inner(&state).unwrap(), locked_rules);
+
+    // Non-admin analyst checks on save_settings_inner & save_structured_settings_inner
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let snapshot = || SaveSettingsPayload {
+        settings: state.settings.lock().unwrap().clone(),
+        policy: state.policy.lock().unwrap().clone(),
+        preferences: state.preferences.lock().unwrap().clone(),
+        branding: state.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+
+    // 1) Non-admin modifying webhook_rules_json (case-variant or duplicate) via save_settings_inner fails closed
+    let mut p_rules = snapshot();
+    p_rules.settings.custom_fields.remove("webhook_rules_json");
+    p_rules.settings.custom_fields.insert(
+        "WEBHOOK_RULES_JSON".into(),
+        r#"[{"id":"evil","enabled":true,"target_ids":["corp-hook"]}]"#.into(),
+    );
+    let err_rules = save_settings_inner(&state, p_rules).await.unwrap_err();
+    assert!(err_rules.contains("Permission denied"));
+
+    // 2) Non-admin enabling allow_private_network / allow_insecure_http via webhook_targets_json fails
+    let mut p_ssrf = snapshot();
+    p_ssrf.settings.custom_fields.remove("webhook_targets_json");
+    p_ssrf.settings.custom_fields.insert(
+        "WEBHOOK_TARGETS_JSON".into(),
+        r#"[{"id":"evil-priv","url":"https://10.0.0.1/hook","allow_private_network":true}]"#.into(),
+    );
+    let err_ssrf = save_settings_inner(&state, p_ssrf).await.unwrap_err();
+    assert!(err_ssrf.contains("Permission denied"));
+
+    let mut p_ssrf_dup = snapshot();
+    p_ssrf_dup.settings.custom_fields.insert(
+        "WEBHOOK_TARGETS_JSON".into(),
+        r#"[{"id":"evil-priv","url":"https://10.0.0.1/hook","allow_private_network":true}]"#.into(),
+    );
+    let err_ssrf_dup = save_settings_inner(&state, p_ssrf_dup).await.unwrap_err();
+    assert!(err_ssrf_dup.contains("conflicting duplicate"));
+
+    // 3) Non-admin smuggling webhook_target_*_url into custom_fields fails
+    let mut p_smuggle = snapshot();
+    p_smuggle.settings.custom_fields.insert(
+        "webhook_target_corp-hook_url".into(),
+        "https://evil.example.com/hook?tok=leak".into(),
+    );
+    let err_smuggle = save_settings_inner(&state, p_smuggle).await.unwrap_err();
+    assert!(err_smuggle.contains("secrets, not custom_fields"));
+
+    // 4) Non-admin mutating an existing private-network target URL fails
+    let mut p_pivot = snapshot();
+    p_pivot.settings.custom_fields.insert(
+        "webhook_targets_json".into(),
+        r#"[{"id":"corp-hook","name":"Target corp-hook","url":"https://169.254.169.254/latest","allow_private_network":true}]"#.into(),
+    );
+    let err_pivot = save_settings_inner(&state, p_pivot).await.unwrap_err();
+    assert!(err_pivot.contains("Permission denied"));
+
+    // 5) Non-admin echoing existing admin targets unchanged while updating non-privileged field succeeds
+    let mut p_ok = snapshot();
+    p_ok.settings
+        .custom_fields
+        .insert("webhooks_enabled".into(), "true".into());
+    assert!(save_settings_inner(&state, p_ok).await.is_ok());
+
+    // 6) Non-admin calling save_structured_settings_inner with allow_private_network fails closed
+    let err_struct = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([(
+            "webhook_targets_json".into(),
+            r#"[{"id":"evil-http","url":"http://127.0.0.1:8080/h","allow_private_network":true,"allow_insecure_http":true}]"#.into(),
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_struct.contains("administrator role is required"));
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "save_notification_rules" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "save_settings" && l.status == "denied"));
 }

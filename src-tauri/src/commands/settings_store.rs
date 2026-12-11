@@ -1,6 +1,6 @@
 //! Structured profile settings commands with fail-closed RBAC on database/policy keys,
 //! administrator-locked setting enforcement (including empty locked values), TLS-validated
-//! DSN checks, and redacted forensic audit logging.
+//! DSN checks, canonical lowercase key normalization, and redacted forensic audit logging.
 
 pub use crate::commands::ui_prefs::*;
 
@@ -10,10 +10,14 @@ use crate::commands::rbac::{
     is_caller_admin, is_privileged_setting_key, redacted_audit_log, require_admin,
     resolve_verified_identity,
 };
-use crate::hydration::{apply_effective_to_runtime, build_sanitized_settings};
-use crate::state::{
-    persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
+pub(crate) use crate::commands::settings_store_guard::{
+    apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_clear_keys,
+    canonicalize_incoming_updates, canonicalize_profile_map, effective_values_for_diff,
+    load_profile_pair_db_rows, map_db_config_changed, map_privileged_differs,
+    merge_runtime_baseline, reject_locked_overrides, validate_postgres_dsn_in_map,
 };
+use crate::hydration::build_sanitized_settings;
+use crate::state::AppState;
 use serde::Serialize;
 use soclens_core::settings_specs::{
     validate_verify_ssl_setting_value, SanitizedSettingItem, SettingCategoryInfo,
@@ -24,7 +28,7 @@ use soclens_secrets::legacy_settings::{
     default_local_keyfile_path, load_settings_from_path, save_original_settings_store,
 };
 use soclens_storage::admin_settings_repo::{
-    list_user_credential_summaries, load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    list_user_credential_summaries, load_effective_admin_policy_rows_with_key,
 };
 use soclens_storage::{audit_repo, DbPool};
 use std::collections::{HashMap, HashSet};
@@ -43,133 +47,6 @@ pub struct StructuredSettingsPayload {
     pub db_controlled_count: usize,
     pub db_backend: String,
     pub user_credentials: Vec<UserCredentialSummary>,
-}
-
-pub(crate) fn build_locked_value_map(
-    db_rows: &[AdminControlledSettingRow],
-) -> HashMap<String, String> {
-    let mut locked = HashMap::new();
-    for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
-        let key_lc = row.key.trim().to_ascii_lowercase();
-        if !key_lc.is_empty() {
-            locked.insert(key_lc, row.value_text.trim().to_string());
-        }
-    }
-    locked
-}
-
-fn map_privileged_differs(
-    current: &HashMap<String, String>,
-    incoming: &HashMap<String, String>,
-) -> bool {
-    let mut keys: HashSet<String> = HashSet::new();
-    for k in current.keys().chain(incoming.keys()) {
-        if is_privileged_setting_key(k) {
-            keys.insert(k.trim().to_ascii_lowercase());
-        }
-    }
-    for k in keys {
-        let cur = current
-            .iter()
-            .find(|(ck, _)| ck.trim().eq_ignore_ascii_case(&k))
-            .map(|(_, v)| v.trim())
-            .unwrap_or("");
-        let inc = incoming
-            .iter()
-            .find(|(ik, _)| ik.trim().eq_ignore_ascii_case(&k))
-            .map(|(_, v)| v.trim())
-            .unwrap_or("");
-        if inc != "********" && cur != inc {
-            return true;
-        }
-    }
-    false
-}
-
-fn map_db_config_changed(
-    current: &HashMap<String, String>,
-    incoming: &HashMap<String, String>,
-) -> bool {
-    for key in ["db_backend", "db_dsn"] {
-        let cur = current.get(key).map(|s| s.trim()).unwrap_or("");
-        let inc = incoming.get(key).map(|s| s.trim()).unwrap_or("");
-        if inc != "********" && cur != inc {
-            return true;
-        }
-    }
-    false
-}
-
-fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Result<(), String> {
-    let is_pg = map
-        .get("db_backend")
-        .map(|s| s.trim().eq_ignore_ascii_case("postgres"))
-        .unwrap_or(false);
-    if is_pg {
-        if let Some(raw_dsn) = map
-            .get("db_dsn")
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "********")
-        {
-            validate_postgres_dsn(raw_dsn)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn reject_locked_overrides(
-    state: &AppState,
-    actor: &str,
-    action: &str,
-    incoming: &HashMap<String, String>,
-    clear_keys: &[String],
-    locked_map: &HashMap<String, String>,
-) -> Result<(), String> {
-    for k in clear_keys {
-        let clean = k.trim();
-        if locked_map.contains_key(&clean.to_ascii_lowercase()) {
-            let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
-                &redacted_audit_log(
-                    actor,
-                    action,
-                    clean,
-                    "denied",
-                    &format!("Non-admin attempted to clear locked setting `{clean}`"),
-                ),
-            )
-            .await;
-            return Err(format!(
-                "Permission denied: setting `{clean}` is locked by administrator policy."
-            ));
-        }
-    }
-    for (k, v) in incoming {
-        let key = k.trim();
-        let trimmed = v.trim();
-        if key.is_empty() || trimmed == "********" {
-            continue;
-        }
-        if let Some(locked_val) = locked_map.get(&key.to_ascii_lowercase()) {
-            if trimmed != locked_val.as_str() {
-                let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
-                    &redacted_audit_log(
-                        actor,
-                        action,
-                        key,
-                        "denied",
-                        &format!("Non-admin attempted to override locked setting `{key}`"),
-                    ),
-                )
-                .await;
-                return Err(format!(
-                    "Permission denied: setting `{key}` is locked by administrator policy."
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub async fn get_structured_settings_inner(
@@ -192,15 +69,19 @@ pub async fn get_structured_settings_inner(
         .filter(|s| !s.is_empty())
         .unwrap_or(&store.active_profile)
         .to_string();
-    let prof_map = store.profiles.get(&target).cloned().unwrap_or_default();
+    let prof_map =
+        canonicalize_profile_map(&store.profiles.get(&target).cloned().unwrap_or_default());
     let mut profiles: Vec<String> = store.profiles.keys().cloned().collect();
     profiles.sort();
 
     let admin_key = state.admin_key_clone();
-    let db_rows =
-        load_effective_admin_rows_with_key(&state.storage.pool, Some(&target), admin_key.as_ref())
-            .await
-            .unwrap_or_default();
+    let db_rows = load_effective_admin_policy_rows_with_key(
+        &state.storage.pool,
+        Some(&target),
+        admin_key.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     if target == store.active_profile {
         if let Ok(mut guard) = state.db_admin_rows.lock() {
             *guard = db_rows.clone();
@@ -263,129 +144,196 @@ pub async fn save_structured_settings_inner(
     };
 
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
-
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
-        &state.storage.pool,
-        Some(&target_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .unwrap_or_default();
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
+    let canon_updates = canonicalize_incoming_updates(&updates)?;
+    if canon_updates
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "save_structured_settings",
+                "soclens_analyst_id",
+                "denied",
+                "Attempted to persist reserved `system` analyst identity",
+            ),
+        )
+        .await;
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
     }
+    let canon_clear = canonicalize_clear_keys(&clear_keys);
+
+    let (active_profile_name, active_profile_map, existing_profile) = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let active_map = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&store.active_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let existing = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&target_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        (store.active_profile.clone(), active_map, existing)
+    };
+    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let (current_db_rows, db_rows) =
+        load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
+    let is_admin = is_caller_admin(state)?;
     let locked_map = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
-
-    let existing_profile = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
-            .profiles
-            .get(&target_profile)
-            .cloned()
-            .unwrap_or_default()
-    };
 
     if !is_admin {
         reject_locked_overrides(
             state,
             &actor,
             "save_structured_settings",
-            &updates,
-            &clear_keys,
+            &canon_updates,
+            &canon_clear,
             &locked_map,
         )
         .await?;
     }
 
-    let mut mutates_privileged = false;
+    let mut canonical_grafana_instances: Option<String> = None;
+    let mut canonical_webhook_targets: Option<String> = None;
+    let mut canonical_webhook_rules: Option<String> = None;
+    let mut direct_priv_mutation = false;
     let mut db_keys_changed = false;
-    for k in &clear_keys {
-        let clean = k.trim();
-        if is_privileged_setting_key(clean)
-            && existing_profile
-                .get(clean)
+    let runtime_baseline = merge_runtime_baseline(&existing_profile, &runtime_settings);
+
+    for k in &canon_clear {
+        if is_privileged_setting_key(k)
+            && (existing_profile
+                .get(k)
                 .is_some_and(|v| !v.trim().is_empty())
+                || runtime_baseline
+                    .get(k)
+                    .is_some_and(|v| !v.trim().is_empty()))
         {
-            mutates_privileged = true;
-            if clean.eq_ignore_ascii_case("db_backend") || clean.eq_ignore_ascii_case("db_dsn") {
+            direct_priv_mutation = true;
+            if k == "db_backend" || k == "db_dsn" {
                 db_keys_changed = true;
             }
         }
     }
-    let mut canonical_grafana_instances: Option<String> = None;
-    for (k, v) in &updates {
-        let key = k.trim();
-        let trimmed = v.trim();
+    for (key, trimmed) in &canon_updates {
         if trimmed == "********" {
             continue;
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
-        if key.eq_ignore_ascii_case("grafana_instances_json") && !trimmed.is_empty() {
+        if key == "grafana_instances_json" && !trimmed.is_empty() {
             let canonical =
                 soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
                     .map_err(|e| format!("Validation error: {e}"))?;
             canonical_grafana_instances = Some(canonical);
         }
+        if key == "webhook_targets_json" && !trimmed.is_empty() {
+            let canonical =
+                soclens_connectors::webhooks::canonicalize_webhook_targets_json(trimmed)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            canonical_webhook_targets = Some(canonical);
+        }
+        if key == "webhook_rules_json" && !trimmed.is_empty() {
+            let validated = soclens_connectors::webhooks::validate_notification_rules_json(trimmed)
+                .map_err(|e| format!("Validation error: {e}"))?;
+            let canonical = if validated.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(&validated).map_err(|e| e.to_string())?
+            };
+            canonical_webhook_rules = Some(canonical);
+        }
         if is_privileged_setting_key(key) {
-            let cur = existing_profile.get(key).map(|s| s.trim()).unwrap_or("");
-            if cur != trimmed {
-                mutates_privileged = true;
-                if key.eq_ignore_ascii_case("db_backend") || key.eq_ignore_ascii_case("db_dsn") {
+            let cur_prof = existing_profile.get(key).map(|s| s.trim()).unwrap_or("");
+            let cur_rt = runtime_baseline.get(key).map(|s| s.trim()).unwrap_or("");
+            if cur_prof != trimmed || cur_rt != trimmed {
+                direct_priv_mutation = true;
+                if key == "db_backend" || key == "db_dsn" {
                     db_keys_changed = true;
                 }
             }
         }
     }
+
+    let mut effective_cleared: Vec<String> = canon_clear
+        .iter()
+        .filter(|k| !locked_db_keys.contains(*k))
+        .cloned()
+        .collect();
+    let mut candidate = existing_profile.clone();
+    for clean in &canon_clear {
+        if !locked_db_keys.contains(clean) {
+            candidate.remove(clean);
+        }
+    }
+    for (key, trimmed) in &canon_updates {
+        if trimmed == "********" || locked_db_keys.contains(key) {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if candidate.remove(key).is_some() {
+                effective_cleared.push(key.clone());
+            }
+        } else if key == "grafana_instances_json" {
+            let canonical = canonical_grafana_instances.as_deref().unwrap_or("").trim();
+            if canonical.is_empty() {
+                if candidate.remove(key).is_some() {
+                    effective_cleared.push(key.clone());
+                }
+            } else {
+                candidate.insert(key.clone(), canonical.to_string());
+            }
+        } else if key == "webhook_targets_json" {
+            let canonical = canonical_webhook_targets.as_deref().unwrap_or("").trim();
+            if canonical.is_empty() {
+                if candidate.remove(key).is_some() {
+                    effective_cleared.push(key.clone());
+                }
+            } else {
+                candidate.insert(key.clone(), canonical.to_string());
+            }
+        } else if key == "webhook_rules_json" {
+            let canonical = canonical_webhook_rules.as_deref().unwrap_or("").trim();
+            if canonical.is_empty() {
+                if candidate.remove(key).is_some() {
+                    effective_cleared.push(key.clone());
+                }
+            } else {
+                candidate.insert(key.clone(), canonical.to_string());
+            }
+        } else {
+            candidate.insert(key.clone(), trimmed.clone());
+        }
+    }
+
+    let before_baseline = merge_runtime_baseline(&active_profile_map, &runtime_settings);
+    let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
+    let after_effective = effective_values_for_diff(&candidate, &db_rows);
+
+    let mutates_privileged = direct_priv_mutation
+        || map_privileged_differs(&existing_profile, &candidate)
+        || map_privileged_differs(&before_effective, &after_effective);
+    db_keys_changed = db_keys_changed
+        || map_db_config_changed(&existing_profile, &candidate)
+        || map_db_config_changed(&active_profile_map, &candidate);
+
     if mutates_privileged {
         let _ = require_admin(state, "save_structured_settings").await?;
     }
-
-    let mut effective_cleared: Vec<String> = clear_keys
-        .iter()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty() && !locked_db_keys.contains(&k.to_ascii_lowercase()))
-        .collect();
+    validate_postgres_dsn_in_map(&candidate)?;
 
     let (active_map, new_summary) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut candidate = store
-            .profiles
-            .get(&target_profile)
-            .cloned()
-            .unwrap_or_default();
-        for k in &clear_keys {
-            let clean = k.trim();
-            if !locked_db_keys.contains(&clean.to_ascii_lowercase()) {
-                candidate.remove(clean);
-            }
-        }
-        for (k, v) in &updates {
-            let key = k.trim();
-            let trimmed = v.trim();
-            if trimmed == "********" || locked_db_keys.contains(&key.to_ascii_lowercase()) {
-                continue;
-            }
-            if trimmed.is_empty() {
-                if candidate.remove(key).is_some() {
-                    effective_cleared.push(key.to_string());
-                }
-            } else if key.eq_ignore_ascii_case("grafana_instances_json") {
-                let canonical = canonical_grafana_instances.as_deref().unwrap_or("").trim();
-                if canonical.is_empty() {
-                    if candidate.remove(key).is_some() {
-                        effective_cleared.push(key.to_string());
-                    }
-                } else {
-                    candidate.insert(key.to_string(), canonical.to_string());
-                }
-            } else {
-                candidate.insert(key.to_string(), trimmed.to_string());
-            }
-        }
-        validate_postgres_dsn_in_map(&candidate)?;
         store
             .profiles
             .insert(target_profile.clone(), candidate.clone());
@@ -397,37 +345,20 @@ pub async fn save_structured_settings_inner(
         };
         (candidate, summary)
     };
-
     if let Some(summary) = new_summary {
         if let Ok(mut es) = state.encryption_summary.lock() {
             *es = summary;
         }
     }
-
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        apply_effective_to_runtime(
-            &active_map,
-            &db_rows,
-            &effective_cleared,
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut p,
-            &mut pol,
-        );
-    }
-    state.invalidate_es_schema_cache();
-    persist_runtime_settings_kv(state).await?;
-    if db_keys_changed {
-        sync_db_backend_file(&state.workspace_dir, &active_map)?;
-    }
-    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    apply_profile_runtime_and_sync(
+        state,
+        &active_map,
+        &db_rows,
+        &effective_cleared,
+        db_keys_changed,
+        false,
+    )
+    .await?;
 
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
@@ -438,7 +369,7 @@ pub async fn save_structured_settings_inner(
             "ok",
             &format!(
                 "Saved {} setting update(s) and {} cleared key(s) (privileged={mutates_privileged})",
-                updates.len(),
+                canon_updates.len(),
                 effective_cleared.len()
             ),
         ),
@@ -468,28 +399,53 @@ pub async fn switch_or_create_profile_inner(
         return Err("Profile name cannot be empty.".into());
     }
     let actor = resolve_verified_identity(state)?.analyst_id;
+
+    let (active_profile_name, current_map, target_map) = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let cur = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&store.active_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let tgt = canonicalize_profile_map(&store.profiles.get(clean).cloned().unwrap_or_default());
+        (store.active_profile.clone(), cur, tgt)
+    };
+    if target_map
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "switch_or_create_profile",
+                "soclens_analyst_id",
+                "denied",
+                "Attempted to switch to profile with reserved `system` analyst identity",
+            ),
+        )
+        .await;
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
+    }
+    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let (current_db_rows, db_rows) =
+        load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
     let is_admin = is_caller_admin(state)?;
 
-    let (current_map, target_map) = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let cur = store
-            .profiles
-            .get(&store.active_profile)
-            .cloned()
-            .unwrap_or_default();
-        let tgt = store.profiles.get(clean).cloned().unwrap_or_default();
-        (cur, tgt)
-    };
+    let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
+    let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
+    let after_effective = effective_values_for_diff(&target_map, &db_rows);
 
-    if map_privileged_differs(&current_map, &target_map) {
+    if map_privileged_differs(&current_map, &target_map)
+        || map_privileged_differs(&before_effective, &after_effective)
+    {
         let _ = require_admin(state, "switch_or_create_profile").await?;
     }
-
-    let admin_key = state.admin_key_clone();
-    let db_rows =
-        load_effective_admin_rows_with_key(&state.storage.pool, Some(clean), admin_key.as_ref())
-            .await
-            .unwrap_or_default();
     if !is_admin {
         let locked_map = build_locked_value_map(&db_rows);
         reject_locked_overrides(
@@ -506,41 +462,24 @@ pub async fn switch_or_create_profile_inner(
 
     let active_map = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let map = store.profiles.entry(clean.to_string()).or_default().clone();
+        let map = canonicalize_profile_map(store.profiles.entry(clean.to_string()).or_default());
+        store.profiles.insert(clean.to_string(), map.clone());
         store.active_profile = clean.to_string();
         if persist_settings_file {
             let _ = save_original_settings_store(&store);
         }
         map
     };
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
-    }
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        apply_effective_to_runtime(
-            &active_map,
-            &db_rows,
-            &[],
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut p,
-            &mut pol,
-        );
-    }
-    state.invalidate_es_schema_cache();
-    persist_runtime_settings_kv(state).await?;
-    if map_db_config_changed(&current_map, &active_map) {
-        sync_db_backend_file(&state.workspace_dir, &active_map)?;
-    }
-    state.clear_pam_secrets();
-    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    apply_profile_runtime_and_sync(
+        state,
+        &active_map,
+        &db_rows,
+        &[],
+        map_db_config_changed(&current_map, &active_map),
+        true,
+    )
+    .await?;
+
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -569,11 +508,33 @@ pub async fn import_settings_from_path_inner(
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
     let canonical_path = validate_settings_import_file(state, &path)?;
     let keyfile = default_local_keyfile_path();
-    let (imported, summary) =
+    let (mut imported, summary) =
         load_settings_from_path(&canonical_path, &keyfile, None).map_err(|e| e.to_string())?;
+    for prof_map in imported.profiles.values_mut() {
+        *prof_map = canonicalize_profile_map(prof_map);
+        prof_map.retain(|_, v| v.trim() != "********");
+        if prof_map
+            .get("soclens_analyst_id")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+        {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "import_settings_from_path",
+                    "soclens_analyst_id",
+                    "denied",
+                    "Imported profile contains reserved `system` analyst identity",
+                ),
+            )
+            .await;
+            return Err(
+                "Permission denied: reserved identity `system` cannot be impersonated.".into(),
+            );
+        }
+    }
     let active_profile = imported.active_profile.clone();
     let active_map = imported
         .profiles
@@ -581,27 +542,34 @@ pub async fn import_settings_from_path_inner(
         .cloned()
         .unwrap_or_default();
 
-    let current_map = {
+    let (current_profile_name, current_map) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
-            .profiles
-            .get(&store.active_profile)
-            .cloned()
-            .unwrap_or_default()
+        let map = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&store.active_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        (store.active_profile.clone(), map)
     };
+    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let (current_db_rows, db_rows) =
+        load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
+    let is_admin = is_caller_admin(state)?;
 
-    if map_privileged_differs(&current_map, &active_map) {
+    let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
+    let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
+    let after_effective = effective_values_for_diff(&active_map, &db_rows);
+
+    if map_privileged_differs(&current_map, &active_map)
+        || map_privileged_differs(&before_effective, &after_effective)
+    {
         let _ = require_admin(state, "import_settings_from_path").await?;
     }
-
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
-        &state.storage.pool,
-        Some(&active_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .unwrap_or_default();
     if !is_admin {
         let locked_map = build_locked_value_map(&db_rows);
         reject_locked_overrides(
@@ -626,33 +594,16 @@ pub async fn import_settings_from_path_inner(
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = summary;
     }
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
-    }
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        apply_effective_to_runtime(
-            &active_map,
-            &db_rows,
-            &[],
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut p,
-            &mut pol,
-        );
-    }
-    state.invalidate_es_schema_cache();
-    persist_runtime_settings_kv(state).await?;
-    if map_db_config_changed(&current_map, &active_map) {
-        sync_db_backend_file(&state.workspace_dir, &active_map)?;
-    }
-    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    apply_profile_runtime_and_sync(
+        state,
+        &active_map,
+        &db_rows,
+        &[],
+        map_db_config_changed(&current_map, &active_map),
+        false,
+    )
+    .await?;
+
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(

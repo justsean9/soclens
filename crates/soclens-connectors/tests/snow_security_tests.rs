@@ -266,4 +266,63 @@ async fn medium5_and_low7_scrub_auth_tokens_in_errors_and_encode_nav_urls() {
     )));
     assert!(!parsed.url.contains("&uri="));
     assert!(!parsed.url.contains('#'));
+
+    // LOW-1: build_snow_record_url fails closed on disallowed table names
+    for bad_tbl in [
+        "sys_user",
+        "../incident",
+        "incident&uri=javascript:alert(1)",
+    ] {
+        let bad_parsed = parse_servicenow_incident(&evil_row, bad_tbl, URL);
+        assert!(
+            bad_parsed.url.is_empty(),
+            "expected empty URL for disallowed table {bad_tbl:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn low1_create_record_rejects_invalid_scale_digits_before_http() {
+    let c_case = ServiceNowConnector::new(cfg_oauth("sn_customerservice_case"));
+    let c_ritm = ServiceNowConnector::new(cfg_oauth("sc_req_item"));
+    let m = MockJsonTransport::new();
+
+    for bad_val in ["0", "6", "99", "high", "1;DROP"] {
+        let bad_impact = ServiceNowCreateRecordRequest {
+            table: Some("sn_customerservice_case".into()),
+            short_description: "Test impact".into(),
+            impact: Some(bad_val.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            c_case.create_record_with(&m, &bad_impact).await,
+            Err(ConnectorError::GuardBlocked(_))
+        ));
+
+        let bad_urgency = ServiceNowCreateRecordRequest {
+            table: Some("incident".into()),
+            short_description: "Test urgency".into(),
+            urgency: Some(bad_val.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            c_case.create_record_with(&m, &bad_urgency).await,
+            Err(ConnectorError::GuardBlocked(_))
+        ));
+
+        let bad_priority = ServiceNowCreateRecordRequest {
+            table: Some("sc_req_item".into()),
+            short_description: "Test priority".into(),
+            priority: Some(bad_val.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            c_ritm.create_record_with(&m, &bad_priority).await,
+            Err(ConnectorError::GuardBlocked(_))
+        ));
+    }
+    assert!(
+        m.recorded_requests().is_empty(),
+        "invalid scale digits must be rejected before any network call"
+    );
 }

@@ -1,4 +1,5 @@
 use crate::ast::{ConditionExpr, FieldMatch, SelectionDef, SigmaModifier, SigmaRule, SigmaScalar};
+use crate::modifiers::{encode_base64_variants, expand_windash};
 use crate::pipelines::{map_field_for_pipeline, SigmaConversionProfile};
 use crate::{validate_field_identifier, SigmaError};
 
@@ -140,23 +141,92 @@ fn render_fm(fm: &FieldMatch, profile: &SigmaConversionProfile) -> Result<String
     );
     let field = validate_field_identifier(&mapped)?;
     let is_contains = fm.modifiers.contains(&SigmaModifier::Contains);
+    let is_starts = fm.modifiers.contains(&SigmaModifier::StartsWith);
+    let is_ends = fm.modifiers.contains(&SigmaModifier::EndsWith);
     let is_re = fm.modifiers.contains(&SigmaModifier::Re);
+    let is_cidr = fm.modifiers.contains(&SigmaModifier::Cidr);
+    let is_b64 = fm.modifiers.contains(&SigmaModifier::Base64);
+    let is_b64off = fm.modifiers.contains(&SigmaModifier::Base64Offset);
+    let is_windash = fm.modifiers.contains(&SigmaModifier::Windash);
+    let is_exists = fm.modifiers.contains(&SigmaModifier::Exists);
     let is_all = fm.modifiers.contains(&SigmaModifier::All);
+    let is_ci = fm.modifiers.contains(&SigmaModifier::CaseInsensitive);
+    let cmp_op = if fm.modifiers.contains(&SigmaModifier::Gt) {
+        Some(">")
+    } else if fm.modifiers.contains(&SigmaModifier::Gte) {
+        Some(">=")
+    } else if fm.modifiers.contains(&SigmaModifier::Lt) {
+        Some("<")
+    } else if fm.modifiers.contains(&SigmaModifier::Lte) {
+        Some("<=")
+    } else {
+        None
+    };
 
-    let terms: Vec<String> = fm
-        .values
-        .iter()
-        .map(|v| {
-            let s = escape_s1ql_str(&scalar_str(v));
-            if is_re {
-                format!("{field} matches \"{s}\"")
-            } else if is_contains {
-                format!("{field} contains cis \"{s}\"")
-            } else {
-                format!("{field} = \"{s}\"")
+    if is_exists {
+        let want = matches!(fm.values.first(), Some(SigmaScalar::Bool(true)));
+        return Ok(if want {
+            format!("{field} exists")
+        } else {
+            format!("NOT ({field} exists)")
+        });
+    }
+
+    let mut terms = Vec::new();
+    for v in &fm.values {
+        if matches!(v, SigmaScalar::Null) {
+            terms.push(format!("NOT ({field} exists)"));
+            continue;
+        }
+        let raw = scalar_str(v);
+        if is_re {
+            terms.push(format!("{field} matches \"{}\"", escape_s1ql_str(&raw)));
+            continue;
+        }
+        if is_cidr {
+            terms.push(format!("{field} in cidr (\"{}\")", escape_s1ql_str(&raw)));
+            continue;
+        }
+        if let Some(op) = cmp_op {
+            match v {
+                SigmaScalar::Int(i) => terms.push(format!("{field} {op} {i}")),
+                SigmaScalar::Float(f) => terms.push(format!("{field} {op} {f}")),
+                _ => terms.push(format!("{field} {op} \"{}\"", escape_s1ql_str(&raw))),
             }
-        })
-        .collect();
+            continue;
+        }
+
+        let mut expanded = if is_windash {
+            expand_windash(&raw)
+        } else {
+            vec![raw]
+        };
+        if is_b64 || is_b64off {
+            expanded = expanded
+                .into_iter()
+                .flat_map(|item| encode_base64_variants(&item, is_b64off))
+                .collect();
+        }
+
+        for item in expanded {
+            let s = escape_s1ql_str(&item);
+            if is_b64 || is_b64off {
+                if is_ci {
+                    terms.push(format!("{field} contains cis \"{s}\""));
+                } else {
+                    terms.push(format!("{field} contains \"{s}\""));
+                }
+            } else if is_contains {
+                terms.push(format!("{field} contains cis \"{s}\""));
+            } else if is_starts {
+                terms.push(format!("{field} startswith cis \"{s}\""));
+            } else if is_ends {
+                terms.push(format!("{field} endswith cis \"{s}\""));
+            } else {
+                terms.push(format!("{field} = \"{s}\""));
+            }
+        }
+    }
 
     if terms.is_empty() {
         Ok("true".into())

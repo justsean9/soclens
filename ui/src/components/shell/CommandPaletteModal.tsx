@@ -13,11 +13,13 @@ import {
 
 interface Props {
   open: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onSelectView: (v: ViewId) => void;
   onSelectTheme: (themeId: string) => void;
   onToggleKillSwitch: () => void;
   onSyncQueue: () => void;
+  onRefreshWorkspace?: () => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomReset?: () => void;
@@ -27,11 +29,13 @@ interface Props {
 
 export function CommandPaletteModal({
   open,
+  isAdmin = false,
   onClose,
   onSelectView,
   onSelectTheme,
   onToggleKillSwitch,
   onSyncQueue,
+  onRefreshWorkspace,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -77,12 +81,19 @@ export function CommandPaletteModal({
 
         <CommandSeparator />
         <CommandGroup heading="Actions">
-          <CommandItem onSelect={() => runAndClose(onToggleKillSwitch)}>
-            <span>Action: Toggle Emergency AI Kill Switch</span>
-          </CommandItem>
+          {isAdmin && (
+            <CommandItem onSelect={() => runAndClose(onToggleKillSwitch)}>
+              <span>Action: Toggle Emergency AI Kill Switch</span>
+            </CommandItem>
+          )}
           <CommandItem onSelect={() => runAndClose(onSyncQueue)}>
             <span>Action: Sync Connectors Queue Now</span>
           </CommandItem>
+          {onRefreshWorkspace && (
+            <CommandItem onSelect={() => runAndClose(onRefreshWorkspace)}>
+              <span>Action: Refresh Workspace &amp; Re-hydrate Settings</span>
+            </CommandItem>
+          )}
           {onZoomIn && (
             <CommandItem onSelect={() => runAndClose(onZoomIn)}>
               <span>Display: Zoom In</span>

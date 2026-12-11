@@ -272,7 +272,7 @@ export function SettingsView({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* Top Toolbar */}
-      <div className="space-y-2 border-b border-border bg-header px-4 py-2.5">
+      <div className="space-y-2 border-b border-border/60 bg-header px-4 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <strong className="text-xs font-bold text-bright">User Settings</strong>
@@ -431,7 +431,7 @@ export function SettingsView({
         />
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          <Card className="sl-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3.5 py-2.5">
             <div className="text-[11px] text-muted-foreground">
               Store: <code className="font-mono text-foreground">{data.settings_path}</code> •{" "}
               {data.encryption_summary}
@@ -461,7 +461,7 @@ export function SettingsView({
                 Import settings.json
               </Button>
             </div>
-          </Card>
+          </div>
 
           {statusMsg && (
             <Badge variant="default" className="px-3 py-1 text-xs">

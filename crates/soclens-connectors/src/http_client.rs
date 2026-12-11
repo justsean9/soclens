@@ -56,7 +56,7 @@ pub fn build_http_client(
     build_http_client_with_timeout(verify_ssl, ca_bundle_path, 30)
 }
 
-fn configure_client_builder(
+pub(crate) fn configure_client_builder(
     verify_ssl: bool,
     ca_bundle_path: Option<&str>,
     https_proxy: Option<&str>,
@@ -198,8 +198,11 @@ fn is_public_ipv4(v4: Ipv4Addr) -> bool {
         || o[0] == 0
         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
         || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)
         || (o[0] == 198 && (o[1] & 0xfe) == 18)
-        || o[0] >= 240;
+        || o[0] >= 240
+        // Azure WireServer / host metadata endpoint
+        || o == [168, 63, 129, 16];
     !non_public
 }
 
@@ -214,8 +217,12 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
     let is_ula = (seg[0] & 0xfe00) == 0xfc00;
     let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
     let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
-    let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
+    let is_doc =
+        (seg[0] == 0x2001 && seg[1] == 0x0db8) || (seg[0] == 0x3fff && (seg[1] & 0xf000) == 0x0000);
     let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+    let is_benchmarking = seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0x0000;
+    let is_orchid = seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0010;
+    let is_orchid_v2 = seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0020;
     let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
     let is_nat64_well_known = seg[0] == 0x0064
         && seg[1] == 0xff9b
@@ -224,10 +231,8 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         && seg[4] == 0
         && seg[5] == 0;
     let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
-    let is_non_public_6to4 = seg[0] == 0x2002 && {
-        let embedded = Ipv4Addr::from((u32::from(seg[1]) << 16) | u32::from(seg[2]));
-        !is_public_ipv4(embedded)
-    };
+    // Reject all 6to4 (2002::/16, deprecated RFC 7526) to prevent IPv4 CIDR bypass.
+    let is_6to4 = seg[0] == 0x2002;
 
     !(v6.is_unspecified()
         || v6.is_loopback()
@@ -237,10 +242,13 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         || is_site_local
         || is_doc
         || is_teredo
+        || is_benchmarking
+        || is_orchid
+        || is_orchid_v2
         || is_discard
         || is_nat64_well_known
         || is_nat64_local
-        || is_non_public_6to4)
+        || is_6to4)
 }
 
 /// Returns `true` strictly for globally routable public IPv4/IPv6 addresses.
@@ -286,6 +294,17 @@ fn extract_raw_url_authority_host(raw_url: &str) -> Option<&str> {
     } else {
         Some(host_port.split(':').next().unwrap_or(host_port))
     }
+}
+
+pub(crate) fn is_obfuscated_ipv4_url_host(raw_url: &str) -> bool {
+    extract_raw_url_authority_host(raw_url).is_some_and(|raw_host| {
+        let bare = raw_host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.');
+        !bare.is_empty() && has_leading_zero_numeric_label(bare)
+    })
 }
 
 fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
@@ -448,6 +467,11 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
         return Err(ConnectorError::GuardBlocked(format!(
             "Public HTTPS URL exceeds {MAX_URL_LEN} characters."
         )));
+    }
+    if is_obfuscated_ipv4_url_host(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "URL uses a disallowed obfuscated or non-canonical numeric IP address.".into(),
+        ));
     }
     let parsed = Url::parse(trimmed)
         .map_err(|e| ConnectorError::GuardBlocked(format!("Invalid URL: {e}")))?;
@@ -684,6 +708,7 @@ mod tests {
             "169.254.169.254",
             "100.64.0.1",
             "192.0.2.1",
+            "192.88.99.1",
             "198.51.100.1",
             "203.0.113.1",
             "::1",
@@ -691,13 +716,27 @@ mod tests {
             "fd12:3456::1",
             "fe80::1",
             "2001:db8::1",
+            "2001:2::1",
+            "2001:2:0:ffff::1",
+            "2001:10::1",
+            "2001:1f::1",
+            "2001:20::1",
+            "2001:2f::1",
+            "2002:0101:0101::1",
+            "2002:0808:0808::1",
+            "3fff::1",
+            "3fff:0fff::1",
             "::ffff:10.0.0.5",
             "::ffff:127.0.0.1",
+            "::ffff:192.88.99.1",
         ] {
             let ip: IpAddr = non_public.parse().unwrap();
             assert!(!is_public_ip(ip), "expected non-public: {non_public}");
         }
         assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+        assert!(is_public_ip("2001:2:1::1".parse().unwrap()));
+        assert!(is_public_ip("2001:30::1".parse().unwrap()));
+        assert!(is_public_ip("3fff:1000::1".parse().unwrap()));
         assert!(validate_and_encode_path_segment("../admin").is_err());
         assert!(validate_and_encode_path_segment("foo/bar").is_err());
         assert!(validate_and_encode_path_segment("foo?bar=1").is_err());

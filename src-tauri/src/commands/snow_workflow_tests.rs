@@ -486,18 +486,13 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
                 && l.target == target));
     }
 
-    // 5. Partial-failure transparency: SNOW succeeds, missing alert fails closeout -> still returns snow_number!
-    enq(
-        &mock,
-        HttpMethod::Post,
-        "/api/now/table/sn_customerservice_case",
-        201,
-        json!({ "result": { "sys_id": CASE_HEX, "number": "CS0099999" } }),
+    // 5. LOW-1 fail-closed: missing alert_id fails BEFORE creating any upstream ServiceNow ticket.
+    let mut missing_in = base_input("missing_alert_404", "sn_customerservice_case", "Missing");
+    missing_in.close_source = true;
+    let missing_err = run_esc(&st, missing_in, &mock).await.unwrap_err();
+    assert!(missing_err.contains("Not found"));
+    assert!(
+        mock.recorded_requests().is_empty(),
+        "missing alert_id must not issue any upstream ServiceNow POST request"
     );
-    let mut part_in = base_input("missing_alert_404", "sn_customerservice_case", "Partial");
-    part_in.close_source = true;
-    let partial = run_esc(&st, part_in, &mock).await.unwrap();
-    assert!(!partial.ok && partial.snow_ok && !partial.source_closed);
-    assert_eq!(partial.snow_number, "CS0099999");
-    assert!(partial.source_message.contains("Not found"));
 }

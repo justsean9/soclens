@@ -7,7 +7,7 @@ use soclens_secrets::legacy_settings::load_original_settings_store;
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
 use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
@@ -107,7 +107,7 @@ pub fn is_grafana_instance_secret_key(key: &str) -> bool {
 /// Return `true` when `key` is a dynamic per-target Webhook secret key
 /// (`webhook_target_<slug>_{auth_token,password,signing_secret,url}`).
 pub fn is_webhook_target_secret_key(key: &str) -> bool {
-    let trimmed = key.trim();
+    let trimmed = key.trim().to_ascii_lowercase();
     let Some(rest) = trimmed.strip_prefix("webhook_target_") else {
         return false;
     };
@@ -163,48 +163,53 @@ pub fn build_effective_profile(
 
     // 1. Seed with unlocked DB admin rows first so local overrides can win on unlocked keys.
     for row in db_admin_rows {
-        let key = row.key.trim();
+        let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
-        view.db_controlled_keys.insert(key.to_string());
+        view.db_controlled_keys.insert(key.clone());
         if row.locked_for_analysts {
-            view.locked_keys.insert(key.to_string());
+            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                view.locked_keys.insert(alias.to_ascii_lowercase());
+            }
+            view.locked_keys.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
             view.updated_by
-                .insert(key.to_string(), row.updated_by.trim().to_string());
+                .insert(key.clone(), row.updated_by.trim().to_string());
         }
         let val = row.value_text.trim();
         if !val.is_empty() {
-            view.values.insert(key.to_string(), val.to_string());
+            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key.to_string(), src.to_string());
+            view.sources.insert(key, src.to_string());
         }
     }
 
     // 2. Overlay local profile values for keys that are NOT locked by db_admin
     // (including locked rows whose administrator-enforced value is intentionally empty).
-    for (k, v) in local_profile {
-        let key = k.trim();
+    let mut local_entries: Vec<(&String, &String)> = local_profile.iter().collect();
+    local_entries.sort_by_key(|(a, _)| *a);
+    for (k, v) in local_entries {
+        let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
         if key.is_empty() || val.is_empty() {
             continue;
         }
-        if view.locked_keys.contains(key) {
+        if view.locked_keys.contains(&key) {
             continue;
         }
-        view.values.insert(key.to_string(), val.to_string());
+        view.values.insert(key.clone(), val.to_string());
         let src = if is_pam_reference(val) {
             "pam_ref"
         } else {
             "settings_file"
         };
-        view.sources.insert(key.to_string(), src.to_string());
+        view.sources.insert(key, src.to_string());
     }
 
     // 3. Re-assert locked db_admin values (including locked empty values) so local files
@@ -213,22 +218,25 @@ pub fn build_effective_profile(
         if !row.locked_for_analysts {
             continue;
         }
-        let key = row.key.trim();
+        let key = row.key.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
         }
         let val = row.value_text.trim();
         if val.is_empty() {
-            view.values.remove(key);
-            view.sources.insert(key.to_string(), "db_admin".to_string());
+            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                view.values.remove(&alias.to_ascii_lowercase());
+            }
+            view.values.remove(&key);
+            view.sources.insert(key, "db_admin".to_string());
         } else {
-            view.values.insert(key.to_string(), val.to_string());
+            view.values.insert(key.clone(), val.to_string());
             let src = if is_pam_reference(val) {
                 "pam_ref"
             } else {
                 "db_admin"
             };
-            view.sources.insert(key.to_string(), src.to_string());
+            view.sources.insert(key, src.to_string());
         }
     }
 
@@ -255,21 +263,22 @@ pub fn build_effective_profile(
     }
     // Also fill dynamic per-instance Grafana secret keys from vault/PAM, respecting locks.
     for (k, v) in vault_secrets {
-        let key = k.trim();
+        let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
         if val.is_empty()
-            || !is_dynamic_secret_key(key)
-            || view.locked_keys.contains(key)
-            || view.values.contains_key(key)
+            || !is_dynamic_secret_key(&key)
+            || view.locked_keys.contains(&key)
+            || view.values.contains_key(&key)
         {
             continue;
         }
-        view.values.insert(key.to_string(), val.to_string());
+        view.values.insert(key.clone(), val.to_string());
         let src = existing_secret_sources
-            .get(key)
+            .get(&key)
+            .or_else(|| existing_secret_sources.get(k.trim()))
             .cloned()
             .unwrap_or_else(|| "vault".to_string());
-        view.sources.insert(key.to_string(), src);
+        view.sources.insert(key, src);
     }
 
     view
@@ -465,11 +474,10 @@ pub fn apply_effective_to_runtime(
     // Never allow local clear_keys to clear keys currently supplied/locked by db_admin!
     let safe_cleared: Vec<String> = cleared_keys
         .iter()
-        .filter(|k| {
-            let clean = k.trim();
-            !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|clean| {
+            !clean.is_empty() && !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
         })
-        .cloned()
         .collect();
 
     if !eff.values.is_empty() || !safe_cleared.is_empty() {
@@ -482,7 +490,7 @@ pub fn apply_effective_to_runtime(
         secret_sources.insert(k, src);
     }
     for k in &safe_cleared {
-        secret_sources.remove(k.trim());
+        secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);
@@ -542,13 +550,13 @@ pub async fn rehydrate_state_from_storage(
     };
 
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_policy_rows_with_key(
         &storage.pool,
         Some(&active_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Failed to rehydrate administrator policy settings: {e}"))?;
 
     let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
     let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;

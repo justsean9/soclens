@@ -1,0 +1,305 @@
+/* Windows 98 Classic Retro Theme */
+[data-theme="retro-win98"] .sl-topbar,
+[data-theme="retro-win98"] .theme-preview-head {
+  background: linear-gradient(90deg, #000080, #0b6cb5);
+  color: #ffffff;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-brand-title {
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-win98-btn,
+[data-theme="retro-win98"] .sl-topbar .sl-pill,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab {
+  background: #d4d0c8;
+  color: #000000;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover {
+  background: #000080;
+  color: #ffffff;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active kbd,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover kbd,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab.active .sl-tab-badge,
+[data-theme="retro-win98"] .sl-topbar .sl-nav-tab:hover .sl-tab-badge {
+  background: #d4d0c8;
+  color: #000000;
+  border-color: #808080;
+}
+
+[data-theme="retro-win98"] .theme-preview-head .theme-preview-pill {
+  background: #d4d0c8;
+  color: #000000;
+  border: 1px solid #404040;
+}
+
+[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]),
+[data-theme="retro-win98"] .sl-card,
+[data-theme="retro-win98"] .theme-preview-frame {
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-theme="retro-win98"] .sl-table-surface {
+  background: #ffffff;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-theme="retro-win98"] .sl-btn-primary,
+[data-theme="retro-win98"] .theme-preview-btn {
+  background: #000080;
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] .sl-btn-danger {
+  background: #a80000;
+  color: #ffffff;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] input:not([type="checkbox"]),
+[data-theme="retro-win98"] textarea,
+[data-theme="retro-win98"] select,
+[data-theme="retro-win98"] [role="combobox"] {
+  background: #ffffff;
+  color: #000000;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] input[type="checkbox"],
+[data-theme="retro-win98"] input[type="checkbox"]:checked,
+[data-theme="retro-win98"] input[type="checkbox"]:indeterminate {
+  background-color: #ffffff;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] input[type="checkbox"]::after {
+  border-left-color: #000000;
+  border-bottom-color: #000000;
+}
+
+[data-theme="retro-win98"] input[type="checkbox"]:indeterminate::after {
+  background-color: #000000;
+}
+
+[data-theme="retro-win98"] table th {
+  background: #d4d0c8;
+  color: #000000;
+  border-top: 1px solid #ffffff;
+  border-left: 1px solid #ffffff;
+  border-right: 1px solid #808080;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] table th:hover {
+  background: #e4e1da;
+  color: #000000;
+}
+
+[data-theme="retro-win98"] [role="tablist"] {
+  background: #d4d0c8;
+  border-radius: 0;
+  border: 1px solid #808080;
+}
+
+[data-theme="retro-win98"] [role="tab"] {
+  background: #d4d0c8;
+  color: #000000;
+  border-radius: 0;
+  border-top: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] [role="tab"][data-state="active"] {
+  background: #f7f7f5;
+  color: #000080;
+  font-weight: 700;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+[data-theme="retro-win98"] :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid #000080;
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+/* CRT & Retro Compact Topbar + Phosphor Glow */
+[data-theme="retro-green-crt"] .sl-brand-title,
+[data-theme="retro-green-crt"] .sl-nav-tab.active {
+  text-shadow: 0 0 6px rgba(0, 255, 65, 0.55);
+}
+
+[data-theme="retro-amber-crt"] .sl-brand-title,
+[data-theme="retro-amber-crt"] .sl-nav-tab.active {
+  text-shadow: 0 0 6px rgba(255, 176, 0, 0.55);
+}
+
+[data-theme="retro-pipboy"] .sl-brand-title,
+[data-theme="retro-pipboy"] .sl-nav-tab.active,
+[data-theme="retro-pipboy"] h1,
+[data-theme="retro-pipboy"] h2,
+[data-theme="retro-pipboy"] h3 {
+  text-shadow: 0 0 8px rgba(27, 255, 128, 0.55);
+}
+
+[data-theme="retro-pipboy"] {
+  background-color: #071109;
+  color: #38ff91;
+}
+
+[data-theme="retro-pipboy"] .sl-topbar {
+  border-bottom-color: #1bff80;
+  box-shadow: 0 1px 10px rgba(27, 255, 128, 0.16);
+}
+
+[data-theme="retro-pipboy"] .sl-nav-tab.active {
+  border-color: #1bff80;
+  box-shadow: 0 0 8px rgba(27, 255, 128, 0.25);
+}
+
+[data-theme="retro-green-crt"] .sl-topbar,
+[data-theme="retro-amber-crt"] .sl-topbar,
+[data-theme="retro-dos-blue"] .sl-topbar,
+[data-theme="retro-c64"] .sl-topbar,
+[data-theme="retro-pipboy"] .sl-topbar {
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+[data-theme="retro-green-crt"] .sl-nav-tab,
+[data-theme="retro-amber-crt"] .sl-nav-tab,
+[data-theme="retro-dos-blue"] .sl-nav-tab,
+[data-theme="retro-c64"] .sl-nav-tab,
+[data-theme="retro-pipboy"] .sl-nav-tab {
+  padding: 3.5px 6px;
+  font-size: 10.6px;
+  gap: 4px;
+}
+
+[data-theme="retro-green-crt"] .sl-topbar kbd,
+[data-theme="retro-amber-crt"] .sl-topbar kbd,
+[data-theme="retro-dos-blue"] .sl-topbar kbd,
+[data-theme="retro-c64"] .sl-topbar kbd,
+[data-theme="retro-pipboy"] .sl-topbar kbd {
+  font-size: 8.8px;
+  padding: 0.5px 3.5px;
+}
+
+[data-theme="retro-green-crt"] :is(button, input, select, textarea, [role="button"], [role="tab"]):focus-visible,
+[data-theme="retro-amber-crt"] :is(button, input, select, textarea, [role="button"], [role="tab"]):focus-visible,
+[data-theme="retro-dos-blue"] :is(button, input, select, textarea, [role="button"], [role="tab"]):focus-visible,
+[data-theme="retro-c64"] :is(button, input, select, textarea, [role="button"], [role="tab"]):focus-visible,
+[data-theme="retro-pipboy"] :is(button, input, select, textarea, [role="button"], [role="tab"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* High Contrast Theme Structural & Focus Guarantees */
+[data-theme="high-contrast"] .sl-card,
+[data-theme="high-contrast"] .sl-table-surface {
+  border-color: var(--border);
+}
+
+[data-theme="high-contrast"] :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid #ffdf40;
+  outline-offset: 2px;
+}
+
+[data-theme="high-contrast"] input[type="checkbox"]:focus-visible {
+  outline: none;
+  border-color: #ffdf40;
+  box-shadow: 0 0 0 2px #000000, 0 0 0 4px #ffdf40;
+}
+
+/* Modern Light-Mode Contrast, Checkbox & Surface Elevation */
+[data-theme-mode="light"] input:not([type="checkbox"]),
+[data-theme-mode="light"] textarea,
+[data-theme-mode="light"] select,
+[data-theme-mode="light"] [role="combobox"] {
+  background: var(--bg-surface);
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) input[type="checkbox"] {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) input[type="checkbox"]:hover:not(:disabled):not(:checked) {
+  background-color: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) input[type="checkbox"]:checked,
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) input[type="checkbox"]:indeterminate {
+  background-color: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-card,
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-table-surface {
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme-mode="light"] table th {
+  color: var(--text);
+}
+
+[data-theme-mode="light"] [role="dialog"],
+[data-theme-mode="light"] .sl-popover {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme-mode="light"] .sl-floating-copilot,
+[data-theme-mode="light"] .sl-floating-pill {
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme="retro-win98"] .sl-floating-copilot,
+[data-theme="retro-win98"] .sl-floating-pill {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 0;
+  box-shadow: 2px 2px 0 #000000;
+}

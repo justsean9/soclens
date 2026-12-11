@@ -2,22 +2,36 @@
 //! locked-setting protection, and redacted forensic audit log helpers.
 
 use crate::commands::settings_db::SaveSettingsPayload;
-use crate::hydration::SECRET_KEY_PAIRS;
+use crate::commands::settings_store_guard::{merge_runtime_baseline, DEDICATED_RUNTIME_KEYS};
+use crate::hydration::{is_dynamic_secret_key, SECRET_KEY_PAIRS};
 use crate::state::AppState;
 use chrono::Utc;
+use soclens_connectors::webhooks::validate_webhook_targets_json;
 use soclens_core::identity::{resolve_analyst_identity, AnalystIdentity};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::is_secret_setting_key;
 use soclens_core::{ConnectorSettings, ForensicAuditLog};
 use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
 use soclens_storage::{audit_repo, DbPool};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use uuid::Uuid;
 
 pub const ADMIN_ANALYSTS_ENV: &str = "SOCLENS_ADMIN_ANALYSTS";
 pub const ADMIN_ANALYSTS_SETTING_KEY: &str = "soclens_admin_analysts";
 
+pub(crate) fn is_secret_store_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "db_dsn" | "postgres_url" | "llm_api_key")
+        || is_dynamic_secret_key(&lower)
+        || is_secret_setting_key(&lower)
+        || SECRET_KEY_PAIRS
+            .iter()
+            .any(|&(s, d)| s.eq_ignore_ascii_case(&lower) || d.eq_ignore_ascii_case(&lower))
+}
+
 /// Return `true` when `key` governs database connectivity, RBAC allowlists,
-/// tenant scoping, or AI learning policy and therefore requires administrator privilege.
+/// tenant scoping, containment guardrails, or AI learning policy and requires admin privilege.
 pub fn is_privileged_setting_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     if lower.starts_with("auto_") && lower.ends_with("_learning_enabled") {
@@ -27,6 +41,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
         lower.as_str(),
         "db_backend"
             | "db_dsn"
+            | "postgres_url"
             | "db_host"
             | "db_port"
             | "db_name"
@@ -42,6 +57,10 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "ai_kill_switch_active"
             | "disabled_tools"
             | "webhook_rules_json"
+            | "protected_blocklist_cidrs"
+            | "protected_email_domains"
+            | "max_ip_block_duration_days"
+            | "wazuh_allowed_active_response_commands"
     )
 }
 
@@ -53,17 +72,11 @@ pub enum CallerRole {
 
 #[derive(Debug, Clone)]
 pub struct RbacContext {
-    /// Immutable OS identity captured once at process startup.
     pub os_identity: AnalystIdentity,
-    /// Authenticated PostgreSQL session identity (`SELECT current_user`), when connected.
     pub db_session_user: Option<String>,
-    /// True when PostgreSQL confirmed this session holds superuser or `soclens_admin` membership.
     pub db_role_is_admin: bool,
-    /// Explicit lowercase admin analyst allowlist loaded from environment configuration.
     pub admin_analysts: HashSet<String>,
-    /// True in shared multi-user database mode (always true for PostgreSQL pools).
     pub shared_db_mode: bool,
-    /// Backend-only role override (never exposed via IPC).
     pub role_override: Option<CallerRole>,
 }
 
@@ -102,11 +115,6 @@ pub fn parse_admin_analysts_csv(raw: &str) -> HashSet<String> {
 }
 
 /// Resolve the active analyst identity without allowing spoofing in shared database mode.
-///
-/// - In shared PostgreSQL mode, user-editable `AppPreferences::manual_analyst_id` is ignored;
-///   identity comes exclusively from the verified DB session user or immutable OS identity.
-/// - In local SQLite mode, `manual_analyst_id` may be used for single-workstation workflows,
-///   but reserved `"system"` impersonation is always rejected.
 pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, String> {
     let rbac = state
         .rbac
@@ -181,18 +189,20 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     }
 
     let mut allowlist = rbac.admin_analysts;
-    if let Ok(rows) = state.db_admin_rows.lock() {
-        for row in rows.iter() {
-            if row.locked_for_analysts
-                && row
-                    .key
-                    .trim()
-                    .eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY)
-            {
-                allowlist.extend(parse_admin_analysts_csv(&row.value_text));
-            }
+    let Ok(rows) = state.db_admin_rows.lock() else {
+        return Ok(false);
+    };
+    for row in rows.iter() {
+        if row.locked_for_analysts
+            && row
+                .key
+                .trim()
+                .eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY)
+        {
+            allowlist.extend(parse_admin_analysts_csv(&row.value_text));
         }
     }
+    drop(rows);
 
     if !allowlist.is_empty() {
         return Ok(allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin));
@@ -202,8 +212,6 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
         return Ok(rbac.db_role_is_admin);
     }
 
-    // Local SQLite single-user workstation: only the unmodified local OS owner holds admin
-    // privilege; switching `manual_analyst_id` to another analyst identity drops admin privilege.
     let manual = state
         .preferences
         .lock()
@@ -238,11 +246,9 @@ pub fn redacted_audit_log(
 }
 
 /// Fail-closed administrator authorization guard for privileged IPC commands.
-/// Records a redacted forensic denial entry before returning an error on unauthorized callers.
 pub async fn require_admin(state: &AppState, action: &str) -> Result<String, String> {
     let identity = resolve_verified_identity(state)?;
-    let allowed = is_caller_admin(state)?;
-    if !allowed {
+    if !is_caller_admin(state)? {
         let _ = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
@@ -261,8 +267,39 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
     Ok(identity.analyst_id)
 }
 
-fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
-    match key {
+async fn deny_save_settings<T>(
+    state: &AppState,
+    actor: &str,
+    target: &str,
+    detail: &str,
+    err_msg: String,
+) -> Result<T, String> {
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(actor, "save_settings", target, "denied", detail),
+    )
+    .await;
+    Err(err_msg)
+}
+
+fn custom_field_ci<'a>(fields: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    let target = key.trim();
+    let lower = target.to_ascii_lowercase();
+    fields
+        .get(&lower)
+        .or_else(|| fields.get(target))
+        .map(|v| v.trim())
+        .or_else(|| {
+            fields
+                .iter()
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case(target))
+                .min_by(|(a, _), (b, _)| a.cmp(b))
+                .map(|(_, v)| v.trim())
+        })
+}
+
+fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> Option<String> {
+    match lower {
         "splunk_host" => Some(settings.splunk_base_url.trim().to_string()),
         "splunk_verify_ssl" => Some(settings.splunk_verify_ssl.to_string()),
         "ca_bundle" => Some(settings.splunk_ca_bundle.trim().to_string()),
@@ -279,34 +316,89 @@ fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) 
         "vault_url" | "onepassword_url" | "bitwarden_url" | "tss_url" | "akeyless_url" => {
             Some(settings.pam_url.trim().to_string())
         }
-        other => settings
-            .custom_fields
-            .get(other)
-            .map(|v| v.trim().to_string()),
+        _ => None,
     }
 }
 
-fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
+fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
+    let lower = key.trim().to_ascii_lowercase();
+    dedicated_struct_setting_value(settings, &lower)
+        .or_else(|| custom_field_ci(&settings.custom_fields, &lower).map(str::to_string))
+}
+
+pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
+    let key = spec_key.trim();
     let mut out = Vec::new();
     for &(src, dst) in SECRET_KEY_PAIRS {
-        if src == spec_key || dst == spec_key {
+        if src.eq_ignore_ascii_case(key) || dst.eq_ignore_ascii_case(key) {
             out.push(src);
             if dst != src {
                 out.push(dst);
             }
         }
     }
-    if spec_key == "rf_llm_api_key" || spec_key == "llm_api_key" {
+    if key.eq_ignore_ascii_case("rf_llm_api_key") || key.eq_ignore_ascii_case("llm_api_key") {
         out.push("rf_llm_api_key");
         out.push("llm_api_key");
+    }
+    if key.eq_ignore_ascii_case("db_dsn") || key.eq_ignore_ascii_case("postgres_url") {
+        out.push("db_dsn");
+        out.push("postgres_url");
     }
     out
 }
 
-/// Verify authorization for `save_settings`:
-/// - Non-admins may never modify `policy` (including kill switch), `branding`, or any
-///   key governed by a locked `admin_controlled_settings` row.
-///
+fn lock_clone<T: Clone>(m: &Mutex<T>, label: &str) -> Result<T, String> {
+    m.lock()
+        .map(|g| g.clone())
+        .map_err(|_| format!("{label} state unavailable"))
+}
+
+fn json_differs<T: serde::Serialize>(a: &T, b: &T) -> Result<bool, String> {
+    Ok(serde_json::to_value(a).map_err(|e| e.to_string())?
+        != serde_json::to_value(b).map_err(|e| e.to_string())?)
+}
+
+fn has_non_masked_key_override(map: &HashMap<String, String>, key: &str, aliases: &[&str]) -> bool {
+    map.iter().any(|(k, v)| {
+        let (k_trim, v_trim) = (k.trim(), v.trim());
+        !v_trim.is_empty()
+            && v_trim != "********"
+            && (k_trim.eq_ignore_ascii_case(key)
+                || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a)))
+    })
+}
+
+/// Returns `Ok(true)` if switching from `baseline_raw` to `incoming_raw` introduces, removes,
+/// or modifies any webhook target with `allow_private_network` or `allow_insecure_http` enabled.
+pub(crate) fn webhook_targets_mutates_privileged_opt_in(
+    baseline_raw: &str,
+    incoming_raw: &str,
+) -> Result<bool, String> {
+    let baseline = if baseline_raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        validate_webhook_targets_json(baseline_raw).unwrap_or_default()
+    };
+    let incoming = if incoming_raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        validate_webhook_targets_json(incoming_raw).map_err(|e| format!("Validation error: {e}"))?
+    };
+    if incoming.iter().any(|t| {
+        (t.allow_private_network || t.allow_insecure_http) && !baseline.iter().any(|b| b == t)
+    }) {
+        return Ok(true);
+    }
+    if baseline.iter().any(|b| {
+        (b.allow_private_network || b.allow_insecure_http) && !incoming.iter().any(|t| t == b)
+    }) {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Verify authorization for `save_settings` (policy, branding, privileged keys, locked rows).
 /// Returns `(actor, is_admin)`.
 pub async fn enforce_save_settings_rbac(
     state: &AppState,
@@ -314,149 +406,262 @@ pub async fn enforce_save_settings_rbac(
     db_rows: &[AdminControlledSettingRow],
 ) -> Result<(String, bool), String> {
     let identity = resolve_verified_identity(state)?;
-    let is_admin = is_caller_admin(state)?;
-    if is_admin {
+    let actor = identity.analyst_id.as_str();
+    let new_manual = payload
+        .preferences
+        .manual_analyst_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+    let cf_system = payload.settings.custom_fields.iter().any(|(k, v)| {
+        k.trim().eq_ignore_ascii_case("soclens_analyst_id")
+            && v.trim().eq_ignore_ascii_case("system")
+    });
+    if new_manual.eq_ignore_ascii_case("system") || cf_system {
+        return deny_save_settings(
+            state,
+            actor,
+            "soclens_analyst_id",
+            "Attempted to persist reserved `system` analyst identity",
+            "Permission denied: reserved identity `system` cannot be impersonated.".into(),
+        )
+        .await;
+    }
+    if is_caller_admin(state)? {
         return Ok((identity.analyst_id, true));
     }
 
-    let current_policy = state
-        .policy
-        .lock()
-        .map_err(|_| "Policy state unavailable".to_string())?
-        .clone();
-    let cur_pol_val = serde_json::to_value(&current_policy).map_err(|e| e.to_string())?;
-    let new_pol_val = serde_json::to_value(&payload.policy).map_err(|e| e.to_string())?;
-    if cur_pol_val != new_pol_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ai_policy",
-                "denied",
-                "Non-admin attempted to modify AI policy via save_settings",
-            ),
+    let priv_err = |k: &str| {
+        format!(
+            "Permission denied: administrator role is required to modify privileged setting `{k}`."
         )
-        .await;
-        return Err(
+    };
+    let lock_err =
+        |k: &str| format!("Permission denied: setting `{k}` is locked by administrator policy.");
+
+    if json_differs(&lock_clone(&state.policy, "Policy")?, &payload.policy)? {
+        return deny_save_settings(
+            state,
+            actor,
+            "ai_policy",
+            "Non-admin attempted to modify AI policy via save_settings",
             "Permission denied: administrator role is required to modify AI policy settings."
                 .into(),
-        );
-    }
-
-    let current_branding = state
-        .branding
-        .lock()
-        .map_err(|_| "Branding state unavailable".to_string())?
-        .clone();
-    let cur_brand_val = serde_json::to_value(&current_branding).map_err(|e| e.to_string())?;
-    let new_brand_val = serde_json::to_value(&payload.branding).map_err(|e| e.to_string())?;
-    if cur_brand_val != new_brand_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ui_branding",
-                "denied",
-                "Non-admin attempted to modify workspace branding via save_settings",
-            ),
         )
         .await;
-        return Err(
+    }
+    if json_differs(&lock_clone(&state.branding, "Branding")?, &payload.branding)? {
+        return deny_save_settings(
+            state,
+            actor,
+            "ui_branding",
+            "Non-admin attempted to modify workspace branding via save_settings",
             "Permission denied: administrator role is required to modify workspace branding."
                 .into(),
-        );
+        )
+        .await;
     }
 
-    let current_settings = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings state unavailable".to_string())?
-        .clone();
-    let current_prefs = state
-        .preferences
-        .lock()
-        .map_err(|_| "Preferences state unavailable".to_string())?
-        .clone();
+    let current_settings = lock_clone(&state.settings, "Settings")?;
+    let current_prefs = lock_clone(&state.preferences, "Preferences")?;
+    let active_profile_map = {
+        let store = lock_clone(&state.settings_store, "Settings store")?;
+        let active = if store.active_profile.trim().is_empty() {
+            "default"
+        } else {
+            store.active_profile.as_str()
+        };
+        store.profiles.get(active).cloned().unwrap_or_default()
+    };
+    let baseline_cf = merge_runtime_baseline(&active_profile_map, &current_settings);
+    let cur_manual = current_prefs
+        .manual_analyst_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+
+    let mut locked_keys_lc: HashSet<String> = HashSet::new();
+    for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
+        let kl = row.key.trim().to_ascii_lowercase();
+        if !kl.is_empty() {
+            for alias in secret_key_aliases(&kl) {
+                locked_keys_lc.insert(alias.to_ascii_lowercase());
+            }
+            locked_keys_lc.insert(kl);
+        }
+    }
+
+    // Reject conflicting duplicate case-variant keys deterministically before checking fields.
+    let mut cf_sorted: Vec<(&String, &String)> = payload.settings.custom_fields.iter().collect();
+    cf_sorted.sort_by_key(|(k, _)| *k);
+    let mut seen_cf: HashMap<String, String> = HashMap::with_capacity(cf_sorted.len());
+    for (k, v) in cf_sorted {
+        let kl = k.trim().to_ascii_lowercase();
+        if kl.is_empty() {
+            continue;
+        }
+        let vt = v.trim().to_string();
+        if let Some(prev) = seen_cf.get(&kl) {
+            if prev != &vt {
+                let err = if is_privileged_setting_key(&kl) {
+                    format!("Permission denied: conflicting duplicate privileged setting key `{kl}` requires administrator role.")
+                } else if locked_keys_lc.contains(&kl) {
+                    format!("Permission denied: conflicting duplicate setting `{kl}` is locked by administrator policy.")
+                } else {
+                    format!("Validation error: conflicting duplicate setting key `{kl}`.")
+                };
+                return deny_save_settings(
+                    state,
+                    actor,
+                    &kl,
+                    &format!("Conflicting case-variant custom_fields key `{kl}`"),
+                    err,
+                )
+                .await;
+            }
+        } else {
+            seen_cf.insert(kl, vt);
+        }
+    }
+
+    for (k, v) in &payload.settings.custom_fields {
+        let (key, v_trim) = (k.trim(), v.trim());
+        if !is_privileged_setting_key(key) {
+            continue;
+        }
+        if v_trim != custom_field_ci(&baseline_cf, key).unwrap_or("") {
+            let d = format!("Non-admin attempted to modify privileged setting `{key}`");
+            return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
+        }
+    }
+
+    for (k, cur_v) in &baseline_cf {
+        let (key, cur_trim) = (k.trim(), cur_v.trim());
+        if !is_privileged_setting_key(key) || cur_trim.is_empty() || is_secret_store_key(key) {
+            continue;
+        }
+        let in_runtime_cf = custom_field_ci(&current_settings.custom_fields, key).is_some();
+        if DEDICATED_RUNTIME_KEYS.contains(&key.to_ascii_lowercase().as_str()) && !in_runtime_cf {
+            continue;
+        }
+        let retained = payload
+            .settings
+            .custom_fields
+            .iter()
+            .any(|(pk, pv)| pk.trim().eq_ignore_ascii_case(key) && pv.trim() == cur_trim);
+        if !retained {
+            let d = format!("Non-admin attempted to delete privileged setting `{key}`");
+            return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
+        }
+    }
+
+    let incoming_wt =
+        custom_field_ci(&payload.settings.custom_fields, "webhook_targets_json").unwrap_or("");
+    let baseline_wt = custom_field_ci(&baseline_cf, "webhook_targets_json").unwrap_or("");
+    if incoming_wt != baseline_wt || !incoming_wt.is_empty() {
+        match webhook_targets_mutates_privileged_opt_in(baseline_wt, incoming_wt) {
+            Ok(true) => {
+                return deny_save_settings(
+                    state,
+                    actor,
+                    "webhook_targets_json",
+                    "Non-admin attempted to enable or modify allow_private_network/allow_insecure_http in webhook_targets_json",
+                    "Permission denied: administrator role is required to enable allow_private_network or allow_insecure_http on webhook targets."
+                        .into(),
+                )
+                .await;
+            }
+            Err(val_err) => {
+                return deny_save_settings(
+                    state,
+                    actor,
+                    "webhook_targets_json",
+                    &format!("Non-admin submitted invalid webhook_targets_json: {val_err}"),
+                    val_err,
+                )
+                .await;
+            }
+            Ok(false) => {}
+        }
+    }
+
+    if let Some(ref incoming_secrets) = payload.secrets {
+        for (k, v) in incoming_secrets {
+            let (key, v_trim) = (k.trim(), v.trim());
+            if !v_trim.is_empty() && v_trim != "********" && is_privileged_setting_key(key) {
+                let d = format!("Non-admin attempted to modify privileged secret `{key}`");
+                return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
+            }
+        }
+    }
 
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let key = row.key.trim();
         if key.is_empty() {
             continue;
         }
+        let canonical = key.to_ascii_lowercase();
         let locked_val = row.value_text.trim();
+        let aliases = secret_key_aliases(key);
 
-        // Reject attempts to overwrite locked secrets via `payload.secrets`.
-        if let Some(ref incoming_secrets) = payload.secrets {
-            let aliases = secret_key_aliases(key);
-            for (k, v) in incoming_secrets {
-                let k_trim = k.trim();
-                let v_trim = v.trim();
-                if v_trim.is_empty() || v_trim == "********" {
-                    continue;
-                }
-                if k_trim.eq_ignore_ascii_case(key)
-                    || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a))
-                {
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &identity.analyst_id,
-                            "save_settings",
-                            key,
-                            "denied",
-                            &format!("Non-admin attempted to overwrite locked secret `{key}`"),
-                        ),
-                    )
-                    .await;
-                    return Err(format!(
-                        "Permission denied: setting `{key}` is locked by administrator policy."
-                    ));
-                }
-            }
+        if payload
+            .secrets
+            .as_ref()
+            .is_some_and(|s| has_non_masked_key_override(s, key, &aliases))
+        {
+            let d = format!("Non-admin attempted to overwrite locked secret `{key}`");
+            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
         }
-
-        if key == "soclens_timezone"
+        if key.eq_ignore_ascii_case("soclens_timezone")
             && payload.preferences.timezone.trim() != locked_val
             && payload.preferences.timezone.trim() != current_prefs.timezone.trim()
         {
-            let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
-                &redacted_audit_log(
-                    &identity.analyst_id,
-                    "save_settings",
-                    key,
-                    "denied",
-                    &format!("Non-admin attempted to overwrite locked setting `{key}`"),
-                ),
-            )
-            .await;
-            return Err(format!(
-                "Permission denied: setting `{key}` is locked by administrator policy."
-            ));
+            let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        }
+        if key.eq_ignore_ascii_case("soclens_analyst_id")
+            && new_manual != locked_val
+            && new_manual != cur_manual
+        {
+            let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+            return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+        }
+        if let (Some(cur_s), Some(new_s)) = (
+            dedicated_struct_setting_value(&current_settings, &canonical),
+            dedicated_struct_setting_value(&payload.settings, &canonical),
+        ) {
+            if new_s != cur_s && new_s != locked_val {
+                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
         }
 
-        if !row.is_sensitive {
+        if row.is_sensitive {
+            if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
+                let d = format!("Non-admin attempted to smuggle locked secret `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
+        } else {
             let cur_val = setting_value_in_connector_settings(&current_settings, key);
             let new_val = setting_value_in_connector_settings(&payload.settings, key);
-            let cur_str = cur_val.as_deref().unwrap_or("");
-            let new_str = new_val.as_deref().unwrap_or("");
+            let (cur_str, new_str) = (
+                cur_val.as_deref().unwrap_or(""),
+                new_val.as_deref().unwrap_or(""),
+            );
             if new_str != cur_str && new_str != locked_val {
-                let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
-                    &redacted_audit_log(
-                        &identity.analyst_id,
-                        "save_settings",
-                        key,
-                        "denied",
-                        &format!("Non-admin attempted to overwrite locked setting `{key}`"),
-                    ),
-                )
-                .await;
-                return Err(format!(
-                    "Permission denied: setting `{key}` is locked by administrator policy."
-                ));
+                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
+            let cur_cf_val = custom_field_ci(&current_settings.custom_fields, key).unwrap_or("");
+            let cf_override = payload.settings.custom_fields.iter().any(|(k, v)| {
+                k.trim().eq_ignore_ascii_case(key) && {
+                    let v_trim = v.trim();
+                    v_trim != locked_val && v_trim != cur_cf_val
+                }
+            });
+            if cf_override {
+                let d = format!("Non-admin attempted to override locked `{key}` via custom_fields");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
         }
     }

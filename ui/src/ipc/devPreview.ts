@@ -2,6 +2,7 @@
 import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/alertProviders";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
+import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import {
   buildTrioDevPreviewHandlers,
   DEV_PREVIEW_HEALTH_CARDS,
@@ -568,7 +569,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: {},
     },
-    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants,
+    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, is_admin: true,
   };
 
   let nextCbId = 1;
@@ -884,6 +885,16 @@ function installDevPreviewIpc(): void {
       knowledge.unshift(entry);
       return entry;
     },
+    update_knowledge_entry: (a) => {
+      const item = knowledge.find((k) => k.id === a.id);
+      if (!item) throw new Error(`Not found: knowledge entry ${String(a.id ?? "")} does not exist.`);
+      item.category = String(a.category ?? item.category).trim() || item.category;
+      item.title = String(a.title ?? item.title).trim();
+      item.lesson = String(a.lesson ?? item.lesson).trim();
+      item.tags = Array.isArray(a.tags) ? a.tags.map((t) => String(t).trim()).filter(Boolean) : item.tags;
+      emitSyncEvent("knowledge_updated");
+      return { ...item };
+    },
     review_knowledge_item: (a) => { const item = knowledge.find((k) => k.id === a.id); if (item) item.status = String(a.status ?? "approved"); return null; },
     commit_learning_proposals: (a): CommitLearningProposalsResult => {
       const messageId = String(a.messageId ?? "");
@@ -1030,6 +1041,7 @@ function installDevPreviewIpc(): void {
     convert_sigma: () => [],
     export_sigma_bulk: () => ({ total_rules: 1, exported_rules: 1, generated_files: [] }),
     dry_run_splunk_query: () => ({ ok: true, rows: 3 }),
+    ...buildSigmaStudioDevPreviewHandlers(),
     lookup_ioc_intel: (a) => ({ indicator: String(a.indicator ?? ""), kind: "ip", feeds: [] }),
     sync_connectors_now: () => 0,
     sync_connectors_detailed: () => ({ total_synced: 0, tenants_discovered: discoveredTenants.length, sources: [] }),

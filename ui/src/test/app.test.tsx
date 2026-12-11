@@ -204,6 +204,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
         custom_fields: {},
       },
       active_runs: activeRuns,
+      is_admin: true,
     };
   }
 
@@ -515,7 +516,13 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     await user.click(screen.getByText("Action: Toggle Emergency AI Kill Switch"));
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: /Engage Global AI Kill Switch\?/i,
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_kill_switch", expect.anything());
+    await user.click(within(confirmDialog).getByRole("button", { name: "Engage Kill Switch" }));
     await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("set_kill_switch", { engaged: true });
       expect(screen.getByText(/all outbound LLM calls are blocked/i)).toBeTruthy();
     });
   });
@@ -605,18 +612,22 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
     await user.click(screen.getByText("Queue & Closeout"));
 
+    // Open compact Filters popover & verify faceted dropdowns
+    await user.click(await screen.findByRole("button", { name: /^Filters$/i }));
     await waitFor(() => expect(screen.getByLabelText("Tenant / FI")).toBeTruthy());
     expect(screen.getByLabelText("AI Verdict")).toBeTruthy();
     expect(screen.getByLabelText("Queue Timeframe")).toBeTruthy();
 
+    // Filter by Tenant / FI and verify removable active-filter chip + count badge
+    await user.selectOptions(screen.getByLabelText("Tenant / FI"), "contoso-prod");
+    expect(screen.getByTestId("active-filter-count")).toHaveTextContent("1");
+    expect(screen.getByTestId("active-filter-chips")).toHaveTextContent("Tenant: contoso-prod");
+    expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
+    expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
+
     // Columns & View popover
     await user.click(screen.getByRole("button", { name: /Columns & View/i }));
     expect(screen.getByText("Visible Columns")).toBeTruthy();
-
-    // Filter by Tenant / FI
-    await user.selectOptions(screen.getByLabelText("Tenant / FI"), "contoso-prod");
-    expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
-    expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));
@@ -794,11 +805,17 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await user.click(screen.getByTitle("Knowledge (Alt+6)"));
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Self-Learning Mode")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
-    expect(screen.getByText(/Frozen Prefix:/i)).toBeTruthy();
     expect(screen.getByText("Per-Tenant Knowledge Overview")).toBeTruthy();
     expect(screen.getByText(/Knowledge Inspector —/i)).toBeTruthy();
+
+    // Open compact Learning Policy drawer to verify Self-Learning Mode & Frozen Prefix
+    await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
+    const policyDrawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
+    expect(within(policyDrawer).getByLabelText("Self-Learning Mode")).toBeTruthy();
+    expect(within(policyDrawer).getByText(/Frozen Prefix Budget/i)).toBeTruthy();
+    await user.click(within(policyDrawer).getByRole("button", { name: /Close drawer/i }));
 
     // Open + Teach / New Lesson modal & submit
     await user.click(screen.getByRole("button", { name: /Teach \/ New Lesson/i }));

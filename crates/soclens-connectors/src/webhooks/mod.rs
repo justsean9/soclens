@@ -8,9 +8,11 @@
 mod dispatcher;
 mod models;
 mod rules;
+mod ssrf;
 mod template;
 
 pub use dispatcher::*;
 pub use models::*;
 pub use rules::*;
+pub use ssrf::*;
 pub use template::*;

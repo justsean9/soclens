@@ -19,7 +19,7 @@ use soclens_secrets::fs_secure::ensure_private_dir;
 use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
 use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
@@ -257,15 +257,25 @@ pub fn apply_profile_to_runtime(
     secrets: &mut HashMap<String, String>,
     prefs: &mut AppPreferences,
 ) {
-    let cleared_set: HashSet<&str> = cleared_keys
+    let cleared_set: HashSet<String> = cleared_keys
         .iter()
-        .map(|s| s.trim())
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut norm_profile: HashMap<String, String> = HashMap::with_capacity(profile_map.len());
+    let mut prof_entries: Vec<(&String, &String)> = profile_map.iter().collect();
+    prof_entries.sort_by_key(|(a, _)| *a);
+    for (k, v) in prof_entries {
+        let kl = k.trim().to_ascii_lowercase();
+        let vt = v.trim();
+        if !kl.is_empty() && !vt.is_empty() {
+            norm_profile.insert(kl, vt.to_string());
+        }
+    }
     let get = |k: &str| {
-        profile_map
+        norm_profile
             .get(k)
-            .map(|s| s.trim())
+            .map(String::as_str)
             .filter(|s| !s.is_empty())
     };
 
@@ -330,6 +340,14 @@ pub fn apply_profile_to_runtime(
         "db_dsn",
         "postgres_url",
     ];
+    // Canonicalize existing custom_fields keys to trimmed ASCII lowercase before applying.
+    let old_cf = std::mem::take(&mut settings.custom_fields);
+    for (k, v) in old_cf {
+        let kl = k.trim().to_ascii_lowercase();
+        if !kl.is_empty() {
+            settings.custom_fields.insert(kl, v);
+        }
+    }
     for spec in SETTING_SPECS {
         if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
             continue;
@@ -342,7 +360,7 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(spec.key);
         }
     }
-    // Non-spec user-profile and portal-URL override keys also carried in custom_fields.
+    // Non-spec user-profile, containment, and portal-URL override keys also carried in custom_fields.
     for extra_key in [
         "splunk_es_default_owner",
         "display_name",
@@ -351,6 +369,7 @@ pub fn apply_profile_to_runtime(
         "rf_portal_url",
         "checkpoint_email_portal_url",
         "knowbe4_phisher_portal_url",
+        "wazuh_allowed_active_response_commands",
     ] {
         if let Some(val) = get(extra_key) {
             settings
@@ -360,12 +379,10 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(extra_key);
         }
     }
-    // Never retain credential-bearing DSN or Grafana instance secret keys in custom_fields.
-    settings.custom_fields.remove("db_dsn");
-    settings.custom_fields.remove("postgres_url");
+    // Never retain credential-bearing DSN or secret-store keys in custom_fields.
     settings
         .custom_fields
-        .retain(|k, _| !is_dynamic_secret_key(k));
+        .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
 
     prefs.timezone = get("soclens_timezone")
         .unwrap_or("America/New_York")
@@ -373,7 +390,10 @@ pub fn apply_profile_to_runtime(
     prefs.manual_analyst_id = get("soclens_analyst_id").map(str::to_string);
 
     for &(src_key, dst_key) in SECRET_KEY_PAIRS {
-        if let Some(val) = get(src_key) {
+        if let Some(val) = get(src_key)
+            .filter(|v| *v != "********")
+            .or_else(|| get(dst_key).filter(|v| *v != "********"))
+        {
             if has_pam_ref_prefix(val) {
                 secrets.remove(dst_key);
             } else {
@@ -384,13 +404,16 @@ pub fn apply_profile_to_runtime(
         }
     }
 
-    // Route dynamic per-instance Grafana secret keys strictly into `secrets` (never `custom_fields`).
-    for (raw_k, raw_v) in profile_map {
-        let key = raw_k.trim();
+    // Route dynamic per-instance Grafana & webhook secret keys strictly into `secrets` (never `custom_fields`).
+    for (raw_k, raw_v) in &norm_profile {
+        let key = raw_k.as_str();
         if !is_dynamic_secret_key(key) {
             continue;
         }
         let val = raw_v.trim();
+        if val == "********" {
+            continue;
+        }
         if val.is_empty() || has_pam_ref_prefix(val) {
             secrets.remove(key);
         } else {
@@ -399,11 +422,14 @@ pub fn apply_profile_to_runtime(
     }
     for cleared in &cleared_set {
         if is_dynamic_secret_key(cleared) && get(cleared).is_none() {
-            secrets.remove(*cleared);
+            secrets.remove(cleared);
         }
     }
 
-    if let Some(val) = get("rf_llm_api_key") {
+    if let Some(val) = get("rf_llm_api_key")
+        .filter(|v| *v != "********")
+        .or_else(|| get("llm_api_key").filter(|v| *v != "********"))
+    {
         if has_pam_ref_prefix(val) {
             secrets.remove("llm_api_key");
         } else {
@@ -535,6 +561,9 @@ impl AppState {
         let mut settings: ConnectorSettings = load_kv(&storage, "connector_settings")
             .await
             .unwrap_or_default();
+        settings
+            .custom_fields
+            .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
 
         let ks = KillSwitchController::default();
         ks.set_engaged(policy.kill_switch_engaged);
@@ -554,13 +583,13 @@ impl AppState {
             .collect();
 
         let admin_settings_key = load_or_provision_admin_settings_key();
-        let db_admin_rows = load_effective_admin_rows_with_key(
+        let db_admin_rows = load_effective_admin_policy_rows_with_key(
             &storage.pool,
             Some(&loaded_orig.store.active_profile),
             admin_settings_key.as_ref(),
         )
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Failed to load administrator policy settings: {e}"))?;
 
         if !db_admin_rows.is_empty()
             || !active_prof_map.is_empty()

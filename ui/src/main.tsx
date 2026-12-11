@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
+import "./themes/theme_overrides.css";
 
 async function bootstrap() {
   if (

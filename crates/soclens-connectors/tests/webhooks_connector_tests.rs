@@ -1,21 +1,26 @@
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
+use soclens_connectors::http_client::HttpClientOptions;
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{
     HttpMethod, TransportBody, TransportRequest, TransportResponse,
 };
 use soclens_connectors::webhooks::{
-    build_xmatters_flow_notification_payload, compute_hmac_sha256_signature,
-    render_webhook_template, resolve_webhook_targets, validate_notification_rules_json,
+    build_webhook_pinned_client, build_xmatters_flow_notification_payload,
+    canonicalize_webhook_targets_json, compute_hmac_sha256_signature, render_webhook_template,
+    resolve_webhook_targets, validate_notification_rules_json, validate_webhook_resolved_addrs,
     validate_webhook_targets_json, validate_webhook_url, verify_hmac_sha256_signature,
     NotificationContext, NotificationCooldownTracker, NotificationRule, WebhookAuthMode,
     WebhookDispatcher, WebhookMethod, WebhookTargetConfig, WebhookTargetKind,
     DEFAULT_SIGNATURE_HEADER,
 };
 use soclens_connectors::ConnectorError;
-use soclens_core::tools::{is_forbidden_mutating_method, FORBIDDEN_MUTATING_METHOD_NAMES};
+use soclens_core::tools::{
+    is_forbidden_mutating_method, ReadOnlyToolRegistry, FORBIDDEN_MUTATING_METHOD_NAMES,
+};
 use soclens_core::ConnectorSettings;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -89,14 +94,109 @@ fn ssrf_and_url_validation_guards() {
         );
     }
 
-    // Explicit per-target opt-in for private network permits RFC 1918 HTTPS but STILL blocks metadata/link-local
+    // Explicit per-target opt-in for private network permits RFC 1918 HTTPS and loopback HTTP only,
+    // while ALWAYS blocking obfuscated IPv4s, cloud IMDS (169.254.169.254, 100.100.100.200,
+    // fd00:ec2::254), link-local, and non-loopback plaintext HTTP.
     assert!(validate_webhook_url("https://10.20.30.40/webhook", true, false).is_ok());
     assert!(validate_webhook_url("http://10.20.30.40/webhook", true, false).is_err());
-    assert!(validate_webhook_url("http://10.20.30.40/webhook", true, true).is_ok());
-    assert!(validate_webhook_url("https://169.254.169.254/latest/meta-data/", true, true).is_err());
-    assert!(validate_webhook_url("http://metadata.google.internal/v1", true, true).is_err());
-    assert!(validate_webhook_url("https://[fe80::1]/hook", true, true).is_err());
-    assert!(validate_webhook_url("https://0.0.0.0/hook", true, true).is_err());
+    assert!(validate_webhook_url("http://10.20.30.40/webhook", true, true).is_err());
+    assert!(validate_webhook_url("http://hooks.example.com/webhook", true, true).is_err());
+    assert!(validate_webhook_url("http://127.0.0.1:8080/webhook", true, true).is_ok());
+    assert!(validate_webhook_url("http://localhost:8080/webhook", true, true).is_ok());
+    assert!(validate_webhook_url("http://[::1]:8080/webhook", true, true).is_ok());
+    assert!(validate_webhook_url("http://127.0.0.1:8080/webhook", false, true).is_err());
+    assert!(validate_webhook_url("http://127.0.0.1:8080/webhook", true, false).is_err());
+
+    for always_blocked in [
+        "https://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/v1",
+        "https://100.100.100.200/latest/meta-data/",
+        "https://192.0.0.192/latest/",
+        "https://168.63.129.16/machine/",
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://[::ffff:100.100.100.200]/latest/meta-data/",
+        "https://[64:ff9b::100.100.100.200]/latest/",
+        "https://[fe80::1]/hook",
+        "https://0.0.0.0/hook",
+        "https://0177.0.0.1/hook",
+        "https://010.0.0.1/hook",
+        "https://127.00.00.01/hook",
+        "https://0x7f000001/hook",
+        "https://0xa9fea9fe/latest/",
+        "https://0x646464c8/latest/",
+        "https://2130706433/hook",
+        "https://2852039166/latest/",
+        "https://1684300900/latest/",
+        "https://127.1/hook",
+        "https://10.1/hook",
+        "https://169.254.43518/latest/",
+        "https://01.01.01.01/hook",
+    ] {
+        assert!(
+            validate_webhook_url(always_blocked, false, false).is_err(),
+            "expected '{always_blocked}' to be blocked in default mode"
+        );
+        assert!(
+            validate_webhook_url(always_blocked, true, true).is_err(),
+            "expected '{always_blocked}' to be ALWAYS blocked even with opt-ins"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ssrf_dns_pinning_blocks_rebound_imds_and_non_loopback_http() {
+    let pub_addr: SocketAddr = "1.1.1.1:443".parse().unwrap();
+    let priv_addr: SocketAddr = "10.0.0.5:443".parse().unwrap();
+    let priv_http_addr: SocketAddr = "10.0.0.5:80".parse().unwrap();
+    let loop_http_addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let aws_imds_v4: SocketAddr = "169.254.169.254:443".parse().unwrap();
+    let aws_imds_v6: SocketAddr = "[fd00:ec2::254]:443".parse().unwrap();
+    let alibaba_imds: SocketAddr = "100.100.100.200:443".parse().unwrap();
+    let mapped_alibaba: SocketAddr = "[::ffff:100.100.100.200]:443".parse().unwrap();
+
+    assert!(validate_webhook_resolved_addrs("hooks.example.com", &[], false, false).is_err());
+    assert!(validate_webhook_resolved_addrs(
+        "hooks.example.com",
+        &[pub_addr, priv_addr],
+        false,
+        false
+    )
+    .is_err());
+    assert!(
+        validate_webhook_resolved_addrs("hooks.example.com", &[pub_addr], false, false).is_ok()
+    );
+    assert!(
+        validate_webhook_resolved_addrs("internal.example.com", &[priv_addr], true, false).is_ok()
+    );
+    for imds in [aws_imds_v4, aws_imds_v6, alibaba_imds, mapped_alibaba] {
+        assert!(
+            validate_webhook_resolved_addrs("rebind.example.com", &[imds], true, false).is_err(),
+            "DNS resolution to IMDS {imds} must fail closed even with allow_private_network=true"
+        );
+    }
+    assert!(
+        validate_webhook_resolved_addrs("evil.localhost", &[priv_http_addr], true, true).is_err(),
+        "Plaintext HTTP must reject DNS resolution to non-loopback IP"
+    );
+    assert!(validate_webhook_resolved_addrs("localhost", &[loop_http_addr], true, true).is_ok());
+
+    let opts = HttpClientOptions::default();
+    for blocked in [
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "https://0177.0.0.1/hook",
+        "http://10.20.30.40/webhook",
+    ] {
+        let err = build_webhook_pinned_client(blocked, true, true, &opts)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ConnectorError::GuardBlocked(_)),
+            "expected GuardBlocked from build_webhook_pinned_client for {blocked}, got {err}"
+        );
+    }
 }
 
 #[test]
@@ -169,6 +269,13 @@ fn targets_json_rejects_inline_secrets_and_banned_headers() {
     let dbg = format!("{:?}", resolved[0]);
     assert!(!dbg.contains("mock-key-01"));
     assert!(!dbg.contains("mock-sig-01"));
+
+    // canonicalize_webhook_targets_json rejects signed_url plaintext URLs and obfuscated/HTTP SSRF URLs
+    let signed_in_meta = r#"[{"id":"xm1","auth_mode":"signed_url","url":"https://acme.example.com/trigger?apiKey=leak"}]"#;
+    assert!(canonicalize_webhook_targets_json(signed_in_meta).is_err());
+    let obfuscated_in_meta = r#"[{"id":"bad1","url":"https://0177.0.0.1/hook"}]"#;
+    assert!(canonicalize_webhook_targets_json(obfuscated_in_meta).is_err());
+    assert!(canonicalize_webhook_targets_json(good).is_ok());
 }
 
 #[tokio::test]
@@ -407,20 +514,32 @@ fn policy_rules_respect_kill_switch_filters_and_cooldowns() {
 
 #[test]
 fn ai_agent_is_blocked_from_autonomous_webhook_or_xmatters_dispatch() {
+    let reg = ReadOnlyToolRegistry::new();
     for method in [
         "send_webhook_notification",
         "dispatch_webhook",
         "trigger_webhook",
+        "test_webhook_target",
         "send_xmatters_notification",
         "trigger_xmatters_flow",
+        "xmatters_create_incident",
         "xmatters_page_on_call",
+        "evaluate_notification_rules",
+        "save_webhook_targets",
+        "save_notification_rules",
         "webhook_send_alert",
+        "xm_page_on_call",
     ] {
         assert!(
             is_forbidden_mutating_method(method),
             "AI must be blocked from invoking '{method}'"
         );
+        assert!(
+            reg.authorize_tool(method).is_err(),
+            "ReadOnlyToolRegistry must block '{method}'"
+        );
     }
     assert!(FORBIDDEN_MUTATING_METHOD_NAMES.contains(&"send_webhook_notification"));
     assert!(FORBIDDEN_MUTATING_METHOD_NAMES.contains(&"trigger_xmatters_flow"));
+    assert!(reg.authorize_tool("xm_list_on_call").is_ok());
 }

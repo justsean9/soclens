@@ -8,7 +8,8 @@ pub use crate::commands::webhooks_store::{
 
 use crate::commands::connectors_extra::connector_not_disabled;
 use crate::commands::connectors_top25::build_xmatters_connector;
-use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::redacted_audit_log;
+use crate::commands::trio_actions::resolve_verified_actor;
 use crate::state::AppState;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -182,10 +183,31 @@ pub async fn save_notification_rules(
 pub async fn test_webhook_target_with_transport(
     state: &AppState,
     target_id: String,
+    confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<WebhookDeliveryResult, String> {
-    let actor = resolve_verified_identity(state)?.analyst_id;
-    let target = resolve_target_by_id(state, &target_id)?;
+    let clean_target = target_id.trim().to_string();
+    let actor = resolve_verified_actor(state, "webhook_test_sent", &clean_target).await?;
+    if confirmed != Some(true) {
+        let msg = "Confirmation required: sending a live webhook test requires explicit analyst confirmation.".to_string();
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
+        )
+        .await;
+        return Err(msg);
+    }
+    let target = match resolve_target_by_id(state, &clean_target) {
+        Ok(t) => t,
+        Err(msg) => {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
+            )
+            .await;
+            return Err(msg);
+        }
+    };
     let dispatcher = if tx_override.is_some() {
         WebhookDispatcher::with_retry_delay_ms(0)
     } else {
@@ -193,10 +215,7 @@ pub async fn test_webhook_target_with_transport(
     };
     let res = match tx_override {
         Some(tx) => dispatcher.send_test_with(tx, &target, &actor).await,
-        None => {
-            let tx = dispatcher.transport_for(&target);
-            dispatcher.send_test_with(&tx, &target, &actor).await
-        }
+        None => dispatcher.send_test(&target, &actor).await,
     };
     match res {
         Ok(report) => {
@@ -229,8 +248,9 @@ pub async fn test_webhook_target_with_transport(
 pub async fn test_webhook_target(
     state: State<'_, AppState>,
     target_id: String,
+    confirmed: Option<bool>,
 ) -> Result<WebhookDeliveryResult, String> {
-    test_webhook_target_with_transport(&state, target_id, None).await
+    test_webhook_target_with_transport(&state, target_id, confirmed, None).await
 }
 
 pub async fn send_webhook_notification_with_transport(
@@ -240,8 +260,8 @@ pub async fn send_webhook_notification_with_transport(
     confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<WebhookDeliveryResult, String> {
-    let actor = resolve_verified_identity(state)?.analyst_id;
     let clean_target = target_id.trim().to_string();
+    let actor = resolve_verified_actor(state, "webhook_notification_sent", &clean_target).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: outbound webhook notification dispatch requires explicit analyst confirmation.".to_string();
         let _ = audit_repo::append_audit_log(
@@ -258,10 +278,38 @@ pub async fn send_webhook_notification_with_transport(
         return Err(msg);
     }
     if context.title.trim().is_empty() && context.summary.trim().is_empty() {
-        return Err("Validation error: notification title or summary cannot be empty.".into());
+        let msg = "Validation error: notification title or summary cannot be empty.".to_string();
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "webhook_notification_sent",
+                &clean_target,
+                "denied",
+                &msg,
+            ),
+        )
+        .await;
+        return Err(msg);
     }
     context.analyst = actor.clone();
-    let target = resolve_target_by_id(state, &clean_target)?;
+    let target = match resolve_target_by_id(state, &clean_target) {
+        Ok(t) => t,
+        Err(msg) => {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "webhook_notification_sent",
+                    &clean_target,
+                    "denied",
+                    &msg,
+                ),
+            )
+            .await;
+            return Err(msg);
+        }
+    };
     let dispatcher = if tx_override.is_some() {
         WebhookDispatcher::with_retry_delay_ms(0)
     } else {
@@ -319,13 +367,47 @@ pub async fn send_webhook_notification(
 
 pub async fn evaluate_notification_rules_with_transport(
     state: &AppState,
-    context: NotificationContext,
+    mut context: NotificationContext,
+    confirmed: Option<bool>,
     tracker: &Mutex<NotificationCooldownTracker>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<RuleEvaluationReport, String> {
-    let actor = resolve_verified_identity(state)?.analyst_id;
+    let event_target = if context.event_key.trim().is_empty() {
+        "notification_rules"
+    } else {
+        context.event_key.trim()
+    }
+    .to_string();
+    let actor = resolve_verified_actor(state, "notification_rule_evaluated", &event_target).await?;
+    if confirmed != Some(true) {
+        let msg = "Confirmation required: evaluating and dispatching notification rules requires explicit analyst confirmation.".to_string();
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "notification_rule_evaluated",
+                &event_target,
+                "denied",
+                &msg,
+            ),
+        )
+        .await;
+        return Err(msg);
+    }
+    context.analyst = actor.clone();
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     if !connector_not_disabled(&settings, "webhooks_enabled") {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "notification_rule_evaluated",
+                &event_target,
+                "denied",
+                "Outbound webhooks are disabled in Settings.",
+            ),
+        )
+        .await;
         return Ok(RuleEvaluationReport::default());
     }
     let kill_switch_active = state.kill_switch.is_engaged();
@@ -339,6 +421,19 @@ pub async fn evaluate_notification_rules_with_transport(
         let mut guard = tracker.lock().map_err(|e| e.to_string())?;
         guard.evaluate_at(&rules, &context, kill_switch_active, Utc::now())
     };
+    if decisions.is_empty() {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "notification_rule_evaluated",
+                &event_target,
+                "ok",
+                "Evaluated notification rules: 0 rules matched",
+            ),
+        )
+        .await;
+    }
 
     let secrets = state.effective_secrets_snapshot()?;
     let targets = resolve_webhook_targets(&settings, &secrets);
@@ -365,6 +460,20 @@ pub async fn evaluate_notification_rules_with_transport(
         }
         for tid in &dec.target_ids {
             let Some(target) = targets.iter().find(|t| t.id.eq_ignore_ascii_case(tid)) else {
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "notification_rule_dispatched",
+                        &format!("{}:{}", dec.rule_id, tid),
+                        "denied",
+                        &format!(
+                            "Configured rule target '{}' was not found or is invalid",
+                            redact_secrets(tid)
+                        ),
+                    ),
+                )
+                .await;
                 continue;
             };
             let res = match tx_override {
@@ -422,9 +531,16 @@ pub async fn evaluate_notification_rules_with_transport(
 pub async fn evaluate_notification_rules(
     state: State<'_, AppState>,
     context: NotificationContext,
+    confirmed: Option<bool>,
 ) -> Result<RuleEvaluationReport, String> {
-    evaluate_notification_rules_with_transport(&state, context, global_cooldown_tracker(), None)
-        .await
+    evaluate_notification_rules_with_transport(
+        &state,
+        context,
+        confirmed,
+        global_cooldown_tracker(),
+        None,
+    )
+    .await
 }
 
 pub async fn list_xmatters_recipients_with_transport(
@@ -432,29 +548,77 @@ pub async fn list_xmatters_recipients_with_transport(
     query: Option<String>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<XMattersRecipientsResult, String> {
-    let _ = resolve_verified_identity(state)?;
+    let q = query.unwrap_or_default();
+    let target_query = if q.trim().is_empty() {
+        "xmatters_recipients"
+    } else {
+        q.trim()
+    };
+    let actor = resolve_verified_actor(state, "xmatters_recipients_listed", target_query).await?;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_xmatters_connector(&settings, &secrets);
     if !conn.config.has_credentials() || !connector_not_disabled(&settings, "xmatters_enabled") {
+        let msg =
+            "xMatters REST credentials are not configured or connector is disabled.".to_string();
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "xmatters_recipients_listed",
+                target_query,
+                "denied",
+                &msg,
+            ),
+        )
+        .await;
         return Ok(XMattersRecipientsResult {
             ok: false,
             recipients: Vec::new(),
-            message: "xMatters REST credentials are not configured or connector is disabled."
-                .into(),
+            message: msg,
         });
     }
-    let q = query.unwrap_or_default();
-    let groups = match tx_override {
+    let groups_res = match tx_override {
         Some(tx) => conn.search_groups_with(tx, &q, 20).await,
         None => conn.search_groups(&q, 20).await,
-    }
-    .unwrap_or_default();
-    let people = match tx_override {
+    };
+    let people_res = match tx_override {
         Some(tx) => conn.search_people_with(tx, &q, 20).await,
         None => conn.search_people(&q, 20).await,
+    };
+    let groups_err = groups_res
+        .as_ref()
+        .err()
+        .map(|e| redact_secrets(&e.to_string()));
+    let people_err = people_res
+        .as_ref()
+        .err()
+        .map(|e| redact_secrets(&e.to_string()));
+    if groups_err.is_some() && people_err.is_some() {
+        let detail = format!(
+            "groups_err={} people_err={}",
+            groups_err.as_deref().unwrap_or(""),
+            people_err.as_deref().unwrap_or("")
+        );
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "xmatters_recipients_listed",
+                target_query,
+                "error",
+                &detail,
+            ),
+        )
+        .await;
+        return Ok(XMattersRecipientsResult {
+            ok: false,
+            recipients: Vec::new(),
+            message: format!("xMatters recipient lookup failed: {detail}"),
+        });
     }
-    .unwrap_or_default();
+    let groups = groups_res.unwrap_or_default();
+    let people = people_res.unwrap_or_default();
     let mut recipients = Vec::new();
     for g in groups {
         recipients.push(XMattersRecipientItem {
@@ -475,9 +639,26 @@ pub async fn list_xmatters_recipients_with_transport(
             detail: redact_secrets(if name.is_empty() { &p.email } else { &name }),
         });
     }
+    let status = if groups_err.is_some() || people_err.is_some() {
+        "partial"
+    } else {
+        "ok"
+    };
+    let msg = format!("Loaded {} xMatters recipient(s).", recipients.len());
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "xmatters_recipients_listed",
+            target_query,
+            status,
+            &msg,
+        ),
+    )
+    .await;
     Ok(XMattersRecipientsResult {
         ok: true,
-        message: format!("Loaded {} xMatters recipient(s).", recipients.len()),
+        message: msg,
         recipients,
     })
 }

@@ -5,7 +5,9 @@ use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
 };
-use crate::commands::settings_store::{build_locked_value_map, reject_locked_overrides};
+use crate::commands::settings_store::{
+    build_locked_value_map, canonicalize_profile_map, reject_locked_overrides,
+};
 use crate::commands::webhooks::{
     WebhookTargetInput, WebhookTargetSecretInput, WebhookTargetSummary,
 };
@@ -21,7 +23,7 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
 use soclens_secrets::legacy_settings::save_original_settings_store;
-use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
+use soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 
@@ -127,28 +129,30 @@ pub async fn save_webhook_targets_inner(
         profile.trim().to_string()
     };
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
 
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_policy_rows_with_key(
         &state.storage.pool,
         Some(&target_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     if let Ok(mut guard) = state.db_admin_rows.lock() {
         *guard = db_rows.clone();
     }
+    let is_admin = is_caller_admin(state)?;
     let locked_map = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
     let existing_profile = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store
-            .profiles
-            .get(&target_profile)
-            .cloned()
-            .unwrap_or_default()
+        canonicalize_profile_map(
+            &store
+                .profiles
+                .get(&target_profile)
+                .cloned()
+                .unwrap_or_default(),
+        )
     };
 
     let mut metas = Vec::with_capacity(targets.len());
@@ -218,6 +222,29 @@ pub async fn save_webhook_targets_inner(
     let validated =
         validate_webhook_targets_json(&serialized).map_err(|e| format!("Validation error: {e}"))?;
     let valid_ids: HashSet<String> = validated.iter().map(|m| m.id.clone()).collect();
+    if !is_admin {
+        if let Some(prev_raw) = existing_profile.get("webhook_targets_json") {
+            let prev_targets = validate_webhook_targets_json(prev_raw).unwrap_or_default();
+            if prev_targets.iter().any(|b| {
+                (b.allow_private_network || b.allow_insecure_http)
+                    && !validated.iter().any(|t| t == b)
+            }) {
+                let msg = "Permission denied: administrator role is required to modify or delete webhook targets with allow_private_network or allow_insecure_http.".to_string();
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "save_webhook_targets",
+                        "webhook_targets_json",
+                        "denied",
+                        &msg,
+                    ),
+                )
+                .await;
+                return Err(msg);
+            }
+        }
+    }
     let canonical_json = if validated.is_empty() {
         String::new()
     } else {
@@ -361,12 +388,23 @@ pub async fn save_notification_rules_inner(
     rules: Vec<NotificationRule>,
     persist_settings_file: bool,
 ) -> Result<Vec<NotificationRule>, String> {
-    let actor = require_admin(state, "save_notification_rules").await?;
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
         profile.trim().to_string()
     };
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_policy_rows_with_key(
+        &state.storage.pool,
+        Some(&target_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.clone();
+    }
+    let actor = require_admin(state, "save_notification_rules").await?;
     let raw = if rules.is_empty() {
         String::new()
     } else {
@@ -380,15 +418,25 @@ pub async fn save_notification_rules_inner(
         serde_json::to_string(&validated).map_err(|e| e.to_string())?
     };
 
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
-        &state.storage.pool,
-        Some(&target_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .unwrap_or_default();
-    let locked_db_keys: HashSet<String> = HashSet::new();
+    let locked_map = build_locked_value_map(&db_rows);
+    let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
+    if let Some(locked_val) = locked_map.get("webhook_rules_json") {
+        if locked_val.trim() != canonical.trim() {
+            let msg = "Permission denied: setting `webhook_rules_json` is locked by administrator policy.".to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "save_notification_rules",
+                    "webhook_rules_json",
+                    "denied",
+                    &msg,
+                ),
+            )
+            .await;
+            return Err(msg);
+        }
+    }
     let mut updates = HashMap::new();
     let mut clear_keys = Vec::new();
     if canonical.is_empty() {
@@ -439,11 +487,13 @@ async fn apply_profile_updates(
         .collect();
     let (active_map, new_summary) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut candidate = store
-            .profiles
-            .get(target_profile)
-            .cloned()
-            .unwrap_or_default();
+        let mut candidate = canonicalize_profile_map(
+            &store
+                .profiles
+                .get(target_profile)
+                .cloned()
+                .unwrap_or_default(),
+        );
         for k in &effective_cleared {
             candidate.remove(k);
         }

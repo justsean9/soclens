@@ -1,0 +1,18 @@
+services:
+  soclens-postgres:
+    image: postgres:16-alpine
+    container_name: ${E2E_PG_CONTAINER:-soclens-e2e-postgres}
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${E2E_PG_DB:-soclens_e2e}
+      POSTGRES_USER: ${E2E_PG_USER:-soclens_e2e}
+      POSTGRES_PASSWORD: ${E2E_PG_PASSWORD:-demo-pass}
+    ports:
+      - "127.0.0.1:${E2E_PG_PORT:-5443}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${E2E_PG_USER:-soclens_e2e} -d ${E2E_PG_DB:-soclens_e2e}"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

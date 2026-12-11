@@ -3,9 +3,9 @@
 
 use super::auth::ServiceNowConnector;
 use super::models::{
-    ServiceNowAttachment, ServiceNowCi, ServiceNowCloseoutRequest, ServiceNowCreateIncidentRequest,
-    ServiceNowCreatedIncident, ServiceNowIncident, ServiceNowIncidentDetail,
-    ServiceNowJournalEntry, ServiceNowUserLookupResult,
+    ServiceNowAttachment, ServiceNowCi, ServiceNowCloseoutRequest, ServiceNowCreateChangeRequest,
+    ServiceNowCreateIncidentRequest, ServiceNowCreatedIncident, ServiceNowIncident,
+    ServiceNowIncidentDetail, ServiceNowJournalEntry, ServiceNowUserLookupResult,
 };
 use super::models_extended::{ServiceNowCreateRecordRequest, ServiceNowCreatedRecord};
 use super::parsers::{
@@ -13,8 +13,8 @@ use super::parsers::{
     parse_servicenow_incident_to_alert, parse_user,
 };
 use super::payloads::{
-    build_closeout_payload, build_create_payload, build_create_record_payload,
-    map_servicenow_closeout_state, resolve_opt_table,
+    build_closeout_payload, build_create_change_payload, build_create_payload,
+    build_create_record_payload, map_servicenow_closeout_state, resolve_opt_table,
 };
 use super::query::{
     build_snow_record_url, kv, require_term, result_array, sanitize_attachment_filename,
@@ -31,6 +31,7 @@ use soclens_core::AlertQueueItem;
 pub(crate) const INC_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,category,subcategory,contact_type,assignment_group,assigned_to,caller_id,cmdb_ci,company,close_code,close_notes,sys_created_on,sys_updated_on";
 pub(crate) const CASE_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,category,subcategory,contact_type,account,contact,consumer,product,asset,cmdb_ci,assignment_group,assigned_to,resolution_code,close_notes,cause,correlation_id,entitlement,contract,sys_class_name,sys_created_on,sys_updated_on";
 pub(crate) const RITM_FIELDS: &str = "sys_id,number,request,cat_item,requested_for,company,requested_for.company,quantity,short_description,description,state,stage,approval,priority,impact,urgency,assignment_group,assigned_to,cmdb_ci,close_notes,correlation_id,sys_created_on,sys_updated_on";
+pub(crate) const CHANGE_FIELDS: &str = "sys_id,number,short_description,description,type,state,priority,impact,urgency,risk,category,assignment_group,assigned_to,requested_by,cmdb_ci,company,justification,backout_plan,implementation_plan,test_plan,risk_impact_analysis,close_code,close_notes,sys_created_on,sys_updated_on";
 pub(crate) const CI_FIELDS: &str = "sys_id,name,sys_class_name,ip_address,fqdn,host_name,os,install_status,operational_status,environment,owned_by,support_group";
 pub(crate) const USER_FIELDS: &str =
     "sys_id,user_name,name,first_name,last_name,email,active,title,department,company,phone";
@@ -41,6 +42,7 @@ pub(crate) fn fields_for_table(table: &str) -> &'static str {
     match table {
         "sn_customerservice_case" => CASE_FIELDS,
         "sc_req_item" => RITM_FIELDS,
+        "change_request" => CHANGE_FIELDS,
         _ => INC_FIELDS,
     }
 }
@@ -345,6 +347,34 @@ impl ServiceNowConnector {
             sys_id,
             number: snow_disp(res, "number"),
             table: table.into(),
+            ..ServiceNowCreatedRecord::default()
+        })
+    }
+
+    pub async fn create_change_request_with(
+        &self,
+        tx: &dyn HttpJsonTransport,
+        req: &ServiceNowCreateChangeRequest,
+    ) -> Result<ServiceNowCreatedRecord, ConnectorError> {
+        let base = self.config.validated_base_url()?;
+        let payload = build_create_change_payload(req)?;
+        let auth = self.resolve_auth(tx, &base).await?;
+        let body = self
+            .table_post(tx, &base, "change_request", &auth, payload)
+            .await?;
+        let res = body.get("result").unwrap_or(&Value::Null);
+        let sys_id = snow_val(res, "sys_id");
+        if sys_id.is_empty() {
+            return Err(ConnectorError::Upstream {
+                status: 502,
+                detail: "ServiceNow create_change_request response missing result.sys_id.".into(),
+            });
+        }
+        Ok(ServiceNowCreatedRecord {
+            url: build_snow_record_url(&base, "change_request", &sys_id),
+            sys_id,
+            number: snow_disp(res, "number"),
+            table: "change_request".into(),
             ..ServiceNowCreatedRecord::default()
         })
     }

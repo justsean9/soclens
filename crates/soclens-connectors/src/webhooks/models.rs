@@ -570,6 +570,37 @@ pub fn validate_webhook_targets_json(raw: &str) -> Result<Vec<WebhookTargetMeta>
     Ok(out)
 }
 
+/// Validate `webhook_targets_json`, reject plaintext URLs on `signed_url` targets,
+/// validate every non-empty target URL against SSRF guards, and return canonical JSON.
+pub fn canonicalize_webhook_targets_json(raw: &str) -> Result<String, ConnectorError> {
+    let metas = validate_webhook_targets_json(raw)?;
+    if metas.is_empty() {
+        return Ok(String::new());
+    }
+    for meta in &metas {
+        let trimmed_url = meta.url.trim();
+        if matches!(meta.auth_mode, WebhookAuthMode::SignedUrl) {
+            if !trimmed_url.is_empty() {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Webhook target '{}' with auth_mode 'signed_url' must store its URL in the encrypted vault secret, not plaintext webhook_targets_json.",
+                    meta.id
+                )));
+            }
+        } else if !trimmed_url.is_empty() {
+            let _ = super::ssrf::validate_webhook_url(
+                trimmed_url,
+                meta.allow_private_network,
+                meta.allow_insecure_http,
+            )?;
+        }
+    }
+    serde_json::to_string(&metas).map_err(|e| {
+        ConnectorError::GuardBlocked(redact_secrets(&format!(
+            "Failed to serialize canonical webhook_targets_json: {e}"
+        )))
+    })
+}
+
 pub fn resolve_webhook_targets(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,

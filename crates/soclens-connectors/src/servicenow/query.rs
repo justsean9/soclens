@@ -11,6 +11,7 @@ pub const SNOW_RECORD_TABLES: &[&str] = &[
     "sn_customerservice_case",
     "sc_req_item",
     "sn_si_incident",
+    "change_request",
 ];
 
 pub const SNOW_REFERENCE_TABLES: &[&str] = &[
@@ -38,8 +39,9 @@ pub fn validate_servicenow_table(raw: &str) -> Result<&'static str, ConnectorErr
         "sn_customerservice_case" => Ok("sn_customerservice_case"),
         "sc_req_item" => Ok("sc_req_item"),
         "sn_si_incident" => Ok("sn_si_incident"),
+        "change_request" => Ok("change_request"),
         other => Err(ConnectorError::GuardBlocked(format!(
-            "Unsupported ServiceNow table '{other}'; allowed: incident, sn_customerservice_case, sc_req_item, sn_si_incident."
+            "Unsupported ServiceNow table '{other}'; allowed: incident, sn_customerservice_case, sc_req_item, sn_si_incident, change_request."
         ))),
     }
 }
@@ -351,16 +353,63 @@ pub(crate) fn is_optional_table_error(err: &ConnectorError) -> bool {
 }
 
 /// Build a safely validated/percent-encoded ServiceNow `nav_to.do` record URL.
+/// Validates `table` internally via `validate_servicenow_table` (plus `"sc_request"` for catalog orders)
+/// and fails closed to an empty string on any non-allowlisted table name.
 pub(crate) fn build_snow_record_url(base_url: &str, table: &str, sys_id: &str) -> String {
     let id = sys_id.trim();
     if base_url.is_empty() || id.is_empty() {
         return String::new();
     }
+    let trimmed_table = table.trim();
+    if trimmed_table.is_empty() {
+        return String::new();
+    }
+    let safe_table = match validate_servicenow_table(trimmed_table) {
+        Ok(t) => t,
+        Err(_) if trimmed_table.eq_ignore_ascii_case("sc_request") => "sc_request",
+        Err(_) => return String::new(),
+    };
     let safe_id = validate_snow_hex_sys_id(id)
         .or_else(|_| validate_snow_sys_id(id))
         .unwrap_or_else(|_| {
             percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
                 .to_string()
         });
-    format!("{base_url}/nav_to.do?uri={table}.do?sys_id={safe_id}")
+    format!("{base_url}/nav_to.do?uri={safe_table}.do?sys_id={safe_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_snow_record_url_validates_table_and_fails_closed_on_invalid_tables() {
+        let base = "https://acme.service-now.example.com";
+        let id = "11223344556677889900aabbccddeeff";
+        assert_eq!(
+            build_snow_record_url(base, "incident", id),
+            format!("{base}/nav_to.do?uri=incident.do?sys_id={id}")
+        );
+        assert_eq!(
+            build_snow_record_url(base, "CHANGE_REQUEST", id),
+            format!("{base}/nav_to.do?uri=change_request.do?sys_id={id}")
+        );
+        assert_eq!(
+            build_snow_record_url(base, "sc_request", id),
+            format!("{base}/nav_to.do?uri=sc_request.do?sys_id={id}")
+        );
+        for bad_table in [
+            "",
+            "sys_user",
+            "sys_user_password",
+            "../incident",
+            "incident&uri=javascript:alert(1)",
+            "incident.do?foo=bar",
+        ] {
+            assert!(
+                build_snow_record_url(base, bad_table, id).is_empty(),
+                "expected empty URL for disallowed table {bad_table:?}"
+            );
+        }
+    }
 }

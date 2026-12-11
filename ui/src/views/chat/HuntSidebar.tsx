@@ -10,7 +10,6 @@ import {
   GripVertical,
   LayoutGrid,
   MoreHorizontal,
-  PanelLeftClose,
   Pencil,
   Pin,
   PinOff,
@@ -47,7 +46,7 @@ interface HuntSidebarProps {
   activeRuns: ActiveRunInfo[];
   activeDrag?: ActivePointerDrag | null;
   onStartPointerDrag?: (item: PointerDragItem, e: React.PointerEvent) => void;
-  onCloseSidebar: () => void;
+  onCloseSidebar?: () => void;
   onResizeWidth: (nextWidth: number) => void;
   onScopeChange: (scope: "all" | "mine" | "shared") => void;
   onSearchChange: (value: string) => void;
@@ -85,7 +84,6 @@ export function HuntSidebar({
   scope,
   search,
   activeRuns,
-  onCloseSidebar,
   onResizeWidth,
   onScopeChange,
   onSearchChange,
@@ -502,17 +500,6 @@ export function HuntSidebar({
               onClick={() => onOpenGroupModal(null)}
             >
               <FolderPlus className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Collapse Chat Sidebar"
-              title="Collapse Sidebar (Ctrl/Cmd+B)"
-              className="h-6 w-6"
-              onClick={onCloseSidebar}
-            >
-              <PanelLeftClose className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>

@@ -8,6 +8,7 @@ use crate::commands::grafana::{
 };
 use crate::commands::rbac::{is_caller_admin, redacted_audit_log, resolve_verified_identity};
 use crate::commands::settings_store::{build_locked_value_map, reject_locked_overrides};
+use crate::commands::settings_store_guard::load_profile_pair_db_rows;
 use crate::hydration::apply_effective_to_runtime;
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_connectors::grafana::{
@@ -20,7 +21,6 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
 use soclens_secrets::legacy_settings::save_original_settings_store;
-use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 
@@ -195,19 +195,20 @@ pub async fn save_grafana_instances_inner(
         profile.trim().to_string()
     };
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
-
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
-        &state.storage.pool,
-        Some(&target_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .unwrap_or_default();
+    let active_profile = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        }
+    };
+    let (current_db_rows, db_rows) =
+        load_profile_pair_db_rows(state, &active_profile, &target_profile).await?;
     if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
+        *guard = current_db_rows;
     }
+    let is_admin = is_caller_admin(state)?;
     let locked_map = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
     let existing_profile = {
@@ -380,6 +381,9 @@ pub async fn save_grafana_instances_inner(
             &locked_map,
         )
         .await?;
+    }
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.clone();
     }
 
     let mut effective_cleared: Vec<String> = clear_keys

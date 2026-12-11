@@ -16,7 +16,7 @@ export interface PluggableSourcesSectionProps {
 const slugifyId = (raw: string) =>
   raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 const SELECT_CLS =
-  "h-7 w-full rounded border border-input bg-deep px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+  "h-7 w-full rounded border border-input bg-deep px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 const DEFAULT_FIELDS = { external_id: "id", title: "title", severity: "severity", tenant_id: "tenant_id", summary: "summary" };
 
 export function PluggableSourcesSection({
@@ -71,7 +71,7 @@ export function PluggableSourcesSection({
   }
 
   return (
-    <Card className="sl-card space-y-2.5 p-3.5">
+    <Card className="sl-card space-y-2.5 border-border/60 bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Plug className="h-3.5 w-3.5 text-cyan-bright" />
@@ -94,7 +94,7 @@ export function PluggableSourcesSection({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {providers.map((p) => (
-          <div key={p.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-deep/70 px-2.5 py-2 text-xs">
+          <div key={p.id} className="flex items-center justify-between gap-2 rounded-md bg-surface px-2.5 py-2 text-xs">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <Badge variant="outline" className="shrink-0 font-mono text-[9.5px]">{p.short_badge}</Badge>
@@ -115,7 +115,7 @@ export function PluggableSourcesSection({
       </div>
 
       {formOpen && onSaveCustomProvider && (
-        <form onSubmit={(e) => void handleSave(e)} className="space-y-2 rounded-md border border-border bg-deep/80 p-3">
+        <form onSubmit={(e) => void handleSave(e)} className="space-y-2 rounded-md bg-surface p-3">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
               <span className="text-[10.5px] text-muted-foreground">Display Name *</span>
