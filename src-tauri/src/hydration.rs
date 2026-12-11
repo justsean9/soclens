@@ -137,6 +137,9 @@ pub fn build_effective_profile(
         }
         view.db_controlled_keys.insert(key.clone());
         if row.locked_for_analysts {
+            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                view.locked_keys.insert(alias.to_ascii_lowercase());
+            }
             view.locked_keys.insert(key.clone());
         }
         if !row.updated_by.trim().is_empty() {
@@ -189,6 +192,9 @@ pub fn build_effective_profile(
         }
         let val = row.value_text.trim();
         if val.is_empty() {
+            for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                view.values.remove(&alias.to_ascii_lowercase());
+            }
             view.values.remove(&key);
             view.sources.insert(key, "db_admin".to_string());
         } else {

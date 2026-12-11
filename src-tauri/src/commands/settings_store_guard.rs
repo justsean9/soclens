@@ -1,7 +1,9 @@
 //! Canonical key normalization, locked-setting enforcement, and privileged-diff
 //! guards shared by `settings_store` and `settings_db`.
 
-use crate::commands::rbac::{is_privileged_setting_key, is_secret_store_key, redacted_audit_log};
+use crate::commands::rbac::{
+    is_privileged_setting_key, is_secret_store_key, redacted_audit_log, secret_key_aliases,
+};
 use crate::hydration::{apply_effective_to_runtime, build_effective_profile};
 use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
@@ -116,7 +118,13 @@ pub(crate) fn build_locked_value_map(
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let key_lc = row.key.trim().to_ascii_lowercase();
         if !key_lc.is_empty() {
-            locked.insert(key_lc, row.value_text.trim().to_string());
+            let val = row.value_text.trim().to_string();
+            for alias in secret_key_aliases(&key_lc) {
+                locked
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert_with(|| val.clone());
+            }
+            locked.insert(key_lc, val);
         }
     }
     locked

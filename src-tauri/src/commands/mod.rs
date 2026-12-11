@@ -56,6 +56,8 @@ mod rbac_save_settings_hardening_tests;
 #[cfg(test)]
 mod rbac_settings_hardening_tests;
 #[cfg(test)]
+mod rbac_store_hardening_tests;
+#[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;

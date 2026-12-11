@@ -307,12 +307,12 @@ pub async fn load_effective_admin_policy_rows_with_key(
         for row in list_admin_controlled_policy_rows_with_key(pool, Some("default"), encryption_key)
             .await?
         {
-            by_key.insert(row.key.clone(), row);
+            by_key.insert(row.key.trim().to_ascii_lowercase(), row);
         }
     }
     for row in list_admin_controlled_policy_rows_with_key(pool, Some(&prof), encryption_key).await?
     {
-        by_key.insert(row.key.clone(), row);
+        by_key.insert(row.key.trim().to_ascii_lowercase(), row);
     }
     let mut out: Vec<AdminControlledSettingRow> = by_key.into_values().collect();
     out.sort_by(|a, b| a.category.cmp(&b.category).then(a.key.cmp(&b.key)));

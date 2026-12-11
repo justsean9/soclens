@@ -324,7 +324,7 @@ fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) 
         .or_else(|| custom_field_ci(&settings.custom_fields, &lower).map(str::to_string))
 }
 
-fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
+pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     let key = spec_key.trim();
     let mut out = Vec::new();
     for &(src, dst) in SECRET_KEY_PAIRS {

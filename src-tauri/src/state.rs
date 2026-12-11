@@ -392,7 +392,10 @@ pub fn apply_profile_to_runtime(
     prefs.manual_analyst_id = get("soclens_analyst_id").map(str::to_string);
 
     for &(src_key, dst_key) in SECRET_KEY_PAIRS {
-        if let Some(val) = get(src_key) {
+        if let Some(val) = get(src_key)
+            .filter(|v| *v != "********")
+            .or_else(|| get(dst_key).filter(|v| *v != "********"))
+        {
             if has_pam_ref_prefix(val) {
                 secrets.remove(dst_key);
             } else {
@@ -410,6 +413,9 @@ pub fn apply_profile_to_runtime(
             continue;
         }
         let val = raw_v.trim();
+        if val == "********" {
+            continue;
+        }
         if val.is_empty() || has_pam_ref_prefix(val) {
             secrets.remove(key);
         } else {
@@ -422,7 +428,10 @@ pub fn apply_profile_to_runtime(
         }
     }
 
-    if let Some(val) = get("rf_llm_api_key") {
+    if let Some(val) = get("rf_llm_api_key")
+        .filter(|v| *v != "********")
+        .or_else(|| get("llm_api_key").filter(|v| *v != "********"))
+    {
         if has_pam_ref_prefix(val) {
             secrets.remove("llm_api_key");
         } else {
@@ -554,6 +563,9 @@ impl AppState {
         let mut settings: ConnectorSettings = load_kv(&storage, "connector_settings")
             .await
             .unwrap_or_default();
+        settings
+            .custom_fields
+            .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
 
         let ks = KillSwitchController::default();
         ks.set_engaged(policy.kill_switch_engaged);

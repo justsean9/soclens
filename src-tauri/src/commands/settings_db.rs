@@ -84,6 +84,29 @@ pub struct SaveSettingsPayload {
     pub vault_passphrase: Option<String>,
 }
 
+impl Drop for SaveSettingsPayload {
+    fn drop(&mut self) {
+        if let Some(ref mut p) = self.vault_passphrase {
+            p.zeroize();
+        }
+        if let Some(ref mut sec) = self.secrets {
+            for v in sec.values_mut() {
+                v.zeroize();
+            }
+        }
+    }
+}
+
+struct ZeroizeSecretMap(HashMap<String, String>);
+
+impl Drop for ZeroizeSecretMap {
+    fn drop(&mut self) {
+        for v in self.0.values_mut() {
+            v.zeroize();
+        }
+    }
+}
+
 pub async fn save_settings_inner(
     state: &AppState,
     mut payload: SaveSettingsPayload,
@@ -159,11 +182,38 @@ pub async fn save_settings_inner(
     clean_settings
         .custom_fields
         .retain(|k, _| !is_secret_store_key(k));
+    let sensitive_db_keys: std::collections::HashSet<String> = db_rows
+        .iter()
+        .filter(|r| r.is_sensitive)
+        .map(|r| r.key.trim().to_ascii_lowercase())
+        .collect();
+    if !sensitive_db_keys.is_empty() {
+        if let Ok(cur_s) = state.settings.lock() {
+            for k in &sensitive_db_keys {
+                if clean_settings
+                    .custom_fields
+                    .get(k)
+                    .is_some_and(|v| v == "********")
+                {
+                    if let Some(prev) = cur_s
+                        .custom_fields
+                        .iter()
+                        .find(|(ck, _)| ck.trim().eq_ignore_ascii_case(k))
+                        .map(|(_, cv)| cv.clone())
+                    {
+                        clean_settings.custom_fields.insert(k.clone(), prev);
+                    } else {
+                        clean_settings.custom_fields.remove(k);
+                    }
+                }
+            }
+        }
+    }
 
     // Persist encrypted vault secrets BEFORE mutating runtime state so a missing keyring/passphrase
     // fails closed cleanly without leaving partial state.
-    if let Some(mut new_secrets) = payload.secrets {
-        let mut candidate = {
+    if let Some(new_secrets) = payload.secrets.take().map(ZeroizeSecretMap) {
+        let mut candidate = ZeroizeSecretMap({
             let guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
             guard
@@ -171,50 +221,40 @@ pub async fn save_settings_inner(
                 .filter(|(k, _)| src_guard.get(*k).map(String::as_str) != Some("pam"))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<HashMap<String, String>>()
-        };
+        });
         let mut updated_keys = Vec::new();
-        for (k, mut v) in new_secrets.drain() {
+        for (k, v) in &new_secrets.0 {
             let key = k.trim().to_string();
-            let val = v.trim().to_string();
-            v.zeroize();
-            if !key.is_empty() && !val.is_empty() && val != "********" && !has_pam_ref_prefix(&val)
+            let val = Zeroizing::new(v.trim().to_string());
+            if !key.is_empty()
+                && !val.is_empty()
+                && val.as_str() != "********"
+                && !has_pam_ref_prefix(&val)
             {
                 updated_keys.push(key.clone());
-                candidate.insert(key, val);
-            } else {
-                let mut unused = val;
-                unused.zeroize();
+                candidate.0.insert(key, val.as_str().to_string());
             }
         }
         if !updated_keys.is_empty() {
             let pass = state.resolve_vault_master_key_for_write(
                 vault_passphrase.as_deref().map(String::as_str),
             )?;
-            let save_res = save_encrypted_secrets(
+            save_encrypted_secrets(
                 &state.workspace_dir.join("vault.enc.json"),
                 &pass,
                 "ws_default",
-                &candidate,
+                &candidate.0,
             )
-            .map_err(|e| redact_secrets(&e.to_string()));
-            if let Err(err) = save_res {
-                for (_, mut v) in candidate {
-                    v.zeroize();
-                }
-                return Err(err);
-            }
+            .map_err(|e| redact_secrets(&e.to_string()))?;
 
             let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
             for k in updated_keys {
-                if let Some(v) = candidate.get(&k) {
+                if let Some(v) = candidate.0.get(&k) {
                     guard.insert(k.clone(), v.clone());
                     src_guard.insert(k, "vault".to_string());
                 }
             }
-        }
-        for (_, mut v) in candidate {
-            v.zeroize();
         }
     }
 

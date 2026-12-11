@@ -143,16 +143,26 @@ pub async fn save_structured_settings_inner(
         profile.trim().to_string()
     };
 
+    let actor = resolve_verified_identity(state)?.analyst_id;
     let canon_updates = canonicalize_incoming_updates(&updates)?;
     if canon_updates
         .get("soclens_analyst_id")
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
     {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "save_structured_settings",
+                "soclens_analyst_id",
+                "denied",
+                "Attempted to persist reserved `system` analyst identity",
+            ),
+        )
+        .await;
         return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
     }
     let canon_clear = canonicalize_clear_keys(&clear_keys);
-    let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
 
     let (active_profile_name, active_profile_map, existing_profile) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
@@ -175,6 +185,10 @@ pub async fn save_structured_settings_inner(
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
+    let is_admin = is_caller_admin(state)?;
     let locked_map = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_map.keys().cloned().collect();
 
@@ -349,7 +363,6 @@ pub async fn switch_or_create_profile_inner(
         return Err("Profile name cannot be empty.".into());
     }
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
 
     let (active_profile_name, current_map, target_map) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
@@ -363,9 +376,30 @@ pub async fn switch_or_create_profile_inner(
         let tgt = canonicalize_profile_map(&store.profiles.get(clean).cloned().unwrap_or_default());
         (store.active_profile.clone(), cur, tgt)
     };
+    if target_map
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "switch_or_create_profile",
+                "soclens_analyst_id",
+                "denied",
+                "Attempted to switch to profile with reserved `system` analyst identity",
+            ),
+        )
+        .await;
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
+    }
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
+    let is_admin = is_caller_admin(state)?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
@@ -438,13 +472,32 @@ pub async fn import_settings_from_path_inner(
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
     let canonical_path = validate_settings_import_file(state, &path)?;
     let keyfile = default_local_keyfile_path();
     let (mut imported, summary) =
         load_settings_from_path(&canonical_path, &keyfile, None).map_err(|e| e.to_string())?;
     for prof_map in imported.profiles.values_mut() {
         *prof_map = canonicalize_profile_map(prof_map);
+        prof_map.retain(|_, v| v.trim() != "********");
+        if prof_map
+            .get("soclens_analyst_id")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+        {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "import_settings_from_path",
+                    "soclens_analyst_id",
+                    "denied",
+                    "Imported profile contains reserved `system` analyst identity",
+                ),
+            )
+            .await;
+            return Err(
+                "Permission denied: reserved identity `system` cannot be impersonated.".into(),
+            );
+        }
     }
     let active_profile = imported.active_profile.clone();
     let active_map = imported
@@ -452,12 +505,6 @@ pub async fn import_settings_from_path_inner(
         .get(&active_profile)
         .cloned()
         .unwrap_or_default();
-    if active_map
-        .get("soclens_analyst_id")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
-    {
-        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
-    }
 
     let (current_profile_name, current_map) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
@@ -473,6 +520,10 @@ pub async fn import_settings_from_path_inner(
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await?;
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = current_db_rows.clone();
+    }
+    let is_admin = is_caller_admin(state)?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
