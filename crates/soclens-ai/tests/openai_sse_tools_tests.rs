@@ -210,10 +210,28 @@ fn sse_decoder_preserves_split_utf8_and_enforces_line_stream_and_tool_caps() {
 fn redact_json_value_redacts_opaque_secret_kv_pairs_and_bounds_depth() {
     let input = json!({
         "google": { "thought_signature": "sig_demo_preserved" },
+        "usage": { "max_tokens": 4096 },
         "meta": {
             "password": "OpaquePassword1!",
+            "shortPassword": "123",
+            "emptySecret": "",
             "access_token": "opaque_token_99887766",
+            "accessToken": "camel_access_val",
+            "refreshToken": "camel_refresh_val",
             "client_secret": "opaque_secret_value",
+            "clientSecret": "camel_secret_val",
+            "secretKey": "camel_secret_key",
+            "privateKey": "camel_private_key",
+            "authToken": "camel_auth_val",
+            "vaultToken": "camel_vault_val",
+            "bearerToken": "camel_bearer_val",
+            "sessionToken": "camel_session_val",
+            "xApiKey": "camel_x_api_key",
+            "x-rftoken": "header_rf_token",
+            "cookie": "sid=opaque_cookie",
+            "set-cookie": "sid=opaque_set_cookie",
+            "Authorization": { "scheme": "Bearer", "value": "opaque_nested" },
+            "token": ["opaque_arr_1", "ab", ""],
             "api_key": "plain_opaque_key"
         }
     });
@@ -222,10 +240,42 @@ fn redact_json_value_redacts_opaque_secret_kv_pairs_and_bounds_depth() {
         redacted["google"]["thought_signature"],
         json!("sig_demo_preserved")
     );
-    assert_eq!(redacted["meta"]["password"], json!("[REDACTED]"));
-    assert_eq!(redacted["meta"]["access_token"], json!("[REDACTED]"));
-    assert_eq!(redacted["meta"]["client_secret"], json!("[REDACTED]"));
-    assert_eq!(redacted["meta"]["api_key"], json!("[REDACTED]"));
+    assert_eq!(redacted["usage"]["max_tokens"], json!(4096));
+    assert_eq!(redacted["meta"]["emptySecret"], json!(""));
+    for key in [
+        "password",
+        "shortPassword",
+        "access_token",
+        "accessToken",
+        "refreshToken",
+        "client_secret",
+        "clientSecret",
+        "secretKey",
+        "privateKey",
+        "authToken",
+        "vaultToken",
+        "bearerToken",
+        "sessionToken",
+        "xApiKey",
+        "x-rftoken",
+        "cookie",
+        "set-cookie",
+        "api_key",
+    ] {
+        assert_eq!(
+            redacted["meta"][key],
+            json!("[REDACTED]"),
+            "sensitive key `{key}` must be redacted"
+        );
+    }
+    assert_eq!(
+        redacted["meta"]["Authorization"],
+        json!({ "scheme": "[REDACTED]", "value": "[REDACTED]" })
+    );
+    assert_eq!(
+        redacted["meta"]["token"],
+        json!(["[REDACTED]", "[REDACTED]", ""])
+    );
 
     // Deeply nested JSON terminates cleanly at MAX_REDACT_DEPTH.
     let mut deep = json!("leaf");

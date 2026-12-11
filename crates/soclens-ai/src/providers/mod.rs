@@ -94,7 +94,11 @@ pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
     sanitized
 }
 
-pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
+/// Resolve only provider-dedicated secret keys without falling back to generic
+/// `rf_llm_api_key` / `llm_api_key` slots. Used when probing or overriding to a
+/// provider other than the saved default provider so a custom-endpoint bearer key
+/// cannot leak to an unrelated external vendor.
+pub fn resolve_dedicated_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
     let pick = |key: &str| {
         secrets
             .get(key)
@@ -103,26 +107,33 @@ pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) ->
             .map(str::to_string)
     };
     match provider.trim().to_lowercase().as_str() {
-        "gemini" => pick("gemini_api_key")
-            .or_else(|| pick("rf_llm_api_key"))
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
-        "anthropic" => pick("anthropic_api_key")
-            .or_else(|| pick("rf_llm_api_key"))
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
+        "gemini" => pick("gemini_api_key").unwrap_or_default(),
+        "anthropic" => pick("anthropic_api_key").unwrap_or_default(),
         "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
             pick("ms_copilot_bearer_token")
                 .or_else(|| pick("ms_copilot_client_secret"))
                 .or_else(|| pick("ms_copilot_directline_secret"))
-                .or_else(|| pick("rf_llm_api_key"))
-                .or_else(|| pick("llm_api_key"))
                 .unwrap_or_default()
         }
-        _ => pick("rf_llm_api_key")
-            .or_else(|| pick("llm_api_key"))
-            .unwrap_or_default(),
+        _ => String::new(),
     }
+}
+
+pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
+    let dedicated = resolve_dedicated_llm_api_key(provider, secrets);
+    if !dedicated.is_empty() {
+        return dedicated;
+    }
+    let pick = |key: &str| {
+        secrets
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    pick("rf_llm_api_key")
+        .or_else(|| pick("llm_api_key"))
+        .unwrap_or_default()
 }
 
 /// Stream a chat completion from OpenAI-compatible, Anthropic, Gemini, or Ollama
@@ -160,6 +171,15 @@ pub async fn stream_llm_completion_with_policy(
 ) -> Result<(), AiError> {
     let safe_req = sanitize_llm_request(req);
     let provider = safe_req.provider.trim().to_lowercase();
+    if !matches!(
+        provider.as_str(),
+        "openai" | "anthropic" | "gemini" | "ollama"
+    ) {
+        return Err(AiError::Provider(format!(
+            "Unsupported streaming LLM provider `{}`",
+            redact_secrets(&provider)
+        )));
+    }
     if safe_req.api_key.trim().is_empty() && provider != "ollama" {
         return Err(AiError::Provider(
             "No external LLM API key configured".into(),
@@ -188,7 +208,7 @@ pub async fn stream_llm_completion_with_policy(
             .await
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
-        _ => {
+        "openai" => {
             openai::stream_openai_compat_with_tools(
                 &client,
                 &safe_req,
@@ -198,5 +218,9 @@ pub async fn stream_llm_completion_with_policy(
             )
             .await
         }
+        other => Err(AiError::Provider(format!(
+            "Unsupported streaming LLM provider `{}`",
+            redact_secrets(other)
+        ))),
     }
 }

@@ -328,28 +328,29 @@ pub(super) async fn stream_gemini_with_tools(
         };
 
         if let Some(raw_model_content) = parsed.raw_model_content {
-            contents.push(raw_model_content);
+            contents.push(super::redact_json_value(&raw_model_content));
         }
 
         let mut response_parts = Vec::new();
         let mut breaker_tripped = false;
         for fc in parsed.function_calls {
+            let clean_fc_name = redact_secrets(&fc.name);
             if let Err(reason) = loop_guard.check_before_call(&fc.name, &fc.args) {
                 breaker_tripped = true;
                 let clean_reason = redact_secrets(&reason);
                 let _ = delta_tx.send(StreamDelta::Thinking(format!("{clean_reason}\n")));
                 let _ = delta_tx.send(StreamDelta::GuardRejection(ToolTrace {
-                    tool_name: redact_secrets(&fc.name),
+                    tool_name: clean_fc_name.clone(),
                     summary: clean_reason.clone(),
                     status: "blocked".into(),
                     duration_ms: 0,
                 }));
                 response_parts.push(serde_json::json!({
                     "functionResponse": {
-                        "name": fc.name,
+                        "name": clean_fc_name,
                         "response": {
                             "result": {
-                                "error": reason,
+                                "error": clean_reason,
                                 "instruction": "Stop invoking this tool and summarize your findings with existing evidence."
                             }
                         }
@@ -360,14 +361,14 @@ pub(super) async fn stream_gemini_with_tools(
 
             let _ = delta_tx.send(StreamDelta::Thinking(format!(
                 "Executing tool `{}`...\n",
-                fc.name
+                clean_fc_name
             )));
             let t0 = Instant::now();
             let out = exec(fc.name.clone(), fc.args.clone()).await;
             loop_guard.record_outcome(&fc.name, &out.status);
             let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
-                tool_name: fc.name.clone(),
-                summary: out.summary.clone(),
+                tool_name: clean_fc_name.clone(),
+                summary: redact_secrets(&out.summary),
                 status: out.status.clone(),
                 duration_ms: t0.elapsed().as_millis() as u64,
             }));
@@ -379,8 +380,8 @@ pub(super) async fn stream_gemini_with_tools(
             }
             response_parts.push(serde_json::json!({
                 "functionResponse": {
-                    "name": fc.name,
-                    "response": { "result": out.result_json }
+                    "name": clean_fc_name,
+                    "response": { "result": super::redact_json_value(&out.result_json) }
                 }
             }));
         }

@@ -145,7 +145,15 @@ pub fn sanitize_llm_triage_assessment(
     parsed.confidence = parsed.confidence.min(100);
     parsed.executive_summary = redact_secrets(&parsed.executive_summary);
     if parsed.executive_summary.trim().is_empty() {
-        parsed.executive_summary = redact_secrets(&baseline.executive_summary);
+        if parsed.verdict == baseline.verdict && !baseline.executive_summary.trim().is_empty() {
+            parsed.executive_summary = redact_secrets(&baseline.executive_summary);
+        } else {
+            parsed.executive_summary = redact_secrets(&format!(
+                "LLM triage assessed alert '{}' as {}.",
+                alert.title.trim(),
+                parsed.verdict.replace('_', " ")
+            ));
+        }
     }
     parsed.draft_closeout_note = redact_secrets(&parsed.draft_closeout_note);
     for st in &mut parsed.reasoning_steps {
@@ -928,7 +936,8 @@ mod tests {
         let baseline = analyze_alert_deterministic(&alert, &[], &[]);
         assert!(!baseline.executive_summary.trim().is_empty());
 
-        // Case 1: LLM omits both `executive_summary` and `draft_closeout_note`.
+        // Case 1a: LLM omits both `executive_summary` and `draft_closeout_note` with a verdict
+        // that differs from baseline — synthesize a non-contradictory summary from `parsed.verdict`.
         let both_empty = sanitize_llm_triage_assessment(
             AiTriageAssessment {
                 verdict: "true_positive".into(),
@@ -940,15 +949,29 @@ mod tests {
             &alert,
             &baseline,
         );
-        assert_eq!(
-            both_empty.executive_summary,
-            redact_secrets(&baseline.executive_summary)
-        );
+        assert!(both_empty.executive_summary.contains("true positive"));
         assert!(!both_empty.executive_summary.trim().is_empty());
         assert!(!both_empty.draft_closeout_note.trim().is_empty());
         assert!(both_empty.draft_closeout_note.contains("true_positive"));
         assert!(!both_empty.executive_summary.contains(&secret));
         assert!(!both_empty.draft_closeout_note.contains(&secret));
+
+        // Case 1b: When verdict matches baseline and `executive_summary` is empty, inherit redacted baseline.
+        let same_verdict_empty = sanitize_llm_triage_assessment(
+            AiTriageAssessment {
+                verdict: baseline.verdict.clone(),
+                confidence: 65,
+                executive_summary: "".into(),
+                draft_closeout_note: "".into(),
+                ..AiTriageAssessment::default()
+            },
+            &alert,
+            &baseline,
+        );
+        assert_eq!(
+            same_verdict_empty.executive_summary,
+            redact_secrets(&baseline.executive_summary)
+        );
 
         // Case 2: LLM returns a non-empty `executive_summary` but omits `draft_closeout_note`
         // (common with json_object mode when optional fields are skipped).

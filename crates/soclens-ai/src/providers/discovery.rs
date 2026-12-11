@@ -1,4 +1,4 @@
-use super::{normalize_openai_compat_base_url, resolve_llm_api_key};
+use super::{normalize_openai_compat_base_url, resolve_dedicated_llm_api_key, resolve_llm_api_key};
 use reqwest::Url;
 use soclens_connectors::http_client::{
     build_http_client_with_options, is_loopback_host, read_bounded_json, validate_outbound_url,
@@ -89,7 +89,11 @@ pub fn can_attach_provider_key(
         return false;
     }
 
-    let saved_provider = settings.llm_provider.trim();
+    let saved_provider = if settings.llm_provider.trim().is_empty() {
+        "ollama"
+    } else {
+        settings.llm_provider.trim()
+    };
     let saved_base = settings.llm_base_url.trim();
     if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
         return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
@@ -164,6 +168,11 @@ pub async fn discover_ai_models(
             .copied()
             .find(|p| *p == sel)
             .unwrap_or("ollama")],
+        None if custom_base.is_some() => vec![ALL_PROVIDERS
+            .iter()
+            .copied()
+            .find(|p| *p == default_provider.as_str())
+            .unwrap_or("ollama")],
         _ => ALL_PROVIDERS.to_vec(),
     };
 
@@ -207,8 +216,11 @@ pub async fn discover_ai_models(
             .into_iter()
             .map(str::to_string)
             .collect();
-        let raw_base = if let Some(b) = custom_base {
-            b.trim().to_string()
+        let apply_custom_base = custom_base.is_some()
+            && (selected.as_deref() == Some(prov)
+                || (selected.is_none() && prov == default_provider));
+        let raw_base = if apply_custom_base {
+            custom_base.unwrap_or_default().trim().to_string()
         } else if prov == default_provider && !settings.llm_base_url.trim().is_empty() {
             settings.llm_base_url.trim().to_string()
         } else {
@@ -219,25 +231,8 @@ pub async fn discover_ai_models(
         } else {
             raw_base.trim_end_matches('/').to_string()
         };
-        let pick_secret = |key: &str| {
-            secrets
-                .get(key)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
         let api_key = if prov != default_provider {
-            match prov {
-                "gemini" => pick_secret("gemini_api_key").unwrap_or_default(),
-                "anthropic" => pick_secret("anthropic_api_key").unwrap_or_default(),
-                "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
-                    pick_secret("ms_copilot_bearer_token")
-                        .or_else(|| pick_secret("ms_copilot_client_secret"))
-                        .or_else(|| pick_secret("ms_copilot_directline_secret"))
-                        .unwrap_or_default()
-                }
-                _ => String::new(),
-            }
+            resolve_dedicated_llm_api_key(prov, secrets)
         } else {
             resolve_llm_api_key(prov, secrets)
         };
@@ -250,7 +245,16 @@ pub async fn discover_ai_models(
             if let Some(http) = &client {
                 match prov {
                     "ollama" => {
-                        if let Err(e) = validate_outbound_url(&eff_base) {
+                        let allowed_ollama =
+                            normalized_origin(&eff_base).is_some_and(|(scheme, host, _)| {
+                                (scheme == "http" || scheme == "https") && is_loopback_host(&host)
+                            }) || can_attach_provider_key("ollama", &eff_base, settings);
+                        if !allowed_ollama {
+                            ok = false;
+                            error = serde_json::json!(
+                                "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
+                            );
+                        } else if let Err(e) = validate_outbound_url(&eff_base) {
                             ok = false;
                             error = serde_json::json!(redact_secrets(&e.to_string()));
                         } else {

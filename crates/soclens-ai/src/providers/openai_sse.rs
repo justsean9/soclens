@@ -47,30 +47,71 @@ pub struct AccumulatedToolCall {
 }
 
 fn is_sensitive_json_key(key: &str) -> bool {
-    let norm = key.trim().to_ascii_lowercase().replace('-', "_");
+    let norm: String = key
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     matches!(
         norm.as_str(),
-        "api_key"
-            | "apikey"
-            | "access_token"
-            | "refresh_token"
-            | "client_secret"
-            | "secret_key"
-            | "private_key"
+        "apikey"
+            | "accesstoken"
+            | "refreshtoken"
+            | "clientsecret"
+            | "secretkey"
+            | "privatekey"
             | "password"
             | "passwd"
-            | "auth_token"
-            | "vault_token"
-            | "bearer_token"
-            | "session_token"
+            | "authtoken"
+            | "vaulttoken"
+            | "bearertoken"
+            | "sessiontoken"
             | "authorization"
-            | "proxy_authorization"
+            | "proxyauthorization"
+            | "cookie"
+            | "setcookie"
+            | "xrftoken"
+            | "xgoogapikey"
+            | "xapikey"
+            | "xvaulttoken"
+            | "authkey"
+            | "xauthtoken"
             | "secret"
             | "token"
-    ) || norm.ends_with("_api_key")
-        || norm.ends_with("_secret")
-        || norm.ends_with("_password")
-        || norm.ends_with("_token")
+    ) || norm.ends_with("apikey")
+        || norm.ends_with("secret")
+        || norm.ends_with("password")
+        || norm.ends_with("passwd")
+        || norm.ends_with("token")
+        || norm.ends_with("privatekey")
+        || norm.ends_with("secretkey")
+}
+
+fn redact_sensitive_value(value: &serde_json::Value, depth: usize) -> serde_json::Value {
+    if depth >= MAX_REDACT_DEPTH {
+        return serde_json::Value::String("[REDACTED_MAX_DEPTH]".into());
+    }
+    match value {
+        serde_json::Value::String(s) if !s.trim().is_empty() => {
+            serde_json::Value::String("[REDACTED]".into())
+        }
+        serde_json::Value::String(s) => serde_json::Value::String(s.clone()),
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|v| redact_sensitive_value(v, depth + 1))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(redact_secrets(k), redact_sensitive_value(v, depth + 1));
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other.clone(),
+    }
 }
 
 /// Recursively redact secrets in all JSON strings, object keys, and sensitive key-value fields
@@ -96,12 +137,7 @@ fn redact_json_value_inner(value: &serde_json::Value, depth: usize) -> serde_jso
             for (k, v) in map {
                 let clean_k = redact_secrets(k);
                 let clean_v = if is_sensitive_json_key(k) {
-                    match v {
-                        serde_json::Value::String(s) if s.trim().len() >= 4 => {
-                            serde_json::Value::String("[REDACTED]".into())
-                        }
-                        other => redact_json_value_inner(other, depth + 1),
-                    }
+                    redact_sensitive_value(v, depth + 1)
                 } else {
                     redact_json_value_inner(v, depth + 1)
                 };

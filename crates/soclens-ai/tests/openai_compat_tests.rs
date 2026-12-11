@@ -656,4 +656,124 @@ async fn strict_openai_base_url_validation_discovery_isolation_and_debug_redacti
     let copilot_probed =
         discover_ai_models(&settings, &secrets, Some("m365_copilot"), None, false).await;
     assert_eq!(copilot_probed["providers"][0]["configured"], json!(false));
+
+    // When provider is None and a custom base_url is passed, discover_ai_models must scope
+    // targets to default_provider instead of fanning custom_base across all 8 providers.
+    let scoped = discover_ai_models(
+        &settings,
+        &secrets,
+        None,
+        Some("http://127.0.0.1:8645/v1"),
+        false,
+    )
+    .await;
+    let scoped_providers = scoped["providers"].as_array().unwrap();
+    assert_eq!(scoped_providers.len(), 1);
+    assert_eq!(scoped_providers[0]["provider"], json!("openai"));
+
+    // Probing Ollama with a non-loopback, unsaved remote origin must fail closed offline.
+    let ollama_untrusted = discover_ai_models(
+        &ConnectorSettings::default(),
+        &HashMap::new(),
+        Some("ollama"),
+        Some("https://untrusted-ollama.example.com"),
+        true,
+    )
+    .await;
+    assert_eq!(ollama_untrusted["providers"][0]["ok"], json!(false));
+    assert!(ollama_untrusted["providers"][0]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Refused to probe untrusted Ollama base_url origin"));
+
+    // Empty llm_provider normalizes to "ollama" in can_attach_provider_key.
+    let empty_prov_settings = ConnectorSettings {
+        llm_provider: String::new(),
+        llm_base_url: "https://ollama.example.com".into(),
+        ..ConnectorSettings::default()
+    };
+    assert!(can_attach_provider_key(
+        "ollama",
+        "https://ollama.example.com",
+        &empty_prov_settings,
+    ));
+    assert!(!can_attach_provider_key(
+        "ollama",
+        "https://other-ollama.example.com",
+        &empty_prov_settings,
+    ));
+}
+
+#[tokio::test]
+async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_providers() {
+    // 1. Cross-provider override in live chat / /learn must never inherit generic rf_llm_api_key.
+    let base_params = sample_openai_turn_params("Triage IOC 198.51.100.10");
+    let same_req =
+        resolve_effective_llm_request_with_tools(&base_params, &ChatToolConfig::default());
+    assert_eq!(same_req.provider, "openai");
+    assert_eq!(same_req.api_key, "local-dev-dummy-token");
+
+    for override_prov in ["anthropic", "gemini", "m365_copilot", "unknown_vendor"] {
+        let mut p = sample_openai_turn_params("Triage IOC 198.51.100.10");
+        p.provider_override = Some(override_prov.into());
+        let req = resolve_effective_llm_request_with_tools(&p, &ChatToolConfig::default());
+        assert_eq!(req.provider, override_prov);
+        assert_eq!(req.base_url, "");
+        assert_eq!(
+            req.api_key, "",
+            "provider_override={override_prov} must not inherit generic rf_llm_api_key"
+        );
+    }
+
+    // Empty configured llm_provider must also not leak generic rf_llm_api_key on override.
+    let mut empty_cfg = sample_openai_turn_params("Triage IOC 198.51.100.10");
+    empty_cfg.settings.llm_provider = String::new();
+    empty_cfg.provider_override = Some("openai".into());
+    let empty_cfg_req =
+        resolve_effective_llm_request_with_tools(&empty_cfg, &ChatToolConfig::default());
+    assert_eq!(empty_cfg_req.api_key, "");
+
+    // Dedicated provider keys still resolve cleanly on cross-provider override.
+    let mut with_dedicated = sample_openai_turn_params("Triage IOC 198.51.100.10");
+    with_dedicated
+        .secrets
+        .insert("anthropic_api_key".into(), "dedicated-anth-key".into());
+    with_dedicated.provider_override = Some("anthropic".into());
+    let anth_req =
+        resolve_effective_llm_request_with_tools(&with_dedicated, &ChatToolConfig::default());
+    assert_eq!(anth_req.api_key, "dedicated-anth-key");
+
+    // 2. stream_llm_completion must fail closed for Copilot and unknown providers with zero egress.
+    for unsupported in [
+        "m365_copilot",
+        "copilot_studio",
+        "copilot_directline",
+        "security_copilot",
+        "",
+        "unknown_provider",
+    ] {
+        let req = LlmStreamRequest {
+            provider: unsupported.into(),
+            base_url: String::new(),
+            api_key: "ms-copilot-secret-canary".into(),
+            model: "m365-copilot-chat".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            reasoning_effort: None,
+            response_format: None,
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            tools: vec![],
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = stream_llm_completion(&req, tx)
+            .await
+            .expect_err("unsupported provider must fail closed");
+        assert!(
+            err.to_string()
+                .contains("Unsupported streaming LLM provider"),
+            "unexpected error for `{unsupported}`: {err}"
+        );
+    }
 }
