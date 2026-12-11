@@ -1,3 +1,8 @@
+#[cfg(all(not(debug_assertions), dev))]
+compile_error!(
+    "Refusing to compile a release SOCLens binary in Tauri dev mode (loads http://localhost:1420 instead of embedded ui/dist). Build with default features (`custom-protocol`) or via `tauri build`."
+);
+
 pub mod commands;
 pub mod hydration;
 pub mod hydration_commit;
@@ -12,6 +17,33 @@ pub mod tray;
 use state::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+/// Verify that the compiled Tauri context embeds the built `ui/dist` frontend bundle
+/// rather than pointing at `http://localhost:1420` (`devUrl`).
+pub fn verify_embedded_frontend_assets() -> Result<(usize, usize), String> {
+    if cfg!(dev) {
+        return Err(
+            "Compiled in Tauri dev mode (loads http://localhost:1420 instead of embedded ui/dist)"
+                .to_string(),
+        );
+    }
+    let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    let index_bytes = ctx
+        .assets()
+        .get(&"index.html".into())
+        .map(|bytes| bytes.len())
+        .ok_or_else(|| "Embedded Tauri frontend assets are missing index.html".to_string())?;
+    if index_bytes == 0 {
+        return Err("Embedded index.html is empty".to_string());
+    }
+    let asset_count = ctx.assets().iter().count();
+    if asset_count < 2 {
+        return Err(format!(
+            "Expected compiled JS/CSS assets alongside index.html, found only {asset_count} embedded asset(s)"
+        ));
+    }
+    Ok((asset_count, index_bytes))
+}
 
 pub fn run() {
     let app_state = tauri::async_runtime::block_on(AppState::init())
@@ -236,4 +268,18 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(all(test, not(dev)))]
+mod tests {
+    #[test]
+    fn embedded_frontend_assets_present_for_custom_protocol() {
+        let (asset_count, index_bytes) =
+            super::verify_embedded_frontend_assets().expect("embedded ui/dist assets");
+        assert!(
+            asset_count >= 2,
+            "expected JS/CSS assets alongside index.html"
+        );
+        assert!(index_bytes > 0, "expected non-empty index.html");
+    }
 }

@@ -42,6 +42,17 @@ fn main() {
     if args.iter().any(|a| a == "--check-bootstrap") {
         let live_mode = args.iter().any(|a| a == "--live");
         let sync_mode = args.iter().any(|a| a == "--sync");
+        match soclens_app::verify_embedded_frontend_assets() {
+            Ok((asset_count, index_bytes)) => {
+                println!(
+                    "FRONTEND_ASSETS_OK mode=custom_protocol assets={asset_count} index_bytes={index_bytes}"
+                );
+            }
+            Err(e) => {
+                eprintln!("FRONTEND_ASSETS_ERR: {}", redact_secrets(&e));
+                std::process::exit(1);
+            }
+        }
         let code = tauri::async_runtime::block_on(async {
             let st = match soclens_app::state::AppState::init().await {
                 Ok(s) => s,

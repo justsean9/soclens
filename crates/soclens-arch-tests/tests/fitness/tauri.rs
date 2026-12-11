@@ -291,3 +291,33 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "dry_run_splunk_query must append forensic audit log"
     );
 }
+
+#[test]
+fn tauri_release_embeds_frontend_custom_protocol_by_default() {
+    let root = repo_root();
+    let cargo_toml =
+        std::fs::read_to_string(root.join("src-tauri/Cargo.toml")).expect("src-tauri/Cargo.toml");
+    assert!(
+        cargo_toml.contains("default = [\"custom-protocol\"]"),
+        "src-tauri/Cargo.toml must enable custom-protocol by default so cargo build embeds ui/dist instead of devUrl localhost:1420"
+    );
+    assert!(
+        cargo_toml.contains("custom-protocol = [\"tauri/custom-protocol\"]"),
+        "src-tauri/Cargo.toml must forward custom-protocol to tauri/custom-protocol"
+    );
+
+    let lib_rs =
+        std::fs::read_to_string(root.join("src-tauri/src/lib.rs")).expect("src-tauri/src/lib.rs");
+    assert!(
+        lib_rs.contains("#[cfg(all(not(debug_assertions), dev))]")
+            && lib_rs.contains("compile_error!"),
+        "src-tauri/src/lib.rs must fail compilation if a release binary is built in Tauri dev mode"
+    );
+
+    let build_rs =
+        std::fs::read_to_string(root.join("src-tauri/build.rs")).expect("src-tauri/build.rs");
+    assert!(
+        build_rs.contains("cargo:rerun-if-changed=../ui/dist"),
+        "src-tauri/build.rs must watch ../ui/dist for frontend rebuilds"
+    );
+}

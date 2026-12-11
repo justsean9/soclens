@@ -315,7 +315,10 @@ npm --prefix ui ci
 npm --prefix ui run build
 cargo build --release -p soclens-app
 
-# Launch the native desktop workbench
+# For live Vite hot-reload development instead of embedded assets:
+# npm --prefix ui run tauri:dev
+
+# Launch the native desktop workbench (embeds ui/dist via default custom-protocol)
 ./target/release/soclens
 
 # Or run built-in CLI commands from the same binary

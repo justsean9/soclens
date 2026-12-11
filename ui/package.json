@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "preview": "vite preview",
     "build": "tsc --noEmit && vite build",
+    "tauri:dev": "tauri dev --no-default-features",
+    "tauri:build": "tauri build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e:typecheck": "npm --prefix ../e2e run typecheck",
