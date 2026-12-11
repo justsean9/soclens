@@ -408,9 +408,10 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(extra_key);
         }
     }
-    // Never retain credential-bearing DSN, secret-store, or dedicated struct/pref shadow keys in custom_fields.
+    // Never retain credential-bearing DSN, secret-store, dynamic secret, or dedicated struct/pref shadow keys in custom_fields.
     settings.custom_fields.retain(|k, _| {
         !crate::commands::rbac::is_secret_store_key(k)
+            && !is_dynamic_secret_key(k)
             && !crate::commands::rbac::is_dedicated_struct_or_pref_key(k)
     });
 
@@ -443,7 +444,7 @@ pub fn apply_profile_to_runtime(
         }
     }
 
-    // Route dynamic per-instance Grafana & webhook secret keys strictly into `secrets` (never `custom_fields`).
+    // Route dynamic per-instance/target Grafana, webhook, and notification secret keys strictly into `secrets` (never `custom_fields`).
     for (raw_k, raw_v) in &norm_profile {
         let key = raw_k.as_str();
         if !is_dynamic_secret_key(key) {

@@ -12,10 +12,11 @@ use crate::commands::rbac::{
 };
 pub(crate) use crate::commands::settings_store_guard::{
     apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_clear_keys,
-    canonicalize_incoming_updates, canonicalize_profile_map, effective_values_for_diff,
-    ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
-    map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
-    validate_profile_security_constraints, webhook_mutates_db_locked_targets,
+    canonicalize_incoming_updates, canonicalize_profile_map, canonicalize_structured_json_setting,
+    effective_values_for_diff, ensure_not_system_identity, load_profile_pair_db_rows,
+    map_db_config_changed, map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
+    validate_notification_setting_value, validate_profile_security_constraints,
+    webhook_mutates_db_locked_targets,
 };
 use crate::hydration::build_sanitized_settings;
 use crate::state::AppState;
@@ -189,7 +190,6 @@ pub async fn save_structured_settings_inner(
         .await?;
     }
 
-    let mut canonical_grafana_instances: Option<String> = None;
     let mut canonical_webhook_targets: Option<String> = None;
     let mut canonical_webhook_rules: Option<String> = None;
     let mut direct_priv_mutation = false;
@@ -211,16 +211,15 @@ pub async fn save_structured_settings_inner(
             }
         }
     }
+    let mut canonical_json_updates: HashMap<String, String> = HashMap::new();
     for (key, trimmed) in &canon_updates {
         if trimmed == "********" {
             continue;
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
-        if key == "grafana_instances_json" && !trimmed.is_empty() {
-            let canonical =
-                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
-                    .map_err(|e| format!("Validation error: {e}"))?;
-            canonical_grafana_instances = Some(canonical);
+        validate_notification_setting_value(key, trimmed)?;
+        if let Some(canonical) = canonicalize_structured_json_setting(key, trimmed)? {
+            canonical_json_updates.insert(key.clone(), canonical);
         }
         if key == "webhook_targets_json" && !trimmed.is_empty() {
             let canonical =
@@ -312,8 +311,8 @@ pub async fn save_structured_settings_inner(
             if candidate.remove(key).is_some() {
                 effective_cleared.push(key.clone());
             }
-        } else if key == "grafana_instances_json" {
-            let canonical = canonical_grafana_instances.as_deref().unwrap_or("").trim();
+        } else if let Some(canonical) = canonical_json_updates.get(key) {
+            let canonical = canonical.trim();
             if canonical.is_empty() {
                 if candidate.remove(key).is_some() {
                     effective_cleared.push(key.clone());

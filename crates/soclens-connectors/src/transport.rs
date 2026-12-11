@@ -1,8 +1,9 @@
 //! Shared pure-Rust async HTTP/JSON transport and in-memory mock transport (zero sockets).
 
 use crate::http_client::{
-    build_http_client_with_options, read_bounded_text, validate_outbound_url_with_loopback,
-    HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
+    build_http_client_with_options, build_ssrf_pinned_client_with_options, read_bounded_text,
+    validate_outbound_url_with_loopback, HttpClientOptions, MAX_ERROR_BODY_BYTES,
+    MAX_PAYLOAD_BYTES,
 };
 use crate::ConnectorError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -140,25 +141,66 @@ impl Default for ReqwestTransport {
     }
 }
 
+fn build_validated_headers(headers: &[(String, String)]) -> Result<HeaderMap, ConnectorError> {
+    const BANNED: &str =
+        "host,content-length,transfer-encoding,proxy-authorization,connection,upgrade,te,trailer";
+    let guard = ConnectorError::GuardBlocked;
+    let mut hmap = HeaderMap::new();
+    for (name, val) in headers {
+        let k = name.trim();
+        if BANNED.split(',').any(|b| b.eq_ignore_ascii_case(k)) {
+            return Err(guard(format!("Header '{k}' is forbidden.")));
+        }
+        let bad = || guard(format!("Invalid outbound header '{k}'."));
+        let hn = HeaderName::from_bytes(k.as_bytes()).map_err(|_| bad())?;
+        hmap.append(hn, HeaderValue::from_str(val).map_err(|_| bad())?);
+    }
+    Ok(hmap)
+}
+
+async fn execute_with_client(
+    client: reqwest::Client,
+    url: url::Url,
+    req: TransportRequest,
+) -> TransportResult {
+    let http = |e: String| ConnectorError::Http(redact_secrets(&e));
+    let hmap = build_validated_headers(&req.headers)?;
+    let s = req.method.as_str();
+    let m = s.parse().map_err(|_| http("Bad method".into()))?;
+    let mut rb = client.request(m, url).headers(hmap);
+    if !req.query.is_empty() {
+        rb = rb.query(&req.query);
+    }
+    let rb = match req.body {
+        Some(TransportBody::Json(v)) => rb.json(&v),
+        Some(TransportBody::Form(p)) => rb.form(&p),
+        Some(TransportBody::Text(t)) => rb.body(t),
+        None => rb,
+    };
+    let res = rb.send().await.map_err(|e| http(e.to_string()))?;
+    let status = res.status().as_u16();
+    let mut out = TransportResponse::new(status, String::new());
+    let pair = |(k, v): (&HeaderName, &HeaderValue)| {
+        Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))
+    };
+    out.headers = res.headers().iter().filter_map(pair).collect();
+    out.body = if status >= 400 {
+        let raw = read_bounded_text(res, MAX_ERROR_BODY_BYTES).await;
+        redact_secrets(&raw.unwrap_or_else(|_| "(error body exceeded 64 KiB cap)".into()))
+    } else {
+        read_bounded_text(res, MAX_PAYLOAD_BYTES).await?
+    };
+    Ok(out)
+}
+
 impl HttpJsonTransport for ReqwestTransport {
     fn execute<'a>(&'a self, req: TransportRequest) -> BoxFuture<'a, TransportResult> {
         Box::pin(async move {
-            const BANNED: &str = "host,content-length,transfer-encoding,proxy-authorization,connection,upgrade,te,trailer";
-            let guard = ConnectorError::GuardBlocked;
-            let http = |e: String| ConnectorError::Http(redact_secrets(&e));
             let url = validate_outbound_url_with_loopback(&req.url, self.allow_loopback_http)?;
             if !url.username().is_empty() || url.password().is_some() {
-                return Err(guard("URL must not embed credentials.".into()));
-            }
-            let mut hmap = HeaderMap::new();
-            for (name, val) in &req.headers {
-                let k = name.trim();
-                if BANNED.split(',').any(|b| b.eq_ignore_ascii_case(k)) {
-                    return Err(guard(format!("Header '{k}' is forbidden.")));
-                }
-                let bad = || guard(format!("Invalid outbound header '{k}'."));
-                let hn = HeaderName::from_bytes(k.as_bytes()).map_err(|_| bad())?;
-                hmap.append(hn, HeaderValue::from_str(val).map_err(|_| bad())?);
+                return Err(ConnectorError::GuardBlocked(
+                    "URL must not embed credentials.".into(),
+                ));
             }
             let client = build_http_client_with_options(&HttpClientOptions {
                 verify_ssl: self.verify_ssl,
@@ -167,32 +209,49 @@ impl HttpJsonTransport for ReqwestTransport {
                 timeout_secs: self.timeout_secs.max(1),
                 connect_timeout_secs: self.timeout_secs.clamp(1, 10),
             })?;
-            let s = req.method.as_str();
-            let m = s.parse().map_err(|_| http("Bad method".into()))?;
-            let mut rb = client.request(m, url).headers(hmap);
-            if !req.query.is_empty() {
-                rb = rb.query(&req.query);
-            }
-            let rb = match req.body {
-                Some(TransportBody::Json(v)) => rb.json(&v),
-                Some(TransportBody::Form(p)) => rb.form(&p),
-                Some(TransportBody::Text(t)) => rb.body(t),
-                None => rb,
-            };
-            let res = rb.send().await.map_err(|e| http(e.to_string()))?;
-            let status = res.status().as_u16();
-            let mut out = TransportResponse::new(status, String::new());
-            let pair = |(k, v): (&HeaderName, &HeaderValue)| {
-                Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))
-            };
-            out.headers = res.headers().iter().filter_map(pair).collect();
-            out.body = if status >= 400 {
-                let raw = read_bounded_text(res, MAX_ERROR_BODY_BYTES).await;
-                redact_secrets(&raw.unwrap_or_else(|_| "(error body exceeded 64 KiB cap)".into()))
-            } else {
-                read_bounded_text(res, MAX_PAYLOAD_BYTES).await?
-            };
-            Ok(out)
+            execute_with_client(client, url, req).await
+        })
+    }
+}
+
+/// Hardened SSRF-pinned HTTPS transport enforcing strict public-HTTPS URL validation,
+/// upfront DNS resolution rejecting all non-public IPs, socket address pinning, TLS >= 1.2,
+/// and `redirect::Policy::none()`.
+#[derive(Debug, Clone)]
+pub struct SsrfPinnedReqwestTransport {
+    pub verify_ssl: bool,
+    pub ca_bundle: Option<String>,
+    pub https_proxy: Option<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for SsrfPinnedReqwestTransport {
+    fn default() -> Self {
+        Self {
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            timeout_secs: 30,
+        }
+    }
+}
+
+impl HttpJsonTransport for SsrfPinnedReqwestTransport {
+    fn execute<'a>(&'a self, req: TransportRequest) -> BoxFuture<'a, TransportResult> {
+        Box::pin(async move {
+            let _ = build_validated_headers(&req.headers)?;
+            let (client, url) = build_ssrf_pinned_client_with_options(
+                &req.url,
+                &HttpClientOptions {
+                    verify_ssl: self.verify_ssl,
+                    ca_bundle_path: self.ca_bundle.as_deref(),
+                    https_proxy: self.https_proxy.as_deref(),
+                    timeout_secs: self.timeout_secs.max(1),
+                    connect_timeout_secs: self.timeout_secs.clamp(1, 10),
+                },
+            )
+            .await?;
+            execute_with_client(client, url, req).await
         })
     }
 }
@@ -394,6 +453,38 @@ mod tests {
         let err = insecure_tls.execute(get("/v1")).await.unwrap_err();
         assert!(matches!(err, ConnectorError::GuardBlocked(_)));
         assert!(err.to_string().contains("ca_bundle"));
+    }
+
+    #[tokio::test]
+    async fn ssrf_pinned_transport_blocks_ssrf_and_insecure_tls() {
+        let tx = SsrfPinnedReqwestTransport::default();
+        assert!(tx.verify_ssl);
+        for blocked_url in [
+            "http://api.example.com/v1",
+            "http://127.0.0.1:8080/x",
+            "https://127.0.0.1/hook",
+            "https://localhost./hook",
+            "https://10.0.0.1/hook",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.100.100.200/latest/meta-data/",
+            "https://[fd00:ec2::254]/latest/meta-data/",
+            "https://010.0.0.1/hook",
+            "https://u:p@api.example.com/v1",
+        ] {
+            assert!(
+                is_guard(tx.execute(TransportRequest::post(blocked_url)).await),
+                "expected SsrfPinnedReqwestTransport to block '{blocked_url}'"
+            );
+        }
+        assert!(is_guard(
+            tx.execute(get("/v1").header("Host", "evil.example.com"))
+                .await
+        ));
+        let insecure = SsrfPinnedReqwestTransport {
+            verify_ssl: false,
+            ..Default::default()
+        };
+        assert!(is_guard(insecure.execute(get("/v1")).await));
     }
 
     #[tokio::test]

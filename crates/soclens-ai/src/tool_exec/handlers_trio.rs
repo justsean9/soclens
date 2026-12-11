@@ -107,6 +107,10 @@ fn build_xmatters(params: &ChatTurnParams) -> Option<XMattersConnector> {
 }
 
 fn build_slack(params: &ChatTurnParams) -> Option<SlackConnector> {
+    let enabled = setting_str(params, "slack_enabled");
+    if enabled.eq_ignore_ascii_case("false") || enabled == "0" {
+        return None;
+    }
     let bot_token = secret_str(params, &["slack_bot_token"]);
     if bot_token.is_empty() {
         return None;
@@ -443,5 +447,53 @@ pub(crate) async fn execute_trio_tool(
             }
         }
         other => err_out(format!("Unknown trio tool `{other}`"), "not implemented"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soclens_core::{AIPolicyConfig, ConnectorSettings};
+    use std::collections::HashMap;
+
+    fn mk_slack_params(enabled: Option<&str>) -> ChatTurnParams {
+        let mut settings = ConnectorSettings::default();
+        if let Some(v) = enabled {
+            settings
+                .custom_fields
+                .insert("slack_enabled".into(), v.into());
+        }
+        ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch-1".into(),
+            sub_id: "default".into(),
+            analyst: "analyst".into(),
+            tenant_id: "global".into(),
+            prompt: String::new(),
+            persona_system_prompt: String::new(),
+            settings,
+            secrets: HashMap::from([(
+                "slack_bot_token".into(),
+                format!(
+                    "{}-111111111111-222222222222-testtok9999",
+                    concat!("xox", "b")
+                ),
+            )]),
+            policy: AIPolicyConfig::default(),
+            sigma_profile: Default::default(),
+            provider_override: None,
+            model_override: None,
+            reasoning_effort: None,
+            enable_tools: true,
+        }
+    }
+
+    #[test]
+    fn build_slack_fails_closed_when_slack_disabled() {
+        assert!(build_slack(&mk_slack_params(Some("false"))).is_none());
+        assert!(build_slack(&mk_slack_params(Some("FALSE"))).is_none());
+        assert!(build_slack(&mk_slack_params(Some("0"))).is_none());
+        assert!(build_slack(&mk_slack_params(Some("true"))).is_some());
+        assert!(build_slack(&mk_slack_params(None)).is_some());
     }
 }

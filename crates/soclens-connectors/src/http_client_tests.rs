@@ -1,0 +1,178 @@
+use super::*;
+
+#[test]
+fn enforces_https_for_remote_and_allows_loopback_http() {
+    assert!(validate_outbound_url("https://api.example.com/v1").is_ok());
+    assert!(validate_outbound_url("http://127.0.0.1:11434").is_ok());
+    assert!(validate_outbound_url("http://localhost:8089").is_ok());
+    assert!(validate_outbound_url("http://[::1]:8089").is_ok());
+    assert!(validate_outbound_url("http://api.example.com/v1").is_err());
+    assert!(validate_outbound_url("file:///etc/passwd").is_err());
+    assert!(validate_outbound_url_with_loopback("http://127.0.0.1:8080", false).is_err());
+}
+
+#[test]
+fn rejects_non_public_ips_and_path_traversal_segments() {
+    for non_public in [
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "192.0.2.1",
+        "192.88.99.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "2001:db8::1",
+        "2001:2::1",
+        "2001:2:0:ffff::1",
+        "2001:10::1",
+        "2001:1f::1",
+        "2001:20::1",
+        "2001:2f::1",
+        "2002:0101:0101::1",
+        "2002:0808:0808::1",
+        "3fff::1",
+        "3fff:0fff::1",
+        "::ffff:10.0.0.5",
+        "::ffff:127.0.0.1",
+        "::ffff:192.88.99.1",
+    ] {
+        let ip: IpAddr = non_public.parse().unwrap();
+        assert!(!is_public_ip(ip), "expected non-public: {non_public}");
+    }
+    assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+    assert!(is_public_ip("2001:2:1::1".parse().unwrap()));
+    assert!(is_public_ip("2001:30::1".parse().unwrap()));
+    assert!(is_public_ip("3fff:1000::1".parse().unwrap()));
+    assert!(validate_and_encode_path_segment("../admin").is_err());
+    assert!(validate_and_encode_path_segment("foo/bar").is_err());
+    assert!(validate_and_encode_path_segment("foo?bar=1").is_err());
+    assert!(validate_and_encode_path_segment("foo#frag").is_err());
+    assert_eq!(
+        validate_and_encode_path_segment("gemini-2.5-flash").unwrap(),
+        "gemini-2.5-flash"
+    );
+}
+
+#[test]
+fn validate_external_ioc_target_blocks_obfuscated_ips_and_local_urls() {
+    for blocked in [
+        ("010.0.0.1", Some("ipv4")),
+        ("127.00.00.01", Some("ip")),
+        ("0x7f000001", None),
+        ("2130706433", None),
+        ("127.1", None),
+        ("0177.0.0.1", Some("domain")),
+        ("10.0.0.1", Some("ip")),
+        ("fd00::1", None),
+        ("http://10.0.0.1/admin", Some("url")),
+        ("http://010.0.0.1/admin", Some("url")),
+        ("http://127.0.0.1:8080/secret", None),
+        ("http://[::1]/meta", Some("url")),
+        (
+            "https://metadata.google.internal/computeMetadata/v1",
+            Some("url"),
+        ),
+        ("localhost", Some("domain")),
+        ("alice@10.0.0.1", Some("email")),
+    ] {
+        assert!(
+            validate_external_ioc_target(blocked.0, blocked.1).is_err(),
+            "expected blocked target: {:?}",
+            blocked
+        );
+    }
+    for allowed in [
+        ("1.1.1.1", Some("ip")),
+        ("8.8.8.8", None),
+        ("2001:4860:4860::8888", Some("ip")),
+        ("evil.example", Some("domain")),
+        ("https://evil.example/c2", Some("url")),
+        ("alice@evil.example", Some("email")),
+        ("CVE-2024-12345", Some("cve")),
+    ] {
+        assert!(
+            validate_external_ioc_target(allowed.0, allowed.1).is_ok(),
+            "expected allowed target: {:?}",
+            allowed
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_proxy_schemes_and_accepts_https_proxy() {
+    let bad = HttpClientOptions {
+        https_proxy: Some("file:///etc/passwd"),
+        ..Default::default()
+    };
+    assert!(build_http_client_with_options(&bad).is_err());
+
+    let good = HttpClientOptions {
+        https_proxy: Some("https://proxy.example:8443"),
+        ..Default::default()
+    };
+    assert!(build_http_client_with_options(&good).is_ok());
+}
+
+#[tokio::test]
+async fn disabled_verify_ssl_fails_closed_across_all_builders() {
+    let errs = vec![
+        build_http_client(false, None).unwrap_err(),
+        build_http_client_with_timeout(false, Some("/etc/ssl/custom.pem"), 15).unwrap_err(),
+        build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: false,
+            ..Default::default()
+        })
+        .unwrap_err(),
+        build_ssrf_pinned_client(
+            "https://api.example.com/v1",
+            &HttpClientConfig {
+                verify_ssl: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err(),
+    ];
+    for err in errs {
+        assert!(
+            matches!(err, ConnectorError::GuardBlocked(_)),
+            "expected GuardBlocked error when verify_ssl is false"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
+            "expected actionable CA bundle guidance"
+        );
+    }
+}
+
+#[test]
+fn missing_or_invalid_ca_bundle_fails_closed() {
+    assert!(build_http_client(true, Some("/nonexistent/path/ca-bundle.pem")).is_err());
+
+    let bad_pem =
+        std::env::temp_dir().join(format!("soclens-bad-ca-{}.pem", uuid::Uuid::new_v4()));
+    fs::write(&bad_pem, b"not-a-valid-pem-certificate").unwrap();
+    let res = build_http_client(true, Some(bad_pem.to_str().unwrap()));
+    let _ = fs::remove_file(&bad_pem);
+    assert!(res.is_err());
+
+    let empty_pem =
+        std::env::temp_dir().join(format!("soclens-empty-ca-{}.pem", uuid::Uuid::new_v4()));
+    fs::write(&empty_pem, b"").unwrap();
+    let empty_err = build_http_client(true, Some(empty_pem.to_str().unwrap())).unwrap_err();
+    let _ = fs::remove_file(&empty_pem);
+    assert!(
+        empty_err
+            .to_string()
+            .contains("contained no valid PEM certificates"),
+        "0-byte CA bundle must fail closed via empty-bundle guard"
+    );
+}

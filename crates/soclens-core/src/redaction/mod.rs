@@ -25,6 +25,20 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
+                r#"(?i)https?://[A-Za-z0-9.\-]+\.webhook\.office(?:365)?\.com/webhookb2/[^\s"'<>]+"#,
+            )
+            .unwrap(),
+            "[REDACTED_TEAMS_WEBHOOK]",
+        ),
+        (
+            Regex::new(
+                r#"(?i)https?://[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?::\d+)?/[^\s"'<>]*triggers/[^\s"'<>]+"#,
+            )
+            .unwrap(),
+            "[REDACTED_TEAMS_WEBHOOK]",
+        ),
+        (
+            Regex::new(
                 r#"(?i)\b(x-apikeys\s*:\s*)?(?:access_?key\s*=\s*["']?[^;\s"'<>]{8,}["']?\s*;\s*secret_?key\s*=\s*["']?[^;\s"'<>]{8,}["']?|secret_?key\s*=\s*["']?[^;\s"'<>]{8,}["']?\s*;\s*access_?key\s*=\s*["']?[^;\s"'<>]{8,}["']?)"#,
             )
             .unwrap(),
@@ -57,7 +71,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             "$1: [REDACTED]",
         ),
         (
-            Regex::new(r#"(?i)([?&](?:api_?key|key|access_?token|token)=)[^&\s"'<>]{12,}"#)
+            Regex::new(r#"(?i)([?&](?:api_?key|key|access_?token|token|sig)=)[^&\s"'<>]{12,}"#)
                 .unwrap(),
             "$1[REDACTED]",
         ),

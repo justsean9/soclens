@@ -1,7 +1,5 @@
 use crate::email_util::redact_json_value;
-use crate::http_client::{
-    validate_and_encode_path_segment, validate_outbound_url, validate_public_https_url,
-};
+use crate::http_client::{validate_and_encode_path_segment, validate_public_https_url};
 use crate::transport::TransportResponse;
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
@@ -9,6 +7,51 @@ use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use std::fmt;
 use zeroize::Zeroize;
+
+const ALLOWED_SLACK_API_HOSTS: &[&str] = &["slack.com", "slack-gov.com"];
+
+/// Validate and canonicalize a Slack Web API base URL against official Slack origins
+/// (`https://slack.com/api` or `https://slack-gov.com/api`) so `bot_token` Bearer auth
+/// can never be exfiltrated to RFC 1918, metadata, loopback, or arbitrary public endpoints.
+pub fn validate_slack_api_base_url(raw: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() {
+        "https://slack.com/api"
+    } else {
+        trimmed
+    };
+    let parsed = validate_public_https_url(candidate)?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Slack api_base_url must not contain query parameters or fragments.".into(),
+        ));
+    }
+    if parsed.port().is_some_and(|p| p != 443) {
+        return Err(ConnectorError::GuardBlocked(
+            "Slack api_base_url must use standard HTTPS port 443.".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !ALLOWED_SLACK_API_HOSTS.contains(&host.as_str()) {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Slack api_base_url host '{host}' is not an official Slack API origin (slack.com / slack-gov.com)."
+        )));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let canonical_path = match path {
+        "" | "/api" => "/api",
+        _ => {
+            return Err(ConnectorError::GuardBlocked(
+                "Slack api_base_url path must be '/api'.".into(),
+            ));
+        }
+    };
+    Ok(format!("https://{host}{canonical_path}"))
+}
 
 fn default_true() -> bool {
     true
@@ -107,18 +150,7 @@ impl SlackConfig {
     }
 
     pub fn validated_api_base_url(&self) -> Result<String, ConnectorError> {
-        let raw = if self.api_base_url.trim().is_empty() {
-            "https://slack.com/api"
-        } else {
-            self.api_base_url.trim()
-        };
-        let parsed = validate_outbound_url(raw)?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(ConnectorError::GuardBlocked(
-                "Slack api_base_url must not embed credentials.".into(),
-            ));
-        }
-        Ok(raw.trim_end_matches('/').to_string())
+        validate_slack_api_base_url(&self.api_base_url)
     }
 
     pub fn validated_webhook_url(&self) -> Result<String, ConnectorError> {
@@ -128,8 +160,13 @@ impl SlackConfig {
                 "Slack webhook_url is not configured.".into(),
             ));
         }
-        let _ = validate_public_https_url(raw)?;
-        Ok(raw.to_string())
+        let parsed = validate_public_https_url(raw)?;
+        if parsed.fragment().is_some() {
+            return Err(ConnectorError::GuardBlocked(
+                "Slack webhook_url must not contain a URL fragment.".into(),
+            ));
+        }
+        Ok(parsed.into())
     }
 }
 

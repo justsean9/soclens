@@ -331,6 +331,74 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
     Ok(())
 }
 
+/// Fail-closed validation for Slack/Teams targets, routing rules, API origins, and proxy URLs.
+pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "********" {
+        return Ok(());
+    }
+    let res = match key.trim().to_ascii_lowercase().as_str() {
+        "slack_targets_json" => {
+            soclens_connectors::slack::parse_slack_targets_json(trimmed).map(|_| ())
+        }
+        "teams_targets_json" => {
+            soclens_connectors::teams::parse_teams_targets_json(trimmed).map(|_| ())
+        }
+        "notification_routing_rules_json" => {
+            soclens_connectors::teams::parse_routing_rules_json(trimmed).map(|_| ())
+        }
+        "slack_api_base_url" => {
+            soclens_connectors::slack::validate_slack_api_base_url(trimmed).map(|_| ())
+        }
+        "teams_graph_base_url" => {
+            soclens_connectors::teams::validate_teams_graph_base_url(trimmed).map(|_| ())
+        }
+        "https_proxy" => {
+            soclens_connectors::http_client::validate_https_proxy_url(trimmed).map(|_| ())
+        }
+        _ => return Ok(()),
+    };
+    res.map_err(|e| format!("Validation error: {e}"))
+}
+
+/// Canonicalize structured JSON settings (`grafana_instances_json`, `slack_targets_json`,
+/// `teams_targets_json`) if `key_lc` matches; returns `Ok(None)` for unrelated keys.
+pub(crate) fn canonicalize_structured_json_setting(
+    key_lc: &str,
+    trimmed: &str,
+) -> Result<Option<String>, String> {
+    match key_lc {
+        "grafana_instances_json" => {
+            if trimmed.is_empty() {
+                Ok(Some(String::new()))
+            } else {
+                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
+                    .map(Some)
+                    .map_err(|e| format!("Validation error: {e}"))
+            }
+        }
+        "slack_targets_json" => {
+            if trimmed.is_empty() {
+                Ok(Some(String::new()))
+            } else {
+                soclens_connectors::slack::canonicalize_slack_targets_json(trimmed)
+                    .map(Some)
+                    .map_err(|e| format!("Validation error: {e}"))
+            }
+        }
+        "teams_targets_json" => {
+            if trimmed.is_empty() {
+                Ok(Some(String::new()))
+            } else {
+                soclens_connectors::teams::canonicalize_teams_targets_json(trimmed)
+                    .map(Some)
+                    .map_err(|e| format!("Validation error: {e}"))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 pub(crate) fn validate_profile_security_constraints(
     map: &HashMap<String, String>,
 ) -> Result<(), String> {
@@ -352,10 +420,8 @@ pub(crate) fn validate_profile_security_constraints(
         let trimmed = v.trim();
         if trimmed != "********" {
             validate_verify_ssl_setting_value(k, trimmed)?;
-            if k.trim().eq_ignore_ascii_case("grafana_instances_json") && !trimmed.is_empty() {
-                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
-                    .map_err(|e| format!("Validation error: {e}"))?;
-            }
+            validate_notification_setting_value(k, trimmed)?;
+            let _ = canonicalize_structured_json_setting(&k.trim().to_ascii_lowercase(), trimmed)?;
             if k.trim().eq_ignore_ascii_case("webhook_rules_json") && !trimmed.is_empty() {
                 soclens_connectors::webhooks::validate_notification_rules_json(trimmed)
                     .map_err(|e| format!("Validation error: {e}"))?;

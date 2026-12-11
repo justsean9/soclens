@@ -4,6 +4,7 @@ mod specs_commercial;
 mod specs_core;
 mod specs_grafana;
 mod specs_integrations;
+mod specs_notifications;
 mod specs_platform;
 mod specs_webhooks;
 
@@ -60,6 +61,7 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
     ("xmatters", "Everbridge xMatters"),
     ("webhooks", "Outbound Webhooks & Notifications"),
     ("slack", "Slack (Outbound Web API)"),
+    ("teams", "Microsoft Teams (Outbound Notifications)"),
     // Free-testable Top-25 integrations
     ("wazuh", "Wazuh SIEM / XDR"),
     ("elastic_security", "Elastic Security"),
@@ -267,6 +269,7 @@ const TOTAL_SETTING_SPECS: usize = specs_core::CORE_SETTING_SPECS.len()
     + specs_integrations::INTEGRATION_SETTING_SPECS.len()
     + specs_grafana::GRAFANA_SETTING_SPECS.len()
     + specs_webhooks::WEBHOOK_SETTING_SPECS.len()
+    + specs_notifications::NOTIFICATION_SETTING_SPECS.len()
     + specs_commercial::COMMERCIAL_SETTING_SPECS.len();
 
 const fn copy_slice<const N: usize>(
@@ -295,6 +298,8 @@ const fn build_all_setting_specs() -> [SettingSpec; TOTAL_SETTING_SPECS] {
     off += specs_grafana::GRAFANA_SETTING_SPECS.len();
     out = copy_slice(out, specs_webhooks::WEBHOOK_SETTING_SPECS, off);
     off += specs_webhooks::WEBHOOK_SETTING_SPECS.len();
+    out = copy_slice(out, specs_notifications::NOTIFICATION_SETTING_SPECS, off);
+    off += specs_notifications::NOTIFICATION_SETTING_SPECS.len();
     copy_slice(out, specs_commercial::COMMERCIAL_SETTING_SPECS, off)
 }
 
@@ -330,6 +335,7 @@ pub fn is_secret_setting_key(key: &str) -> bool {
         || low.contains("credential")
         || low.contains("connection_string")
         || low.contains("dsn")
+        || low.contains("webhook_url")
     {
         return true;
     }

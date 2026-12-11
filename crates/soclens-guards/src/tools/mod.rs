@@ -42,7 +42,7 @@ static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
-/// Mutating Grafana method names strictly forbidden from AI tool execution.
+/// Mutating integration method names strictly forbidden from AI tool execution.
 pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "grafana_create_alert_rule",
     "grafana_update_alert_rule",
@@ -80,6 +80,21 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "page_on_call_xmatters",
     "xmatters_add_timeline_entry",
     "xmatters_writeback_closeout",
+    // Slack & Microsoft Teams outbound notification methods (strictly analyst-initiated)
+    "slack_send_notification",
+    "slack_post_message",
+    "slack_post_webhook",
+    "slack_post_alert_escalation",
+    "slack_create_war_room",
+    "slack_add_reaction",
+    "slack_send_test_notification",
+    "teams_send_notification",
+    "teams_post_webhook",
+    "teams_post_channel_message",
+    "teams_send_test_notification",
+    "send_slack_notification",
+    "send_teams_notification",
+    "send_test_notification",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
@@ -142,8 +157,9 @@ pub fn is_known_readonly_tool(name: &str) -> bool {
         .any(|t| t.name.eq_ignore_ascii_case(trimmed))
 }
 
-/// Returns true if `name` is an explicitly forbidden mutating method or any
-/// `grafana_*` identifier carrying a mutating verb token.
+/// Returns true if `name` is an explicitly forbidden mutating method, any
+/// `grafana_*` identifier carrying a mutating verb token, or any `slack_*`/`teams_*`
+/// identifier carrying a mutating or outbound-notification verb token.
 pub fn is_forbidden_mutating_method(name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -192,6 +208,28 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
                             | "forward"
                             | "broadcast"
                             | "fire"
+                    )
+            });
+    }
+    if lower.starts_with("slack_")
+        || lower.starts_with("slack-")
+        || lower.starts_with("teams_")
+        || lower.starts_with("teams-")
+    {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .skip(1)
+            .any(|tok| {
+                GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
+                    || matches!(
+                        tok,
+                        "send"
+                            | "notify"
+                            | "escalate"
+                            | "invite"
+                            | "dispatch"
+                            | "trigger"
+                            | "react"
                     )
             });
     }
@@ -400,6 +438,14 @@ mod tests {
             "grafana_revoke_token",
             "grafana_silence_alert",
             "GRAFANA_ACKNOWLEDGE_INCIDENT",
+            "slack_send_alert",
+            "slack_notify_channel",
+            "slack_escalate_incident",
+            "slack_invite_user",
+            "teams_dispatch_card",
+            "teams_trigger_webhook",
+            "teams_post_adaptive_card",
+            "TEAMS_NOTIFY_CHANNEL",
         ] {
             assert!(is_forbidden_mutating_method(adhoc_mutating));
         }
@@ -442,16 +488,22 @@ mod tests {
             Err(GuardError::UnknownTool(_))
         ));
 
-        // Mutating tools fail closed with ForbiddenMutatingTool.
-        assert!(matches!(
-            reg.authorize_tool("grafana_delete_dashboard"),
-            Err(GuardError::ForbiddenMutatingTool(_))
-        ));
-        assert!(matches!(
-            reg.authorize_tool("GRAFANA_CREATE_SILENCE"),
-            Err(GuardError::ForbiddenMutatingTool(_))
-        ));
+        // Mutating tools fail closed with ForbiddenMutatingTool (while read-only xMatters/Slack tools stay allowed).
+        for ro_tool in [
+            "xm_list_on_call",
+            "slack_list_channels",
+            "slack_read_channel_history",
+            "slack_read_thread",
+            "slack_lookup_user",
+        ] {
+            assert!(
+                reg.authorize_tool(ro_tool).is_ok(),
+                "Read-only tool '{ro_tool}' must stay authorized"
+            );
+        }
         for mutating in [
+            "grafana_delete_dashboard",
+            "GRAFANA_CREATE_SILENCE",
             "send_webhook_notification",
             "dispatch_webhook",
             "trigger_webhook",
@@ -476,6 +528,13 @@ mod tests {
             "page_on_call_xmatters",
             "xmatters_add_timeline_entry",
             "xmatters_writeback_closeout",
+            "send_slack_notification",
+            "send_teams_notification",
+            "send_test_notification",
+            "slack_post_webhook",
+            "teams_post_channel_message",
+            "slack_send_alert",
+            "teams_dispatch_card",
         ] {
             assert!(
                 is_forbidden_mutating_method(mutating),
@@ -486,10 +545,9 @@ mod tests {
                     reg.authorize_tool(mutating),
                     Err(GuardError::ForbiddenMutatingTool(_))
                 ),
-                "ReadOnlyToolRegistry must block '{mutating}' with ForbiddenMutatingTool"
+                "Expected ForbiddenMutatingTool for '{mutating}'"
             );
         }
-        assert!(reg.authorize_tool("xm_list_on_call").is_ok());
 
         // Arguments envelope checks.
         assert!(reg

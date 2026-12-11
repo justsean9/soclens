@@ -78,22 +78,11 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ("proofpoint_tap_secret", "proofpoint_tap_secret"),
     ("grafana_api_token", "grafana_api_token"),
     ("grafana_password", "grafana_password"),
+    ("teams_webhook_url", "teams_webhook_url"),
+    ("teams_graph_access_token", "teams_graph_access_token"),
 ];
 
-/// Return `true` when `key` is a dynamic per-instance Grafana secret key
-/// (`grafana_instance_<slug>_api_token` or `grafana_instance_<slug>_password`).
-pub fn is_grafana_instance_secret_key(key: &str) -> bool {
-    let trimmed = key.trim();
-    let Some(rest) = trimmed.strip_prefix("grafana_instance_") else {
-        return false;
-    };
-    let slug = if let Some(s) = rest.strip_suffix("_api_token") {
-        s
-    } else if let Some(s) = rest.strip_suffix("_password") {
-        s
-    } else {
-        return false;
-    };
+fn is_valid_dynamic_slug(slug: &str) -> bool {
     if slug.is_empty() || slug.len() > 32 {
         return false;
     }
@@ -111,29 +100,51 @@ pub fn is_webhook_target_secret_key(key: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix("webhook_target_") else {
         return false;
     };
-    let slug = if let Some(s) = rest.strip_suffix("_auth_token") {
-        s
-    } else if let Some(s) = rest.strip_suffix("_password") {
-        s
-    } else if let Some(s) = rest.strip_suffix("_signing_secret") {
-        s
-    } else if let Some(s) = rest.strip_suffix("_url") {
-        s
-    } else {
-        return false;
-    };
-    if slug.is_empty() || slug.len() > 32 {
-        return false;
-    }
-    let bytes = slug.as_bytes();
-    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    let slug = rest
+        .strip_suffix("_auth_token")
+        .or_else(|| rest.strip_suffix("_password"))
+        .or_else(|| rest.strip_suffix("_signing_secret"))
+        .or_else(|| rest.strip_suffix("_url"));
+    slug.is_some_and(is_valid_dynamic_slug)
 }
 
+/// Return `true` when `key` is a dynamic per-target Slack or Teams notification secret key.
+pub fn is_notification_target_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if let Some(rest) = trimmed.strip_prefix("slack_target_") {
+        let slug = rest
+            .strip_suffix("_webhook_url")
+            .or_else(|| rest.strip_suffix("_bot_token"));
+        return slug.is_some_and(is_valid_dynamic_slug);
+    }
+    if let Some(rest) = trimmed.strip_prefix("teams_target_") {
+        let slug = rest
+            .strip_suffix("_webhook_url")
+            .or_else(|| rest.strip_suffix("_graph_token"));
+        return slug.is_some_and(is_valid_dynamic_slug);
+    }
+    false
+}
+
+/// Return `true` when `key` is a dynamic per-instance Grafana secret key
+/// (`grafana_instance_<slug>_api_token` or `grafana_instance_<slug>_password`).
+pub fn is_grafana_instance_secret_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    let Some(rest) = trimmed.strip_prefix("grafana_instance_") else {
+        return false;
+    };
+    let slug = rest
+        .strip_suffix("_api_token")
+        .or_else(|| rest.strip_suffix("_password"));
+    slug.is_some_and(is_valid_dynamic_slug)
+}
+
+/// Return `true` when `key` is a dynamic per-instance or per-target secret key.
 pub fn is_dynamic_secret_key(key: &str) -> bool {
-    is_grafana_instance_secret_key(key) || is_webhook_target_secret_key(key)
+    let lower = key.trim().to_ascii_lowercase();
+    is_grafana_instance_secret_key(&lower)
+        || is_notification_target_secret_key(&lower)
+        || is_webhook_target_secret_key(&lower)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -332,7 +343,7 @@ pub fn build_effective_profile(
             view.sources.insert((*spec_key).to_string(), src);
         }
     }
-    // Also fill dynamic per-instance Grafana secret keys from vault/PAM, respecting locks.
+    // Also fill dynamic per-instance/target secret keys from vault/PAM, respecting locks.
     for (k, v) in vault_secrets {
         let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
@@ -408,26 +419,27 @@ pub fn summarize_configured_secrets(
             sources.insert("db_dsn".to_string(), src.clone());
         }
     }
-    // Also surface dynamic per-instance Grafana secret keys (masked, never raw values).
+    // Also surface dynamic per-instance/target secret keys (masked, never raw values).
     for (k, v) in secrets {
-        let key = k.trim();
+        let key = k.trim().to_ascii_lowercase();
         if !v.trim().is_empty()
-            && is_dynamic_secret_key(key)
-            && !keys.iter().any(|existing| existing == key)
+            && is_dynamic_secret_key(&key)
+            && !keys.iter().any(|existing| existing == &key)
         {
-            keys.push(key.to_string());
             let src = secret_sources
-                .get(key)
+                .get(&key)
+                .or_else(|| secret_sources.get(k.trim()))
                 .cloned()
                 .unwrap_or_else(|| "vault".to_string());
-            sources.insert(key.to_string(), src);
+            sources.insert(key.clone(), src);
+            keys.push(key);
         }
     }
     for (k, src) in secret_sources {
-        let key = k.trim();
-        if is_dynamic_secret_key(key) && !keys.iter().any(|existing| existing == key) {
-            keys.push(key.to_string());
-            sources.insert(key.to_string(), src.clone());
+        let key = k.trim().to_ascii_lowercase();
+        if is_dynamic_secret_key(&key) && !keys.iter().any(|existing| existing == &key) {
+            sources.insert(key.clone(), src.clone());
+            keys.push(key);
         }
     }
     keys.sort();
