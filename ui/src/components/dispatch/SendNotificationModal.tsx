@@ -1,0 +1,454 @@
+import { useEffect, useMemo, useState } from "react";
+import { BellRing, CheckCircle2, Loader2, Send, ShieldAlert, Webhook } from "lucide-react";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
+import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
+import { Textarea } from "../ui/textarea";
+import { soclensApi } from "../../ipc/client";
+import { notificationsApi } from "../../ipc/notificationsApi";
+import type {
+  NotificationTargetSummary,
+  WebhookTargetSummary,
+  XMattersRecipientItem,
+} from "../../types/notifications";
+
+export type NotificationPlatformTab = "slack" | "teams" | "xmatters" | "webhook";
+
+export interface DispatchContextSeed {
+  eventKey: string;
+  source: string;
+  tenant: string;
+  severity: string;
+  status: string;
+  verdict: string;
+  title: string;
+  summary: string;
+  entities: string[];
+  analyst?: string;
+}
+
+export interface SendNotificationModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  seed: DispatchContextSeed;
+  initialPlatform?: NotificationPlatformTab;
+  killSwitchEngaged?: boolean;
+  onDispatched?: (summary: string) => void;
+}
+
+export function SendNotificationModal({
+  open,
+  onOpenChange,
+  seed,
+  initialPlatform = "teams",
+  killSwitchEngaged = false,
+  onDispatched,
+}: SendNotificationModalProps) {
+  const [platform, setPlatform] = useState<NotificationPlatformTab>(initialPlatform);
+  const [title, setTitle] = useState(seed.title);
+  const [severity, setSeverity] = useState(seed.severity || "high");
+  const [summary, setSummary] = useState(seed.summary);
+  const [entitiesRaw, setEntitiesRaw] = useState(seed.entities.join(", "));
+  const [confirmed, setConfirmed] = useState(false);
+
+  const [targets, setTargets] = useState<NotificationTargetSummary[]>([]);
+  const [webhookTargets, setWebhookTargets] = useState<WebhookTargetSummary[]>([]);
+  const [xmRecipients, setXmRecipients] = useState<XMattersRecipientItem[]>([]);
+
+  const [selectedTargetId, setSelectedTargetId] = useState<string>("");
+  const [slackChannelId, setSlackChannelId] = useState<string>("");
+  const [xmTarget, setXmTarget] = useState<string>("");
+  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [resultMsg, setResultMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setPlatform(initialPlatform);
+    setTitle(seed.title);
+    setSeverity(seed.severity || "high");
+    setSummary(seed.summary);
+    setEntitiesRaw(seed.entities.join(", "));
+    setConfirmed(false);
+    setError(null);
+    setResultMsg(null);
+
+    setLoadingTargets(true);
+    void Promise.allSettled([
+      notificationsApi.listNotificationTargets(),
+      notificationsApi.listWebhookTargets(),
+      notificationsApi.listXMattersRecipients(),
+    ])
+      .then(([ntRes, whRes, xmRes]) => {
+        if (ntRes.status === "fulfilled") {
+          setTargets(ntRes.value.targets ?? []);
+        }
+        if (whRes.status === "fulfilled") {
+          setWebhookTargets(whRes.value ?? []);
+        }
+        if (xmRes.status === "fulfilled") {
+          const recs = xmRes.value.recipients ?? [];
+          setXmRecipients(recs);
+          if (recs[0] && !xmTarget) setXmTarget(recs[0].target_name);
+        }
+      })
+      .finally(() => setLoadingTargets(false));
+  }, [open, initialPlatform, seed]);
+
+  const filteredTargets = useMemo(() => {
+    if (platform === "slack" || platform === "teams") {
+      return targets.filter((t) => t.platform === platform && t.enabled);
+    }
+    if (platform === "webhook") {
+      return webhookTargets.filter((w) => w.enabled);
+    }
+    return [];
+  }, [platform, targets, webhookTargets]);
+
+  useEffect(() => {
+    if (platform === "slack" || platform === "teams") {
+      const first = targets.find((t) => t.platform === platform && t.enabled);
+      setSelectedTargetId(first?.id ?? "");
+    } else if (platform === "webhook") {
+      const first = webhookTargets.find((w) => w.enabled);
+      setSelectedTargetId(first?.id ?? "");
+    }
+  }, [platform, targets, webhookTargets]);
+
+  const parsedEntities = useMemo(
+    () =>
+      entitiesRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 20),
+    [entitiesRaw],
+  );
+
+  async function handleSend() {
+    if (!confirmed) return;
+    setSending(true);
+    setError(null);
+    setResultMsg(null);
+    try {
+      if (platform === "slack") {
+        const res = await notificationsApi.sendSlackNotification(
+          {
+            target_id: selectedTargetId || null,
+            channel_id: slackChannelId.trim() || null,
+            prefer_webhook: !slackChannelId.trim(),
+            title: title.trim(),
+            severity,
+            source: seed.source,
+            tenant: seed.tenant,
+            status: seed.status,
+            verdict: seed.verdict,
+            summary: summary.trim(),
+            entities: parsedEntities,
+          },
+          true,
+        );
+        const msg = res.message || `Slack delivered (${res.status_code}).`;
+        setResultMsg(msg);
+        onDispatched?.(msg);
+      } else if (platform === "teams") {
+        const res = await notificationsApi.sendTeamsNotification(
+          {
+            target_id: selectedTargetId || null,
+            title: title.trim(),
+            severity,
+            source: seed.source,
+            tenant: seed.tenant,
+            status: seed.status,
+            verdict: seed.verdict,
+            summary: summary.trim(),
+            entities: parsedEntities,
+          },
+          true,
+        );
+        const msg = res.message || `Teams Adaptive Card delivered (${res.status_code}).`;
+        setResultMsg(msg);
+        onDispatched?.(msg);
+      } else if (platform === "xmatters") {
+        const res = await soclensApi.pageOnCallXMatters({
+          alertId: seed.eventKey,
+          targetGroup: xmTarget.trim() || "soc-tier2-oncall",
+          priority: severity,
+          summary: `${title.trim()} — ${summary.trim()}`,
+          createIncident: false,
+          confirmed: true,
+        });
+        const msg = res.message || `xMatters paged ${xmTarget || "on-call"}.`;
+        setResultMsg(msg);
+        onDispatched?.(msg);
+      } else {
+        if (!selectedTargetId) {
+          throw new Error("Select an enabled outbound webhook target first.");
+        }
+        const res = await notificationsApi.sendWebhookNotification({
+          targetId: selectedTargetId,
+          context: {
+            event_key: seed.eventKey,
+            source: seed.source,
+            tenant: seed.tenant,
+            severity,
+            title: title.trim(),
+            entities: parsedEntities,
+            summary: summary.trim(),
+            analyst: seed.analyst || "analyst",
+            deep_link: "",
+            recipients: [],
+            verdict: seed.verdict || null,
+          },
+          confirmed: true,
+        });
+        const msg = res.detail || `Webhook ${res.target_name} delivered (${res.status_code}).`;
+        setResultMsg(msg);
+        onDispatched?.(msg);
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl" data-testid="send-notification-modal">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-sm">
+            <Send className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+            <span>Send Outbound Notification</span>
+            <Badge variant="meta" className="font-mono text-[10px]">
+              One-Way · Redacted
+            </Badge>
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            Dispatch a redacted alert or hunt summary to Slack, Microsoft Teams, xMatters, or a
+            configured webhook target. All payloads are scrubbed before egress.
+          </DialogDescription>
+        </DialogHeader>
+
+        {killSwitchEngaged && (
+          <div className="flex items-center gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-bright">
+            <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Global AI Kill Switch is active: policy-gated auto-routing is paused, but explicit
+              human-confirmed dispatch remains available.
+            </span>
+          </div>
+        )}
+
+        <Tabs
+          value={platform}
+          onValueChange={(v) => {
+            setPlatform(v as NotificationPlatformTab);
+            setError(null);
+            setResultMsg(null);
+          }}
+        >
+          <TabsList className="grid w-full grid-cols-4">
+            <TabsTrigger value="teams" data-testid="notify-tab-teams">
+              Microsoft Teams
+            </TabsTrigger>
+            <TabsTrigger value="slack" data-testid="notify-tab-slack">
+              Slack
+            </TabsTrigger>
+            <TabsTrigger value="xmatters" data-testid="notify-tab-xmatters">
+              xMatters
+            </TabsTrigger>
+            <TabsTrigger value="webhook" data-testid="notify-tab-webhook">
+              Webhook
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="space-y-3 py-1">
+          {(platform === "teams" || platform === "slack" || platform === "webhook") && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Target Profile</span>
+                <Select
+                  value={selectedTargetId || "__default__"}
+                  onValueChange={(v) => setSelectedTargetId(v === "__default__" ? "" : v)}
+                >
+                  <SelectTrigger aria-label="Notification Target">
+                    <SelectValue placeholder={loadingTargets ? "Loading..." : "Default target"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {filteredTargets.length === 0 ? (
+                      <SelectItem value="__default__">Primary / Default Target</SelectItem>
+                    ) : (
+                      filteredTargets.map((t) => (
+                        <SelectItem key={`${t.id}-${t.name}`} value={t.id}>
+                          {t.name || t.id}
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+              </label>
+
+              {platform === "slack" && (
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">
+                    Channel ID Override (Optional)
+                  </span>
+                  <Input
+                    value={slackChannelId}
+                    onChange={(e) => setSlackChannelId(e.target.value)}
+                    placeholder="C0123456789 (leave blank for webhook)"
+                  />
+                </label>
+              )}
+
+              {platform === "webhook" && (
+                <div className="flex items-end pb-1.5 text-[11px] text-muted-foreground">
+                  <Webhook className="mr-1.5 h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
+                  <span>SSRF-guarded · HMAC-SHA256 supported</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {platform === "xmatters" && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">On-Call / Group Target</span>
+                <Input
+                  value={xmTarget}
+                  onChange={(e) => setXmTarget(e.target.value)}
+                  placeholder="soc-tier2-oncall"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Hydrated Roster</span>
+                <Select value={xmTarget || "__none__"} onValueChange={setXmTarget}>
+                  <SelectTrigger aria-label="Hydrated xMatters Roster">
+                    <SelectValue placeholder="Select hydrated recipient" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {xmRecipients.length === 0 ? (
+                      <SelectItem value="soc-tier2-oncall">soc-tier2-oncall</SelectItem>
+                    ) : (
+                      xmRecipients.map((r) => (
+                        <SelectItem key={r.id} value={r.target_name}>
+                          {r.target_name} ({r.kind})
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+              </label>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label className="space-y-1 text-xs sm:col-span-2">
+              <span className="font-medium text-muted-foreground">Notification Title</span>
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="font-medium text-muted-foreground">Severity</span>
+              <Select value={severity} onValueChange={setSeverity}>
+                <SelectTrigger aria-label="Notification Severity">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="critical">Critical</SelectItem>
+                  <SelectItem value="high">High</SelectItem>
+                  <SelectItem value="medium">Medium</SelectItem>
+                  <SelectItem value="low">Low</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+          </div>
+
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-muted-foreground">Summary (Redacted on Egress)</span>
+            <Textarea
+              rows={4}
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              placeholder="Concise triage or threat hunt summary..."
+            />
+          </label>
+
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-muted-foreground">
+              Entities / IOCs (comma-separated)
+            </span>
+            <Input
+              value={entitiesRaw}
+              onChange={(e) => setEntitiesRaw(e.target.value)}
+              placeholder="192.0.2.55, win-wks-042.contoso.example"
+            />
+          </label>
+
+          <label className="flex items-start gap-2 rounded-md border border-border/60 bg-surface p-2.5 text-xs">
+            <Checkbox
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+              data-testid="confirm-send-notification"
+            />
+            <span>
+              I have reviewed the recipient, severity, and summary, and confirm sending this one-way
+              outbound notification.
+            </span>
+          </label>
+
+          {error && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {error}
+            </div>
+          )}
+          {resultMsg && (
+            <div className="flex items-center gap-2 rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok-bright">
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{resultMsg}</span>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!confirmed || sending || !title.trim() || !summary.trim()}
+            onClick={() => void handleSend()}
+            data-testid="submit-send-notification"
+          >
+            {sending ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <BellRing className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            <span>Send Notification</span>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

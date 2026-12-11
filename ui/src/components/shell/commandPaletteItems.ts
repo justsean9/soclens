@@ -77,6 +77,13 @@ export function buildCommandPaletteGroups(opts: {
       action: { kind: "navigate", target: { view: "tools", toolsTab: "osint" } },
     },
     {
+      id: "tools-cases",
+      label: "Cases & Tickets (ServiceNow & Salesforce)",
+      keywords: "tools cases tickets servicenow salesforce ritm incident assign hydrate",
+      hint: "Tools",
+      action: { kind: "navigate", target: { view: "tools", toolsTab: "cases" } },
+    },
+    {
       id: "view-logs",
       label: "Forensic Logs",
       keywords: "view expanded audit logs ocsf",

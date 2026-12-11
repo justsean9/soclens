@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { FileCode2, Radar } from "lucide-react";
+import { FileCode2, Radar, Ticket } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import type { ToolsTabId } from "../lib/navigation";
+import { CasesTicketsPanel } from "./tools/CasesTicketsPanel";
 import { OsintLookupPanel } from "./tools/OsintLookupPanel";
 import { SigmaStudioWorkbench } from "./tools/SigmaStudioWorkbench";
 
@@ -43,6 +44,10 @@ export function ToolsView({
                 <Radar className="h-3.5 w-3.5" aria-hidden="true" />
                 IOC &amp; OSINT Lookup
               </TabsTrigger>
+              <TabsTrigger value="cases" data-testid="tools-tab-cases" className="gap-1.5">
+                <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+                Cases &amp; Tickets
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -52,6 +57,10 @@ export function ToolsView({
 
           <TabsContent value="osint">
             <OsintLookupPanel onStatus={onStatus} />
+          </TabsContent>
+
+          <TabsContent value="cases">
+            <CasesTicketsPanel onStatus={onStatus} />
           </TabsContent>
         </Tabs>
       </div>

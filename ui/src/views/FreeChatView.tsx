@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { ChatDragGhost } from "../components/chat/ChatDragGhost";
 import { ChatGroupModal } from "../components/chat/ChatGroupModal";
+import { SalesforceCaseDialog } from "../components/dispatch/SalesforceCaseDialog";
+import { SendNotificationModal } from "../components/dispatch/SendNotificationModal";
 import { ChatModelPopover } from "../components/chat/ChatModelPopover";
 import { ChatShareModal } from "../components/chat/ChatShareModal";
 import {
@@ -151,6 +153,8 @@ export function FreeChatView({
   const [shareModalChannel, setShareModalChannel] = useState<Channel | null>(null);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupModalChannel, setGroupModalChannel] = useState<Channel | null>(null);
+  const [huntNotifyOpen, setHuntNotifyOpen] = useState(false);
+  const [huntSfOpen, setHuntSfOpen] = useState(false);
 
   const tiling = useChatTiling(
     channels,
@@ -647,6 +651,8 @@ export function FreeChatView({
           onCollapseSteps={() => setStepsExpanded(false)}
           onInspectRunInLogs={onInspectRunInLogs}
           onOpenView={onOpenView}
+          onOpenDispatchNotification={() => setHuntNotifyOpen(true)}
+          onOpenCreateSalesforceCase={() => setHuntSfOpen(true)}
         />
 
         <KnowledgeContextPopover
@@ -973,6 +979,42 @@ export function FreeChatView({
         }}
       />
       <ChatDragGhost activeDrag={pointerDrag.activeDrag} />
+
+      <SendNotificationModal
+        open={huntNotifyOpen}
+        onOpenChange={setHuntNotifyOpen}
+        killSwitchEngaged={killSwitchEngaged}
+        seed={{
+          eventKey: activeThread?.id ?? "hunt",
+          source: "ai_threat_hunt",
+          tenant: "default",
+          severity: "high",
+          status: "investigating",
+          verdict: "threat_hunt",
+          title: activeThread?.name ? `Threat Hunt: ${activeThread.name}` : "AI Threat Hunt Finding",
+          summary:
+            [...messages].reverse().find((m) => m.role === "assistant")?.content?.slice(0, 1200) ||
+            activeThread?.topic ||
+            "SOCLens AI Threat Hunt finding.",
+          entities: [],
+          analyst: currentAnalystId,
+        }}
+        onDispatched={() => void onBootstrapRefresh?.()}
+      />
+
+      <SalesforceCaseDialog
+        open={huntSfOpen}
+        onOpenChange={setHuntSfOpen}
+        defaultSubject={
+          activeThread?.name ? `Threat Hunt: ${activeThread.name}` : "SOCLens Threat Hunt Case"
+        }
+        defaultDescription={
+          [...messages].reverse().find((m) => m.role === "assistant")?.content?.slice(0, 2000) ||
+          activeThread?.topic ||
+          ""
+        }
+        onCreated={() => void onBootstrapRefresh?.()}
+      />
     </div>
   );
 }

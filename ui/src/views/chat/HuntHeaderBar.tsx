@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  Cloud,
   LayoutGrid,
   Lock,
   Minimize2,
@@ -10,6 +11,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Plus,
+  Send,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -60,6 +62,8 @@ interface HuntHeaderBarProps {
   onCollapseSteps: () => void;
   onInspectRunInLogs?: (runId?: string) => void;
   onOpenView: (v: ViewId) => void;
+  onOpenDispatchNotification?: () => void;
+  onOpenCreateSalesforceCase?: () => void;
 }
 
 export function HuntHeaderBar({
@@ -92,6 +96,8 @@ export function HuntHeaderBar({
   onCollapseSteps,
   onInspectRunInLogs,
   onOpenView,
+  onOpenDispatchNotification,
+  onOpenCreateSalesforceCase,
 }: HuntHeaderBarProps) {
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -294,6 +300,36 @@ export function HuntHeaderBar({
           >
             <Minimize2 className="h-3 w-3" />
             <span>Restore Tiles</span>
+          </Button>
+        )}
+
+        {onOpenDispatchNotification && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="h-7 gap-1"
+            onClick={onOpenDispatchNotification}
+            title="Send redacted hunt summary to Teams, Slack, xMatters, or Webhook"
+            data-testid="hunt-send-notification"
+          >
+            <Send className="h-3 w-3 text-accent-bright" />
+            <span className="hidden xl:inline">Notify</span>
+          </Button>
+        )}
+
+        {onOpenCreateSalesforceCase && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="h-7 gap-1"
+            onClick={onOpenCreateSalesforceCase}
+            title="Create Salesforce Service Cloud Case from this Hunt"
+            data-testid="hunt-create-salesforce-case"
+          >
+            <Cloud className="h-3 w-3 text-cyan-bright" />
+            <span className="hidden xl:inline">SF Case</span>
           </Button>
         )}
 

@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { BellRing, CheckCircle2, Hash, Ticket } from "lucide-react";
+import { BellRing, CheckCircle2, Cloud, Hash, Send, Ticket } from "lucide-react";
+import {
+  SendNotificationModal,
+  type NotificationPlatformTab,
+} from "../../components/dispatch/SendNotificationModal";
+import { SalesforceCaseDialog } from "../../components/dispatch/SalesforceCaseDialog";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
@@ -31,6 +36,9 @@ export function TrioEscalationBar({
   const [snowCloseSource, setSnowCloseSource] = useState(true);
   const [xmOpen, setXmOpen] = useState(false);
   const [slackOpen, setSlackOpen] = useState(false);
+  const [sfOpen, setSfOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const [notifyTab, setNotifyTab] = useState<NotificationPlatformTab>("teams");
   const [lastOutcome, setLastOutcome] = useState("");
 
   function handleEscalated(summary: string) {
@@ -52,7 +60,7 @@ export function TrioEscalationBar({
             Response &amp; Escalation
           </span>
           <Badge variant="meta" className="font-mono text-[9.5px]">
-            SNOW · xMatters · Slack
+            SNOW · SFDC · Teams · Slack · xMatters · Webhook
           </Badge>
         </div>
         {lastOutcome && (
@@ -112,6 +120,33 @@ export function TrioEscalationBar({
           <Hash className="h-3 w-3 text-accent-bright" />
           <span>Slack Escalate / War Room</span>
         </Button>
+
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => setSfOpen(true)}
+          title="Create a Salesforce Service Cloud Case from this alert"
+          data-testid="queue-create-salesforce-case"
+        >
+          <Cloud className="h-3 w-3 text-cyan-bright" />
+          <span>Salesforce Case</span>
+        </Button>
+
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            setNotifyTab("teams");
+            setNotifyOpen(true);
+          }}
+          title="Send one-way notification to Microsoft Teams, Slack, xMatters, or Webhook"
+          data-testid="queue-send-notification"
+        >
+          <Send className="h-3 w-3 text-accent-bright" />
+          <span>Send Notification</span>
+        </Button>
       </div>
 
       <ServiceNowCaseRitmDialog
@@ -142,6 +177,49 @@ export function TrioEscalationBar({
         onOpenChange={setSlackOpen}
         onAppendNote={onAppendNote}
         onEscalated={handleEscalated}
+      />
+
+      <SalesforceCaseDialog
+        open={sfOpen}
+        onOpenChange={setSfOpen}
+        defaultSubject={`[${alert.severity.toUpperCase()}] ${alert.title}`}
+        defaultDescription={
+          closeoutNote?.trim() ||
+          alert.summary ||
+          `Source: ${alert.source}\nTenant: ${alert.tenant_id || "default"}`
+        }
+        defaultPriority={
+          alert.severity.toLowerCase() === "critical"
+            ? "Critical"
+            : alert.severity.toLowerCase() === "high"
+              ? "High"
+              : "Medium"
+        }
+        onCreated={(msg) => {
+          onAppendNote?.(`[Salesforce] ${msg}`);
+          handleEscalated(msg);
+        }}
+      />
+
+      <SendNotificationModal
+        open={notifyOpen}
+        onOpenChange={setNotifyOpen}
+        initialPlatform={notifyTab}
+        seed={{
+          eventKey: alert.id,
+          source: alert.source,
+          tenant: alert.tenant_id || "default",
+          severity: alert.severity,
+          status: alert.status,
+          verdict: alert.disposition || "under_investigation",
+          title: alert.title,
+          summary: closeoutNote?.trim() || alert.summary || alert.title,
+          entities: alert.entities ?? [],
+        }}
+        onDispatched={(msg) => {
+          onAppendNote?.(`[Notify] ${msg}`);
+          handleEscalated(msg);
+        }}
       />
     </div>
   );

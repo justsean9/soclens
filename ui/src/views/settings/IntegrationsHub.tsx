@@ -15,6 +15,9 @@ import type {
   UiBranding,
 } from "../../types";
 import { DangerZoneCard } from "./DangerZoneCard";
+import { NotificationTargetsTestBar } from "./NotificationTargetsTestBar";
+import { SalesforceInstancesEditor } from "./SalesforceInstancesEditor";
+import { WebhookTargetsAndRulesEditor } from "./WebhookTargetsAndRulesEditor";
 import {
   domainLabel,
   INTEGRATION_DOMAINS,
@@ -202,6 +205,28 @@ export function IntegrationsHub({
           onNavigateNetworkPki={onNavigateNetworkPki}
           onStatus={onStatus}
         />
+
+        {selectedIntegrationId === "salesforce" && (
+          <SalesforceInstancesEditor
+            targetProfile={data.target_profile}
+            onAppliedBootstrap={onAppliedBootstrap}
+            onStatus={onStatus}
+          />
+        )}
+
+        {selectedIntegrationId === "webhooks" && (
+          <WebhookTargetsAndRulesEditor
+            targetProfile={data.target_profile}
+            onAppliedBootstrap={onAppliedBootstrap}
+            onStatus={onStatus}
+          />
+        )}
+
+        {(selectedIntegrationId === "slack" ||
+          selectedIntegrationId === "teams" ||
+          selectedIntegrationId === "xmatters") && (
+          <NotificationTargetsTestBar platform={selectedIntegrationId} />
+        )}
 
         <DangerZoneCard
           actions={[

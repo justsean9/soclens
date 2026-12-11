@@ -1,6 +1,6 @@
 import type { ViewId } from "../types";
 
-export type ToolsTabId = "sigma" | "osint";
+export type ToolsTabId = "sigma" | "osint" | "cases" | "attack";
 
 export type PersonalSettingsSectionId =
   | "profile"
