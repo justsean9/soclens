@@ -10,15 +10,19 @@ use crate::commands::chat_collab::{
 use crate::commands::queue_v2::{
     delete_custom_provider_inner, execute_provider_action_inner, save_custom_provider_inner,
 };
-use crate::commands::rbac::CallerRole;
+use crate::commands::rbac::{is_caller_admin, resolve_caller_rbac_role, CallerRole};
 use crate::commands::settings_store::{
-    import_settings_from_path_inner, save_structured_settings_inner, switch_or_create_profile_inner,
+    get_structured_settings_inner, import_settings_from_path_inner, save_structured_settings_inner,
+    switch_or_create_profile_inner,
 };
 use crate::commands::studios::{
     add_knowledge_entry_inner, commit_learning_proposals_inner, lookup_ioc_intel_inner,
     review_knowledge_item_inner, update_knowledge_entry_inner,
 };
-use crate::commands::{create_alert_thread_inner, create_channel_inner, send_chat_message_inner};
+use crate::commands::{
+    create_alert_thread_inner, create_channel_inner, get_bootstrap_state_inner,
+    send_chat_message_inner, set_kill_switch_inner,
+};
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_core::{
@@ -915,4 +919,175 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
     .await
     .unwrap_err();
     assert!(save_err.contains("ca_bundle"));
+}
+
+#[tokio::test]
+async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key() {
+    use soclens_storage::admin_crypto::AdminSettingsKey;
+    use soclens_storage::DbPool;
+
+    let dir = TempDir::new("rbac_fail_closed");
+    let mut state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.admin_analysts.clear();
+        rbac.role_override = None;
+    }
+
+    // Seed locked non-sensitive org settings + locked encrypted sensitive row while admin.
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "splunk_host".into(),
+        "https://locked-splunk.example.test:8089".into(),
+        Some("splunk".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "gemini_api_key".into(),
+        "super-secret-encrypted-gemini-key-9999".into(),
+        Some("ai".into()),
+        Some(true),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "soclens_admin_analysts".into(),
+        "remote_soc_admin".into(),
+        Some("workspace".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    // 1. Missing or mismatched AdminSettingsKey alongside encrypted sensitive row MUST NOT
+    // wipe db_admin_rows, escalate RBAC, leak ciphertext, or allow overriding locked keys.
+    for key_opt in [None, Some(AdminSettingsKey::generate())] {
+        state.admin_settings_key = key_opt;
+        state.db_admin_rows.lock().unwrap().clear();
+
+        let bs = get_bootstrap_state_inner(&state).await.unwrap();
+        assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
+        assert_eq!(bs.db_controlled_count, 3);
+
+        let structured = get_structured_settings_inner(&state, Some("other_prof".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            (structured.is_admin, structured.caller_role.as_str()),
+            (false, "analyst")
+        );
+        let sp = structured
+            .settings
+            .iter()
+            .find(|s| s.key == "splunk_host")
+            .unwrap();
+        assert!(sp.locked && sp.db_controlled);
+        let gem = structured
+            .settings
+            .iter()
+            .find(|s| s.key == "gemini_api_key")
+            .unwrap();
+        assert!(gem.locked && gem.db_controlled);
+        assert!(!gem.value.contains("enc:v1:"));
+
+        assert!(set_kill_switch_inner(&state, true)
+            .await
+            .unwrap_err()
+            .contains("Permission denied"));
+        assert!(save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(
+                "splunk_host".into(),
+                "https://evil.example.test:8089".into()
+            )]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err()
+        .contains("locked by administrator policy"));
+        assert!(save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([("gemini_api_key".into(), "override-secret".into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err()
+        .contains("locked by administrator policy"));
+    }
+
+    // 2. External DB revocation in shared mode immediately blocks bootstrap, structured settings,
+    // and privileged IPC commands without waiting for manual rehydration.
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = true;
+        rbac.db_session_user = Some("remote_soc_admin".into());
+        rbac.db_role_is_admin = false;
+    }
+    let bs_before = get_bootstrap_state_inner(&state).await.unwrap();
+    assert_eq!(
+        (bs_before.is_admin, bs_before.caller_role.as_str()),
+        (true, "admin")
+    );
+    if let DbPool::Sqlite(sq) = &state.storage.pool {
+        sqlx::query(
+            "UPDATE admin_controlled_settings SET value_text = 'different_admin' WHERE setting_key = 'soclens_admin_analysts'",
+        )
+        .execute(sq)
+        .await
+        .unwrap();
+    }
+    let bs_after = get_bootstrap_state_inner(&state).await.unwrap();
+    assert_eq!(
+        (bs_after.is_admin, bs_after.caller_role.as_str()),
+        (false, "analyst")
+    );
+    assert!(set_kill_switch_inner(&state, true)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // 3. Rejected save_structured_settings targeting another profile must NOT mutate state.db_admin_rows.
+    let before_rows = state.db_admin_rows.lock().unwrap().len();
+    assert!(save_structured_settings_inner(
+        &state,
+        "other_profile".into(),
+        HashMap::from([(
+            "splunk_host".into(),
+            "https://evil.example.test:8089".into()
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .is_err());
+    assert_eq!(state.db_admin_rows.lock().unwrap().len(), before_rows);
+
+    // 4. Poisoned state.db_admin_rows mutex MUST fail closed (never fall through to local admin).
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = false;
+        rbac.db_session_user = None;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = state.db_admin_rows.lock().unwrap();
+        panic!("intentional poison for fail-closed RBAC test");
+    }));
+    assert!(is_caller_admin(&state).is_err());
+    assert!(resolve_caller_rbac_role(&state).is_err());
+    assert!(get_bootstrap_state_inner(&state).await.is_err());
+    assert!(get_structured_settings_inner(&state, None).await.is_err());
 }

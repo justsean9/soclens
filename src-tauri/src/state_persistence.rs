@@ -158,18 +158,53 @@ pub fn write_db_backend_kind(workspace_dir: &Path, backend_kind: &str) -> Result
     .map_err(|e| redact_secrets(&e.to_string()))
 }
 
+pub(crate) fn lookup_ci<'a>(map: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    let mut fallback: Option<&'a str> = None;
+    for (k, v) in map {
+        let trim_k = k.trim();
+        let val = v.trim();
+        if val.is_empty() || !trim_k.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        if trim_k == key {
+            return Some(val);
+        }
+        if fallback.is_none() {
+            fallback = Some(val);
+        }
+    }
+    fallback
+}
+
+pub(crate) fn lookup_ci_zeroizing<'a>(
+    map: &'a HashMap<String, Zeroizing<String>>,
+    key: &str,
+) -> Option<&'a str> {
+    let mut fallback: Option<&'a str> = None;
+    for (k, v) in map {
+        let trim_k = k.trim();
+        let val = v.as_str().trim();
+        if val.is_empty() || !trim_k.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        if trim_k == key {
+            return Some(val);
+        }
+        if fallback.is_none() {
+            fallback = Some(val);
+        }
+    }
+    fallback
+}
+
 pub fn sync_db_backend_file(
     workspace_dir: &Path,
     profile_map: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let backend = profile_map
-        .get("db_backend")
-        .map(|s| s.trim().to_lowercase())
+    let backend = lookup_ci(profile_map, "db_backend")
+        .map(str::to_lowercase)
         .unwrap_or_default();
-    let dsn = profile_map
-        .get("db_dsn")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let dsn = lookup_ci(profile_map, "db_dsn").map(str::to_string);
 
     if backend.is_empty() {
         // Preserve existing db_backend.json when profile omits db_backend.

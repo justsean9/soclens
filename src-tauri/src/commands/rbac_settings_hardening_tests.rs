@@ -318,8 +318,9 @@ async fn low2_is_caller_admin_fails_closed_on_poisoned_db_admin_rows_mutex() {
     });
     assert!(handle.join().is_err());
 
-    // Must fail closed (`false`) instead of skipping admin allowlist and returning `true`!
-    assert!(!is_caller_admin(&state).unwrap());
+    // Must fail closed instead of skipping admin allowlist and returning `true`!
+    assert!(!is_caller_admin(&state).unwrap_or(false));
+    assert!(is_caller_admin(&state).is_err());
     let err = require_admin(&state, "poison_check").await.unwrap_err();
     assert!(err.contains("Permission denied"));
 }

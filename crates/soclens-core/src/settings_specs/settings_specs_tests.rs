@@ -106,12 +106,26 @@ fn broadened_secret_key_detection_catches_sensitive_keys_without_false_positives
         "soclens_timezone",
         "rule_author",
         "certificate_authority",
+        "SECRET_PROVIDER",
+        "MS_COPILOT_AUTH_MODE",
     ] {
         assert!(
             !is_secret_setting_key(non_sensitive),
             "expected '{non_sensitive}' NOT to be classified as secret"
         );
     }
+
+    for upper_secret in [
+        "SLACK_WEBHOOK_URL",
+        "XMATTERS_FLOW_TRIGGER_URL",
+        "TENABLE_ACCESS_KEY",
+    ] {
+        assert!(
+            is_secret_setting_key(upper_secret),
+            "expected uppercase spec '{upper_secret}' to be classified as secret"
+        );
+    }
+    assert_eq!(setting_category_for_key("SPLUNK_HOST"), "splunk");
 }
 
 #[test]
@@ -284,4 +298,297 @@ fn containment_allowlist_and_duration_specs_are_workspace_non_secret_with_defaul
                 .contains("punycode"),
         "protected_email_domains spec must document ASCII punycode requirement for IDNs"
     );
+}
+
+#[test]
+fn all_setting_specs_have_valid_scopes_and_privileged_keys_are_admin_scoped() {
+    let personal_keys = [
+        "soclens_analyst_id",
+        "soclens_timezone",
+        "splunk_es_user",
+        "soclens_default_table_fields",
+        "soclens_default_suppress_fields",
+        "rf_api_token",
+        "splunk_token",
+        "s1_api_token",
+    ];
+    let workspace_keys = ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"];
+
+    let mut seen_personal = HashSet::new();
+    let mut seen_workspace = HashSet::new();
+
+    for spec in SETTING_SPECS {
+        assert!(
+            matches!(
+                spec.scope,
+                SETTING_SCOPE_PERSONAL | SETTING_SCOPE_WORKSPACE | SETTING_SCOPE_ADMIN
+            ),
+            "Invalid scope `{}` on spec `{}`",
+            spec.scope,
+            spec.key
+        );
+        if is_privileged_setting_key(spec.key) {
+            assert_eq!(
+                spec.scope, SETTING_SCOPE_ADMIN,
+                "Privileged spec `{}` must have admin scope",
+                spec.key
+            );
+        }
+        if spec.scope == SETTING_SCOPE_PERSONAL {
+            assert!(
+                personal_keys.contains(&spec.key),
+                "Unexpected personal-scoped spec `{}`",
+                spec.key
+            );
+            seen_personal.insert(spec.key);
+        } else if spec.scope == SETTING_SCOPE_WORKSPACE {
+            assert!(
+                workspace_keys.contains(&spec.key),
+                "Unexpected workspace-scoped spec `{}`",
+                spec.key
+            );
+            seen_workspace.insert(spec.key);
+        }
+    }
+
+    assert_eq!(seen_personal.len(), personal_keys.len());
+    assert_eq!(seen_workspace.len(), workspace_keys.len());
+}
+
+#[test]
+fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitization() {
+    let sanitized = sanitize_profile_settings(&HashMap::new());
+    let by_key: HashMap<String, SanitizedSettingItem> = sanitized
+        .into_iter()
+        .map(|item| (item.key.clone(), item))
+        .collect();
+    assert_eq!(by_key.len(), SETTING_SPECS.len());
+
+    for key in [
+        "soclens_analyst_id",
+        "soclens_timezone",
+        "splunk_es_user",
+        "soclens_default_table_fields",
+        "soclens_default_suppress_fields",
+        "rf_api_token",
+        "splunk_token",
+        "s1_api_token",
+    ] {
+        let item = &by_key[key];
+        assert_eq!(item.scope, SETTING_SCOPE_PERSONAL, "key `{key}`");
+        assert!(
+            !item.privileged,
+            "personal key `{key}` must not be privileged"
+        );
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_PERSONAL);
+    }
+
+    for key in ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"] {
+        let item = &by_key[key];
+        assert_eq!(item.scope, SETTING_SCOPE_WORKSPACE, "key `{key}`");
+        assert!(
+            !item.privileged,
+            "workspace key `{key}` must not be privileged"
+        );
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_WORKSPACE);
+    }
+
+    for key in [
+        "db_backend",
+        "db_dsn",
+        "splunk_es_tenant_field",
+        "splunk_es_tenant_aliases",
+        "soclens_tenant_field",
+        "auto_checkpoint_email_learning_enabled",
+        "auto_knowbe4_learning_enabled",
+        "auto_servicenow_learning_enabled",
+        "auto_xmatters_learning_enabled",
+        "auto_slack_learning_enabled",
+    ] {
+        let item = &by_key[key];
+        assert_eq!(item.scope, SETTING_SCOPE_ADMIN, "key `{key}`");
+        assert!(item.privileged, "key `{key}` must be privileged");
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
+    }
+
+    for key in [
+        "verify_ssl",
+        "ca_bundle",
+        "https_proxy",
+        "secret_provider",
+        "vault_url",
+        "vault_secret_map",
+        "splunk_host",
+        "servicenow_instance_url",
+        "crowdstrike_base_url",
+    ] {
+        let item = &by_key[key];
+        assert_eq!(item.scope, SETTING_SCOPE_ADMIN, "key `{key}`");
+        assert!(
+            !item.privileged,
+            "key `{key}` should not be flagged privileged"
+        );
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
+    }
+
+    for key in [
+        "rf_user_account",
+        "display_name",
+        "token_expiry_warning_days",
+        "splunk_es_default_owner",
+        "s1_token",
+        "rf_token",
+        "  RF_USER_ACCOUNT  ",
+    ] {
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_PERSONAL);
+    }
+    assert_eq!(
+        setting_scope_for_key("  RF_LLM_MODEL  "),
+        SETTING_SCOPE_WORKSPACE
+    );
+    assert_eq!(
+        setting_scope_for_key("SOCLENS_TIMEZONE"),
+        SETTING_SCOPE_PERSONAL
+    );
+    for key in [
+        "soclens_admin_analysts",
+        "kill_switch_engaged",
+        "auto_custom_learning_enabled",
+        "unknown_setting_key_fail_closed",
+        "soclens\u{200B}_timezone",
+        "",
+    ] {
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
+    }
+
+    for priv_key in [
+        "  DB_BACKEND  ",
+        "db_dsn",
+        "db_host",
+        "db_port",
+        "db_name",
+        "db_user",
+        "db_password",
+        "splunk_es_tenant_field",
+        "splunk_es_tenant_aliases",
+        "soclens_tenant_field",
+        "SOCLENS_ADMIN_ANALYSTS",
+        "learning_mode",
+        "max_tool_steps",
+        "kill_switch_engaged",
+        "ai_kill_switch_active",
+        "disabled_tools",
+        "AUTO_CUSTOM_LEARNING_ENABLED",
+    ] {
+        assert!(
+            is_privileged_setting_key(priv_key),
+            "expected `{priv_key}` to be privileged"
+        );
+        assert_eq!(setting_scope_for_key(priv_key), SETTING_SCOPE_ADMIN);
+    }
+    for non_priv in [
+        "soclens_timezone",
+        "rf_llm_model",
+        "auto_learning",
+        "learning_enabled",
+        "splunk_host",
+        "db_backend_extra",
+    ] {
+        assert!(
+            !is_privileged_setting_key(non_priv),
+            "expected `{non_priv}` NOT to be privileged"
+        );
+    }
+}
+
+#[test]
+fn legacy_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata() {
+    let legacy_item: SanitizedSettingItem = serde_json::from_value(serde_json::json!({
+        "key": "splunk_host",
+        "category": "splunk",
+        "label": "Splunk Host",
+        "secret": false,
+        "value_type": "url",
+        "value": "",
+        "configured": false,
+        "source": "unset",
+        "description": "desc",
+        "choices": []
+    }))
+    .expect("deserialize legacy SanitizedSettingItem");
+    assert_eq!(legacy_item.scope, SETTING_SCOPE_ADMIN);
+    assert!(!legacy_item.privileged);
+
+    let legacy_bootstrap: crate::BootstrapState = serde_json::from_value(serde_json::json!({
+        "workspaces": [],
+        "active_workspace": {
+            "id": "ws_default",
+            "name": "Default",
+            "slug": "default",
+            "backend": "sqlite",
+            "postgres_url": null,
+            "description": "",
+            "created_at": "2026-01-01T00:00:00Z"
+        },
+        "channels": [],
+        "queue_items": [],
+        "identity": {
+            "analyst_id": "alice",
+            "display_name": "Alice",
+            "source": "manual"
+        },
+        "policy": crate::AIPolicyConfig::default(),
+        "preferences": crate::AppPreferences::default(),
+        "branding": crate::UiBranding::default(),
+        "settings": crate::ConnectorSettings::default(),
+        "active_runs": []
+    }))
+    .expect("deserialize legacy BootstrapState");
+    assert!(!legacy_bootstrap.is_admin);
+    assert_eq!(legacy_bootstrap.caller_role, "analyst");
+}
+
+#[test]
+fn sanitize_effective_settings_handles_mixed_case_keys_uniformly() {
+    let eff = HashMap::from([
+        (
+            "SPLUNK_HOST".to_string(),
+            "https://splunk.example.test:8089".to_string(),
+        ),
+        (
+            "Https_Proxy".to_string(),
+            "http://u:secret99@proxy.example.test:8080".to_string(),
+        ),
+        ("S1_API_TOKEN".to_string(), "demo-s1-secret".to_string()),
+    ]);
+    let src = HashMap::from([
+        ("SPLUNK_HOST".to_string(), "db_admin".to_string()),
+        ("S1_API_TOKEN".to_string(), "db_admin".to_string()),
+    ]);
+    let locked = HashSet::from(["SPLUNK_HOST".to_string(), "S1_API_TOKEN".to_string()]);
+    let db_ctrl = HashSet::from(["SPLUNK_HOST".to_string(), "S1_API_TOKEN".to_string()]);
+    let updated_by = HashMap::from([("SPLUNK_HOST".to_string(), "admin-alice".to_string())]);
+
+    let by_key: HashMap<String, SanitizedSettingItem> =
+        sanitize_effective_settings(&eff, &src, &locked, &db_ctrl, &updated_by)
+            .into_iter()
+            .map(|item| (item.key.clone(), item))
+            .collect();
+
+    let host = &by_key["splunk_host"];
+    assert_eq!(host.value, "https://splunk.example.test:8089");
+    assert_eq!(host.source, "db_admin");
+    assert!(host.locked);
+    assert!(host.db_controlled);
+    assert_eq!(host.updated_by.as_deref(), Some("admin-alice"));
+
+    let proxy = &by_key["https_proxy"];
+    assert_eq!(proxy.value, "http://[REDACTED]@proxy.example.test:8080");
+    assert!(proxy.configured);
+
+    let tok = &by_key["s1_api_token"];
+    assert_eq!(tok.value, "********");
+    assert_eq!(tok.source, "db_admin");
+    assert!(tok.locked);
+    assert!(tok.db_controlled);
 }

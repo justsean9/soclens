@@ -8,35 +8,41 @@ use crate::commands::fs_guard::validate_settings_import_file;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, is_privileged_setting_key, is_secret_store_key, redacted_audit_log,
-    require_admin, resolve_verified_identity,
+    refresh_active_db_admin_rows, require_admin, resolve_caller_rbac_role,
+    resolve_verified_identity,
 };
 pub(crate) use crate::commands::settings_store_guard::{
-    apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_clear_keys,
-    canonicalize_incoming_updates, canonicalize_profile_map, canonicalize_structured_json_setting,
-    effective_values_for_diff, ensure_not_system_identity, load_profile_pair_db_rows,
-    map_db_config_changed, map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
+    build_locked_value_map, canonicalize_clear_keys, canonicalize_incoming_updates,
+    canonicalize_profile_map, canonicalize_structured_json_setting, effective_values_for_diff,
+    ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
+    map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
     validate_notification_setting_value, validate_profile_security_constraints,
     webhook_mutates_db_locked_targets,
 };
 use crate::hydration::build_sanitized_settings;
+use crate::hydration_commit::{
+    commit_profile_runtime_state, resolve_vault_baseline, RuntimeCommitInputs,
+};
 use crate::state::AppState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soclens_core::settings_specs::{
     validate_verify_ssl_setting_value, SanitizedSettingItem, SettingCategoryInfo,
     SETTING_CATEGORIES,
 };
 use soclens_core::{BootstrapState, UserCredentialSummary};
-use soclens_secrets::legacy_settings::{
-    default_local_keyfile_path, load_settings_from_path, save_original_settings_store,
-};
+use soclens_secrets::legacy_settings::{default_local_keyfile_path, load_settings_from_path};
 use soclens_storage::admin_settings_repo::{
-    list_user_credential_summaries, load_effective_admin_policy_rows_with_key,
+    list_user_credential_summaries, load_effective_admin_rows_for_policy,
 };
 use soclens_storage::{audit_repo, DbPool};
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
-#[derive(Debug, Clone, Serialize)]
+fn default_caller_role() -> String {
+    "analyst".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructuredSettingsPayload {
     pub categories: Vec<SettingCategoryInfo>,
     pub settings: Vec<SanitizedSettingItem>,
@@ -49,6 +55,10 @@ pub struct StructuredSettingsPayload {
     pub db_controlled_count: usize,
     pub db_backend: String,
     pub user_credentials: Vec<UserCredentialSummary>,
+    #[serde(default)]
+    pub is_admin: bool,
+    #[serde(default = "default_caller_role")]
+    pub caller_role: String,
 }
 
 pub async fn get_structured_settings_inner(
@@ -76,20 +86,17 @@ pub async fn get_structured_settings_inner(
     let mut profiles: Vec<String> = store.profiles.keys().cloned().collect();
     profiles.sort();
 
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_policy_rows_with_key(
-        &state.storage.pool,
-        Some(&target),
-        admin_key.as_ref(),
-    )
-    .await
-    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
-    if target == store.active_profile {
-        if let Ok(mut guard) = state.db_admin_rows.lock() {
-            *guard = db_rows.clone();
-        }
-    }
+    let active_db_rows = refresh_active_db_admin_rows(state).await?;
+    let db_rows = if target == store.active_profile {
+        active_db_rows
+    } else {
+        let admin_key = state.admin_key_clone();
+        load_effective_admin_rows_for_policy(&state.storage.pool, Some(&target), admin_key.as_ref())
+            .await
+            .map_err(|e| format!("Failed to load admin policy settings: {e}"))?
+    };
 
+    let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
     let identity = resolve_verified_identity(state)?;
@@ -121,6 +128,8 @@ pub async fn get_structured_settings_inner(
         db_controlled_count: db_rows.len(),
         db_backend,
         user_credentials,
+        is_admin,
+        caller_role,
     })
 }
 
@@ -149,13 +158,17 @@ pub async fn save_structured_settings_inner(
     let canon_updates = canonicalize_incoming_updates(&updates)?;
     ensure_not_system_identity(state, &actor, "save_structured_settings", &canon_updates).await?;
     let canon_clear = canonicalize_clear_keys(&clear_keys);
-
-    let (active_profile_name, active_profile_map, existing_profile) = {
+    let (active_profile_name, active_profile_map, existing_profile, mut next_store) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let active_name = if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        };
         let active_map = canonicalize_profile_map(
             &store
                 .profiles
-                .get(&store.active_profile)
+                .get(&active_name)
                 .cloned()
                 .unwrap_or_default(),
         );
@@ -166,17 +179,21 @@ pub async fn save_structured_settings_inner(
                 .cloned()
                 .unwrap_or_default(),
         );
-        (store.active_profile.clone(), active_map, existing)
+        (active_name, active_map, existing, store.clone())
     };
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
+    {
+        let mut guard = state.db_admin_rows.lock().map_err(|e| e.to_string())?;
         *guard = current_db_rows.clone();
     }
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
+
+    ensure_not_system_identity(state, &actor, "save_structured_settings", &existing_profile)
+        .await?;
 
     if !is_admin {
         reject_locked_overrides(
@@ -188,6 +205,18 @@ pub async fn save_structured_settings_inner(
             &locked_policy,
         )
         .await?;
+        if target_profile != active_profile_name {
+            reject_locked_overrides(
+                state,
+                &actor,
+                "save_structured_settings",
+                &existing_profile,
+                &[],
+                &locked_policy,
+            )
+            .await?;
+            let _ = require_admin(state, "save_structured_settings").await?;
+        }
     }
 
     let mut canonical_webhook_targets: Option<String> = None;
@@ -213,7 +242,7 @@ pub async fn save_structured_settings_inner(
     }
     let mut canonical_json_updates: HashMap<String, String> = HashMap::new();
     for (key, trimmed) in &canon_updates {
-        if trimmed == "********" {
+        if trimmed == "********" && (is_secret_store_key(key) || locked_db_keys.contains(key)) {
             continue;
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
@@ -240,7 +269,9 @@ pub async fn save_structured_settings_inner(
         if is_privileged_setting_key(key) {
             let cur_prof = existing_profile.get(key).map(|s| s.trim()).unwrap_or("");
             let cur_rt = runtime_baseline.get(key).map(|s| s.trim()).unwrap_or("");
-            if cur_prof != trimmed || cur_rt != trimmed {
+            let priv_secret_probe = is_secret_store_key(key)
+                && (!trimmed.is_empty() || !cur_prof.is_empty() || !cur_rt.is_empty());
+            if priv_secret_probe || cur_prof != trimmed || cur_rt != trimmed {
                 direct_priv_mutation = true;
                 if matches!(key.as_str(), "db_backend" | "db_dsn" | "postgres_url") {
                     db_keys_changed = true;
@@ -304,7 +335,7 @@ pub async fn save_structured_settings_inner(
         }
     }
     for (key, trimmed) in &canon_updates {
-        if trimmed == "********" || locked_db_keys.contains(key) {
+        if locked_db_keys.contains(key) || (trimmed == "********" && is_secret_store_key(key)) {
             continue;
         }
         if trimmed.is_empty() {
@@ -385,35 +416,31 @@ pub async fn save_structured_settings_inner(
     }
     validate_profile_security_constraints(&candidate)?;
 
-    let (active_map, new_summary) = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut next_store = store.clone();
-        next_store
-            .profiles
-            .insert(target_profile.clone(), candidate.clone());
-        next_store.active_profile = target_profile.clone();
-        let summary = if persist_settings_file {
-            Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        *store = next_store;
-        (candidate, summary)
-    };
-    if let Some(summary) = new_summary {
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = summary;
-        }
-    }
-    apply_profile_runtime_and_sync(
+    let vault_baseline = resolve_vault_baseline(state)?;
+    next_store
+        .profiles
+        .insert(target_profile.clone(), candidate.clone());
+    next_store.active_profile = target_profile.clone();
+    commit_profile_runtime_state(
         state,
-        &active_map,
-        &db_rows,
-        &effective_cleared,
-        db_keys_changed,
-        target_profile != active_profile_name,
+        RuntimeCommitInputs {
+            local_profile: &candidate,
+            db_rows: &db_rows,
+            cleared_keys: &effective_cleared,
+            vault_baseline: vault_baseline.as_ref(),
+            clear_all_pam: target_profile != active_profile_name,
+            new_store: Some(next_store),
+            new_encryption_summary: None,
+            kv_branding: None,
+            kv_policy: None,
+            kv_prefs: None,
+            persist_kv: true,
+            persist_settings_file,
+            sync_db_backend: db_keys_changed.then_some((&state.workspace_dir, &candidate)),
+        },
     )
     .await?;
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
 
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
@@ -454,18 +481,22 @@ pub async fn switch_or_create_profile_inner(
         return Err("Profile name cannot be empty.".into());
     }
     let actor = resolve_verified_identity(state)?.analyst_id;
-
-    let (active_profile_name, current_map, target_map) = {
+    let (active_profile_name, current_map, target_map, mut next_store) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        let active_name = if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        };
         let cur = canonicalize_profile_map(
             &store
                 .profiles
-                .get(&store.active_profile)
+                .get(&active_name)
                 .cloned()
                 .unwrap_or_default(),
         );
         let tgt = canonicalize_profile_map(&store.profiles.get(clean).cloned().unwrap_or_default());
-        (store.active_profile.clone(), cur, tgt)
+        (active_name, cur, tgt, store.clone())
     };
     ensure_not_system_identity(state, &actor, "switch_or_create_profile", &target_map).await?;
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
@@ -480,7 +511,8 @@ pub async fn switch_or_create_profile_inner(
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&target_map, &db_rows);
 
-    if webhook_mutates_db_locked_targets(&current_map, &target_map, &current_db_rows, &db_rows)
+    if (!is_admin && clean != active_profile_name)
+        || webhook_mutates_db_locked_targets(&current_map, &target_map, &current_db_rows, &db_rows)
         || map_privileged_differs(&current_map, &target_map)
         || map_privileged_differs(&before_effective, &after_effective)
     {
@@ -500,29 +532,34 @@ pub async fn switch_or_create_profile_inner(
     }
     validate_profile_security_constraints(&target_map)?;
 
-    let active_map = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut next_store = store.clone();
-        let map =
-            canonicalize_profile_map(next_store.profiles.entry(clean.to_string()).or_default());
-        next_store.profiles.insert(clean.to_string(), map.clone());
-        next_store.active_profile = clean.to_string();
-        if persist_settings_file {
-            save_original_settings_store(&next_store).map_err(|e| e.to_string())?;
-        }
-        *store = next_store;
-        map
-    };
-    apply_profile_runtime_and_sync(
+    let vault_baseline = resolve_vault_baseline(state)?;
+    let active_map =
+        canonicalize_profile_map(next_store.profiles.entry(clean.to_string()).or_default());
+    next_store
+        .profiles
+        .insert(clean.to_string(), active_map.clone());
+    next_store.active_profile = clean.to_string();
+    let db_changed = map_db_config_changed(&current_map, &active_map);
+    commit_profile_runtime_state(
         state,
-        &active_map,
-        &db_rows,
-        &[],
-        map_db_config_changed(&current_map, &active_map),
-        true,
+        RuntimeCommitInputs {
+            local_profile: &active_map,
+            db_rows: &db_rows,
+            cleared_keys: &[],
+            vault_baseline: vault_baseline.as_ref(),
+            clear_all_pam: true,
+            new_store: Some(next_store),
+            new_encryption_summary: None,
+            kv_branding: None,
+            kv_policy: None,
+            kv_prefs: None,
+            persist_kv: true,
+            persist_settings_file,
+            sync_db_backend: db_changed.then_some((&state.workspace_dir, &active_map)),
+        },
     )
     .await?;
-
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -559,7 +596,9 @@ pub async fn import_settings_from_path_inner(
         *prof_map = canonicalize_incoming_updates(prof_map)?;
         prof_map.retain(|k, v| {
             let trimmed = v.trim();
-            trimmed != "********" && !(trimmed.is_empty() && is_secret_store_key(k))
+            let keep_masked_priv = is_privileged_setting_key(k) && !is_secret_store_key(k);
+            (keep_masked_priv || trimmed != "********")
+                && !(trimmed.is_empty() && is_secret_store_key(k))
         });
         ensure_not_system_identity(state, &actor, "import_settings_from_path", prof_map).await?;
         validate_profile_security_constraints(prof_map)?;
@@ -571,16 +610,16 @@ pub async fn import_settings_from_path_inner(
         .cloned()
         .unwrap_or_default();
 
-    let (current_profile_name, current_map) = {
+    let (current_profile_name, current_map, existing_profiles) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let map = canonicalize_profile_map(
-            &store
-                .profiles
-                .get(&store.active_profile)
-                .cloned()
-                .unwrap_or_default(),
-        );
-        (store.active_profile.clone(), map)
+        let active = if store.active_profile.trim().is_empty() {
+            "default".to_string()
+        } else {
+            store.active_profile.clone()
+        };
+        let map =
+            canonicalize_profile_map(&store.profiles.get(&active).cloned().unwrap_or_default());
+        (active, map, store.profiles.clone())
     };
     let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let (current_db_rows, db_rows) =
@@ -590,6 +629,19 @@ pub async fn import_settings_from_path_inner(
     }
     let is_admin = is_caller_admin(state)?;
 
+    let _ = crate::commands::settings_validation::validate_settings_store_update(
+        state,
+        &actor,
+        "import_settings_from_path",
+        is_admin,
+        &current_profile_name,
+        &existing_profiles,
+        &imported,
+        &active_profile,
+        true,
+    )
+    .await?;
+
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&active_map, &db_rows);
@@ -598,7 +650,7 @@ pub async fn import_settings_from_path_inner(
         || map_privileged_differs(&before_effective, &after_effective);
     let admin_key = state.admin_key_clone();
     for (prof_name, prof_map) in &imported.profiles {
-        let prof_rows = load_effective_admin_policy_rows_with_key(
+        let prof_rows = load_effective_admin_rows_for_policy(
             &state.storage.pool,
             Some(prof_name),
             admin_key.as_ref(),
@@ -641,26 +693,28 @@ pub async fn import_settings_from_path_inner(
         .await?;
     }
 
-    {
-        if persist_settings_file {
-            save_original_settings_store(&imported).map_err(|e| e.to_string())?;
-        }
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        *store = imported;
-    }
-    if let Ok(mut es) = state.encryption_summary.lock() {
-        *es = summary;
-    }
-    apply_profile_runtime_and_sync(
+    let vault_baseline = resolve_vault_baseline(state)?;
+    let db_changed = map_db_config_changed(&current_map, &active_map);
+    commit_profile_runtime_state(
         state,
-        &active_map,
-        &db_rows,
-        &[],
-        map_db_config_changed(&current_map, &active_map),
-        true,
+        RuntimeCommitInputs {
+            local_profile: &active_map,
+            db_rows: &db_rows,
+            cleared_keys: &[],
+            vault_baseline: vault_baseline.as_ref(),
+            clear_all_pam: true,
+            new_store: Some(imported),
+            new_encryption_summary: Some(summary),
+            kv_branding: None,
+            kv_policy: None,
+            kv_prefs: None,
+            persist_kv: true,
+            persist_settings_file,
+            sync_db_backend: db_changed.then_some((&state.workspace_dir, &active_map)),
+        },
     )
     .await?;
-
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(

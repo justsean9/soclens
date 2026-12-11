@@ -3,7 +3,7 @@
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     enforce_save_settings_rbac, is_dedicated_struct_or_pref_key, is_secret_store_key,
-    redacted_audit_log, require_admin, secret_key_aliases,
+    redacted_audit_log, refresh_active_db_admin_rows, require_admin, secret_key_aliases,
 };
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, canonicalize_structured_json_setting,
@@ -11,9 +11,10 @@ use crate::commands::settings_store_guard::{
 };
 use crate::hydration::{
     apply_effective_to_runtime, redact_connector_settings_with_db_rows,
-    scrub_stale_pam_secrets_from_effective, sensitive_keys_from_db_rows,
+    scrub_stale_pam_secrets_from_effective, sensitive_keys_from_db_rows, SECRET_KEY_PAIRS,
 };
 use crate::pam_auto::has_pam_ref_prefix;
+use crate::secret_keys::scrub_pam_maps_for_locked_rows;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
     save_local_preferences, store_db_dsn_in_keyring, validate_postgres_dsn, write_db_backend_kind,
@@ -26,8 +27,7 @@ use soclens_core::settings_specs::{
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::save_original_settings_store;
-use soclens_secrets::local_vault::save_encrypted_secrets;
-use soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key;
+use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 use tauri::State;
@@ -118,21 +118,7 @@ pub async fn save_settings_inner(
     mut payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, String> {
     let vault_passphrase = payload.vault_passphrase.take().map(Zeroizing::new);
-    let active_profile = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store.active_profile.clone()
-    };
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_policy_rows_with_key(
-        &state.storage.pool,
-        Some(&active_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
-    }
+    let db_rows = refresh_active_db_admin_rows(state).await?;
 
     let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
 
@@ -393,39 +379,23 @@ pub async fn save_settings_inner(
         }
     }
 
+    // Fail closed if any required runtime state mutex is poisoned BEFORE writing vault/local files.
+    if state.settings.is_poisoned()
+        || state.secrets.is_poisoned()
+        || state.secret_sources.is_poisoned()
+        || state.preferences.is_poisoned()
+        || state.policy.is_poisoned()
+        || state.branding.is_poisoned()
+        || state.settings_store.is_poisoned()
+        || state.pam_secrets.is_poisoned()
+    {
+        return Err("Permission denied: runtime state unavailable.".into());
+    }
+
     // Persist encrypted vault secrets BEFORE mutating runtime state so a missing keyring/passphrase
     // fails closed cleanly without leaving partial state.
     if let Some(new_secrets) = payload.secrets.take().map(ZeroizeSecretMap) {
-        let mut candidate = ZeroizeSecretMap({
-            let guard = state.secrets.lock().map_err(|e| e.to_string())?;
-            let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
-            guard
-                .iter()
-                .filter(|(k, _)| {
-                    let kl = k.trim().to_ascii_lowercase();
-                    let non_vault_src = [kl.as_str()]
-                        .into_iter()
-                        .chain(secret_key_aliases(&kl))
-                        .any(|alias| {
-                            matches!(
-                                src_guard.get(alias).map(String::as_str),
-                                Some("pam" | "pam_ref" | "db_admin" | "settings_file")
-                            )
-                        });
-                    let supplied_by_db = db_rows.iter().any(|r| {
-                        let rk = r.key.trim().to_ascii_lowercase();
-                        !r.value_text.trim().is_empty()
-                            && (rk == kl
-                                || secret_key_aliases(&kl)
-                                    .into_iter()
-                                    .any(|a| a.eq_ignore_ascii_case(&rk)))
-                    });
-                    !non_vault_src && !supplied_by_db
-                })
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect::<HashMap<String, String>>()
-        });
-        let mut updated_keys = Vec::new();
+        let mut updates: Vec<(String, Zeroizing<String>)> = Vec::new();
         let mut entries: Vec<(&String, &String)> = new_secrets.0.iter().collect();
         entries.sort_by_key(|(k, _)| *k);
         for (k, v) in entries {
@@ -436,40 +406,116 @@ pub async fn save_settings_inner(
                 && val.as_str() != "********"
                 && !has_pam_ref_prefix(&val)
             {
-                updated_keys.push(key.clone());
-                candidate.0.insert(key, val.as_str().to_string());
+                updates.push((key, val));
             }
         }
-        if !updated_keys.is_empty() {
+        if !updates.is_empty() {
             let pass = state.resolve_vault_master_key_for_write(
                 vault_passphrase.as_deref().map(String::as_str),
             )?;
-            save_encrypted_secrets(
-                &state.workspace_dir.join("vault.enc.json"),
-                &pass,
-                "ws_default",
-                &candidate.0,
-            )
-            .map_err(|e| redact_secrets(&e.to_string()))?;
+            let vault_path = state.workspace_dir.join("vault.enc.json");
+            let mut candidate = ZeroizeSecretMap(if vault_path.is_file() {
+                load_encrypted_secrets(&vault_path, &pass, "ws_default")
+                    .map(|m| {
+                        m.into_iter()
+                            .filter_map(|(k, v)| {
+                                let klc = k.trim().to_ascii_lowercase();
+                                let val = v.trim();
+                                (!klc.is_empty() && !val.is_empty() && !has_pam_ref_prefix(val))
+                                    .then(|| (klc, val.to_string()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                let guard = state.secrets.lock().map_err(|e| e.to_string())?;
+                let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
+                guard
+                    .iter()
+                    .filter(|(k, _)| {
+                        let kl = k.trim().to_ascii_lowercase();
+                        let non_vault_src = [kl.as_str()]
+                            .into_iter()
+                            .chain(secret_key_aliases(&kl))
+                            .any(|alias| {
+                                matches!(
+                                    src_guard.get(alias).map(String::as_str),
+                                    Some("pam" | "pam_ref" | "db_admin" | "settings_file")
+                                )
+                            });
+                        let supplied_by_db = db_rows.iter().any(|r| {
+                            let rk = r.key.trim().to_ascii_lowercase();
+                            !r.value_text.trim().is_empty()
+                                && (rk == kl
+                                    || secret_key_aliases(&kl)
+                                        .into_iter()
+                                        .any(|a| a.eq_ignore_ascii_case(&rk)))
+                        });
+                        !non_vault_src && !supplied_by_db
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<HashMap<String, String>>()
+            });
+            let mut updated_keys = Vec::with_capacity(updates.len());
+            for (key, val) in updates {
+                candidate
+                    .0
+                    .retain(|ck, _| !ck.trim().eq_ignore_ascii_case(&key));
+                for alias in secret_key_aliases(&key) {
+                    candidate
+                        .0
+                        .retain(|ck, _| !ck.trim().eq_ignore_ascii_case(alias));
+                }
+                updated_keys.push(key.clone());
+                candidate.0.insert(key, val.as_str().to_string());
+            }
+            save_encrypted_secrets(&vault_path, &pass, "ws_default", &candidate.0)
+                .map_err(|e| redact_secrets(&e.to_string()))?;
 
             let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
             for k in updated_keys {
                 if let Some(v) = candidate.0.get(&k) {
-                    guard.insert(k.clone(), v.clone());
-                    src_guard.insert(k.clone(), "vault".to_string());
+                    guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&k));
+                    src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&k));
                     for alias in secret_key_aliases(&k) {
-                        src_guard.insert(alias.to_ascii_lowercase(), "vault".to_string());
+                        guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
+                        src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
                     }
+                    let mut runtime_keys: Vec<&str> = SECRET_KEY_PAIRS
+                        .iter()
+                        .filter(|(spec, _)| *spec == k)
+                        .map(|(_, runtime)| *runtime)
+                        .collect();
+                    let mut spec_key_match: Option<&str> = SECRET_KEY_PAIRS
+                        .iter()
+                        .find(|(spec, runtime)| *spec == k || *runtime == k)
+                        .map(|(spec, _)| *spec);
+                    if k == "rf_llm_api_key" || k == "llm_api_key" {
+                        runtime_keys.push("rf_llm_api_key");
+                        runtime_keys.push("llm_api_key");
+                        spec_key_match = Some("rf_llm_api_key");
+                    }
+                    if runtime_keys.is_empty() {
+                        guard.insert(k.clone(), v.clone());
+                    } else {
+                        for rk in runtime_keys {
+                            guard.insert(rk.to_string(), v.clone());
+                        }
+                    }
+                    let src_key = spec_key_match.unwrap_or(k.as_str()).to_string();
+                    src_guard.insert(src_key, "vault".to_string());
                 }
             }
         }
     }
 
-    if let Ok(mut s) = state.settings.lock() {
+    {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         *s = clean_settings.clone();
     }
-    let active_profile_map = if let Ok(mut store) = state.settings_store.lock() {
+    let active_profile_map = {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let active = if store.active_profile.trim().is_empty() {
             "default".to_string()
         } else {
@@ -478,34 +524,35 @@ pub async fn save_settings_inner(
         let entry = store.profiles.entry(active).or_default();
         sync_runtime_settings_into_profile_map(entry, &clean_settings, &clean_prefs);
         entry.clone()
-    } else {
-        HashMap::new()
     };
     state.invalidate_es_schema_cache();
     if is_admin {
-        if let Ok(mut p) = state.policy.lock() {
+        {
+            let mut p = state.policy.lock().map_err(|e| e.to_string())?;
             *p = payload.policy.clone();
         }
-        if let Ok(mut b) = state.branding.lock() {
+        {
+            let mut b = state.branding.lock().map_err(|e| e.to_string())?;
             *b = payload.branding.clone();
         }
         state
             .kill_switch
             .set_engaged(payload.policy.kill_switch_engaged);
     }
-    if let Ok(mut pr) = state.preferences.lock() {
+    {
+        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
         *pr = clean_prefs.clone();
     }
 
     // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
     // cannot be shadowed by stale in-memory state in shared DB mode.
-    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
+    let (eff, effective_prefs) = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        let mut sec = state.secrets.lock().map_err(|e| e.to_string())?;
+        let mut src = state.secret_sources.lock().map_err(|e| e.to_string())?;
+        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
+        let mut pol = state.policy.lock().map_err(|e| e.to_string())?;
+        let mut pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
         let eff = apply_effective_to_runtime(
             &active_profile_map,
             &db_rows,
@@ -516,17 +563,11 @@ pub async fn save_settings_inner(
             &mut pr,
             &mut pol,
         );
+        scrub_pam_maps_for_locked_rows(&db_rows, &mut pam, &mut src);
         clean_settings = s.clone();
-        Some((eff, pr.clone()))
-    } else {
-        None
+        (eff, pr.clone())
     };
-    let effective_prefs = if let Some((eff, pr_clone)) = eff_opt {
-        scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
-        pr_clone
-    } else {
-        clean_prefs
-    };
+    scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
 
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
     save_local_preferences(&state.workspace_dir, &effective_prefs)?;
@@ -560,7 +601,6 @@ pub async fn save_settings_inner(
         .await
         .map_err(|e| e.to_string())?;
     }
-
     if is_admin {
         audit_repo::set_kv_setting(
             &state.storage.pool,
@@ -686,10 +726,7 @@ pub async fn test_database_connection_with_state(
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
         .or_else(|| {
-            active_map
-                .get("db_backend")
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty())
+            crate::state_persistence::lookup_ci(&active_map, "db_backend").map(str::to_lowercase)
         })
         .unwrap_or_default();
 
@@ -700,10 +737,8 @@ pub async fn test_database_connection_with_state(
     let eff_url = if provided_url.is_some() {
         provided_url
     } else if eff_backend == "postgres" {
-        active_map
-            .get("db_dsn")
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "********")
+        crate::state_persistence::lookup_ci(&active_map, "db_dsn")
+            .filter(|s| *s != "********")
             .map(|s| Zeroizing::new(s.to_string()))
             .or_else(load_db_dsn_from_keyring)
     } else {
@@ -771,6 +806,12 @@ pub async fn configure_database_backend_inner(
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let active = store.active_profile.clone();
         let entry = store.profiles.entry(active).or_default();
+        entry.retain(|k, _| {
+            !matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "db_backend" | "db_dsn"
+            )
+        });
         entry.insert("db_backend".into(), backend_val.into());
         if let Some(url) = &cleaned {
             entry.insert("db_dsn".into(), url.as_str().to_string());
@@ -784,15 +825,19 @@ pub async fn configure_database_backend_inner(
         }
     };
     if let Some(new_summary) = summary {
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = new_summary;
-        }
+        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        *es = new_summary;
     }
-    if let Ok(mut s) = state.settings.lock() {
+    {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.custom_fields.retain(|k, _| {
+            !matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "db_backend" | "db_dsn" | "postgres_url"
+            )
+        });
         s.custom_fields
             .insert("db_backend".into(), backend_val.into());
-        s.custom_fields.remove("db_dsn");
-        s.custom_fields.remove("postgres_url");
     }
     let _ = persist_runtime_settings_kv(state).await;
     let _ = audit_repo::append_audit_log(

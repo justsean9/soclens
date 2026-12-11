@@ -3,6 +3,7 @@ use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 const CORTEX_AUTH_MODES: &[&str] = &["advanced", "standard"];
 
 /// Free cloud SaaS (Jira, Okta, Cloudflare, GitHub) + 7 commercial enterprise platform specs.
+/// All shared org connector specs in this module default to `admin` scope.
 pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
     // Jira Cloud (REST API v3)
     url(

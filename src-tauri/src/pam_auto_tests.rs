@@ -308,7 +308,9 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
 
     // Non-admin local override MUST NOT hijack authorized URL for db_admin token.
     assert_eq!(
-        resolve_authorized_pam_base_url(&state, &PamProviderKind::Akeyless).as_deref(),
+        resolve_authorized_pam_base_url(&state, &PamProviderKind::Akeyless)
+            .unwrap()
+            .as_deref(),
         Some("https://api.akeyless.io")
     );
 
@@ -328,7 +330,7 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
             updated_at: 1_700_000_000.0,
         });
     assert_eq!(
-        resolve_authorized_pam_base_url(&state, &PamProviderKind::Akeyless),
+        resolve_authorized_pam_base_url(&state, &PamProviderKind::Akeyless).unwrap(),
         None
     );
     assert_eq!(resolve_pam_references_in_memory(&state).await, 0);

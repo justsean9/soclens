@@ -1,8 +1,10 @@
 pub mod commands;
 pub mod hydration;
+pub mod hydration_commit;
 pub mod pam_auto;
 #[cfg(test)]
 mod pam_auto_tests;
+pub mod secret_keys;
 pub mod state;
 pub mod state_persistence;
 pub mod tray;

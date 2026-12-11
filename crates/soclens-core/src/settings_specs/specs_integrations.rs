@@ -10,6 +10,7 @@ const SNOW_TABLES: &[&str] = &[
 const XM_AUTH_MODES: &[&str] = &["api_key", "basic", "oauth2"];
 
 /// Company trio (ServiceNow, xMatters, Slack) + self-hosted open SIEM / CTI / IR specs.
+/// All shared org connector specs in this module default to `admin` scope.
 pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
     // ServiceNow (ITSM + SecOps SIR)
     url(

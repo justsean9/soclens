@@ -1,86 +1,18 @@
-use crate::state::{apply_profile_to_runtime, load_local_preferences, AppState};
+use crate::commands::rbac::secret_key_aliases;
+use crate::pam_auto::has_pam_ref_prefix;
+use crate::state::{apply_profile_to_runtime, AppState};
+use crate::state_persistence::lookup_ci;
 use soclens_core::settings_specs::{
     sanitize_effective_settings_with_sensitive, SanitizedSettingItem, SETTING_SPECS,
 };
-use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
-use soclens_secrets::legacy_settings::load_original_settings_store;
-use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings};
 use soclens_storage::admin_crypto::is_pam_reference;
-use soclens_storage::admin_settings_repo::{
-    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
-};
-use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
+use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
+use soclens_storage::StorageEngine;
 use std::collections::{HashMap, HashSet};
 
 /// Canonical mapping between internal `secrets` runtime keys and `SETTING_SPECS` keys.
-pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
-    ("splunk_token", "splunk_token"),
-    ("splunk_password", "splunk_password"),
-    ("s1_api_token", "s1_token"),
-    ("rf_api_token", "rf_token"),
-    ("rf_sandbox_token", "rf_sandbox_token"),
-    ("rf_llm_api_key", "rf_llm_api_key"),
-    ("gemini_api_key", "gemini_api_key"),
-    ("anthropic_api_key", "anthropic_api_key"),
-    ("ms_copilot_client_secret", "ms_copilot_client_secret"),
-    ("ms_copilot_bearer_token", "ms_copilot_bearer_token"),
-    (
-        "ms_copilot_directline_secret",
-        "ms_copilot_directline_secret",
-    ),
-    ("ms_copilot_token_endpoint", "ms_copilot_token_endpoint"),
-    ("virustotal_api_key", "virustotal_api_key"),
-    ("abuseipdb_api_key", "abuseipdb_api_key"),
-    ("greynoise_api_key", "greynoise_api_key"),
-    ("urlscan_api_key", "urlscan_api_key"),
-    ("alienvault_otx_api_key", "alienvault_otx_api_key"),
-    ("pulsedive_api_key", "pulsedive_api_key"),
-    ("vault_token", "vault_token"),
-    ("onepassword_token", "onepassword_token"),
-    ("bitwarden_token", "bitwarden_token"),
-    ("tss_access_token", "tss_access_token"),
-    ("akeyless_token", "akeyless_token"),
-    (
-        "checkpoint_email_client_secret",
-        "checkpoint_email_client_secret",
-    ),
-    ("knowbe4_phisher_api_token", "knowbe4_phisher_api_token"),
-    ("knowbe4_kmsat_api_token", "knowbe4_kmsat_api_token"),
-    ("abusech_auth_key", "abusech_auth_key"),
-    ("servicenow_password", "servicenow_password"),
-    ("servicenow_client_secret", "servicenow_client_secret"),
-    ("xmatters_api_key", "xmatters_api_key"),
-    ("xmatters_api_secret", "xmatters_api_secret"),
-    ("xmatters_password", "xmatters_password"),
-    ("xmatters_flow_trigger_url", "xmatters_flow_trigger_url"),
-    ("slack_bot_token", "slack_bot_token"),
-    ("slack_webhook_url", "slack_webhook_url"),
-    ("wazuh_manager_password", "wazuh_manager_password"),
-    ("wazuh_indexer_password", "wazuh_indexer_password"),
-    ("elastic_api_key", "elastic_api_key"),
-    ("elastic_password", "elastic_password"),
-    ("opensearch_password", "opensearch_password"),
-    ("opensearch_api_token", "opensearch_api_token"),
-    ("misp_api_key", "misp_api_key"),
-    ("opencti_api_token", "opencti_api_token"),
-    ("dfir_iris_api_key", "dfir_iris_api_key"),
-    ("jira_api_token", "jira_api_token"),
-    ("okta_api_token", "okta_api_token"),
-    ("cloudflare_api_token", "cloudflare_api_token"),
-    ("github_token", "github_token"),
-    ("crowdstrike_client_secret", "crowdstrike_client_secret"),
-    ("ms_defender_client_secret", "ms_defender_client_secret"),
-    ("ms_sentinel_client_secret", "ms_sentinel_client_secret"),
-    ("cortex_xdr_api_key", "cortex_xdr_api_key"),
-    ("wiz_client_secret", "wiz_client_secret"),
-    ("tenable_access_key", "tenable_access_key"),
-    ("tenable_secret_key", "tenable_secret_key"),
-    ("proofpoint_tap_secret", "proofpoint_tap_secret"),
-    ("grafana_api_token", "grafana_api_token"),
-    ("grafana_password", "grafana_password"),
-    ("teams_webhook_url", "teams_webhook_url"),
-    ("teams_graph_access_token", "teams_graph_access_token"),
-];
+pub use crate::secret_keys::{summarize_configured_secrets, SECRET_KEY_PAIRS};
 
 fn is_valid_dynamic_slug(slug: &str) -> bool {
     if slug.is_empty() || slug.len() > 32 {
@@ -239,6 +171,19 @@ pub fn build_effective_profile(
 
     // 2. Overlay local profile values for keys that are NOT locked by db_admin
     // (including locked rows whose administrator-enforced value is intentionally empty).
+    let locked_lc: HashSet<String> = view
+        .locked_keys
+        .iter()
+        .flat_map(|k| {
+            let mut ks = vec![k.to_ascii_lowercase()];
+            ks.extend(
+                crate::commands::rbac::policy_key_aliases(k)
+                    .into_iter()
+                    .map(str::to_ascii_lowercase),
+            );
+            ks
+        })
+        .collect();
     let mut local_entries: Vec<(&String, &String)> = local_profile.iter().collect();
     local_entries.sort_by_key(|(a, _)| *a);
     let direct_local_non_empty: HashSet<String> = local_entries
@@ -247,26 +192,31 @@ pub fn build_effective_profile(
         .map(|(k, _)| k.trim().to_ascii_lowercase())
         .filter(|k| !k.is_empty())
         .collect();
+    let mut local_seen_canon: HashSet<String> = HashSet::new();
     for (k, v) in local_entries {
-        let key = k.trim().to_ascii_lowercase();
+        let trim_k = k.trim();
+        let key_lc = trim_k.to_ascii_lowercase();
         let val = v.trim();
-        if key.is_empty() || val.is_empty() {
+        if key_lc.is_empty() || val.is_empty() || locked_lc.contains(&key_lc) {
             continue;
         }
-        if view.locked_keys.contains(&key) {
+        if local_seen_canon.contains(&key_lc) && trim_k != key_lc.as_str() {
             continue;
         }
-        view.values.insert(key.clone(), val.to_string());
+        if trim_k == key_lc.as_str() {
+            local_seen_canon.insert(key_lc.clone());
+        }
+        view.values.insert(key_lc.clone(), val.to_string());
         let src = if is_pam_reference(val) {
             "pam_ref"
         } else {
             "settings_file"
         };
-        view.sources.insert(key.clone(), src.to_string());
-        for alias in crate::commands::rbac::policy_key_aliases(&key) {
+        view.sources.insert(key_lc.clone(), src.to_string());
+        for alias in crate::commands::rbac::policy_key_aliases(&key_lc) {
             let alias_lc = alias.to_ascii_lowercase();
-            if alias_lc != key
-                && !view.locked_keys.contains(&alias_lc)
+            if alias_lc != key_lc
+                && !locked_lc.contains(&alias_lc)
                 && !direct_local_non_empty.contains(&alias_lc)
             {
                 view.values.insert(alias_lc.clone(), val.to_string());
@@ -316,30 +266,30 @@ pub fn build_effective_profile(
     // 4. Fill any secret keys present only in local encrypted vault / PAM,
     // respecting administrator-locked keys (even when locked empty).
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
-        if view.locked_keys.contains(*spec_key) || view.values.contains_key(*spec_key) {
+        if locked_lc.contains(&spec_key.to_ascii_lowercase())
+            || locked_lc.contains(&runtime_key.to_ascii_lowercase())
+            || view.values.contains_key(*spec_key)
+        {
             continue;
         }
-        let maybe_val = [*runtime_key, *spec_key]
-            .into_iter()
-            .chain(crate::commands::rbac::secret_key_aliases(spec_key))
-            .find_map(|k| {
-                vault_secrets
-                    .get(k)
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+        let maybe_val = lookup_ci(vault_secrets, runtime_key)
+            .or_else(|| lookup_ci(vault_secrets, spec_key))
+            .or_else(|| {
+                crate::commands::rbac::secret_key_aliases(spec_key)
+                    .into_iter()
+                    .find_map(|alias| lookup_ci(vault_secrets, alias))
             });
         if let Some(val) = maybe_val {
             view.values.insert((*spec_key).to_string(), val.to_string());
-            let src = existing_secret_sources
-                .get(*spec_key)
-                .or_else(|| existing_secret_sources.get(*runtime_key))
+            let src = lookup_ci(existing_secret_sources, spec_key)
+                .or_else(|| lookup_ci(existing_secret_sources, runtime_key))
                 .or_else(|| {
                     crate::commands::rbac::secret_key_aliases(spec_key)
                         .into_iter()
-                        .find_map(|alias| existing_secret_sources.get(alias))
+                        .find_map(|alias| lookup_ci(existing_secret_sources, alias))
                 })
-                .cloned()
-                .unwrap_or_else(|| "vault".to_string());
+                .unwrap_or("vault")
+                .to_string();
             view.sources.insert((*spec_key).to_string(), src);
         }
     }
@@ -388,64 +338,6 @@ pub fn build_sanitized_settings(
         &eff.sensitive_keys,
     )
 }
-
-/// Compute canonical secret key names & their sources for `BootstrapState` (never returns values).
-pub fn summarize_configured_secrets(
-    secrets: &HashMap<String, String>,
-    secret_sources: &HashMap<String, String>,
-) -> (Vec<String>, HashMap<String, String>) {
-    let mut keys = Vec::new();
-    let mut sources = HashMap::new();
-    for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
-        let present = secrets
-            .get(*runtime_key)
-            .or_else(|| secrets.get(*spec_key))
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
-        if present {
-            keys.push((*spec_key).to_string());
-            let src = secret_sources
-                .get(*spec_key)
-                .or_else(|| secret_sources.get(*runtime_key))
-                .cloned()
-                .unwrap_or_else(|| "vault".to_string());
-            sources.insert((*spec_key).to_string(), src);
-        }
-    }
-    // Also surface `db_dsn` if present in secret_sources (masked, never value)
-    if let Some(src) = secret_sources.get("db_dsn") {
-        if !keys.iter().any(|k| k == "db_dsn") {
-            keys.push("db_dsn".to_string());
-            sources.insert("db_dsn".to_string(), src.clone());
-        }
-    }
-    // Also surface dynamic per-instance/target secret keys (masked, never raw values).
-    for (k, v) in secrets {
-        let key = k.trim().to_ascii_lowercase();
-        if !v.trim().is_empty()
-            && is_dynamic_secret_key(&key)
-            && !keys.iter().any(|existing| existing == &key)
-        {
-            let src = secret_sources
-                .get(&key)
-                .or_else(|| secret_sources.get(k.trim()))
-                .cloned()
-                .unwrap_or_else(|| "vault".to_string());
-            sources.insert(key.clone(), src);
-            keys.push(key);
-        }
-    }
-    for (k, src) in secret_sources {
-        let key = k.trim().to_ascii_lowercase();
-        if is_dynamic_secret_key(&key) && !keys.iter().any(|existing| existing == &key) {
-            sources.insert(key.clone(), src.clone());
-            keys.push(key);
-        }
-    }
-    keys.sort();
-    (keys, sources)
-}
-
 /// Extract the `secret_sources` map from an `EffectiveProfileView`.
 pub fn extract_secret_sources_from_view(view: &EffectiveProfileView) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -515,13 +407,10 @@ pub fn merge_tenant_fields_into_policy(
     policy: &mut AIPolicyConfig,
 ) {
     let mut candidates = Vec::new();
-    if let Some(primary) = effective_values.get("splunk_es_tenant_field") {
-        let p = primary.trim();
-        if !p.is_empty() {
-            candidates.push(p.to_string());
-        }
+    if let Some(primary) = lookup_ci(effective_values, "splunk_es_tenant_field") {
+        candidates.push(primary.to_string());
     }
-    if let Some(aliases) = effective_values.get("splunk_es_tenant_aliases") {
+    if let Some(aliases) = lookup_ci(effective_values, "splunk_es_tenant_aliases") {
         for part in aliases.split(',') {
             let p = part.trim();
             if !p.is_empty() {
@@ -564,10 +453,182 @@ pub fn merge_tenant_fields_into_policy(
             &mut policy.auto_grafana_learning_enabled,
         ),
     ] {
-        if let Some(val) = effective_values.get(key) {
-            *target = val.trim().eq_ignore_ascii_case("true") || val.trim() == "1";
+        if let Some(val) = lookup_ci(effective_values, key) {
+            *target = val.eq_ignore_ascii_case("true") || val == "1";
         }
     }
+}
+
+pub(crate) fn is_non_vault_secret_source(
+    key: &str,
+    secret_sources: &HashMap<String, String>,
+) -> bool {
+    let is_overlay_src =
+        |src: &str| matches!(src.trim(), "db_admin" | "settings_file" | "pam" | "pam_ref");
+    if lookup_ci(secret_sources, key).is_some_and(is_overlay_src) {
+        return true;
+    }
+    secret_key_aliases(key)
+        .into_iter()
+        .any(|alias| lookup_ci(secret_sources, alias).is_some_and(is_overlay_src))
+}
+
+fn mapped_secret_keys_lc() -> HashSet<String> {
+    let mut set = HashSet::new();
+    for &(spec_key, runtime_key) in SECRET_KEY_PAIRS {
+        set.insert(spec_key.to_ascii_lowercase());
+        set.insert(runtime_key.to_ascii_lowercase());
+    }
+    set.insert("rf_llm_api_key".to_string());
+    set.insert("llm_api_key".to_string());
+    set
+}
+
+/// Apply effective merged settings (`db_admin` + local profile + vault) into runtime state
+/// deterministically, rebuilding `secrets` and `secret_sources` so deleted/other-profile secrets
+/// are never retained across profile switches or admin deletions.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effective_to_runtime_with_vault(
+    local_profile: &HashMap<String, String>,
+    db_admin_rows: &[AdminControlledSettingRow],
+    cleared_keys: &[String],
+    vault_baseline: Option<&HashMap<String, String>>,
+    settings: &mut ConnectorSettings,
+    secrets: &mut HashMap<String, String>,
+    secret_sources: &mut HashMap<String, String>,
+    prefs: &mut AppPreferences,
+    policy: &mut AIPolicyConfig,
+) -> EffectiveProfileView {
+    let empty_sources = HashMap::new();
+    let eff_sources =
+        build_effective_profile(local_profile, db_admin_rows, &empty_sources, &empty_sources);
+
+    // Never allow local clear_keys to clear keys (or aliases) currently supplied/locked by db_admin!
+    let safe_cleared: Vec<String> = cleared_keys
+        .iter()
+        .filter(|k| {
+            let clean = k.trim();
+            let aliases = secret_key_aliases(clean);
+            let is_locked_or_present = |candidate: &str| {
+                eff_sources
+                    .values
+                    .keys()
+                    .any(|vk| vk.eq_ignore_ascii_case(candidate))
+                    || eff_sources
+                        .locked_keys
+                        .iter()
+                        .any(|lk| lk.eq_ignore_ascii_case(candidate))
+            };
+            !is_locked_or_present(clean) && !aliases.iter().any(|a| is_locked_or_present(a))
+        })
+        .cloned()
+        .collect();
+    let mut safe_cleared_lc: HashSet<String> = HashSet::new();
+    for k in &safe_cleared {
+        let clean = k.trim().to_ascii_lowercase();
+        if !clean.is_empty() {
+            safe_cleared_lc.insert(clean.clone());
+            for alias in secret_key_aliases(&clean) {
+                safe_cleared_lc.insert(alias.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut preserved_vault: HashMap<String, String> = HashMap::new();
+    let mut preserved_vault_sources: HashMap<String, String> = HashMap::new();
+    for (k, v) in secrets.iter() {
+        let trim_k = k.trim();
+        let key_lc = trim_k.to_ascii_lowercase();
+        let val = v.trim();
+        if key_lc.is_empty()
+            || val.is_empty()
+            || has_pam_ref_prefix(val)
+            || safe_cleared_lc.contains(&key_lc)
+            || is_non_vault_secret_source(&key_lc, secret_sources)
+        {
+            continue;
+        }
+        if !preserved_vault.contains_key(&key_lc) || trim_k == key_lc.as_str() {
+            preserved_vault.insert(key_lc.clone(), val.to_string());
+            preserved_vault_sources.insert(key_lc, "vault".to_string());
+        }
+    }
+    if let Some(disk_vault) = vault_baseline {
+        for (k, v) in disk_vault {
+            let trim_k = k.trim();
+            let key_lc = trim_k.to_ascii_lowercase();
+            let val = v.trim();
+            if key_lc.is_empty()
+                || val.is_empty()
+                || has_pam_ref_prefix(val)
+                || safe_cleared_lc.contains(&key_lc)
+            {
+                continue;
+            }
+            if !preserved_vault.contains_key(&key_lc) || trim_k == key_lc.as_str() {
+                preserved_vault.insert(key_lc.clone(), val.to_string());
+                preserved_vault_sources.insert(key_lc, "vault".to_string());
+            }
+        }
+    }
+
+    let eff = build_effective_profile(
+        local_profile,
+        db_admin_rows,
+        &preserved_vault,
+        &preserved_vault_sources,
+    );
+
+    let mapped_keys = mapped_secret_keys_lc();
+    secrets.clear();
+    for (k, v) in &preserved_vault {
+        if !mapped_keys.contains(k) && !eff.locked_keys.iter().any(|lk| lk.eq_ignore_ascii_case(k))
+        {
+            secrets.insert(k.clone(), v.clone());
+        }
+    }
+
+    apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
+
+    // Scrub local vault secrets and stale runtime settings/preferences when an admin-locked
+    // key is intentionally empty, undecryptable, or backed by a pam:// reference.
+    secret_sources.retain(|k, src| {
+        *src == "pam" && !safe_cleared_lc.contains(&k.trim().to_ascii_lowercase())
+    });
+    for k in secrets.keys() {
+        if !mapped_keys.contains(k) && !secret_sources.contains_key(k) {
+            secret_sources.insert(k.clone(), "vault".to_string());
+        }
+    }
+    for (k, src) in extract_secret_sources_from_view(&eff) {
+        secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&k));
+        secret_sources.insert(k, src);
+    }
+
+    for locked_key in &eff.locked_keys {
+        let val_opt = eff
+            .values
+            .iter()
+            .find(|(vk, _)| vk.eq_ignore_ascii_case(locked_key))
+            .map(|(_, v)| v.as_str());
+        let is_pam_ref = val_opt.is_some_and(is_pam_reference);
+        if val_opt.is_none() || is_pam_ref {
+            secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case(locked_key));
+            for alias in secret_key_aliases(locked_key) {
+                secrets.retain(|k, _| !k.trim().eq_ignore_ascii_case(alias));
+            }
+            if val_opt.is_none() {
+                secret_sources.retain(|k, _| !k.trim().eq_ignore_ascii_case(locked_key));
+                for alias in secret_key_aliases(locked_key) {
+                    secret_sources.retain(|k, _| !k.trim().eq_ignore_ascii_case(alias));
+                }
+                crate::secret_keys::clear_locked_empty_runtime_field(locked_key, settings, prefs);
+            }
+        }
+    }
+
+    merge_tenant_fields_into_policy(&eff.values, policy);
+    eff
 }
 
 /// Apply effective merged settings (`db_admin` + local profile + vault) into runtime state
@@ -583,104 +644,17 @@ pub fn apply_effective_to_runtime(
     prefs: &mut AppPreferences,
     policy: &mut AIPolicyConfig,
 ) -> EffectiveProfileView {
-    let empty_vault = HashMap::new();
-    let eff = build_effective_profile(local_profile, db_admin_rows, &empty_vault, secret_sources);
-
-    // Never allow local clear_keys to clear keys currently supplied/locked by db_admin!
-    let safe_cleared: Vec<String> = cleared_keys
-        .iter()
-        .map(|k| k.trim().to_ascii_lowercase())
-        .filter(|clean| {
-            !clean.is_empty()
-                && !eff.values.contains_key(clean)
-                && !eff.locked_keys.contains(clean)
-                && !crate::commands::rbac::secret_key_aliases(clean)
-                    .into_iter()
-                    .any(|alias| {
-                        let alias_lc = alias.to_ascii_lowercase();
-                        eff.values.contains_key(&alias_lc) || eff.locked_keys.contains(&alias_lc)
-                    })
-        })
-        .collect();
-
-    if !eff.values.is_empty() || !safe_cleared.is_empty() || !eff.locked_keys.is_empty() {
-        apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
-    }
-
-    // Scrub any runtime/vault secrets, sources, and custom fields for administrator-locked keys
-    // (and aliases) whose effective value is empty (intentionally cleared or undecryptable).
-    for locked_key in &eff.locked_keys {
-        let mut keys_to_check = vec![locked_key.clone()];
-        for alias in crate::commands::rbac::policy_key_aliases(locked_key) {
-            let alias_lc = alias.to_ascii_lowercase();
-            if !keys_to_check.contains(&alias_lc) {
-                keys_to_check.push(alias_lc);
-            }
-        }
-        let has_effective_value = keys_to_check
-            .iter()
-            .any(|k| eff.values.get(k).is_some_and(|v| !v.trim().is_empty()));
-        if !has_effective_value {
-            for k in &keys_to_check {
-                secrets.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
-                secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
-                settings
-                    .custom_fields
-                    .retain(|ck, _| !ck.trim().eq_ignore_ascii_case(k));
-            }
-        }
-    }
-
-    // Update secret_sources for all secrets currently active in runtime.
-    let view_sources = extract_secret_sources_from_view(&eff);
-    for (k, src) in view_sources {
-        secret_sources.insert(k, src);
-    }
-    for k in &safe_cleared {
-        secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
-        for alias in crate::commands::rbac::secret_key_aliases(k) {
-            secret_sources.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
-        }
-    }
-
-    merge_tenant_fields_into_policy(&eff.values, policy);
-    for (key, target) in [
-        (
-            "auto_checkpoint_email_learning_enabled",
-            &mut policy.auto_checkpoint_email_learning_enabled,
-        ),
-        (
-            "auto_knowbe4_learning_enabled",
-            &mut policy.auto_knowbe4_learning_enabled,
-        ),
-        (
-            "auto_servicenow_learning_enabled",
-            &mut policy.auto_servicenow_learning_enabled,
-        ),
-        (
-            "auto_xmatters_learning_enabled",
-            &mut policy.auto_xmatters_learning_enabled,
-        ),
-        (
-            "auto_slack_learning_enabled",
-            &mut policy.auto_slack_learning_enabled,
-        ),
-        (
-            "auto_grafana_learning_enabled",
-            &mut policy.auto_grafana_learning_enabled,
-        ),
-    ] {
-        if eff.locked_keys.contains(key)
-            && eff
-                .values
-                .get(key)
-                .map(|v| v.trim().is_empty())
-                .unwrap_or(true)
-        {
-            *target = false;
-        }
-    }
-    eff
+    apply_effective_to_runtime_with_vault(
+        local_profile,
+        db_admin_rows,
+        cleared_keys,
+        None,
+        settings,
+        secrets,
+        secret_sources,
+        prefs,
+        policy,
+    )
 }
 
 /// Collect lowercase DB-controlled sensitive keys (plus policy aliases) from `db_admin_rows`.
@@ -795,12 +769,7 @@ pub fn scrub_stale_pam_secrets_from_effective(
     }
 }
 
-async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
-    let raw = audit_repo::get_kv_setting(&storage.pool, key)
-        .await
-        .ok()??;
-    serde_json::from_str(&raw).ok()
-}
+pub(crate) use crate::secret_keys::scrub_pam_maps_for_effective;
 
 /// Re-hydrate all settings, secrets, policies, branding, and v3 data from storage + local store.
 pub async fn rehydrate_state_from_storage(
@@ -809,107 +778,11 @@ pub async fn rehydrate_state_from_storage(
     profile_override: Option<&str>,
     reload_local_file: bool,
 ) -> Result<(), String> {
-    v3_migration::sync_v3_public_tables_into_v4(&storage.pool).await;
-
-    if reload_local_file {
-        let loaded = load_original_settings_store(None);
-        if let Ok(mut guard) = state.settings_store.lock() {
-            *guard = loaded.store;
-        }
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = loaded.encryption_summary;
-        }
-        if let Some(pass) = state.vault_master_key_for_read() {
-            if let Ok(vault_map) = load_encrypted_secrets(
-                &state.workspace_dir.join("vault.enc.json"),
-                &pass,
-                "ws_default",
-            ) {
-                if let Ok(mut sec) = state.secrets.lock() {
-                    for (k, v) in vault_map {
-                        if !v.trim().is_empty() {
-                            sec.entry(k).or_insert(v);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let (active_profile, local_profile) = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let target = profile_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&store.active_profile)
-            .to_string();
-        let map = store.profiles.get(&target).cloned().unwrap_or_default();
-        (target, map)
-    };
-
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_policy_rows_with_key(
-        &storage.pool,
-        Some(&active_profile),
-        admin_key.as_ref(),
+    crate::hydration_commit::rehydrate_state_from_storage_impl(
+        state,
+        storage,
+        profile_override,
+        reload_local_file,
     )
     .await
-    .map_err(|e| format!("Failed to rehydrate administrator policy settings: {e}"))?;
-
-    let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
-    let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;
-    let is_shared = matches!(storage.pool, DbPool::Postgres(_)) || state.is_shared_db_mode();
-    let kv_prefs: Option<AppPreferences> = if is_shared {
-        load_local_preferences(&state.workspace_dir)
-    } else {
-        load_local_preferences(&state.workspace_dir).or(load_kv(storage, "app_preferences").await)
-    };
-
-    if let Some(b) = kv_branding {
-        if let Ok(mut guard) = state.branding.lock() {
-            *guard = b;
-        }
-    }
-    if let Some(p) = kv_policy {
-        state.kill_switch.set_engaged(p.kill_switch_engaged);
-        if let Ok(mut guard) = state.policy.lock() {
-            *guard = p;
-        }
-    }
-    if let Some(pr) = kv_prefs {
-        if let Ok(mut guard) = state.preferences.lock() {
-            *guard = pr;
-        }
-    }
-
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
-    }
-
-    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        Some(apply_effective_to_runtime(
-            &local_profile,
-            &db_rows,
-            &[],
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut pr,
-            &mut pol,
-        ))
-    } else {
-        None
-    };
-    if let Some(eff) = eff_opt {
-        scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
-    }
-
-    state.invalidate_es_schema_cache();
-    Ok(())
 }

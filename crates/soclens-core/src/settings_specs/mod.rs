@@ -11,6 +11,49 @@ mod specs_webhooks;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub const SETTING_SCOPE_PERSONAL: &str = "personal";
+pub const SETTING_SCOPE_WORKSPACE: &str = "workspace";
+pub const SETTING_SCOPE_ADMIN: &str = "admin";
+
+fn default_setting_scope() -> String {
+    SETTING_SCOPE_ADMIN.to_string()
+}
+
+/// Return `true` when `key` governs database connectivity, RBAC allowlists,
+/// tenant scoping, or AI learning policy and therefore requires administrator privilege.
+pub fn is_privileged_setting_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    if lower.starts_with("auto_") && lower.ends_with("_learning_enabled") {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "db_backend"
+            | "db_dsn"
+            | "postgres_url"
+            | "db_host"
+            | "db_port"
+            | "db_name"
+            | "db_user"
+            | "db_password"
+            | "splunk_es_tenant_field"
+            | "splunk_es_tenant_aliases"
+            | "soclens_tenant_field"
+            | "soclens_admin_analysts"
+            | "learning_mode"
+            | "max_tool_steps"
+            | "kill_switch_engaged"
+            | "ai_kill_switch_active"
+            | "disabled_tools"
+            | "webhook_rules_json"
+            | "protected_blocklist_cidrs"
+            | "protected_email_domains"
+            | "max_ip_block_duration_days"
+            | "wazuh_allowed_active_response_commands"
+            | "notification_routing_rules_json"
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingCategoryInfo {
     pub id: String,
@@ -27,6 +70,14 @@ pub struct SettingSpec {
     pub default_val: &'static str,
     pub description: &'static str,
     pub choices: &'static [&'static str],
+    pub scope: &'static str,
+}
+
+impl SettingSpec {
+    pub const fn with_scope(mut self, scope: &'static str) -> Self {
+        self.scope = scope;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +98,10 @@ pub struct SanitizedSettingItem {
     pub updated_by: Option<String>,
     pub description: String,
     pub choices: Vec<String>,
+    #[serde(default = "default_setting_scope")]
+    pub scope: String,
+    #[serde(default)]
+    pub privileged: bool,
 }
 
 pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
@@ -133,6 +188,7 @@ pub(super) const fn text(
         default_val,
         description,
         choices: &[],
+        scope: SETTING_SCOPE_ADMIN,
     }
 }
 
@@ -144,14 +200,8 @@ pub(super) const fn url(
     description: &'static str,
 ) -> SettingSpec {
     SettingSpec {
-        key,
-        category,
-        label,
-        secret: false,
         value_type: "url",
-        default_val,
-        description,
-        choices: &[],
+        ..text(key, category, label, default_val, description)
     }
 }
 
@@ -162,14 +212,9 @@ pub(super) const fn secret(
     description: &'static str,
 ) -> SettingSpec {
     SettingSpec {
-        key,
-        category,
-        label,
         secret: true,
         value_type: "secret",
-        default_val: "",
-        description,
-        choices: &[],
+        ..text(key, category, label, "", description)
     }
 }
 
@@ -181,14 +226,9 @@ pub(super) const fn flag(
     description: &'static str,
 ) -> SettingSpec {
     SettingSpec {
-        key,
-        category,
-        label,
-        secret: false,
         value_type: "bool",
-        default_val,
-        description,
         choices: BOOL_CHOICES,
+        ..text(key, category, label, default_val, description)
     }
 }
 
@@ -198,15 +238,14 @@ pub(super) const fn verify_ssl(
     label: &'static str,
 ) -> SettingSpec {
     SettingSpec {
-        key,
-        category,
-        label,
-        secret: false,
-        value_type: "bool",
-        default_val: "true",
-        description:
-            "Verify TLS certificates for outbound HTTPS calls (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
         choices: ENFORCED_TRUE_CHOICES,
+        ..flag(
+            key,
+            category,
+            label,
+            "true",
+            "Verify TLS certificates for outbound HTTPS calls (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
+        )
     }
 }
 
@@ -215,16 +254,13 @@ pub(super) const fn enabled_flag(
     category: &'static str,
     label: &'static str,
 ) -> SettingSpec {
-    SettingSpec {
+    flag(
         key,
         category,
         label,
-        secret: false,
-        value_type: "bool",
-        default_val: "false",
-        description: "Enable outbound alert polling and writeback for this integration.",
-        choices: BOOL_CHOICES,
-    }
+        "false",
+        "Enable outbound alert polling and writeback for this integration.",
+    )
 }
 
 pub(super) const fn auto_learn(
@@ -232,16 +268,13 @@ pub(super) const fn auto_learn(
     category: &'static str,
     label: &'static str,
 ) -> SettingSpec {
-    SettingSpec {
+    flag(
         key,
         category,
         label,
-        secret: false,
-        value_type: "bool",
-        default_val: "false",
-        description: "Allow optional background SOC knowledge discovery from this integration.",
-        choices: BOOL_CHOICES,
-    }
+        "false",
+        "Allow optional background SOC knowledge discovery from this integration.",
+    )
 }
 
 pub(super) const fn choice(
@@ -253,14 +286,9 @@ pub(super) const fn choice(
     choices: &'static [&'static str],
 ) -> SettingSpec {
     SettingSpec {
-        key,
-        category,
-        label,
-        secret: false,
         value_type: "choice",
-        default_val,
-        description,
         choices,
+        ..text(key, category, label, default_val, description)
     }
 }
 
@@ -370,10 +398,35 @@ pub fn redact_url_userinfo(raw: &str) -> String {
 
 pub fn setting_category_for_key(key: &str) -> &'static str {
     let trimmed = key.trim();
-    if let Some(spec) = SETTING_SPECS.iter().find(|s| s.key == trimmed) {
+    if let Some(spec) = SETTING_SPECS
+        .iter()
+        .find(|s| s.key.eq_ignore_ascii_case(trimmed))
+    {
         return spec.category;
     }
     "workspace"
+}
+
+pub fn setting_scope_for_key(key: &str) -> &'static str {
+    let trimmed = key.trim();
+    if is_privileged_setting_key(trimmed) {
+        return SETTING_SCOPE_ADMIN;
+    }
+    if let Some(spec) = SETTING_SPECS
+        .iter()
+        .find(|s| s.key.eq_ignore_ascii_case(trimmed))
+    {
+        return spec.scope;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "rf_user_account"
+        | "display_name"
+        | "token_expiry_warning_days"
+        | "splunk_es_default_owner"
+        | "s1_token"
+        | "rf_token" => SETTING_SCOPE_PERSONAL,
+        _ => SETTING_SCOPE_ADMIN,
+    }
 }
 
 pub fn sanitize_profile_settings(
@@ -389,6 +442,26 @@ pub fn sanitize_profile_settings(
         &empty_set,
         &empty_actors,
     )
+}
+
+fn canonical_str_map(map: &HashMap<String, String>) -> HashMap<String, &str> {
+    let mut out: HashMap<String, &str> = HashMap::with_capacity(map.len());
+    for (k, v) in map {
+        let trim_k = k.trim();
+        let lc = trim_k.to_ascii_lowercase();
+        let val = v.trim();
+        if !lc.is_empty() && !val.is_empty() && (!out.contains_key(&lc) || trim_k == lc) {
+            out.insert(lc, val);
+        }
+    }
+    out
+}
+
+fn canonical_key_set(keys: &HashSet<String>) -> HashSet<String> {
+    keys.iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect()
 }
 
 pub fn sanitize_effective_settings(
@@ -417,16 +490,20 @@ pub fn sanitize_effective_settings_with_sensitive(
     updated_by_map: &HashMap<String, String>,
     sensitive_keys: &HashSet<String>,
 ) -> Vec<SanitizedSettingItem> {
+    let eff_lc = canonical_str_map(effective_map);
+    let src_lc = canonical_str_map(source_map);
+    let locked_lc = canonical_key_set(locked_keys);
+    let db_ctrl_lc = canonical_key_set(db_controlled_keys);
+    let upd_lc = canonical_str_map(updated_by_map);
+    let sensitive_lc = canonical_key_set(sensitive_keys);
+
     SETTING_SPECS
         .iter()
         .map(|spec| {
-            let raw = effective_map.get(spec.key).map(|s| s.trim()).unwrap_or("");
+            let raw = eff_lc.get(spec.key).copied().unwrap_or("");
             let configured = !raw.is_empty();
-            let resolved_src = source_map
-                .get(spec.key)
-                .map(|s| s.as_str())
-                .unwrap_or("settings_file");
-            let is_masked = spec.secret || sensitive_keys.contains(spec.key);
+            let resolved_src = src_lc.get(spec.key).copied().unwrap_or("settings_file");
+            let is_masked = spec.secret || sensitive_lc.contains(spec.key);
             let (value, source) = if configured {
                 if is_masked {
                     ("********".to_string(), resolved_src.to_string())
@@ -441,6 +518,7 @@ pub fn sanitize_effective_settings_with_sensitive(
             } else {
                 (String::new(), "unset".to_string())
             };
+            let privileged = is_privileged_setting_key(spec.key);
             SanitizedSettingItem {
                 key: spec.key.to_string(),
                 category: spec.category.to_string(),
@@ -450,14 +528,18 @@ pub fn sanitize_effective_settings_with_sensitive(
                 value,
                 configured,
                 source,
-                locked: locked_keys.contains(spec.key),
-                db_controlled: db_controlled_keys.contains(spec.key),
-                updated_by: updated_by_map
-                    .get(spec.key)
-                    .filter(|u| !u.trim().is_empty())
-                    .cloned(),
+                locked: locked_lc.contains(spec.key),
+                db_controlled: db_ctrl_lc.contains(spec.key),
+                updated_by: upd_lc.get(spec.key).map(|u| (*u).to_string()),
                 description: spec.description.to_string(),
                 choices: spec.choices.iter().map(|s| (*s).to_string()).collect(),
+                scope: if privileged {
+                    SETTING_SCOPE_ADMIN
+                } else {
+                    spec.scope
+                }
+                .to_string(),
+                privileged,
             }
         })
         .collect()

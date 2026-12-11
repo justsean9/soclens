@@ -89,6 +89,11 @@ pub(crate) fn canonicalize_incoming_updates(
         let val = v.trim().to_string();
         if let Some(prev) = out.get(&key) {
             if prev != &val {
+                if is_privileged_setting_key(&key) {
+                    return Err(format!(
+                        "Permission denied: conflicting duplicate privileged setting key `{key}` requires administrator role."
+                    ));
+                }
                 return Err(format!(
                     "Validation error: conflicting duplicate setting key `{key}`."
                 ));

@@ -538,6 +538,7 @@ pub async fn export_e2e_snapshot(
         db_controlled_count: admin_controlled_settings.len(),
         discovered_tenants,
         is_admin,
+        caller_role: if is_admin { "admin" } else { "analyst" }.into(),
     };
 
     Ok(E2eBootstrapSnapshot {

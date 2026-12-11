@@ -89,11 +89,11 @@ pub fn extract_secret_for_ref(
     secret_path: &str,
     field_key: Option<&str>,
 ) -> Option<String> {
-    let clean = |s: &String| {
+    let clean = |s: &str| {
         let t = s.trim();
         (!t.is_empty() && !has_pam_ref_prefix(t)).then(|| t.to_string())
     };
-    let pick = |key: &str| fetched.get(key).and_then(clean);
+    let pick = |key: &str| crate::state_persistence::lookup_ci(fetched, key).and_then(clean);
     if let Some(fk) = field_key {
         return pick(fk);
     }
@@ -108,7 +108,7 @@ pub fn extract_secret_for_ref(
         })
         .or_else(|| {
             (fetched.len() == 1)
-                .then(|| fetched.values().next().and_then(clean))
+                .then(|| fetched.values().next().and_then(|v| clean(v)))
                 .flatten()
         })
 }
@@ -153,13 +153,20 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
         Err(_) => return 0,
     };
 
-    let Some(base_url) = resolve_authorized_pam_base_url(state, &provider) else {
-        return 0;
+    let base_url = match resolve_authorized_pam_base_url(state, &provider) {
+        Ok(Some(url)) => url,
+        Ok(None) => return 0,
+        Err(err) => {
+            eprintln!(
+                "[soclens] PAM auto-hydration skipped: {}",
+                redact_secrets(&err)
+            );
+            return 0;
+        }
     };
     let Some(auth_token) = state.secrets.lock().ok().and_then(|sec| {
-        sec.get(pam_saved_secret_key(&provider))
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && !has_pam_ref_prefix(s))
+        crate::state_persistence::lookup_ci(&sec, pam_saved_secret_key(&provider))
+            .filter(|s| !has_pam_ref_prefix(s))
             .map(|tok| Zeroizing::new(tok.to_string()))
     }) else {
         return 0;

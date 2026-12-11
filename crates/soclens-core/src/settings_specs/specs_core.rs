@@ -1,4 +1,4 @@
-use super::{choice, flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, flag, secret, text, url, verify_ssl, SettingSpec, SETTING_SCOPE_PERSONAL};
 
 /// Core 5 SOC connectors + OSINT + Database + Network + Workspace setting specs.
 pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
@@ -8,7 +8,8 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "recorded_future",
         "RF Core API Token",
         "Primary Recorded Future API token (X-RFToken).",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     url(
         "rf_base_url",
         "recorded_future",
@@ -71,7 +72,8 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "splunk",
         "Splunk Bearer Token",
         "Preferred Splunk REST authentication token.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     text(
         "splunk_username",
         "splunk",
@@ -85,7 +87,8 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Splunk ES User Profile (Default Owner)",
         "",
         "Splunk ES username used as owner when assigning or closing notables as self.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     secret(
         "splunk_password",
         "splunk",
@@ -127,7 +130,8 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "sentinelone",
         "SentinelOne API Token",
         "SentinelOne API token.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     verify_ssl("s1_verify_ssl", "sentinelone", "SentinelOne SSL Verification"),
     // Check Point Harmony Email
     url(
@@ -294,28 +298,32 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Display Timezone",
         "America/New_York",
         "IANA timezone (e.g. America/New_York, UTC, local).",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     text(
         "soclens_analyst_id",
         "workspace",
         "Manual Analyst ID",
         "",
         "Optional analyst identity override (blank = OS auto-detect).",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     text(
         "soclens_default_table_fields",
         "workspace",
         "Sigma Default Table Fields",
         "_time,host,user,Image,CommandLine",
         "Default SPL | table fields for Sigma conversion.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     text(
         "soclens_default_suppress_fields",
         "workspace",
         "Sigma Default Suppress Fields",
         "host,user",
         "Default ES notable suppression fields.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     text(
         "soclens_tenant_field",
         "workspace",

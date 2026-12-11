@@ -7,7 +7,9 @@ use crate::commands::admin_settings::{
 };
 use crate::commands::chat_collab::{delete_channel_inner, update_channel_sharing_inner};
 use crate::commands::rbac::{resolve_verified_identity, CallerRole};
-use crate::commands::settings_store::import_settings_from_path_inner;
+use crate::commands::settings_store::{
+    get_structured_settings_inner, import_settings_from_path_inner, StructuredSettingsPayload,
+};
 use crate::commands::studios::{
     add_knowledge_entry_inner, dry_run_splunk_query_inner, export_sigma_bulk_inner,
     hydrate_pam_secrets_inner, list_ai_models_inner, review_knowledge_item_inner,
@@ -893,4 +895,181 @@ async fn bootstrap_state_reports_fail_closed_is_admin_hint_matching_rbac() {
         !parsed.is_admin,
         "missing is_admin field must default fail-closed to false"
     );
+}
+
+#[tokio::test]
+async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist_modes() {
+    let dir = TempDir::new("rbac_role_meta");
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    let os_owner = {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.admin_analysts.clear();
+        rbac.role_override = None;
+        rbac.shared_db_mode = false;
+        rbac.db_session_user = None;
+        rbac.db_role_is_admin = false;
+        rbac.os_identity.analyst_id.clone()
+    };
+
+    // 1. Local SQLite OS owner -> (true, "admin").
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (true, "admin"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (true, "admin")
+    );
+
+    // 2. Local SQLite manual non-owner -> (false, "analyst") and privileged write denied.
+    state.preferences.lock().unwrap().manual_analyst_id = Some("other_analyst".into());
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (false, "analyst")
+    );
+    assert!(set_kill_switch_inner(&state, true)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // 3. Shared PostgreSQL soclens_admin -> (true, "admin").
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = true;
+        rbac.db_session_user = Some("pg_admin".into());
+        rbac.db_role_is_admin = true;
+    }
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (true, "admin"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (true, "admin")
+    );
+
+    // 4. Shared PostgreSQL analyst role (even when manual_analyst_id attempts OS-owner spoofing) -> (false, "analyst").
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = true;
+        rbac.db_session_user = Some("pg_analyst".into());
+        rbac.db_role_is_admin = false;
+    }
+    state.preferences.lock().unwrap().manual_analyst_id = Some(os_owner.clone());
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (false, "analyst")
+    );
+    assert!(set_kill_switch_inner(&state, true)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // 5. Locked `soclens_admin_analysts` DB row restricts/grants admin in shared & local modes.
+    set_role(&state, CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "soclens_admin_analysts".into(),
+        "pg_allowlisted_admin".into(),
+        Some("workspace".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    state.rbac.lock().unwrap().role_override = None;
+
+    // 5a. Shared mode: unlisted pg_analyst remains non-admin.
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (false, "analyst")
+    );
+
+    // 5b. Shared mode: allowlisted pg_allowlisted_admin is granted admin, even after clearing
+    // cached db_admin_rows and calling get_bootstrap_state_inner FIRST (no stale cache).
+    state.rbac.lock().unwrap().db_session_user = Some("pg_allowlisted_admin".into());
+    state.db_admin_rows.lock().unwrap().clear();
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (true, "admin"));
+    state.db_admin_rows.lock().unwrap().clear();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (true, "admin")
+    );
+
+    // 5c. Local SQLite mode: locked allowlist excludes OS owner -> (false, "analyst"), then adding OS owner restores admin.
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = false;
+        rbac.db_session_user = None;
+        rbac.db_role_is_admin = false;
+    }
+    state.preferences.lock().unwrap().manual_analyst_id = None;
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (false, "analyst")
+    );
+    assert!(upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "soclens_admin_analysts".into(),
+        os_owner.clone(),
+        Some("workspace".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap_err()
+    .contains("Permission denied"));
+
+    set_role(&state, CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "soclens_admin_analysts".into(),
+        format!("pg_allowlisted_admin,{os_owner}"),
+        Some("workspace".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    state.rbac.lock().unwrap().role_override = None;
+    let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    let structured = get_structured_settings_inner(&state, None).await.unwrap();
+    assert_eq!((bs.is_admin, bs.caller_role.as_str()), (true, "admin"));
+    assert_eq!(
+        (structured.is_admin, structured.caller_role.as_str()),
+        (true, "admin")
+    );
+
+    // 6. Legacy StructuredSettingsPayload JSON omitting role fields fails closed to (false, "analyst").
+    let legacy_structured: StructuredSettingsPayload = serde_json::from_value(serde_json::json!({
+        "categories": [],
+        "settings": [],
+        "active_profile": "default",
+        "target_profile": "default",
+        "profiles": ["default"],
+        "settings_path": "settings.json",
+        "encryption_summary": "test",
+        "migrated_from_legacy": false,
+        "db_controlled_count": 0,
+        "db_backend": "sqlite",
+        "user_credentials": []
+    }))
+    .expect("deserialize legacy StructuredSettingsPayload");
+    assert!(!legacy_structured.is_admin);
+    assert_eq!(legacy_structured.caller_role, "analyst");
 }
