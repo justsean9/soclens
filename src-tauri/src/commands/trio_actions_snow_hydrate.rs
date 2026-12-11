@@ -170,7 +170,7 @@ pub(crate) async fn dispatch_snow_create_action_with_transport(
     }
 }
 
-fn ensure_verified_identity(state: &AppState) -> Result<String, String> {
+pub(crate) fn ensure_verified_identity(state: &AppState) -> Result<String, String> {
     let id = resolve_verified_identity(state)?;
     let actor = id.analyst_id.trim().to_string();
     if actor.is_empty() {
@@ -307,6 +307,27 @@ pub async fn hydrate_servicenow_options_with_transport(
     limit: Option<usize>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<ServiceNowHydrateOptionsResult, String> {
+    hydrate_servicenow_options_cached_with_transport(
+        state,
+        table,
+        query,
+        account_sys_id,
+        limit,
+        false,
+        tx_override,
+    )
+    .await
+}
+
+pub async fn hydrate_servicenow_options_cached_with_transport(
+    state: &AppState,
+    table: Option<String>,
+    query: Option<String>,
+    account_sys_id: Option<String>,
+    limit: Option<usize>,
+    force_refresh: bool,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> Result<ServiceNowHydrateOptionsResult, String> {
     let _ = ensure_verified_identity(state)?;
     let validated_table = match table.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) => Some(validate_servicenow_table(t).map_err(|e| e.to_string())?),
@@ -339,6 +360,30 @@ pub async fn hydrate_servicenow_options_with_transport(
     }
 
     let eff_limit = limit.unwrap_or(25).clamp(1, 50);
+    let active_profile = state
+        .settings_store
+        .lock()
+        .map(|g| g.active_profile.trim().to_string())
+        .unwrap_or_default();
+    let cache_key = serde_json::json!([
+        active_profile,
+        conn.config.instance_url.trim().trim_end_matches('/'),
+        conn.config.credential_fingerprint(),
+        conn.config.verify_ssl,
+        conn.config.ca_bundle.as_deref().unwrap_or(""),
+        conn.config.https_proxy.as_deref().unwrap_or(""),
+        eff_table,
+        clean_query,
+        clean_acct.as_deref().unwrap_or(""),
+        eff_limit,
+    ])
+    .to_string();
+    if force_refresh {
+        state.invalidate_snow_hydration_cache();
+    } else if let Some(cached) = state.get_cached_snow_hydration(&cache_key) {
+        return Ok(map_hydration_bundle(cached));
+    }
+
     let q_opt = (!clean_query.is_empty()).then_some(clean_query.as_str());
     let res = match tx_override {
         Some(tx) => {
@@ -351,7 +396,10 @@ pub async fn hydrate_servicenow_options_with_transport(
         }
     };
     match res {
-        Ok(bundle) => Ok(map_hydration_bundle(bundle)),
+        Ok(bundle) => {
+            state.set_cached_snow_hydration(cache_key, bundle.clone());
+            Ok(map_hydration_bundle(bundle))
+        }
         Err(ConnectorError::GuardBlocked(msg)) => Err(redact_secrets(&msg)),
         Err(e) => Ok(ServiceNowHydrateOptionsResult {
             ok: false,

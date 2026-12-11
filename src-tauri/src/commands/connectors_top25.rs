@@ -82,8 +82,10 @@ pub(crate) fn is_loopback_url(raw: &str) -> bool {
 
 pub fn build_servicenow_connector(s: &ConnectorSettings, sec: &Secrets) -> ServiceNowConnector {
     let (ca_bundle, https_proxy) = resolve_connector_http_options(s);
+    let portal_raw = cf_str(s, "servicenow_web_portal_url");
     ServiceNowConnector::new(ServiceNowConfig {
         instance_url: cf_str(s, "servicenow_instance_url"),
+        web_portal_url: (!portal_raw.is_empty()).then_some(portal_raw),
         auth_mode: ServiceNowAuthMode::from_str_lossy(&cf_str(s, "servicenow_auth_mode")),
         username: cf_str(s, "servicenow_username"),
         password: sec_str(sec, "servicenow_password"),
@@ -93,6 +95,9 @@ pub fn build_servicenow_connector(s: &ConnectorSettings, sec: &Secrets) -> Servi
         verify_ssl: resolve_verify_ssl(s, "servicenow_verify_ssl"),
         ca_bundle,
         https_proxy,
+        timeout_secs: 30,
+        max_retries: 2,
+        retry_base_delay_ms: 250,
     })
 }
 

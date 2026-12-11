@@ -6,6 +6,7 @@ const SNOW_TABLES: &[&str] = &[
     "sn_customerservice_case",
     "sc_req_item",
     "sn_si_incident",
+    "change_request",
 ];
 const XM_AUTH_MODES: &[&str] = &["api_key", "basic", "oauth2"];
 
@@ -19,6 +20,13 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "ServiceNow Instance URL",
         "",
         "ServiceNow instance base URL (https://<instance>.service-now.com).",
+    ),
+    url(
+        "servicenow_web_portal_url",
+        "servicenow",
+        "ServiceNow Web Portal Base URL",
+        "",
+        "Optional separated ServiceNow UI portal URL for ticket deep-links (defaults to Instance URL).",
     ),
     choice(
         "servicenow_auth_mode",
@@ -59,7 +67,7 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "servicenow",
         "ServiceNow Default Table",
         "incident",
-        "Default target table (incident, sn_customerservice_case, sc_req_item, or sn_si_incident).",
+        "Default target table (incident, sn_customerservice_case, sc_req_item, sn_si_incident, or change_request).",
         SNOW_TABLES,
     ),
     text(

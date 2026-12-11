@@ -164,3 +164,31 @@ pub struct ServiceNowHydrationBundle {
     pub choices: BTreeMap<String, Vec<ServiceNowChoice>>,
     pub warnings: Vec<String>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceNowUpdateRecordRequest {
+    pub sys_id: String,
+    pub table: Option<String>,
+    pub state: Option<String>,
+    pub disposition: Option<String>,
+    pub assigned_to: Option<String>,
+    pub assignment_group: Option<String>,
+    pub work_notes: Option<String>,
+    pub comments: Option<String>,
+    pub close_code: Option<String>,
+    pub close_notes: Option<String>,
+    pub extra_fields: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ServiceNowUpdatedRecord {
+    pub sys_id: String,
+    pub number: String,
+    pub table: String,
+    pub state: String,
+    pub state_label: String,
+    pub assigned_to: String,
+    pub assignment_group: String,
+    pub url: String,
+}

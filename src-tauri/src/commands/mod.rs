@@ -23,6 +23,10 @@ pub(crate) mod queue_v2_ops;
 pub(crate) mod queue_v2_validate;
 pub mod rbac;
 pub(crate) mod rbac_settings;
+pub mod servicenow;
+pub(crate) mod servicenow_read;
+pub(crate) mod servicenow_types;
+pub(crate) mod servicenow_write;
 pub mod settings_db;
 pub mod settings_store;
 pub(crate) mod settings_store_guard;
@@ -84,6 +88,8 @@ mod rbac_vault_alias_tests;
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
+#[cfg(test)]
+mod servicenow_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
 #[cfg(test)]

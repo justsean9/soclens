@@ -1,10 +1,12 @@
 //! Hardened ServiceNow table allowlists, `sysparm_query` sanitization,
 //! `sysparm_display_value=all` parsing, and closing-note formatting.
 
-use crate::http_client::validate_and_encode_path_segment;
+use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
 use crate::ConnectorError;
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use url::Host;
 
 pub const SNOW_RECORD_TABLES: &[&str] = &[
     "incident",
@@ -33,9 +35,10 @@ pub const SNOW_REFERENCE_TABLES: &[&str] = &[
 ];
 
 /// Validate a primary ServiceNow ticket/record table against the compile-time allowlist.
+/// Fails closed on empty or non-allowlisted table names.
 pub fn validate_servicenow_table(raw: &str) -> Result<&'static str, ConnectorError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "incident" => Ok("incident"),
+        "incident" => Ok("incident"),
         "sn_customerservice_case" => Ok("sn_customerservice_case"),
         "sc_req_item" => Ok("sc_req_item"),
         "sn_si_incident" => Ok("sn_si_incident"),
@@ -119,6 +122,36 @@ pub fn sanitize_snow_query_term(raw: &str) -> Result<String, ConnectorError> {
         }
     }
     Ok(clean.trim().to_string())
+}
+
+/// Fail-closed sanitizer for exact-equality `sys_user` identity lookups (`user_name` or `email`).
+/// Preserves valid email `'@'` characters while rejecting encoded-query metacharacters (`^`, `=`,
+/// `!`, `~`, `;`, `*`, `%`), control/whitespace/BiDi chars, and ServiceNow script/subquery directives.
+pub fn sanitize_snow_exact_identity(raw: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw.trim();
+    check_no_ctrl_or_bidi(trimmed, "exact identity")?;
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(ConnectorError::GuardBlocked(
+            "ServiceNow exact identity must be 1..=128 characters.".into(),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '^' | '=' | '!' | '~' | ';' | '*' | '%'))
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "ServiceNow exact identity contains forbidden query or whitespace characters.".into(),
+        ));
+    }
+    let low = trimmed.to_ascii_lowercase();
+    for forbidden in ["javascript:", "rlquery", "subquery"] {
+        if low.contains(forbidden) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "ServiceNow exact identity contains forbidden directive '{forbidden}'."
+            )));
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Strict 32-character hexadecimal ServiceNow `sys_id` validator.
@@ -376,6 +409,111 @@ pub(crate) fn build_snow_record_url(base_url: &str, table: &str, sys_id: &str) -
                 .to_string()
         });
     format!("{base_url}/nav_to.do?uri={safe_table}.do?sys_id={safe_id}")
+}
+
+fn is_blocked_snow_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || o[0] == 0
+        || o == [100, 100, 100, 200]
+        || o == [168, 63, 129, 16]
+}
+
+fn is_blocked_snow_v6(v6: Ipv6Addr) -> bool {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_blocked_snow_v4(v4);
+    }
+    if let Some(v4) = v6.to_ipv4() {
+        return is_blocked_snow_v4(v4);
+    }
+    let seg = v6.segments();
+    let is_ipv4_translated =
+        seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0;
+    let is_nat64_wk = seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0;
+    if is_ipv4_translated || is_nat64_wk {
+        let v4 = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        return is_blocked_snow_v4(v4);
+    }
+    let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let is_aws_imds_v6 = seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+    let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+    let is_6to4 = seg[0] == 0x2002;
+    let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+    v6.is_unspecified()
+        || v6.is_multicast()
+        || is_link_local
+        || is_aws_imds_v6
+        || is_nat64_local
+        || is_6to4
+        || is_teredo
+}
+
+pub fn validate_servicenow_url(raw: &str, label: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(is_forbidden_invisible_unicode) {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "ServiceNow {label} cannot contain invisible or BiDi Unicode characters."
+        )));
+    }
+    let parsed = validate_outbound_url(trimmed)?;
+    let has_at_in_authority = trimmed
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|auth| auth.contains('@'));
+    if !parsed.username().is_empty() || parsed.password().is_some() || has_at_in_authority {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "ServiceNow {label} must not embed credentials."
+        )));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "ServiceNow {label} must not contain query strings or URL fragments."
+        )));
+    }
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) if is_blocked_snow_v4(v4) => {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "ServiceNow {label} targets a blocked link-local/metadata/unspecified IP address."
+            )));
+        }
+        Some(Host::Ipv6(v6)) if is_blocked_snow_v6(v6) => {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "ServiceNow {label} targets a blocked link-local/metadata/unspecified IPv6 address."
+            )));
+        }
+        Some(Host::Domain(domain)) => {
+            let norm = domain.trim_end_matches('.').to_ascii_lowercase();
+            if matches!(
+                norm.as_str(),
+                "metadata.google.internal" | "metadata.goog" | "metadata" | "instance-data"
+            ) {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "ServiceNow {label} targets a blocked cloud metadata hostname."
+                )));
+            }
+        }
+        None => {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "ServiceNow {label} must include a valid host."
+            )));
+        }
+        _ => {}
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 #[cfg(test)]

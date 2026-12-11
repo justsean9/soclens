@@ -50,8 +50,10 @@ fn build_servicenow(params: &ChatTurnParams) -> Option<ServiceNowConnector> {
         return None;
     }
     let (ca_bundle, https_proxy) = connector_http_options(params);
+    let portal_raw = setting_str(params, "servicenow_web_portal_url");
     Some(ServiceNowConnector::new(ServiceNowConfig {
         instance_url,
+        web_portal_url: (!portal_raw.is_empty()).then_some(portal_raw),
         auth_mode,
         username,
         password,
@@ -61,6 +63,9 @@ fn build_servicenow(params: &ChatTurnParams) -> Option<ServiceNowConnector> {
         verify_ssl: verify_ssl_flag(params, "servicenow_verify_ssl"),
         ca_bundle: ca_bundle.map(str::to_string),
         https_proxy: https_proxy.map(str::to_string),
+        timeout_secs: 30,
+        max_retries: 2,
+        retry_base_delay_ms: 250,
     }))
 }
 

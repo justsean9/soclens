@@ -43,13 +43,24 @@ impl OAuthTokenCache {
         if expires_in_secs < 120 {
             return;
         }
-        let ttl = Duration::from_secs(expires_in_secs.saturating_sub(60));
+        let bounded = expires_in_secs.min(86_400);
+        let ttl = Duration::from_secs(bounded.saturating_sub(60));
+        let Some(expires_at) = Instant::now().checked_add(ttl) else {
+            return;
+        };
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedOAuthToken {
             key,
             header,
-            expires_at: Instant::now() + ttl,
+            expires_at,
         });
+    }
+
+    fn invalidate(&self, key: &str) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|entry| entry.key == key) {
+            *guard = None;
+        }
     }
 }
 
@@ -72,9 +83,13 @@ impl ServiceNowConnector {
             verify_ssl: self.config.verify_ssl,
             ca_bundle: self.config.ca_bundle.clone(),
             https_proxy: self.config.https_proxy.clone(),
-            timeout_secs: 30,
+            timeout_secs: self.config.timeout_secs.clamp(5, 120),
             allow_loopback_http: true,
         }
+    }
+
+    fn oauth_cache_key(&self, base: &str) -> String {
+        serde_json::json!([base, self.config.credential_fingerprint()]).to_string()
     }
 
     pub(crate) fn scrub_err(&self, err: ConnectorError) -> ConnectorError {
@@ -116,7 +131,7 @@ impl ServiceNowConnector {
             self.config.client_secret.trim(),
         );
         let miss = |m: &str| Err(ConnectorError::NotConfigured(m.into()));
-        let cache_key = format!("{base}|{:?}|{cid}|{u}", self.config.auth_mode);
+        let cache_key = self.oauth_cache_key(base);
         let form = match self.config.auth_mode {
             ServiceNowAuthMode::Basic => {
                 if u.is_empty() || p.is_empty() {
@@ -176,7 +191,11 @@ impl ServiceNowConnector {
             });
         };
         let header = Zeroizing::new(format!("Bearer {tok}"));
-        if let Some(exp) = body.get("expires_in").and_then(Value::as_u64) {
+        let exp_secs = body.get("expires_in").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        });
+        if let Some(exp) = exp_secs {
             self.oauth_cache.set(cache_key, header.clone(), exp);
         }
         Ok(header)
@@ -192,20 +211,84 @@ impl ServiceNowConnector {
         Ok((base, table, auth))
     }
 
+    pub(crate) fn retry_delay(&self, attempt: u8, retry_after_header: Option<&str>) -> Duration {
+        if self.config.retry_base_delay_ms == 0 {
+            return Duration::ZERO;
+        }
+        if let Some(raw) = retry_after_header.map(str::trim) {
+            if let Ok(secs) = raw.parse::<u64>() {
+                return Duration::from_secs(secs.min(5));
+            }
+        }
+        let mult = 1u64 << attempt.min(4);
+        Duration::from_millis(
+            self.config
+                .retry_base_delay_ms
+                .saturating_mul(mult)
+                .min(5_000),
+        )
+    }
+
     pub(crate) async fn send_json(
         &self,
         tx: &dyn HttpJsonTransport,
         req: TransportRequest,
         auth: &str,
     ) -> Result<Value, ConnectorError> {
-        let r = req
-            .header("Accept", "application/json")
-            .header("Authorization", auth);
-        tx.execute(r)
-            .await
-            .and_then(|r| r.ensure_success())
-            .and_then(|r| r.json())
-            .map_err(|e| self.scrub_err_with_auth(e, auth))
+        let max_retries = self.config.max_retries.min(3);
+        let is_idempotent = req.method == HttpMethod::Get;
+        let mut current_auth = Zeroizing::new(auth.to_string());
+        let mut refreshed_oauth = false;
+        let mut attempt: u8 = 0;
+
+        loop {
+            let outbound = req
+                .clone()
+                .header("Accept", "application/json")
+                .header("Authorization", current_auth.as_str());
+            let resp = match tx.execute(outbound).await {
+                Ok(r) => r,
+                Err(e) => return Err(self.scrub_err_with_auth(e, current_auth.as_str())),
+            };
+
+            if resp.status == 401
+                && !refreshed_oauth
+                && self.config.auth_mode != ServiceNowAuthMode::Basic
+            {
+                let base = self.config.validated_base_url()?;
+                let key = self.oauth_cache_key(&base);
+                self.oauth_cache.invalidate(&key);
+                match self.resolve_auth(tx, &base).await {
+                    Ok(fresh) => {
+                        refreshed_oauth = true;
+                        current_auth = fresh;
+                        continue;
+                    }
+                    Err(e) => return Err(self.scrub_err_with_auth(e, current_auth.as_str())),
+                }
+            }
+
+            let retryable =
+                resp.status == 429 || (is_idempotent && matches!(resp.status, 502..=504));
+            if retryable && attempt < max_retries {
+                let retry_after = resp
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                    .map(|(_, v)| v.as_str());
+                let delay = self.retry_delay(attempt, retry_after);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+
+            return resp
+                .ensure_success()
+                .and_then(|r| r.json())
+                .map_err(|e| self.scrub_err_with_auth(e, current_auth.as_str()));
+        }
     }
 
     pub(crate) async fn table_get(

@@ -95,6 +95,27 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "send_slack_notification",
     "send_teams_notification",
     "send_test_notification",
+    // ServiceNow ticketing write / mutation methods (strictly analyst-initiated)
+    "snow_create_incident",
+    "snow_create_record",
+    "snow_create_case",
+    "snow_create_ritm",
+    "snow_create_change_request",
+    "snow_update_record",
+    "snow_update_closeout",
+    "snow_assign_record",
+    "snow_assign_to_me",
+    "snow_post_comment",
+    "snow_post_work_note",
+    "snow_upload_attachment",
+    "snow_close_incident",
+    "snow_delete_record",
+    "servicenow_create_record",
+    "servicenow_update_record",
+    "servicenow_assign_to_me",
+    "servicenow_refresh_hydration_cache",
+    "escalate_alert_to_servicenow",
+    "escalate_to_servicenow_and_close_source",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
@@ -230,6 +251,37 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
                             | "dispatch"
                             | "trigger"
                             | "react"
+                    )
+            });
+    }
+    if lower.starts_with("snow_")
+        || lower.starts_with("snow-")
+        || lower.starts_with("servicenow_")
+        || lower.starts_with("servicenow-")
+    {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .skip(1)
+            .any(|tok| {
+                GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
+                    || matches!(
+                        tok,
+                        "assign"
+                            | "comment"
+                            | "comments"
+                            | "upload"
+                            | "escalate"
+                            | "note"
+                            | "notes"
+                            | "refresh"
+                            | "writeback"
+                            | "transition"
+                            | "approve"
+                            | "reject"
+                            | "edit"
+                            | "attach"
+                            | "closeout"
+                            | "cancel"
                     )
             });
     }
@@ -446,6 +498,17 @@ mod tests {
             "teams_trigger_webhook",
             "teams_post_adaptive_card",
             "TEAMS_NOTIFY_CHANNEL",
+            "snow_create_record",
+            "snow_assign_ticket",
+            "snow_post_comment",
+            "snow_escalate_alert",
+            "servicenow_update_case",
+            "SERVICENOW_TRANSITION_STATE",
+            "snow_edit_record",
+            "snow_attach_file",
+            "snow_closeout",
+            "escalate_alert_to_servicenow",
+            "escalate_to_servicenow_and_close_source",
         ] {
             assert!(is_forbidden_mutating_method(adhoc_mutating));
         }
@@ -535,6 +598,24 @@ mod tests {
             "teams_post_channel_message",
             "slack_send_alert",
             "teams_dispatch_card",
+            "snow_create_incident",
+            "snow_create_record",
+            "snow_create_case",
+            "snow_create_ritm",
+            "snow_create_change_request",
+            "snow_update_record",
+            "snow_update_closeout",
+            "snow_assign_record",
+            "snow_assign_to_me",
+            "snow_post_comment",
+            "snow_post_work_note",
+            "snow_upload_attachment",
+            "snow_close_incident",
+            "snow_delete_record",
+            "servicenow_create_record",
+            "servicenow_update_record",
+            "servicenow_assign_to_me",
+            "servicenow_refresh_hydration_cache",
         ] {
             assert!(
                 is_forbidden_mutating_method(mutating),
@@ -546,6 +627,26 @@ mod tests {
                     Err(GuardError::ForbiddenMutatingTool(_))
                 ),
                 "Expected ForbiddenMutatingTool for '{mutating}'"
+            );
+        }
+
+        for snow_ro in [
+            "snow_search_incidents",
+            "snow_get_incident",
+            "snow_lookup_ci",
+            "snow_lookup_user",
+            "snow_lookup_contacts",
+            "snow_lookup_products",
+            "snow_list_catalog_items",
+            "snow_search_cases_ritms",
+        ] {
+            assert!(
+                !is_forbidden_mutating_method(snow_ro),
+                "Read-only SNOW tool '{snow_ro}' must not be blocked"
+            );
+            assert!(
+                reg.authorize_tool(snow_ro).is_ok(),
+                "Read-only SNOW tool '{snow_ro}' must stay authorized"
             );
         }
 

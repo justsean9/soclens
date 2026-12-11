@@ -356,23 +356,43 @@ fn build_servicenow_url(
     alert: &AlertQueueItem,
     settings: &ConnectorSettings,
 ) -> Result<String, ConnectorError> {
-    let table = match non_empty_custom(settings, "servicenow_table") {
-        Some("sn_si_incident") => "sn_si_incident",
-        _ => "incident",
-    };
-    build_origin_event_url(
-        alert,
-        settings,
-        &["servicenow_instance_url"],
-        "ServiceNow Instance",
-        |clean_id| {
-            let uri_target = format!("{table}.do?sys_id={}", encode_path_segment(clean_id));
-            let query = form_urlencoded::Serializer::new(String::new())
-                .append_pair("uri", &uri_target)
-                .finish();
-            format!("/nav_to.do?{query}")
-        },
-    )
+    let clean_id = validate_external_id_general(&alert.external_id)?;
+    let fact_table = alert
+        .evidence
+        .as_ref()
+        .and_then(|e| {
+            e.facts
+                .iter()
+                .find(|f| f.label.eq_ignore_ascii_case("Table"))
+        })
+        .map(|f| f.value.as_str())
+        .filter(|t| !t.trim().is_empty())
+        .and_then(|t| crate::servicenow::validate_servicenow_table(t).ok());
+    let raw_table = alert
+        .raw_json
+        .get("table")
+        .and_then(serde_json::Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .and_then(|t| crate::servicenow::validate_servicenow_table(t).ok());
+    let settings_table = non_empty_custom(settings, "servicenow_table")
+        .filter(|t| !t.trim().is_empty())
+        .and_then(|t| crate::servicenow::validate_servicenow_table(t).ok());
+    let table = fact_table
+        .or(raw_table)
+        .or(settings_table)
+        .unwrap_or("incident");
+    let raw_base = ["servicenow_web_portal_url", "servicenow_instance_url"]
+        .into_iter()
+        .find_map(|k| non_empty_custom(settings, k))
+        .ok_or_else(|| {
+            ConnectorError::NotConfigured("ServiceNow Instance URL is not configured.".into())
+        })?;
+    let valid_base = crate::servicenow::validate_servicenow_url(raw_base, "ServiceNow Instance")?;
+    let uri_target = format!("{table}.do?sys_id={}", encode_path_segment(clean_id));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("uri", &uri_target)
+        .finish();
+    validate_event_deep_link(&format!("{valid_base}/nav_to.do?{query}"))
 }
 
 fn build_query_event_url(

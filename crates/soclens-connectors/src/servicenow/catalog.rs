@@ -131,6 +131,7 @@ impl ServiceNowConnector {
             None => None,
         };
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let auth = self.resolve_auth(tx, &base).await?;
         let qty = req.quantity.unwrap_or(1).clamp(1, 100).to_string();
 
@@ -153,6 +154,7 @@ impl ServiceNowConnector {
                         .finish_order_now_ritm(
                             tx,
                             &base,
+                            &portal_base,
                             &auth,
                             req,
                             cat_hex,
@@ -168,6 +170,7 @@ impl ServiceNowConnector {
                         .create_ritm_direct_with_auth(
                             tx,
                             &base,
+                            &portal_base,
                             &auth,
                             req,
                             Some(cat_hex.as_str()),
@@ -187,6 +190,7 @@ impl ServiceNowConnector {
         self.create_ritm_direct_with_auth(
             tx,
             &base,
+            &portal_base,
             &auth,
             req,
             None,
@@ -201,6 +205,7 @@ impl ServiceNowConnector {
         &self,
         tx: &dyn HttpJsonTransport,
         base: &str,
+        portal_base: &str,
         auth: &str,
         req: &ServiceNowCreateRecordRequest,
         cat_hex: &str,
@@ -247,7 +252,7 @@ impl ServiceNowConnector {
         }
         let Some(ritm_row) = found_ritm else {
             return Ok(ServiceNowCreatedRecord {
-                url: build_snow_record_url(base, "sc_request", &request_id),
+                url: build_snow_record_url(portal_base, "sc_request", &request_id),
                 sys_id: request_id.clone(),
                 number: request_number.clone(),
                 table: "sc_request".into(),
@@ -273,7 +278,7 @@ impl ServiceNowConnector {
             }
         }
         Ok(ServiceNowCreatedRecord {
-            url: build_snow_record_url(base, "sc_req_item", &ritm_sys_id),
+            url: build_snow_record_url(portal_base, "sc_req_item", &ritm_sys_id),
             sys_id: ritm_sys_id,
             number: ritm_number,
             table: "sc_req_item".into(),
@@ -289,6 +294,7 @@ impl ServiceNowConnector {
         &self,
         tx: &dyn HttpJsonTransport,
         base: &str,
+        portal_base: &str,
         auth: &str,
         req: &ServiceNowCreateRecordRequest,
         cat_hex: Option<&str>,
@@ -363,7 +369,7 @@ impl ServiceNowConnector {
             });
         }
         Ok(ServiceNowCreatedRecord {
-            url: build_snow_record_url(base, "sc_req_item", &ritm_sys_id),
+            url: build_snow_record_url(portal_base, "sc_req_item", &ritm_sys_id),
             sys_id: ritm_sys_id,
             number: snow_disp(r_res, "number"),
             table: "sc_req_item".into(),

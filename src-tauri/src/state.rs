@@ -16,6 +16,7 @@ use crate::state_persistence::{
     load_or_provision_admin_settings_key, probe_postgres_session_identity,
 };
 use soclens_ai::orchestrator::KillSwitchController;
+use soclens_connectors::servicenow::ServiceNowHydrationBundle;
 use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
@@ -34,8 +35,10 @@ use zeroize::Zeroizing;
 
 pub const ES_SCHEMA_CACHE_TTL_SECS: u64 = 300;
 pub const ES_USERS_CACHE_TTL_SECS: u64 = 300;
+pub const SNOW_HYDRATION_CACHE_TTL_SECS: u64 = 300;
 type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
 type EsUsersCacheSlot = Option<(String, String, Instant, Vec<SplunkEsUser>)>;
+type SnowHydrationCacheMap = HashMap<String, (Instant, ServiceNowHydrationBundle)>;
 
 pub struct AppState {
     pub workspace_dir: PathBuf,
@@ -61,6 +64,7 @@ pub struct AppState {
     pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
     pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
+    pub snow_hydration_cache: Arc<Mutex<SnowHydrationCacheMap>>,
 }
 
 impl AppState {
@@ -215,6 +219,9 @@ impl AppState {
                 src_guard.insert(target, "pam".to_string());
             }
         }
+        drop(pam_guard);
+        drop(src_guard);
+        self.invalidate_snow_hydration_cache();
         Ok(count)
     }
 
@@ -230,6 +237,9 @@ impl AppState {
             .map_err(|_| "Secret sources state unavailable.".to_string())?;
         pam.clear();
         src.retain(|_, v| v != "pam");
+        drop(pam);
+        drop(src);
+        self.invalidate_snow_hydration_cache();
         Ok(())
     }
 
@@ -263,6 +273,9 @@ impl AppState {
         src.retain(|sk, v| {
             !(v == "pam" && targets.iter().any(|t| sk.trim().eq_ignore_ascii_case(t)))
         });
+        drop(pam);
+        drop(src);
+        self.invalidate_snow_hydration_cache();
         Ok(())
     }
 
@@ -300,6 +313,32 @@ impl AppState {
             *guard = None;
         }
         self.invalidate_es_users_cache();
+        self.invalidate_snow_hydration_cache();
+    }
+
+    pub fn get_cached_snow_hydration(&self, key: &str) -> Option<ServiceNowHydrationBundle> {
+        let guard = self.snow_hydration_cache.lock().ok()?;
+        let (cached_at, bundle) = guard.get(key)?;
+        if cached_at.elapsed() < Duration::from_secs(SNOW_HYDRATION_CACHE_TTL_SECS) {
+            Some(bundle.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_snow_hydration(&self, key: String, bundle: ServiceNowHydrationBundle) {
+        if let Ok(mut guard) = self.snow_hydration_cache.lock() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(key, (Instant::now(), bundle));
+        }
+    }
+
+    pub fn invalidate_snow_hydration_cache(&self) {
+        if let Ok(mut guard) = self.snow_hydration_cache.lock() {
+            guard.clear();
+        }
     }
 
     pub fn get_cached_es_users(&self, base_url: &str, app: &str) -> Option<Vec<SplunkEsUser>> {
@@ -742,6 +781,7 @@ impl AppState {
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
+            snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         let _ = crate::pam_auto::resolve_pam_references_in_memory(&app_state).await;
         Ok(app_state)
@@ -786,6 +826,7 @@ impl AppState {
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
+            snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }

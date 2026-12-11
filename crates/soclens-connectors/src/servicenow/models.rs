@@ -1,10 +1,10 @@
 //! Core ServiceNow DTOs: auth config, record type enum, incidents, journals, CMDB, users/groups,
 //! legacy create/closeout requests, and attachments.
 
-use super::query::validate_servicenow_table;
-use crate::http_client::validate_outbound_url;
+use super::query::{validate_servicenow_table, validate_servicenow_url};
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use soclens_core::redaction::redact_secrets;
 use std::fmt;
 use zeroize::Zeroize;
@@ -15,6 +15,18 @@ pub(crate) fn default_true() -> bool {
 
 fn default_snow_table() -> String {
     "incident".into()
+}
+
+fn default_timeout_secs() -> u64 {
+    30
+}
+
+fn default_max_retries() -> u8 {
+    2
+}
+
+fn default_retry_base_delay_ms() -> u64 {
+    250
 }
 
 fn mask_secret(val: &str) -> &'static str {
@@ -130,6 +142,8 @@ pub struct ServiceNowConfig {
     #[serde(default)]
     pub instance_url: String,
     #[serde(default)]
+    pub web_portal_url: Option<String>,
+    #[serde(default)]
     pub auth_mode: ServiceNowAuthMode,
     #[serde(default)]
     pub username: String,
@@ -147,12 +161,19 @@ pub struct ServiceNowConfig {
     pub ca_bundle: Option<String>,
     #[serde(default)]
     pub https_proxy: Option<String>,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u8,
+    #[serde(default = "default_retry_base_delay_ms")]
+    pub retry_base_delay_ms: u64,
 }
 
 impl Default for ServiceNowConfig {
     fn default() -> Self {
         Self {
             instance_url: String::new(),
+            web_portal_url: None,
             auth_mode: ServiceNowAuthMode::OAuth2ClientCredentials,
             username: String::new(),
             password: String::new(),
@@ -162,6 +183,9 @@ impl Default for ServiceNowConfig {
             verify_ssl: true,
             ca_bundle: None,
             https_proxy: None,
+            timeout_secs: default_timeout_secs(),
+            max_retries: default_max_retries(),
+            retry_base_delay_ms: default_retry_base_delay_ms(),
         }
     }
 }
@@ -177,6 +201,10 @@ impl fmt::Debug for ServiceNowConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServiceNowConfig")
             .field("instance_url", &redact_secrets(&self.instance_url))
+            .field(
+                "web_portal_url",
+                &self.web_portal_url.as_deref().map(redact_secrets),
+            )
             .field("auth_mode", &self.auth_mode)
             .field("username", &self.username)
             .field("password", &mask_secret(&self.password))
@@ -189,6 +217,8 @@ impl fmt::Debug for ServiceNowConfig {
                 "https_proxy",
                 &self.https_proxy.as_deref().map(redact_secrets),
             )
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_retries", &self.max_retries)
             .finish()
     }
 }
@@ -214,17 +244,47 @@ impl ServiceNowConfig {
     }
 
     pub fn validated_base_url(&self) -> Result<String, ConnectorError> {
-        let parsed = validate_outbound_url(&self.instance_url)?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(ConnectorError::GuardBlocked(
-                "ServiceNow instance_url must not embed credentials.".into(),
-            ));
-        }
-        Ok(self.instance_url.trim().trim_end_matches('/').to_string())
+        validate_servicenow_url(&self.instance_url, "instance_url")
+    }
+
+    /// Validate optional separated Web Portal Base URL for clickable UI deep-links,
+    /// falling back to `validated_base_url()` when unset or blank.
+    pub fn validated_portal_base_url(&self) -> Result<String, ConnectorError> {
+        let Some(raw) = self
+            .web_portal_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.validated_base_url();
+        };
+        validate_servicenow_url(raw, "web_portal_url")
     }
 
     pub fn resolved_table(&self) -> Result<&'static str, ConnectorError> {
-        validate_servicenow_table(&self.table)
+        if self.table.trim().is_empty() {
+            Ok("incident")
+        } else {
+            validate_servicenow_table(&self.table)
+        }
+    }
+
+    /// Deterministic non-secret SHA-256 fingerprint over active auth mode & credentials
+    /// for cache key differentiation without leaking raw secrets.
+    pub fn credential_fingerprint(&self) -> String {
+        let mut h = Sha256::new();
+        let mode = format!("{:?}", self.auth_mode);
+        for part in [
+            mode.as_str(),
+            self.username.trim(),
+            self.password.trim(),
+            self.client_id.trim(),
+            self.client_secret.trim(),
+        ] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        format!("{:x}", h.finalize())
     }
 }
 

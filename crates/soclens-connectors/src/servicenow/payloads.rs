@@ -5,7 +5,7 @@ use super::models::{
     ChangeType, ServiceNowCloseoutRequest, ServiceNowConfig, ServiceNowCreateChangeRequest,
     ServiceNowCreateIncidentRequest,
 };
-use super::models_extended::ServiceNowCreateRecordRequest;
+use super::models_extended::{ServiceNowCreateRecordRequest, ServiceNowUpdateRecordRequest};
 use super::query::{validate_extra_field_name, validate_servicenow_table};
 use crate::ConnectorError;
 use serde_json::{json, Map, Value};
@@ -373,6 +373,94 @@ pub(crate) fn build_closeout_payload(
         map.insert("close_notes".into(), json!(redact_secrets(n)));
     }
     Value::Object(map)
+}
+
+pub(crate) fn build_update_record_payload(
+    table: &str,
+    req: &ServiceNowUpdateRecordRequest,
+) -> Result<Value, ConnectorError> {
+    let mut map = Map::new();
+    let disp = req.disposition.as_deref().map(str::trim).unwrap_or("");
+    let mut closing_code: Option<&'static str> = None;
+    if let Some(raw_state) = req
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let code = map_servicenow_closeout_state(table, raw_state, disp)?;
+        map.insert("state".into(), json!(code));
+        let is_closing = matches!(
+            (table, code),
+            ("incident", "6" | "7")
+                | ("sn_si_incident", "3" | "7" | "100")
+                | ("sn_customerservice_case", "6" | "3" | "7")
+                | ("sc_req_item", "3" | "4" | "7")
+                | ("change_request", "0" | "3" | "4")
+        );
+        if is_closing {
+            closing_code = Some(code);
+        }
+    }
+    push_opt(&mut map, "assigned_to", req.assigned_to.as_deref());
+    push_opt(
+        &mut map,
+        "assignment_group",
+        req.assignment_group.as_deref(),
+    );
+    push_opt(&mut map, "work_notes", req.work_notes.as_deref());
+    push_opt(&mut map, "comments", req.comments.as_deref());
+
+    let code = req
+        .close_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            closing_code.map(|state_code| {
+                if table == "change_request" {
+                    if state_code == "4" || disp.eq_ignore_ascii_case("false_positive") {
+                        "unsuccessful".into()
+                    } else {
+                        "successful".into()
+                    }
+                } else {
+                    match disp.to_ascii_lowercase().as_str() {
+                        "false_positive" => "False Positive".into(),
+                        "benign_positive" => "Not Solved (Not Reproducible)".into(),
+                        _ => "Solved (Permanently)".into(),
+                    }
+                }
+            })
+        });
+    match table {
+        "sn_customerservice_case" => {
+            if let Some(c) = code {
+                map.insert("resolution_code".into(), json!(redact_secrets(&c)));
+            }
+        }
+        "sc_req_item" => {}
+        _ => {
+            if let Some(c) = code {
+                map.insert("close_code".into(), json!(redact_secrets(&c)));
+            }
+        }
+    }
+    push_opt(&mut map, "close_notes", req.close_notes.as_deref());
+    for (k, v) in &req.extra_fields {
+        let valid_k = validate_extra_field_name(k)?;
+        let val = v.trim();
+        if !val.is_empty() && !map.contains_key(valid_k) {
+            map.insert(valid_k.into(), json!(redact_secrets(val)));
+        }
+    }
+    if map.is_empty() {
+        return Err(ConnectorError::GuardBlocked(
+            "ServiceNow update requires at least one field (state, assignment, work_notes, comments, or u_* extra field).".into(),
+        ));
+    }
+    Ok(Value::Object(map))
 }
 
 pub(crate) fn resolve_opt_table(
