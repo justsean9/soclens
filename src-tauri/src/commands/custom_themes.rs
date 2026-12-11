@@ -165,7 +165,7 @@ fn validate_theme_id(id: &str) -> Result<String, String> {
     {
         return Err("Validation error: theme id must match ^[a-z0-9][a-z0-9_-]{1,47}$.".into());
     }
-    if BUILTIN_THEME_IDS.iter().any(|b| *b == trimmed) {
+    if BUILTIN_THEME_IDS.contains(&trimmed) {
         return Err(format!(
             "Validation error: theme id '{trimmed}' collides with a built-in theme."
         ));
