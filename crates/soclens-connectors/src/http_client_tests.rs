@@ -157,8 +157,7 @@ async fn disabled_verify_ssl_fails_closed_across_all_builders() {
 fn missing_or_invalid_ca_bundle_fails_closed() {
     assert!(build_http_client(true, Some("/nonexistent/path/ca-bundle.pem")).is_err());
 
-    let bad_pem =
-        std::env::temp_dir().join(format!("soclens-bad-ca-{}.pem", uuid::Uuid::new_v4()));
+    let bad_pem = std::env::temp_dir().join(format!("soclens-bad-ca-{}.pem", uuid::Uuid::new_v4()));
     fs::write(&bad_pem, b"not-a-valid-pem-certificate").unwrap();
     let res = build_http_client(true, Some(bad_pem.to_str().unwrap()));
     let _ = fs::remove_file(&bad_pem);
