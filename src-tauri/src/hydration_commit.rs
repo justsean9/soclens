@@ -262,6 +262,23 @@ pub(crate) async fn rehydrate_state_from_storage_impl(
     profile_override: Option<&str>,
     reload_local_file: bool,
 ) -> Result<(), String> {
+    rehydrate_state_from_storage_with_cleared_impl(
+        state,
+        storage,
+        profile_override,
+        reload_local_file,
+        &[],
+    )
+    .await
+}
+
+pub(crate) async fn rehydrate_state_from_storage_with_cleared_impl(
+    state: &AppState,
+    storage: &StorageEngine,
+    profile_override: Option<&str>,
+    reload_local_file: bool,
+    cleared_keys: &[String],
+) -> Result<(), String> {
     let (kv_policy, kv_branding, kv_prefs) = load_runtime_kv_overrides(state, storage).await;
 
     let (new_store, new_enc, active_profile, local_profile) = {
@@ -309,7 +326,7 @@ pub(crate) async fn rehydrate_state_from_storage_impl(
         RuntimeCommitInputs {
             local_profile: &local_profile,
             db_rows: &db_rows,
-            cleared_keys: &[],
+            cleared_keys,
             vault_baseline: vault_baseline.as_ref(),
             clear_all_pam: false,
             new_store,

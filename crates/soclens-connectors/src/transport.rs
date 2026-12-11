@@ -1,16 +1,24 @@
 //! Shared pure-Rust async HTTP/JSON transport and in-memory mock transport (zero sockets).
 
 use crate::http_client::{
-    build_http_client_with_options, build_ssrf_pinned_client_with_options, read_bounded_text,
+    build_http_client_with_options_pinned_no_proxy, build_ssrf_pinned_client_with_options,
+    is_disallowed_metadata_domain, is_disallowed_metadata_ip, is_loopback_host, read_bounded_text,
     validate_outbound_url_with_loopback, HttpClientOptions, MAX_ERROR_BODY_BYTES,
-    MAX_PAYLOAD_BYTES,
+    MAX_PAYLOAD_BYTES, TLS_VERIFICATION_REQUIRED_MSG,
 };
 use crate::ConnectorError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
-use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+};
+use url::Host;
 
 pub type TransportResult = Result<TransportResponse, ConnectorError>;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -161,10 +169,10 @@ fn build_validated_headers(headers: &[(String, String)]) -> Result<HeaderMap, Co
 async fn execute_with_client(
     client: reqwest::Client,
     url: url::Url,
+    hmap: HeaderMap,
     req: TransportRequest,
 ) -> TransportResult {
     let http = |e: String| ConnectorError::Http(redact_secrets(&e));
-    let hmap = build_validated_headers(&req.headers)?;
     let s = req.method.as_str();
     let m = s.parse().map_err(|_| http("Bad method".into()))?;
     let mut rb = client.request(m, url).headers(hmap);
@@ -193,23 +201,119 @@ async fn execute_with_client(
     Ok(out)
 }
 
+pub(crate) fn resolve_reqwest_proxy_and_no_proxy(
+    https_proxy: Option<&str>,
+    is_loopback: bool,
+) -> (Option<&str>, bool) {
+    if is_loopback {
+        return (None, true);
+    }
+    match https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => (Some(p), false),
+        None => (None, true),
+    }
+}
+
+impl ReqwestTransport {
+    async fn execute_with_resolver<F, Fut>(
+        &self,
+        req: TransportRequest,
+        lookup_fn: F,
+    ) -> TransportResult
+    where
+        F: FnOnce(String, u16) -> Fut,
+        Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+    {
+        let guard = ConnectorError::GuardBlocked;
+        let http = |e: String| ConnectorError::Http(redact_secrets(&e));
+        if let Some((_, after_scheme)) = req.url.trim().split_once("://") {
+            let auth = after_scheme
+                .split(['/', '\\', '?', '#'])
+                .next()
+                .unwrap_or("");
+            if auth.contains('@') {
+                return Err(guard("URL must not embed credentials.".into()));
+            }
+        }
+        let url = validate_outbound_url_with_loopback(&req.url, self.allow_loopback_http)?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(guard("URL must not embed credentials.".into()));
+        }
+        let hmap = build_validated_headers(&req.headers)?;
+        if !self.verify_ssl {
+            return Err(guard(TLS_VERIFICATION_REQUIRED_MSG.into()));
+        }
+        let host_str = url.host_str().unwrap_or("");
+        let is_loopback = is_loopback_host(host_str);
+        let (effective_proxy, no_proxy) =
+            resolve_reqwest_proxy_and_no_proxy(self.https_proxy.as_deref(), is_loopback);
+        let mut pinned: Option<(String, Vec<SocketAddr>)> = None;
+        match url.host() {
+            Some(Host::Ipv4(v4)) if is_disallowed_metadata_ip(IpAddr::V4(v4)) => {
+                return Err(guard(
+                    "URL targets a disallowed metadata or link-local IP.".into(),
+                ));
+            }
+            Some(Host::Ipv6(v6)) if is_disallowed_metadata_ip(IpAddr::V6(v6)) => {
+                return Err(guard(
+                    "URL targets a disallowed metadata or link-local IP.".into(),
+                ));
+            }
+            Some(Host::Domain(dom)) => {
+                if is_disallowed_metadata_domain(dom)
+                    || dom
+                        .trim_end_matches('.')
+                        .parse::<IpAddr>()
+                        .is_ok_and(is_disallowed_metadata_ip)
+                {
+                    return Err(guard(
+                        "URL targets a disallowed metadata or link-local host.".into(),
+                    ));
+                }
+                if effective_proxy.is_none() {
+                    let port = url.port_or_known_default().unwrap_or(443);
+                    let addrs = lookup_fn(dom.to_string(), port)
+                        .await
+                        .map_err(|e| http(format!("DNS resolution failed for '{dom}': {e}")))?;
+                    let bad_meta =
+                        addrs.is_empty() || addrs.iter().any(|a| is_disallowed_metadata_ip(a.ip()));
+                    let non_loopback_http = url.scheme() == "http"
+                        && addrs.iter().any(|a| !a.ip().to_canonical().is_loopback());
+                    if bad_meta || non_loopback_http {
+                        return Err(guard(format!(
+                            "Host '{dom}' resolved to a disallowed or non-loopback HTTP IP."
+                        )));
+                    }
+                    pinned = Some((dom.to_string(), addrs));
+                }
+            }
+            _ => {}
+        }
+        let pinned_ref = pinned.as_ref().map(|(d, a)| (d.as_str(), a.as_slice()));
+        let client = build_http_client_with_options_pinned_no_proxy(
+            &HttpClientOptions {
+                verify_ssl: self.verify_ssl,
+                ca_bundle_path: self.ca_bundle.as_deref(),
+                https_proxy: effective_proxy,
+                timeout_secs: self.timeout_secs.max(1),
+                connect_timeout_secs: self.timeout_secs.clamp(1, 10),
+            },
+            pinned_ref,
+            no_proxy,
+        )?;
+        execute_with_client(client, url, hmap, req).await
+    }
+}
+
 impl HttpJsonTransport for ReqwestTransport {
     fn execute<'a>(&'a self, req: TransportRequest) -> BoxFuture<'a, TransportResult> {
         Box::pin(async move {
-            let url = validate_outbound_url_with_loopback(&req.url, self.allow_loopback_http)?;
-            if !url.username().is_empty() || url.password().is_some() {
-                return Err(ConnectorError::GuardBlocked(
-                    "URL must not embed credentials.".into(),
-                ));
-            }
-            let client = build_http_client_with_options(&HttpClientOptions {
-                verify_ssl: self.verify_ssl,
-                ca_bundle_path: self.ca_bundle.as_deref(),
-                https_proxy: self.https_proxy.as_deref(),
-                timeout_secs: self.timeout_secs.max(1),
-                connect_timeout_secs: self.timeout_secs.clamp(1, 10),
-            })?;
-            execute_with_client(client, url, req).await
+            self.execute_with_resolver(req, |dom, port| async move {
+                tokio::net::lookup_host((dom.as_str(), port))
+                    .await
+                    .map(|iter| iter.collect())
+            })
+            .await
         })
     }
 }
@@ -239,7 +343,7 @@ impl Default for SsrfPinnedReqwestTransport {
 impl HttpJsonTransport for SsrfPinnedReqwestTransport {
     fn execute<'a>(&'a self, req: TransportRequest) -> BoxFuture<'a, TransportResult> {
         Box::pin(async move {
-            let _ = build_validated_headers(&req.headers)?;
+            let hmap = build_validated_headers(&req.headers)?;
             let (client, url) = build_ssrf_pinned_client_with_options(
                 &req.url,
                 &HttpClientOptions {
@@ -251,7 +355,7 @@ impl HttpJsonTransport for SsrfPinnedReqwestTransport {
                 },
             )
             .await?;
-            execute_with_client(client, url, req).await
+            execute_with_client(client, url, hmap, req).await
         })
     }
 }
@@ -433,9 +537,12 @@ mod tests {
     async fn reqwest_blocks_insecure_urls_and_headers() {
         let tx = ReqwestTransport::default();
         assert!(tx.verify_ssl);
-        let urls = "http://api.example.com/v1,file:///etc/passwd,ftp://f.example.com/a,https://u:p@api.example.com/v1";
+        let urls = "http://api.example.com/v1,file:///etc/passwd,ftp://f.example.com/a,https://u:p@api.example.com/v1,https://@api.example.com/v1,https://169.254.169.254/latest,https://metadata.google.internal/computeMetadata/v1,https://[fd00:ec2::254]/latest";
         for u in urls.split(',') {
-            assert!(is_guard(tx.execute(TransportRequest::get(u)).await));
+            assert!(
+                is_guard(tx.execute(TransportRequest::get(u)).await),
+                "expected ReqwestTransport to block '{u}'"
+            );
         }
         let strict = ReqwestTransport {
             allow_loopback_http: false,
@@ -453,6 +560,54 @@ mod tests {
         let err = insecure_tls.execute(get("/v1")).await.unwrap_err();
         assert!(matches!(err, ConnectorError::GuardBlocked(_)));
         assert!(err.to_string().contains("ca_bundle"));
+
+        // DNS-pinned SSRF checks via deterministic resolver (zero sockets)
+        let imds_addr: SocketAddr = "169.254.169.254:443".parse().unwrap();
+        assert!(is_guard(
+            tx.execute_with_resolver(get("/v1"), |_, _| async move { Ok(vec![imds_addr]) })
+                .await
+        ));
+        assert!(is_guard(
+            tx.execute_with_resolver(get("/v1"), |_, _| async move { Ok(vec![]) })
+                .await
+        ));
+        let non_loop_v4: SocketAddr = "10.0.0.5:3100".parse().unwrap();
+        assert!(is_guard(
+            tx.execute_with_resolver(
+                TransportRequest::get("http://localhost:3100/ready"),
+                |_, _| async move { Ok(vec![non_loop_v4]) },
+            )
+            .await
+        ));
+        assert!(is_guard(
+            tx.execute(TransportRequest::get("https:@api.example.com/v1"))
+                .await
+        ));
+        assert_eq!(
+            resolve_reqwest_proxy_and_no_proxy(None, false),
+            (None, true)
+        );
+        assert_eq!(
+            resolve_reqwest_proxy_and_no_proxy(Some("   "), false),
+            (None, true)
+        );
+        assert_eq!(
+            resolve_reqwest_proxy_and_no_proxy(Some("https://proxy.example:8443"), true),
+            (None, true)
+        );
+        assert_eq!(
+            resolve_reqwest_proxy_and_no_proxy(Some(" https://proxy.example:8443 "), false),
+            (Some("https://proxy.example:8443"), false)
+        );
+        let blank_proxy_tx = ReqwestTransport {
+            https_proxy: Some("   ".into()),
+            ..Default::default()
+        };
+        assert!(is_guard(
+            blank_proxy_tx
+                .execute_with_resolver(get("/v1"), |_, _| async move { Ok(vec![imds_addr]) })
+                .await
+        ));
     }
 
     #[tokio::test]

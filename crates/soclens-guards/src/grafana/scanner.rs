@@ -65,6 +65,47 @@ fn is_valid_prom_metric_ident(ident: &str) -> bool {
     !ident.is_empty() && !PROMQL_KEYWORDS.contains(&ident.to_ascii_lowercase().as_str())
 }
 
+fn parse_hex_u32(
+    input: &str,
+    pos: &mut usize,
+    digits: usize,
+    kind: &str,
+) -> Result<u32, GuardError> {
+    if *pos + digits > input.len() || !input.is_char_boundary(*pos + digits) {
+        return Err(guard(format!("Truncated hex escape in {kind} string.")));
+    }
+    let slice = &input[*pos..*pos + digits];
+    if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(guard(format!(
+            "Invalid hex escape '{slice}' in {kind} string."
+        )));
+    }
+    *pos += digits;
+    u32::from_str_radix(slice, 16)
+        .map_err(|_| guard(format!("Invalid hex escape '{slice}' in {kind} string.")))
+}
+
+fn flush_byte_buf(byte_buf: &mut Vec<u8>, out: &mut String, kind: &str) -> Result<(), GuardError> {
+    if byte_buf.is_empty() {
+        return Ok(());
+    }
+    let s = std::str::from_utf8(byte_buf).map_err(|_| {
+        guard(format!(
+            "Invalid UTF-8 byte escape sequence in {kind} string."
+        ))
+    })?;
+    if s.chars()
+        .any(|c| c == '\0' || super::is_forbidden_invisible_char(c))
+    {
+        return Err(guard(format!(
+            "Decoded {kind} string contains forbidden NUL or invisible characters."
+        )));
+    }
+    out.push_str(s);
+    byte_buf.clear();
+    Ok(())
+}
+
 fn consume_quoted_string(
     input: &str,
     start: usize,
@@ -74,6 +115,7 @@ fn consume_quoted_string(
     let b = input.as_bytes();
     let mut i = start;
     let mut out = String::new();
+    let mut byte_buf: Vec<u8> = Vec::new();
     while i < b.len() {
         if matches!(b[i], b'\n' | b'\r') {
             return Err(guard(format!("Unterminated {kind} string literal.")));
@@ -84,21 +126,75 @@ fn consume_quoted_string(
                 return Err(guard(format!("Unterminated escape in {kind} string.")));
             }
             let ch = input[i..].chars().next().unwrap_or('\\');
+            i += ch.len_utf8();
             match ch {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                '\\' => out.push('\\'),
-                '"' => out.push('"'),
-                '\'' => out.push('\''),
-                other => {
-                    out.push('\\');
-                    out.push(other);
+                'x' => {
+                    let v = parse_hex_u32(input, &mut i, 2, kind)?;
+                    byte_buf.push(v as u8);
+                }
+                '0'..='7' => {
+                    if i + 2 > b.len() || !b[i..i + 2].iter().all(|d| matches!(d, b'0'..=b'7')) {
+                        return Err(guard(format!(
+                            "Invalid octal escape sequence in {kind} string; expected 3 octal digits."
+                        )));
+                    }
+                    let oct = format!("{ch}{}", &input[i..i + 2]);
+                    i += 2;
+                    let v = u8::from_str_radix(&oct, 8).map_err(|_| {
+                        guard(format!(
+                            "Octal escape '\\{oct}' out of byte range in {kind} string."
+                        ))
+                    })?;
+                    byte_buf.push(v);
+                }
+                _ => {
+                    flush_byte_buf(&mut byte_buf, &mut out, kind)?;
+                    match ch {
+                        'a' => out.push('\x07'),
+                        'b' => out.push('\x08'),
+                        'f' => out.push('\x0C'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'v' => out.push('\x0B'),
+                        '\\' => out.push('\\'),
+                        '"' => out.push('"'),
+                        '\'' => out.push('\''),
+                        'u' => {
+                            let cp = parse_hex_u32(input, &mut i, 4, kind)?;
+                            let decoded = char::from_u32(cp).ok_or_else(|| {
+                                guard(format!("Invalid Unicode escape '\\u' in {kind} string."))
+                            })?;
+                            if decoded == '\0' || super::is_forbidden_invisible_char(decoded) {
+                                return Err(guard(format!(
+                                    "Decoded {kind} string contains forbidden NUL or invisible characters."
+                                )));
+                            }
+                            out.push(decoded);
+                        }
+                        'U' => {
+                            let cp = parse_hex_u32(input, &mut i, 8, kind)?;
+                            let decoded = char::from_u32(cp).ok_or_else(|| {
+                                guard(format!("Invalid Unicode escape '\\U' in {kind} string."))
+                            })?;
+                            if decoded == '\0' || super::is_forbidden_invisible_char(decoded) {
+                                return Err(guard(format!(
+                                    "Decoded {kind} string contains forbidden NUL or invisible characters."
+                                )));
+                            }
+                            out.push(decoded);
+                        }
+                        other => {
+                            return Err(guard(format!(
+                                "Unsupported escape sequence '\\{other}' in {kind} string."
+                            )));
+                        }
+                    }
                 }
             }
-            i += ch.len_utf8();
             continue;
         }
+        flush_byte_buf(&mut byte_buf, &mut out, kind)?;
         if b[i] == quote {
             return Ok((out, i + 1));
         }
@@ -170,7 +266,7 @@ pub(super) fn scan_query_structure(input: &str, kind: &str) -> Result<ScanResult
         if kind == "LogQL"
             && !stack.iter().any(|(open, _, _)| *open == b'{')
             && i + 1 < b.len()
-            && matches!((b[i], b[i + 1]), (b'|', b'~') | (b'!', b'~'))
+            && matches!((b[i], b[i + 1]), (b'|', b'~') | (b'!', b'~') | (b'=', b'~'))
         {
             expect_pipeline_regex = true;
             prev_tok = Some(PrevTok::Other);

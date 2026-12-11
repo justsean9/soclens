@@ -17,6 +17,7 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sigma-studio = { path = "../crates/sigma-studio" }
 soclens-ai = { path = "../crates/soclens-ai" }
 soclens-cli = { path = "../crates/soclens-cli" }
 soclens-connectors = { path = "../crates/soclens-connectors" }

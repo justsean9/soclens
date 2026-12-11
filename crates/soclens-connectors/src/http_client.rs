@@ -1,3 +1,6 @@
+pub use crate::http_guards::{
+    contains_forbidden_invisible_char, is_disallowed_metadata_domain, is_disallowed_metadata_ip,
+};
 use crate::ConnectorError;
 use reqwest::{redirect, tls, Certificate, Client, Response};
 use soclens_core::redaction::redact_secrets;
@@ -109,15 +112,37 @@ pub(crate) fn configure_client_builder(
 pub fn build_http_client_with_options(
     opts: &HttpClientOptions<'_>,
 ) -> Result<Client, ConnectorError> {
-    configure_client_builder(
+    build_http_client_with_options_pinned(opts, None)
+}
+
+pub fn build_http_client_with_options_pinned(
+    opts: &HttpClientOptions<'_>,
+    pinned_addrs: Option<(&str, &[SocketAddr])>,
+) -> Result<Client, ConnectorError> {
+    build_http_client_with_options_pinned_no_proxy(opts, pinned_addrs, false)
+}
+
+pub fn build_http_client_with_options_pinned_no_proxy(
+    opts: &HttpClientOptions<'_>,
+    pinned_addrs: Option<(&str, &[SocketAddr])>,
+    no_proxy: bool,
+) -> Result<Client, ConnectorError> {
+    let mut builder = configure_client_builder(
         opts.verify_ssl,
         opts.ca_bundle_path,
-        opts.https_proxy,
+        if no_proxy { None } else { opts.https_proxy },
         opts.timeout_secs,
         opts.connect_timeout_secs,
-    )?
-    .build()
-    .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
+    )?;
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    if let Some((dom, addrs)) = pinned_addrs {
+        builder = builder.resolve_to_addrs(dom, addrs);
+    }
+    builder
+        .build()
+        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
 }
 
 pub fn build_http_client_with_timeout(
@@ -130,7 +155,7 @@ pub fn build_http_client_with_timeout(
         .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
 }
 
-/// Returns `true` for localhost / IPv4 loopback / IPv6 loopback host strings.
+/// Returns `true` for localhost / IPv4 loopback / IPv6 loopback (including IPv4-mapped) host strings.
 pub fn is_loopback_host(host: &str) -> bool {
     let lower = host.trim().to_ascii_lowercase();
     let bare = lower
@@ -139,7 +164,9 @@ pub fn is_loopback_host(host: &str) -> bool {
         .trim_end_matches('.');
     bare == "localhost"
         || bare.ends_with(".localhost")
-        || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || bare
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// Validate that an outbound connector URL uses `https://` for remote endpoints.
@@ -289,6 +316,16 @@ pub fn validate_outbound_url_with_loopback(
         ));
     }
     reject_control_or_whitespace(trimmed, "Outbound URL")?;
+    if !has_explicit_http_scheme_authority(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "Outbound URL must use explicit http:// or https:// scheme.".into(),
+        ));
+    }
+    if extract_raw_url_authority_host(trimmed).is_some_and(|h| h.contains('%')) {
+        return Err(ConnectorError::GuardBlocked(
+            "Outbound URL host must not contain percent-encoded characters.".into(),
+        ));
+    }
     if extract_raw_url_authority_host(trimmed).is_some_and(has_leading_zero_numeric_label) {
         return Err(ConnectorError::GuardBlocked(
             "Outbound URL cannot use obfuscated or non-canonical numeric IP addresses.".into(),
@@ -297,6 +334,15 @@ pub fn validate_outbound_url_with_loopback(
     let parsed = Url::parse(trimmed).map_err(|e| {
         ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid outbound URL: {e}")))
     })?;
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => validate_canonical_parsed_ipv4(trimmed, v4)?,
+        Some(Host::Domain(dom)) if dom.contains('%') => {
+            return Err(ConnectorError::GuardBlocked(
+                "Outbound URL host must not contain percent-encoded characters.".into(),
+            ));
+        }
+        _ => {}
+    }
     let host = parsed.host_str().ok_or_else(|| {
         ConnectorError::GuardBlocked("Outbound URL must include a valid host.".into())
     })?;

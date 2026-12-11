@@ -175,3 +175,52 @@ fn missing_or_invalid_ca_bundle_fails_closed() {
         "0-byte CA bundle must fail closed via empty-bundle guard"
     );
 }
+
+#[test]
+fn pinned_no_proxy_client_and_metadata_ip_domain_guards() {
+    let opts = HttpClientOptions::default();
+    assert!(build_http_client_with_options_pinned_no_proxy(&opts, None, true).is_ok());
+
+    assert!(!is_disallowed_metadata_ip("::1".parse().unwrap()));
+    assert!(!is_disallowed_metadata_ip("127.0.0.1".parse().unwrap()));
+    for blocked_ip in [
+        "0.1.2.3",
+        "::0.1.2.3",
+        "169.254.169.254",
+        "100.100.100.200",
+        "168.63.129.16",
+        "192.0.0.192",
+        "::ffff:0:169.254.169.254",
+        "64:ff9b::169.254.169.254",
+        "fd00:ec2::254",
+        "fe80::1",
+        "2002:a9fe:a9fe::1",
+    ] {
+        let ip: IpAddr = blocked_ip.parse().unwrap();
+        assert!(
+            is_disallowed_metadata_ip(ip),
+            "expected metadata/reserved IP blocked: {blocked_ip}"
+        );
+    }
+
+    assert!(is_disallowed_metadata_domain("metadata.google.internal"));
+    assert!(is_disallowed_metadata_domain(
+        "sub.metadata.google.internal."
+    ));
+    assert!(is_disallowed_metadata_domain(
+        &["metadata", "azure", "com"].join(".")
+    ));
+    assert!(is_disallowed_metadata_domain("instance-data.ec2.internal"));
+    assert!(!is_disallowed_metadata_domain("splunk.example.com"));
+    assert!(validate_outbound_url_with_loopback("http://[::1]:3100/ready", true).is_ok());
+    assert!(is_loopback_host("::ffff:127.0.0.1"));
+    assert!(is_loopback_host("[::ffff:7f00:1]"));
+    assert!(
+        validate_outbound_url_with_loopback("http://[::ffff:127.0.0.1]:3100/ready", true).is_ok()
+    );
+    assert!(validate_outbound_url_with_loopback("http://%30177.0.0.1:3100", true).is_err());
+    assert!(validate_outbound_url_with_loopback("https://2130706433/api", false).is_err());
+    assert!(validate_outbound_url_with_loopback("https:@api.example.com/v1", false).is_err());
+    assert!(contains_forbidden_invisible_char("abc\u{202E}def"));
+    assert!(!contains_forbidden_invisible_char("abc def"));
+}

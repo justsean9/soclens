@@ -286,3 +286,41 @@ fn allows_legitimate_readonly_soc_spl_queries_and_valid_bounds() {
         assert!(validate_splunk_app(good_app).is_ok());
     }
 }
+
+#[test]
+fn blocks_quote_differential_adjacent_time_and_subsearch_command_bypasses() {
+    let valid = [
+        "index=main | eval 'host name'=host | where 'host name'=\"x\" | foreach * [ eval x=1 ] | stats count",
+        "index=main it's failing | stats count",
+    ];
+    for q in valid {
+        assert!(validate_readonly_spl(q).is_ok(), "expected ok: {q}");
+    }
+
+    let bypasses = [
+        "index=main (index=auth)earliest=0 | head 5",
+        "index=main [search index=auth]earliest=0 | head 5",
+        "index=main \"x\"earliest=0 | head 5",
+        "index=main 'x'earliest=0 | head 5",
+        "index=main latest=\"now\"earliest=0 | head 5",
+        "index=main latest='now'earliest=0 | head 5",
+        "index=main earliest=\"-15m\"latest=0 | head 5",
+        "index=main `notable`earliest=0 | head 5",
+        "index=main earliest=[ | makeresults | eval x=0 | return $x ]",
+        "index=main | where 'a\"b'=1 | delete | where 'c\"d'=1",
+        "index=main 'a\"b\" | delete | search \"c' 'd\"'",
+        "index=main 'a\"' b=\"foo | delete | search \" bar='\"'",
+        "index=main 'foo | delete | head 1'",
+        "index=main [ 'a\"b\" | delete | search \"c' 'd\"' ]",
+        "index=main | where 'a\"'=1 AND msg=\"foo | delete | eval x='\"'\"",
+        "index=main | eval 'a | delete'=1",
+        "index=main \\\" | delete | eval 'a\"b'=1",
+        "index=main \\\\\" | delete | eval y=\"",
+        "index=main 'a\\' | delete | eval 'b'=1",
+        "index=main | foreach * [ custom_mutating_cmd ]",
+        "index=main \u{200B}earliest=0",
+    ];
+    for q in bypasses {
+        assert_spl_blocked(q);
+    }
+}

@@ -283,3 +283,71 @@ fn allows_legitimate_readonly_logql_and_promql_queries() {
     );
     assert!(validate_prom_range_window(base_s, base_s + 3600, 15).is_ok());
 }
+
+#[test]
+fn logql_and_promql_block_go_string_escape_wildcard_and_regex_bypasses() {
+    for bad_logql in [
+        r#"{job=~"\x2e\x2a"}"#,
+        r#"{job=~"\u002e\u002b"}"#,
+        r#"{job=~"\U0000002e\U0000002a"}"#,
+        r#"{job=~"\056\052"}"#,
+        r#"{job="\x20"}"#,
+        r#"{job="\u0020\t"}"#,
+        r#"{job="\x00"}"#,
+        r#"{job="\000"}"#,
+        r#"{job="\u200B"}"#,
+        r#"{job="\U000E0001"}"#,
+        r#"{app="nginx"} |~ "\x61\x7b100000\x7d""#,
+        r#"{app="nginx"} |~ "\u0061\u007b100000\u007d""#,
+        r#"{app="nginx", pod=~"\x61\x7b100000\x7d"}"#,
+        r#"{job="\xZZ"}"#,
+        r#"{job="\u123"}"#,
+        r#"{job="\378"}"#,
+        r#"{job="\xff"}"#,
+        r#"{job="\s"}"#,
+    ] {
+        assert_logql_blocked(bad_logql);
+    }
+
+    for bad_promql in [
+        r#"{job=~"\x2e\x2a"}"#,
+        r#"{__name__=~"\u002e\u002b"}"#,
+        r#"{job="\040"}"#,
+        r#"http_requests_total{path=~"\u0061\u007b100000\u007d"}"#,
+    ] {
+        assert_promql_blocked(bad_promql);
+    }
+
+    assert!(validate_readonly_logql(r#"{app="auth\x2dgw"} |= "401""#).is_ok());
+    assert!(validate_readonly_logql(r#"{app=~"caf\u00e9|bar"}"#).is_ok());
+    assert!(validate_readonly_promql(r#"up{job="api\x2d1"}"#).is_ok());
+}
+
+#[test]
+fn logql_and_promql_block_pipeline_eq_tilde_empty_match_and_escape_mutations() {
+    for bad_logql in [
+        r#"{app="nginx"} | json | path =~ "a{100000}""#,
+        r#"{app="nginx"} | logfmt | line =~ "(a{50}){50}""#,
+        r#"{app="nginx"} | json | path =~ "\x61\x7b100000\x7d""#,
+        r#"{app="nginx"} | json | path =~ "[unclosed""#,
+        r#"{job=~"a*"}"#,
+        r#"{job=~"(?:auth)?"}"#,
+        r#"{job=~"[a-z]{0,4}"}"#,
+        r#"{job="\xe2\x80\x8b"}"#,
+        r#"{job="\342\200\213"}"#,
+        r#"{job="\400"}"#,
+        r#"{job="\uD800"}"#,
+        r#"{job="\u0000"}"#,
+        r#"{job="\x1é"}"#,
+    ] {
+        assert_logql_blocked(bad_logql);
+    }
+
+    for bad_promql in [r#"{job=~"a*"}"#, r#"{__name__=~"(?:up)?", job!="x"}"#] {
+        assert_promql_blocked(bad_promql);
+    }
+
+    assert!(
+        validate_readonly_logql(r#"{app="nginx"} | json | path =~ "/api/v[12]/users""#).is_ok()
+    );
+}

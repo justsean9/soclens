@@ -6,8 +6,29 @@ use std::sync::LazyLock;
 const MAX_SPL_LOOKBACK_DAYS: u64 = 365;
 
 static INLINE_TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:^|[\s(,])(earliest|latest)\s*=\s*("[^"]*"|'[^']*'|[^\s),|\]]+)"#).unwrap()
+    Regex::new(r#"(?i)(earliest|latest)\s*=\s*("[^"]*"|'[^']*'|[^\s),|\]]*)"#).unwrap()
 });
+
+pub(super) fn is_time_boundary(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '(' | ',' | ')' | ']' | '"' | '\'' | '`')
+}
+
+pub(super) fn has_trailing_time_key(cur: &str) -> bool {
+    let trimmed = cur.trim_end();
+    let Some(before_eq) = trimmed.strip_suffix('=') else {
+        return false;
+    };
+    let head = before_eq.trim_end();
+    let lower = head.to_ascii_lowercase();
+    for kw in ["earliest", "latest"] {
+        if let Some(prefix) = lower.strip_suffix(kw) {
+            if prefix.chars().next_back().is_none_or(is_time_boundary) {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 fn is_valid_snap_unit(snap: &str) -> bool {
     matches!(
@@ -212,6 +233,14 @@ pub fn validate_spl_time_bound(raw: &str, label: &str) -> Result<String, GuardEr
 
 pub(super) fn validate_inline_time_modifiers(stage: &str) -> Result<(), GuardError> {
     for cap in INLINE_TIME_RE.captures_iter(stage) {
+        let full = cap.get(0).unwrap();
+        if !stage[..full.start()]
+            .chars()
+            .next_back()
+            .is_none_or(is_time_boundary)
+        {
+            continue;
+        }
         let label = cap.get(1).map(|m| m.as_str()).unwrap_or("earliest");
         let val = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         validate_spl_time_bound(val, label)?;

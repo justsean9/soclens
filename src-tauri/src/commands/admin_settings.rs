@@ -3,8 +3,8 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, redacted_audit_log, refresh_active_db_admin_rows, require_admin,
-    resolve_verified_identity,
+    is_caller_admin, policy_key_aliases, redacted_audit_log, refresh_active_db_admin_rows,
+    require_admin, resolve_verified_identity,
 };
 use crate::commands::settings_store_guard::{
     build_locked_value_map, canonicalize_profile_map, effective_values_for_diff,
@@ -13,7 +13,7 @@ use crate::commands::settings_store_guard::{
     webhook_mutates_db_locked_targets,
 };
 use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
-use crate::hydration::rehydrate_state_from_storage;
+use crate::hydration::{rehydrate_state_from_storage, rehydrate_state_from_storage_with_cleared};
 use crate::hydration_commit::{
     commit_profile_runtime_state, load_runtime_kv_overrides, resolve_vault_baseline,
     RuntimeCommitInputs,
@@ -180,7 +180,21 @@ pub async fn delete_admin_controlled_setting_inner(
     .map_err(|e| e.to_string())?;
 
     if target_profile == active_profile || target_profile == "default" {
-        rehydrate_state_from_storage(state, &state.storage, Some(&active_profile), false).await?;
+        let mut cleared_keys = vec![clean_key.clone()];
+        for alias in policy_key_aliases(&clean_key) {
+            let alias_lc = alias.to_ascii_lowercase();
+            if !cleared_keys.contains(&alias_lc) {
+                cleared_keys.push(alias_lc);
+            }
+        }
+        rehydrate_state_from_storage_with_cleared(
+            state,
+            &state.storage,
+            Some(&active_profile),
+            false,
+            &cleared_keys,
+        )
+        .await?;
         let still_has_pam_ref = {
             let rows = state
                 .db_admin_rows

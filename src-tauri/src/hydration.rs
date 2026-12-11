@@ -816,3 +816,22 @@ pub async fn rehydrate_state_from_storage(
     )
     .await
 }
+
+/// Re-hydrate runtime state while passing explicit `cleared_keys` (for admin setting deletion)
+/// so removing the last DB-controlled setting still clears stale in-memory values.
+pub async fn rehydrate_state_from_storage_with_cleared(
+    state: &AppState,
+    storage: &StorageEngine,
+    profile_override: Option<&str>,
+    reload_local_file: bool,
+    cleared_keys: &[String],
+) -> Result<(), String> {
+    crate::hydration_commit::rehydrate_state_from_storage_with_cleared_impl(
+        state,
+        storage,
+        profile_override,
+        reload_local_file,
+        cleared_keys,
+    )
+    .await
+}

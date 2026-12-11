@@ -31,6 +31,8 @@ pub mod settings_db;
 pub mod settings_store;
 pub(crate) mod settings_store_guard;
 pub(crate) mod settings_validation;
+pub mod sigma_studio;
+mod sigma_studio_config;
 pub mod splunk_owner;
 pub mod studios;
 pub mod studios_knowledge;
@@ -90,6 +92,8 @@ mod security_hardening_tests;
 mod security_hardening_tests_extra;
 #[cfg(test)]
 mod servicenow_tests;
+#[cfg(test)]
+mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
 #[cfg(test)]

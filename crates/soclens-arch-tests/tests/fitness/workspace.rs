@@ -4,6 +4,7 @@ use crate::common::{
 };
 use regex::Regex;
 use soclens_connectors::http_client::{build_http_client, HttpClientConfig, HttpClientOptions};
+use soclens_connectors::sigma_validation::{LokiValidationConfig, SplunkValidationConfig};
 use soclens_connectors::splunk::SplunkConnector;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::ConnectorSettings;
@@ -80,6 +81,8 @@ fn splunk_verify_ssl_defaults_true() {
         );
     }
     assert!(SplunkConnector::default().verify_ssl);
+    assert!(SplunkValidationConfig::default().verify_ssl);
+    assert!(LokiValidationConfig::default().verify_ssl);
     assert!(ConnectorSettings::default().splunk_verify_ssl);
     assert!(ConnectorSettings::default().s1_verify_ssl);
     assert!(HttpClientConfig::default().verify_ssl);
