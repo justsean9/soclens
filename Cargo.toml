@@ -4,6 +4,7 @@ members = [
     "crates/soclens-core",
     "crates/soclens-storage",
     "crates/soclens-sigma",
+    "crates/sigma-studio",
     "crates/soclens-secrets",
     "crates/soclens-connectors",
     "crates/soclens-ai",
