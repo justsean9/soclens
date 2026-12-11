@@ -312,7 +312,15 @@ export function QueueHeaderBar({
             )}
           </div>
 
-          <Button type="button" variant="outline" size="xs" className="sl-win98-btn" disabled={syncing} onClick={onRefreshQueue}>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="sl-win98-btn"
+            disabled={syncing}
+            onClick={onRefreshQueue}
+            title="Reload Queue alerts from configured connectors"
+          >
             <RefreshCw className={cn("h-3 w-3", syncing && "animate-spin")} />{syncing ? "Syncing..." : "Refresh Queue"}
           </Button>
           <Button

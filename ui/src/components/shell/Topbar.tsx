@@ -1,56 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { KeyRound, Minus, Plus, RefreshCw, RotateCcw, ShieldAlert, Square, ZoomIn } from "lucide-react";
 import {
-  DEFAULT_TEXT_SCALE,
-  DEFAULT_UI_ZOOM,
-  formatZoomPercent,
-  stepUiZoom,
-  TEXT_SCALE_PRESETS,
-  UI_ZOOM_STEPS,
-} from "../../lib/uiZoom";
+  ChevronDown, Clock, Keyboard, PanelLeft, PanelTop,
+  Search, Settings, Shield, ShieldAlert, User,
+} from "lucide-react";
 import { cn } from "../../lib/utils";
-import type {
-  ActiveRunInfo,
-  AnalystIdentity,
-  FocusedQueueContext,
-  UiBranding,
-  ViewId,
-  WorkspaceProfile,
-} from "../../types";
+import type { ActiveRunInfo, AnalystIdentity, FocusedQueueContext, UiBranding, ViewId } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../ui/dialog";
-import { Input } from "../ui/input";
+import { ActiveRunsPopover } from "./ActiveRunsPopover";
 
-interface Props {
+export interface TopbarProps {
   activeView: ViewId;
   navLayout: "horizontal" | "vertical";
   verticalNavOpen: boolean;
   branding: UiBranding;
-  workspace: WorkspaceProfile;
   identity: AnalystIdentity;
-  timezone: string;
+  roleLabel?: string;
   queueCount: number;
   pendingKnowledgeCount: number;
   isAdmin?: boolean;
   killSwitchEngaged: boolean;
+  canToggleKillSwitch?: boolean;
   activeRuns: ActiveRunInfo[];
-  keysConfigured: boolean;
-  configuredSecretsCount?: number | null;
-  keysTooltip?: string;
-  refreshing?: boolean;
-  uiZoom?: number;
-  textScale?: number;
-  onChangeUiZoom?: (zoom: number) => void;
-  onChangeTextScale?: (scale: number) => void;
-  onResetDisplayScale?: () => void;
   focusedQueueContext?: FocusedQueueContext | null;
   onReturnToQueue?: () => void;
   onSelectView: (v: ViewId) => void;
@@ -61,9 +32,8 @@ interface Props {
   onJumpToRun?: (run: ActiveRunInfo) => void;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
-  onRefresh: () => void;
-  onSaveAnalystId: (analystId: string) => void;
-  onSaveTimezone: (tz: string) => void;
+  onOpenAnalystDialog: () => void;
+  onOpenTimezoneDialog: () => void;
 }
 
 const VIEW_LABELS: Record<ViewId, string> = {
@@ -80,23 +50,14 @@ export function Topbar({
   navLayout,
   verticalNavOpen,
   branding,
-  workspace,
   identity,
-  timezone,
+  roleLabel,
   queueCount,
   pendingKnowledgeCount,
-  isAdmin = false,
+  isAdmin = true,
   killSwitchEngaged,
+  canToggleKillSwitch = true,
   activeRuns,
-  keysConfigured,
-  configuredSecretsCount,
-  keysTooltip,
-  refreshing = false,
-  uiZoom = DEFAULT_UI_ZOOM,
-  textScale = DEFAULT_TEXT_SCALE,
-  onChangeUiZoom,
-  onChangeTextScale,
-  onResetDisplayScale,
   focusedQueueContext = null,
   onReturnToQueue,
   onSelectView,
@@ -107,28 +68,18 @@ export function Topbar({
   onJumpToRun,
   onOpenCommandPalette,
   onOpenShortcuts,
-  onRefresh,
-  onSaveAnalystId,
-  onSaveTimezone,
-}: Props) {
-  const [now, setNow] = useState(() => new Date());
-  const [analystOpen, setAnalystOpen] = useState(false);
-  const [analystInput, setAnalystInput] = useState(identity.analyst_id);
-  const [tzOpen, setTzOpen] = useState(false);
-  const [tzInput, setTzInput] = useState(timezone);
+  onOpenAnalystDialog,
+  onOpenTimezoneDialog,
+}: TopbarProps) {
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
-  const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
-  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const aiPopoverRef = useRef<HTMLDivElement | null>(null);
-  const displayPopoverRef = useRef<HTMLDivElement | null>(null);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const verticalNavRef = useRef<HTMLDivElement | null>(null);
+  const verticalMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  useEffect(() => setAnalystInput(identity.analyst_id), [identity.analyst_id]);
-  useEffect(() => setTzInput(timezone), [timezone]);
   useEffect(() => {
     if (activeRuns.length === 0) {
       setAiPopoverOpen(false);
@@ -136,23 +87,38 @@ export function Topbar({
   }, [activeRuns.length]);
 
   useEffect(() => {
-    if (!aiPopoverOpen && !displayPopoverOpen) return;
+    if (!userMenuOpen) return;
+    const first = userMenuPanelRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    first?.focus();
+  }, [userMenuOpen]);
+
+  useEffect(() => {
+    if (!aiPopoverOpen && !userMenuOpen && !verticalNavOpen) return;
     function onDocClick(e: MouseEvent) {
-      if (aiPopoverOpen && aiPopoverRef.current && !aiPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (aiPopoverOpen && aiPopoverRef.current && !aiPopoverRef.current.contains(target)) {
         setAiPopoverOpen(false);
       }
+      if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setUserMenuOpen(false);
+      }
       if (
-        displayPopoverOpen &&
-        displayPopoverRef.current &&
-        !displayPopoverRef.current.contains(e.target as Node)
+        verticalNavOpen &&
+        verticalNavRef.current &&
+        !verticalNavRef.current.contains(target) &&
+        !verticalMenuBtnRef.current?.contains(target)
       ) {
-        setDisplayPopoverOpen(false);
+        onToggleVerticalMenu();
       }
     }
     function onDocKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        e.stopPropagation();
+        const restoreUserFocus = userMenuOpen;
         setAiPopoverOpen(false);
-        setDisplayPopoverOpen(false);
+        setUserMenuOpen(false);
+        if (verticalNavOpen) onToggleVerticalMenu();
+        if (restoreUserFocus) userMenuTriggerRef.current?.focus();
       }
     }
     document.addEventListener("mousedown", onDocClick);
@@ -161,24 +127,31 @@ export function Topbar({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onDocKey);
     };
-  }, [aiPopoverOpen, displayPopoverOpen]);
+  }, [aiPopoverOpen, userMenuOpen, verticalNavOpen, onToggleVerticalMenu]);
 
-  let formattedTime = now.toLocaleTimeString();
-  let tzAbbr = timezone;
-  try {
-    formattedTime = now.toLocaleTimeString("en-US", {
-      timeZone: timezone === "local" ? undefined : timezone,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: timezone === "local" ? undefined : timezone,
-      timeZoneName: "short",
-    }).formatToParts(now);
-    tzAbbr = parts.find((p) => p.type === "timeZoneName")?.value ?? timezone;
-  } catch {
-    tzAbbr = "UTC";
+  function handleUserMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key === "Tab") {
+      setUserMenuOpen(false);
+      return;
+    }
+    const items = Array.from(
+      userMenuPanelRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
   }
 
   const navItems: {
@@ -208,6 +181,8 @@ export function Topbar({
     },
   ];
 
+  const userBadgeText = roleLabel || (identity.source === "manual" ? "MANUAL" : "AUTO");
+
   const renderNavButtons = () =>
     navItems.map((item) => {
       const active = activeView === item.id;
@@ -217,10 +192,11 @@ export function Topbar({
           type="button"
           onClick={() => onSelectView(item.id)}
           title={`${item.label} (${item.shortcut})`}
+          aria-current={active ? "page" : undefined}
           className={cn(
-            "sl-nav-tab inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors",
+            "sl-nav-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium transition-colors",
             active
-              ? "active border-accent-brand bg-accent-active text-bright shadow-sm"
+              ? "active border-accent-brand/80 bg-accent-active font-semibold text-bright"
               : "border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-bright",
           )}
         >
@@ -237,62 +213,71 @@ export function Topbar({
       );
     });
 
-  async function handleStopClick(runId: string) {
-    setStoppingRunId(runId);
-    try {
-      await onStopRun(runId);
-    } finally {
-      setStoppingRunId((prev) => (prev === runId ? null : prev));
-    }
-  }
+  const anyMenuOpen = aiPopoverOpen || userMenuOpen || verticalNavOpen;
 
   return (
-    <header className="sl-topbar relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2">
+    <header
+      className={cn(
+        "sl-topbar relative flex h-11 min-h-[40px] max-h-[44px] flex-nowrap items-center justify-between gap-2 border-b border-border bg-header px-3",
+        anyMenuOpen ? "z-[45]" : "z-30",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2">
         {navLayout === "vertical" && (
-          <Button variant="secondary" size="xs" className="sl-win98-btn" onClick={onToggleVerticalMenu}>
+          <Button
+            ref={verticalMenuBtnRef}
+            type="button"
+            variant="secondary"
+            size="xs"
+            aria-expanded={verticalNavOpen}
+            aria-controls="topbarVerticalNav"
+            className="sl-win98-btn shrink-0"
+            onClick={onToggleVerticalMenu}
+          >
             Menu
           </Button>
         )}
 
-        <div className="flex items-center gap-2">
-          <span className="sl-btn-primary flex h-6 w-6 items-center justify-center rounded-md border border-primary-border bg-primary text-[11px] font-bold text-primary-foreground">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="sl-btn-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-primary-border bg-primary text-[11px] font-bold text-primary-foreground">
             {branding.logo_text || "SL"}
           </span>
-          <span className="sl-brand-title text-sm font-bold tracking-tight text-bright">
+          <span className="sl-brand-title whitespace-nowrap text-sm font-bold tracking-tight text-bright">
             {branding.app_title || "SOCLens"}
           </span>
-          <Badge variant="meta" className="font-mono text-[10px]">
-            v4.0
-          </Badge>
-          <Badge
-            variant="meta"
-            className="font-mono text-[10px]"
-            title="Active Profile and Storage"
-          >
-            {workspace.slug} • {workspace.backend}
-          </Badge>
+
           {branding.banner_text && (
-            <Badge variant="cyan" className="sl-pill text-[10px]">
+            <Badge
+              variant="cyan"
+              className="sl-pill max-w-[140px] truncate text-[10px]"
+              title={branding.banner_text}
+            >
               {branding.banner_text}
             </Badge>
           )}
           {navLayout === "vertical" && (
-            <Badge variant="default" className="sl-pill text-[10px]">
+            <Badge variant="default" className="sl-pill shrink-0 text-[10px]">
               {VIEW_LABELS[activeView]}
             </Badge>
           )}
         </div>
 
         {navLayout === "horizontal" && (
-          <nav aria-label="Primary Views" className="flex flex-wrap items-center gap-1 pl-1">
+          <nav
+            aria-label="Primary Views"
+            className="sl-scroll-thin flex min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto pl-1"
+          >
             {renderNavButtons()}
           </nav>
         )}
 
         {activeView === "free-chat" && focusedQueueContext && (
-          <div className="flex items-center gap-1.5 pl-1">
-            <Badge variant="warn" className="sl-pill max-w-[220px] truncate font-mono text-[10px]">
+          <div className="flex min-w-0 shrink items-center gap-1.5 pl-1">
+            <Badge
+              variant="warn"
+              className="sl-pill max-w-[160px] truncate font-mono text-[10px]"
+              title={`Queue · ${focusedQueueContext.externalId ?? focusedQueueContext.title}`}
+            >
               Queue · {focusedQueueContext.externalId ?? focusedQueueContext.title}
             </Badge>
             {onReturnToQueue && (
@@ -300,7 +285,7 @@ export function Topbar({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="sl-win98-btn"
+                className="sl-win98-btn shrink-0 whitespace-nowrap"
                 onClick={onReturnToQueue}
               >
                 ← Back to Queue
@@ -311,369 +296,199 @@ export function Topbar({
       </div>
 
       {navLayout === "vertical" && verticalNavOpen && (
-        <nav
-          aria-label="Primary Views"
-          className="sl-popover absolute left-3 top-12 z-40 flex w-64 flex-col gap-1 rounded-lg border border-border-strong bg-popover p-2 shadow-2xl"
-        >
-          {renderNavButtons()}
-        </nav>
+        <div ref={verticalNavRef} className="absolute left-3 top-11 z-40">
+          <nav
+            id="topbarVerticalNav"
+            aria-label="Primary Views"
+            className="sl-popover flex w-64 flex-col gap-1 rounded-lg border border-border-strong bg-popover p-2 shadow-2xl"
+          >
+            {renderNavButtons()}
+          </nav>
+        </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="sl-win98-btn sl-cmd-trigger h-7 shrink-0 gap-1.5 border-border-strong/80 bg-deep/75 px-2 text-foreground hover:border-border-strong hover:text-bright"
+          onClick={onOpenCommandPalette}
+          title="Open Command Palette (Ctrl/Cmd+K)"
+        >
+          <Search className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <kbd className="font-mono text-[10.5px] font-semibold leading-none">⌘K</kbd>
+        </Button>
+
         {activeRuns.length > 0 && (
           <div className="relative" ref={aiPopoverRef}>
             <Button
+              type="button"
               variant="cyan"
               size="xs"
-              className="sl-win98-btn"
+              className="sl-win98-btn h-7 shrink-0"
               aria-expanded={aiPopoverOpen}
               aria-controls="topbarActiveAiPopover"
-              onClick={() => setAiPopoverOpen((prev) => !prev)}
+              onClick={() => {
+                setUserMenuOpen(false);
+                setAiPopoverOpen((prev) => !prev);
+              }}
               title="Active AI sessions — click to open or stop"
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />
-              AI Active ({activeRuns.length})
+              <span>AI Active ({activeRuns.length})</span>
             </Button>
 
             {aiPopoverOpen && (
-              <div
+              <ActiveRunsPopover
                 id="topbarActiveAiPopover"
-                role="dialog"
-                aria-label="Active AI Sessions"
-                className="sl-popover absolute right-0 top-full z-50 mt-1.5 flex w-80 max-w-[calc(100vw-24px)] flex-col gap-2 rounded-lg border border-cyan/60 bg-popover p-2.5 shadow-2xl"
-              >
-                <div className="flex items-center justify-between text-[11.5px] font-bold text-bright">
-                  <span>Running AI Sessions ({activeRuns.length})</span>
-                  <span className="font-mono text-[10px] text-dim">Native IPC</span>
-                </div>
-                <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
-                  {activeRuns.map((run) => {
-                    const isStopping = stoppingRunId === run.run_id;
-                    const scopeLabel = run.scope_type === "queue" ? "Queue" : "Hunt";
-                    return (
-                      <div
-                        key={run.run_id}
-                        className="flex flex-col gap-1.5 rounded border border-border bg-deep p-2"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <strong className="truncate text-bright">
-                            {scopeLabel}: {run.scope_id}
-                          </strong>
-                          <span className="font-mono text-[10px] text-cyan-bright">
-                            {run.analyst}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] text-dim">
-                            {run.run_id.slice(0, 12)}
-                            {run.sub_id && run.sub_id !== "default" ? ` • ${run.sub_id}` : ""}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <Button
-                              variant="cyan"
-                              size="xs"
-                              onClick={() => {
-                                setAiPopoverOpen(false);
-                                if (onJumpToRun) {
-                                  onJumpToRun(run);
-                                } else {
-                                  onSelectView(run.scope_type === "queue" ? "queue-chat" : "free-chat");
-                                }
-                              }}
-                            >
-                              Open →
-                            </Button>
-                            <Button
-                              variant="destructive"
-                              size="xs"
-                              className="sl-btn-danger"
-                              disabled={isStopping}
-                              onClick={() => void handleStopClick(run.run_id)}
-                            >
-                              <Square className="h-2.5 w-2.5 fill-current" />
-                              {isStopping ? "Stopping…" : "Stop"}
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+                activeRuns={activeRuns}
+                direction="down"
+                align="right"
+                onClose={() => setAiPopoverOpen(false)}
+                onStopRun={onStopRun}
+                onJumpToRun={onJumpToRun}
+                onSelectView={onSelectView}
+              />
             )}
           </div>
         )}
 
-        <Button
-          variant="outline"
-          size="xs"
-          className={cn(
-            "sl-win98-btn",
-            keysConfigured ? "border-ok/50 text-ok-bright" : "border-warn/60 text-warn-bright",
-          )}
-          onClick={() => onSelectView("settings")}
-          title={keysTooltip || "API Keys & Vault status — click to configure in User Settings (Alt+3)"}
-        >
-          <KeyRound className="h-3 w-3" />
-          <span>
-            {keysConfigured
-              ? configuredSecretsCount !== null && configuredSecretsCount !== undefined
-                ? `Keys Ready (${configuredSecretsCount})`
-                : "Keys Ready"
-              : configuredSecretsCount === 0
-                ? "Keys Setup (0)"
-                : "Keys Setup"}
-          </span>
-        </Button>
-
-        <Button
-          variant="outline"
-          size="xs"
-          className="sl-win98-btn"
-          onClick={() => setAnalystOpen(true)}
-          title="Analyst identity — click to configure"
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-ok-bright" />
-          <span>Analyst: {identity.display_name}</span>
-          <Badge variant="subtle" className="ml-1 px-1 py-0 text-[9px]">
-            {identity.source === "manual" ? "MANUAL" : "AUTO"}
-          </Badge>
-        </Button>
-
-        <Button
-          variant="outline"
-          size="xs"
-          className="sl-win98-btn"
-          onClick={() => setTzOpen(true)}
-          title="Active display timezone — click to configure"
-        >
-          <span className="font-mono text-bright">{formattedTime}</span>
-          <span className="text-muted-foreground">{tzAbbr}</span>
-        </Button>
-
-        {isAdmin ? (
+        {killSwitchEngaged ? (
+          isAdmin && canToggleKillSwitch ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              className="sl-btn-danger h-7 shrink-0"
+              onClick={onToggleKillSwitch}
+              title="AI Kill Switch: ON — click to release"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>AI Kill Switch: ON</span>
+            </Button>
+          ) : (
+            <Badge
+              variant="destructive"
+              role="status"
+              className="sl-kill-switch-badge sl-pill sl-btn-danger h-7 shrink-0 gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-semibold"
+              title="AI Kill Switch is engaged by an administrator"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>AI Kill Switch: ON</span>
+            </Badge>
+          )
+        ) : isAdmin && canToggleKillSwitch ? (
           <Button
-            variant={killSwitchEngaged ? "destructive" : "secondary"}
+            type="button"
+            variant="secondary"
             size="xs"
-            className={
-              killSwitchEngaged
-                ? "sl-btn-danger"
-                : "sl-win98-btn border-border bg-bar text-muted-foreground hover:bg-hover hover:text-bright"
-            }
+            className="sl-win98-btn h-7 shrink-0 border-border bg-bar text-muted-foreground hover:bg-hover hover:text-bright"
             onClick={onToggleKillSwitch}
+            title="AI Kill Switch: OFF — click to engage"
           >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            {killSwitchEngaged ? "AI Kill Switch: ON" : "AI Kill Switch: OFF"}
+            <Shield className="h-3 w-3 shrink-0 text-warn-bright" aria-hidden="true" />
+            <span>AI Kill Switch: OFF</span>
           </Button>
-        ) : killSwitchEngaged ? (
-          <Badge
-            variant="destructive"
-            className="sl-kill-switch-badge gap-1 px-2 py-0.5 font-semibold"
-            title="AI Kill Switch is engaged by an administrator"
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            AI Kill Switch: ON
-          </Badge>
         ) : null}
 
-        <div className="relative" ref={displayPopoverRef}>
+        <div className="relative" ref={userMenuRef}>
           <Button
-            variant="outline"
+            ref={userMenuTriggerRef}
+            type="button"
+            variant="ghost"
             size="xs"
-            className="sl-win98-btn font-mono"
-            aria-expanded={displayPopoverOpen}
-            aria-controls="topbarDisplayPopover"
-            onClick={() => setDisplayPopoverOpen((prev) => !prev)}
-            title="Display zoom, text size & navigation layout (Ctrl/Cmd + +/-/0)"
+            className="sl-win98-btn h-7 shrink-0 gap-1.5 border-border-strong/70 px-2 text-foreground hover:border-border-strong hover:bg-accent hover:text-bright"
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            aria-controls="topbarUserMenu"
+            onClick={() => {
+              setAiPopoverOpen(false);
+              setUserMenuOpen((prev) => !prev);
+            }}
+            title={`Analyst: ${identity.display_name} (${identity.analyst_id})`}
           >
-            <ZoomIn className="h-3 w-3" />
-            <span>{formatZoomPercent(uiZoom)}</span>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok-bright" aria-hidden="true" />
+            <span className="max-w-[110px] truncate text-xs font-medium text-bright">
+              {identity.display_name}
+            </span>
+            <span className="mr-0.5 rounded border border-border/80 bg-bar px-1 py-px font-mono text-[9.5px] font-semibold uppercase tracking-wide text-foreground">
+              {userBadgeText}
+            </span>
+            <ChevronDown
+              className={cn(
+                "h-3 w-3 shrink-0 text-muted-foreground transition-transform",
+                userMenuOpen && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
           </Button>
 
-          {displayPopoverOpen && (
+          {userMenuOpen && (
             <div
-              id="topbarDisplayPopover"
-              role="dialog"
-              aria-label="Display & Zoom"
-              className="sl-popover absolute right-0 top-full z-50 mt-1.5 flex w-64 flex-col gap-2.5 rounded-lg border border-border-strong bg-popover p-3 shadow-2xl"
+              ref={userMenuPanelRef}
+              id="topbarUserMenu"
+              role="menu"
+              aria-label="Analyst menu"
+              onKeyDown={handleUserMenuKeyDown}
+              className="sl-popover absolute right-0 top-full z-50 mt-1.5 flex w-60 flex-col rounded-lg border border-border-strong bg-popover p-1.5 shadow-2xl"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-bright">Display &amp; Zoom</span>
+              <div className="border-b border-border px-2 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-bright">{identity.display_name}</span>
+                  <span className="shrink-0 rounded bg-bar px-1.5 py-0.5 font-mono text-[9px] uppercase text-muted-foreground">
+                    {identity.source}
+                  </span>
+                </div>
+                <div className="truncate font-mono text-[10.5px] text-dim">{identity.analyst_id}</div>
+              </div>
+
+              <div className="flex flex-col gap-0.5 py-1">
+                {[
+                  { label: "Analyst Identity...", icon: User, onClick: onOpenAnalystDialog },
+                  { label: "Display Timezone...", icon: Clock, onClick: onOpenTimezoneDialog },
+                  { label: "Keyboard Shortcuts", icon: Keyboard, kbd: "?", onClick: onOpenShortcuts },
+                  { label: "User Settings", icon: Settings, kbd: "Alt+3", onClick: () => onSelectView("settings") },
+                ].map(({ label, icon: Icon, kbd, onClick }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setUserMenuOpen(false); onClick(); }}
+                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{label}</span>
+                    </span>
+                    {kbd && (
+                      <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {kbd}
+                      </kbd>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              <div className="border-t border-border pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (onResetDisplayScale) {
-                      onResetDisplayScale();
-                    } else {
-                      onChangeUiZoom?.(DEFAULT_UI_ZOOM);
-                      onChangeTextScale?.(DEFAULT_TEXT_SCALE);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-bright"
+                  role="menuitem"
+                  onClick={() => { setUserMenuOpen(false); onToggleNavOrientation(); }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
                 >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  Reset
+                  {navLayout === "horizontal" ? (
+                    <PanelLeft className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  ) : (
+                    <PanelTop className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span>{navLayout === "horizontal" ? "Switch to Vertical Nav" : "Switch to Horizontal Nav"}</span>
                 </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-muted-foreground">UI Zoom</span>
-                <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, -1))}
-                    disabled={uiZoom <= UI_ZOOM_STEPS[0]}
-                    aria-label="Zoom out"
-                  >
-                    <Minus className="h-3 w-3" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="min-w-[48px] font-mono"
-                    onClick={() => onChangeUiZoom?.(DEFAULT_UI_ZOOM)}
-                  >
-                    {formatZoomPercent(uiZoom)}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, 1))}
-                    disabled={uiZoom >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]}
-                    aria-label="Zoom in"
-                  >
-                    <Plus className="h-3 w-3" />
-                  </Button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground">Text Size</span>
-                <div className="grid grid-cols-5 gap-1">
-                  {TEXT_SCALE_PRESETS.map((preset) => {
-                    const active = Math.abs(textScale - preset.scale) < 0.001;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onChangeTextScale?.(preset.scale)}
-                        title={`${preset.label} (${Math.round(preset.scale * 100)}%)`}
-                        className={cn(
-                          "rounded border py-1 text-center text-[10px] font-semibold transition-colors",
-                          active
-                            ? "border-accent-brand bg-accent-active text-bright"
-                            : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
-                        )}
-                      >
-                        {preset.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-border pt-2">
-                <span className="text-[11px] text-muted-foreground">Navigation</span>
-                <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant={navLayout === "horizontal" ? "default" : "outline"}
-                    size="xs"
-                    onClick={() => {
-                      if (navLayout !== "horizontal") onToggleNavOrientation();
-                    }}
-                  >
-                    Horizontal
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={navLayout === "vertical" ? "default" : "outline"}
-                    size="xs"
-                    onClick={() => {
-                      if (navLayout !== "vertical") onToggleNavOrientation();
-                    }}
-                  >
-                    Vertical
-                  </Button>
-                </div>
               </div>
             </div>
           )}
         </div>
-
-        <Button
-          variant="ghost"
-          size="xs"
-          className="sl-win98-btn"
-          onClick={onOpenCommandPalette}
-          title="Open Command Palette (Ctrl/Cmd+K)"
-        >
-          ⌘K
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          className="sl-win98-btn"
-          onClick={onOpenShortcuts}
-          title="Keyboard Shortcuts (?)"
-        >
-          ?
-        </Button>
-        <Button
-          variant="secondary"
-          size="xs"
-          className="sl-win98-btn"
-          disabled={refreshing}
-          onClick={onRefresh}
-          title="Re-hydrate DB settings and pull live alerts from configured connectors"
-        >
-          <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
-          {refreshing ? "Refreshing..." : "Refresh"}
-        </Button>
       </div>
-
-      <Dialog open={analystOpen} onOpenChange={setAnalystOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Analyst Identity</DialogTitle>
-            <DialogDescription>Source: {identity.source}</DialogDescription>
-          </DialogHeader>
-          <Input value={analystInput} onChange={(e) => setAnalystInput(e.target.value)} placeholder="Analyst ID..." />
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => { onSaveAnalystId(""); setAnalystOpen(false); }}>
-              Reset Auto
-            </Button>
-            <Button size="sm" className="sl-btn-primary" onClick={() => { onSaveAnalystId(analystInput.trim()); setAnalystOpen(false); }}>
-              Save ID
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={tzOpen} onOpenChange={setTzOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Display Timezone</DialogTitle>
-            <DialogDescription>Current: {timezone}</DialogDescription>
-          </DialogHeader>
-          <Input value={tzInput} onChange={(e) => setTzInput(e.target.value)} placeholder="America/New_York, UTC, local" />
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => { onSaveTimezone("America/New_York"); setTzOpen(false); }}>
-              US Eastern
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => { onSaveTimezone("UTC"); setTzOpen(false); }}>
-              UTC
-            </Button>
-            <Button size="sm" className="sl-btn-primary" onClick={() => { onSaveTimezone(tzInput.trim() || "America/New_York"); setTzOpen(false); }}>
-              Apply
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </header>
   );
 }

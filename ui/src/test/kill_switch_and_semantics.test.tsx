@@ -537,16 +537,13 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     const user = userEvent.setup();
     render(<App />);
 
-    const versionBadge = await screen.findByText("v4.0");
-    expect(versionBadge.className).toContain("sl-badge-meta");
-    expect(versionBadge.className).toContain("rounded-md");
-    expect(versionBadge.className).not.toContain("sl-pill");
-    expect(versionBadge.className).not.toContain("border-border-strong");
+    const versionPane = await screen.findByText("v4.0");
+    expect(versionPane.className).toContain("sl-status-pane");
+    expect(versionPane.className).not.toContain("sl-pill");
 
-    const workspaceBadge = screen.getByText("default • sqlite");
-    expect(workspaceBadge.className).toContain("sl-badge-meta");
-    expect(workspaceBadge.className).toContain("rounded-md");
-    expect(workspaceBadge.className).not.toContain("sl-pill");
+    const workspacePane = screen.getByText("default · sqlite").closest("span.sl-status-pane")!;
+    expect(workspacePane.className).toContain("sl-status-pane");
+    expect(workspacePane.className).not.toContain("sl-pill");
 
     // Navigate to Queue & Closeout
     await user.click(screen.getByText("Queue & Closeout"));
