@@ -43,6 +43,10 @@ apikey.key
 brands.csv
 watchlist.csv
 
+# Python
+__pycache__/
+*.py[cod]
+
 # OS / Editor
 .DS_Store
 Thumbs.db

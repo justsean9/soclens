@@ -1,6 +1,6 @@
 use super::handlers_external::{
     connector_http_options, filter_threats_for_tenant, infer_rf_entity_type, rf_connector,
-    s1_connector, splunk_connector,
+    splunk_connector,
 };
 use super::helpers::{
     arg_first_str, arg_limit, blocked_out, err_out, missing_arg_out, not_configured_out, ok_out,
@@ -11,7 +11,6 @@ use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
 use soclens_core::ioc::refang_text;
-use std::collections::HashMap;
 
 fn sanitize_spl_literal(raw: &str) -> String {
     raw.trim()
@@ -210,95 +209,6 @@ pub(crate) async fn execute_core_extra_tool(
                     )
                 }
                 Err(e) => err_out(format!("Recorded Future {tool_name} failed"), e),
-            }
-        }
-        "s1_list_threats" | "s1_list_cloud_alerts" | "s1_get_agent" | "s1_dv_query" => {
-            if tool_name == "s1_dv_query" {
-                let q = arg_first_str(args, &["query", "s1ql"]);
-                if q.is_empty() {
-                    return missing_arg_out(tool_name, "query");
-                }
-                if q.chars().any(char::is_control) {
-                    return blocked_out("Blocked invalid S1QL query", "control characters rejected");
-                }
-            }
-            if tool_name == "s1_get_agent" && arg_first_str(args, &["agent_id", "hostname"]).is_empty() {
-                return missing_arg_out(tool_name, "agent_id");
-            }
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let limit = arg_limit(args, 15);
-            match c
-                .fetch_threats_with_site_map_and_http_options(
-                    "ws_default",
-                    limit,
-                    &HashMap::new(),
-                    ca_bundle,
-                    https_proxy,
-                )
-                .await
-            {
-                Ok(raw) => {
-                    let items = filter_threats_for_tenant(raw, &params.tenant_id);
-                    ok_out(
-                        format!("SentinelOne {tool_name}: {} item(s)", items.len()),
-                        json!({ "count": items.len(), "items": items }),
-                    )
-                }
-                Err(e) => err_out(format!("SentinelOne {tool_name} failed"), e),
-            }
-        }
-        "s1_list_agents" => {
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let limit = arg_limit(args, 20);
-            match c.fetch_sites_with_http_options(limit, ca_bundle, https_proxy).await {
-                Ok(sites) => ok_out(
-                    format!("Listed {} SentinelOne site/agent group(s)", sites.len()),
-                    json!({ "count": sites.len(), "sites": sites }),
-                ),
-                Err(e) => err_out("SentinelOne list agents failed", e),
-            }
-        }
-        "s1_list_activities" => {
-            let Some(c) = s1_connector(params) else {
-                return not_configured_out("SentinelOne", "console URL and API token required");
-            };
-            let tid = arg_first_str(args, &["threat_id", "id"]);
-            if !tid.is_empty() {
-                match c
-                    .list_threat_notes_with_http_options(&tid, ca_bundle, https_proxy)
-                    .await
-                {
-                    Ok(notes) => ok_out(
-                        format!("Listed {} SentinelOne activity note(s)", notes.len()),
-                        json!({ "threat_id": tid, "activities": notes }),
-                    ),
-                    Err(e) => err_out("SentinelOne list activities failed", e),
-                }
-            } else {
-                let limit = arg_limit(args, 15);
-                match c
-                    .fetch_threats_with_site_map_and_http_options(
-                        "ws_default",
-                        limit,
-                        &HashMap::new(),
-                        ca_bundle,
-                        https_proxy,
-                    )
-                    .await
-                {
-                    Ok(raw) => {
-                        let items = filter_threats_for_tenant(raw, &params.tenant_id);
-                        ok_out(
-                            format!("Listed {} SentinelOne threat activity item(s)", items.len()),
-                            json!({ "count": items.len(), "activities": items }),
-                        )
-                    }
-                    Err(e) => err_out("SentinelOne list activities failed", e),
-                }
             }
         }
         other => err_out(format!("Unknown core tool `{other}`"), "not implemented"),

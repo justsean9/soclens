@@ -117,7 +117,7 @@ export function DatabaseSettingsSection({
   }
 
   return (
-    <Card className="sl-card space-y-3 p-4">
+    <Card className="sl-card space-y-3 border-border/60 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <strong className="text-xs text-bright">Database Engine &amp; PostgreSQL DSN</strong>
@@ -227,7 +227,7 @@ export function DatabaseSettingsSection({
           type="button"
           variant="default"
           size="sm"
-          disabled={applying}
+          disabled={applying || (backendLocked && dsnLocked)}
           onClick={() => void handleSaveAndApplyDsn()}
         >
           {applying ? "Applying..." : "Save & Apply DSN"}

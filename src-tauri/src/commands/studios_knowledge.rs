@@ -279,6 +279,118 @@ pub async fn add_knowledge_entry(
     .await
 }
 
+pub async fn update_knowledge_entry_inner(
+    state: &AppState,
+    id: String,
+    category: String,
+    title: String,
+    lesson: String,
+    tags: Vec<String>,
+) -> Result<SocLearningEntry, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let is_admin = is_caller_admin(state)?;
+    let clean_id = id.trim();
+    if clean_id.is_empty() {
+        return Err("Validation error: knowledge entry id cannot be empty.".into());
+    }
+    let existing = knowledge_repo::get_learning_by_id(&state.storage.pool, clean_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Not found: knowledge entry `{clean_id}` does not exist."))?;
+
+    let clean_title = redact_secrets(title.trim());
+    let clean_lesson = redact_secrets(lesson.trim());
+    if clean_title.is_empty() || clean_lesson.is_empty() {
+        return Err("Knowledge title and lesson cannot be empty.".into());
+    }
+    if contains_prompt_injection(&title)
+        || contains_prompt_injection(&lesson)
+        || contains_prompt_injection(&clean_title)
+        || contains_prompt_injection(&clean_lesson)
+    {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "knowledge_poisoning_blocked",
+                clean_id,
+                "blocked",
+                "Blocked prompt-injection pattern in knowledge entry edit",
+            ),
+        )
+        .await;
+        return Err(
+            "Security policy blocked knowledge update: prompt-injection pattern detected.".into(),
+        );
+    }
+
+    let clean_category = if category.trim().is_empty() {
+        existing.category.clone()
+    } else {
+        category.trim().to_string()
+    };
+    let mut clean_tags: Vec<String> = Vec::new();
+    for raw_tag in tags {
+        let t = redact_secrets(raw_tag.trim());
+        if !t.is_empty() && !clean_tags.contains(&t) {
+            clean_tags.push(t);
+        }
+    }
+    // Preserve fail-closed RBAC: non-admin edits to an approved entry re-stage it to pending.
+    let next_status = if !is_admin && existing.status.eq_ignore_ascii_case("approved") {
+        "pending".to_string()
+    } else {
+        existing.status.clone()
+    };
+
+    let updated = SocLearningEntry {
+        id: existing.id.clone(),
+        tenant_id: existing.tenant_id.clone(),
+        tenant_field: existing.tenant_field.clone(),
+        tenant_scope: existing.tenant_scope.clone(),
+        category: clean_category,
+        title: clean_title,
+        lesson: clean_lesson,
+        status: next_status.clone(),
+        source: existing.source.clone(),
+        tags: clean_tags,
+        created_at: existing.created_at,
+    };
+    knowledge_repo::upsert_learning(&state.storage.pool, &updated)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "knowledge_entry_updated",
+            &updated.id,
+            &next_status,
+            &format!(
+                "Updated knowledge entry `{}` for tenant `{}`",
+                updated.id, updated.tenant_id
+            ),
+        ),
+    )
+    .await;
+    state
+        .storage
+        .emit_sync("knowledge_updated", "knowledge", &updated.id, "default");
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn update_knowledge_entry(
+    state: State<'_, AppState>,
+    id: String,
+    category: String,
+    title: String,
+    lesson: String,
+    tags: Vec<String>,
+) -> Result<SocLearningEntry, String> {
+    update_knowledge_entry_inner(&state, id, category, title, lesson, tags).await
+}
+
 pub async fn commit_learning_proposals_inner(
     state: &AppState,
     message_id: String,

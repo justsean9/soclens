@@ -1,7 +1,115 @@
 import { Fragment, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
+import { cn } from "../../lib/utils";
 
-function renderInlineSegments(text: string): React.ReactNode[] {
+type VerdictTone = "danger" | "warn" | "ok" | "info";
+
+const VERDICT_HEADER_RE = /^(verdict|status|severity|disposition|risk|classification|state)$/i;
+const DANGER_VERDICT_RE =
+  /^(malicious|true\s+positive\b|tp\b|critical\b|high\b|compromised\b|confirmed\b|blocked\b|quarantined\b)/i;
+const WARN_VERDICT_RE =
+  /^(suspicious|in\s+progress|investigating|medium\b|escalated|pending|warning|undetermined|needs\s+review)/i;
+const OK_VERDICT_RE =
+  /^(benign|false\s+positive\b|fp\b|clean|safe|resolved|closed|mitigated|low\b|authorized)/i;
+const INFO_VERDICT_RE = /^(informational|info\b|new\b|open\b|assigned|triaged)/i;
+
+const COPYABLE_OBSERVABLE_RE =
+  /^(?:(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?::\d+)?|[A-Z]{2,6}-\d{2,}|(?:SIR|INC|RITM|CHG|TASK|CASE|ES-NOTABLE-)[A-Z0-9-]+|CVE-\d{4}-\d{4,}|[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/;
+
+function isCopyableObservable(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length >= 3 && trimmed.length <= 128 && COPYABLE_OBSERVABLE_RE.test(trimmed);
+}
+
+function resolveTableVerdict(
+  rawCell: string,
+  headerText?: string,
+): { label: string; tone: VerdictTone } | null {
+  const trimmed = rawCell.trim();
+  if (!trimmed || trimmed.includes("`") || trimmed.includes("](")) return null;
+  const unwrapped = trimmed.replace(/^\*\*(.+)\*\*$/, "$1").trim();
+  if (!unwrapped || unwrapped.length > 32) return null;
+
+  if (DANGER_VERDICT_RE.test(unwrapped)) {
+    return { label: unwrapped, tone: "danger" };
+  }
+  if (WARN_VERDICT_RE.test(unwrapped)) {
+    return { label: unwrapped, tone: "warn" };
+  }
+  if (OK_VERDICT_RE.test(unwrapped)) {
+    return { label: unwrapped, tone: "ok" };
+  }
+  if (headerText && VERDICT_HEADER_RE.test(headerText.trim()) && INFO_VERDICT_RE.test(unwrapped)) {
+    return { label: unwrapped, tone: "info" };
+  }
+  return null;
+}
+
+const VERDICT_TONE_STYLES: Record<VerdictTone, { pill: string; dot: string }> = {
+  danger: {
+    pill: "border-destructive/35 bg-destructive-bg text-destructive-bright",
+    dot: "bg-destructive",
+  },
+  warn: {
+    pill: "border-warn/35 bg-warn-bg text-warn-bright",
+    dot: "bg-warn",
+  },
+  ok: {
+    pill: "border-ok/35 bg-ok-bg text-ok-bright",
+    dot: "bg-ok",
+  },
+  info: {
+    pill: "border-cyan/35 bg-cyan-bg text-cyan-bright",
+    dot: "bg-cyan",
+  },
+};
+
+function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean }) {
+  const [copied, setCopied] = useState(false);
+
+  function handleCopy(e: React.MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    void navigator.clipboard?.writeText(value);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  }
+
+  return (
+    <span
+      data-code-chip={inTable ? "table" : "inline"}
+      className={cn(
+        "group/chip inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono transition-colors",
+        inTable
+          ? "bg-accent/45 text-[0.86em] text-cyan-bright hover:bg-accent/75"
+          : "border border-border/60 bg-deep/80 text-[0.88em] text-cyan-bright hover:border-border-strong",
+      )}
+    >
+      <code className="break-all">{value}</code>
+      <button
+        type="button"
+        aria-label={`Copy ${value}`}
+        title={copied ? "Copied" : `Copy ${value}`}
+        onClick={handleCopy}
+        className={cn(
+          "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-dim transition-opacity hover:text-bright focus:opacity-100",
+          copied ? "opacity-100" : "opacity-0 group-hover/chip:opacity-100",
+        )}
+      >
+        {copied ? (
+          <Check className="h-2.5 w-2.5 text-ok-bright" />
+        ) : (
+          <Copy className="h-2.5 w-2.5" />
+        )}
+      </button>
+    </span>
+  );
+}
+
+function renderInlineSegments(
+  text: string,
+  opts: { inTable?: boolean } = {},
+): React.ReactNode[] {
+  const inTable = Boolean(opts.inTable);
   // Match inline code, links [label](target), bold **x**, strike ~~x~~, italic *x*
   const pattern = /(`[^`]+`|\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*)/g;
   const tokens = text.split(pattern);
@@ -9,12 +117,16 @@ function renderInlineSegments(text: string): React.ReactNode[] {
   return tokens.map((part, idx) => {
     if (!part) return null;
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      const value = part.slice(1, -1);
+      if (inTable || isCopyableObservable(value)) {
+        return <CopyableCodeChip key={idx} value={value} inTable={inTable} />;
+      }
       return (
         <code
           key={idx}
-          className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.88em] text-cyan-bright"
+          className="rounded border border-border/60 bg-deep/80 px-1.5 py-0.5 font-mono text-[0.88em] text-cyan-bright"
         >
-          {part.slice(1, -1)}
+          {value}
         </code>
       );
     }
@@ -66,7 +178,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }
 
   return (
-    <div className="my-2 max-w-full overflow-hidden rounded-lg border border-border bg-deep">
+    <div className="my-2.5 max-w-full overflow-hidden rounded-lg border border-border bg-deep">
       <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1 text-[10.5px]">
         <span className="font-mono uppercase tracking-wide text-dim">{lang || "code"}</span>
         <button
@@ -96,6 +208,26 @@ function isTableSeparator(line: string): boolean {
   if (!trimmed.includes("|") && !trimmed.includes("-")) return false;
   const cells = splitTableRow(trimmed);
   return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function renderTableCell(rawCell: string, headerText?: string): React.ReactNode {
+  const verdict = resolveTableVerdict(rawCell, headerText);
+  if (verdict) {
+    const style = VERDICT_TONE_STYLES[verdict.tone];
+    return (
+      <span
+        data-verdict-tone={verdict.tone}
+        className={cn(
+          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+          style.pill,
+        )}
+      >
+        <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
+        <span>{verdict.label}</span>
+      </span>
+    );
+  }
+  return renderInlineSegments(rawCell, { inTable: true });
 }
 
 function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
@@ -128,24 +260,24 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
       elements.push(
         <div
           key={`${keyPrefix}-tbl-${i}`}
-          className="my-2 max-w-full overflow-x-auto rounded-lg border border-border bg-deep/60"
+          className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-border/80 bg-deep/50"
         >
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="border-b border-border bg-bar/90 text-[11px] font-semibold text-bright">
+            <thead className="border-b border-border bg-bar/75 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
               <tr>
                 {headers.map((h, hi) => (
-                  <th key={hi} className="whitespace-nowrap px-3 py-1.5">
+                  <th key={hi} className="whitespace-nowrap px-3 py-2">
                     {renderInlineSegments(h)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
+            <tbody className="divide-y divide-border/50">
               {rows.map((row, ri) => (
-                <tr key={ri} className="hover:bg-accent/25">
-                  {headers.map((_, ci) => (
-                    <td key={ci} className="px-3 py-1.5 align-top text-foreground">
-                      {renderInlineSegments(row[ci] ?? "")}
+                <tr key={ri} className="transition-colors hover:bg-accent/20">
+                  {headers.map((header, ci) => (
+                    <td key={ci} className="px-3 py-2 align-middle text-foreground">
+                      {renderTableCell(row[ci] ?? "", header)}
                     </td>
                   ))}
                 </tr>

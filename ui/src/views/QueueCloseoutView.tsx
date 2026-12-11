@@ -749,77 +749,79 @@ export function QueueCloseoutView(
 
   return (
     <div className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-background">
-      <QueueHeaderBar
-        visibleCount={filtered.length} totalCount={items.length} presets={allPresets} activePresetId={activePresetId}
-        sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0} timeframe={timeframe}
-        customFrom={customFrom} customTo={customTo} search={search} tenantFilter={tenantFilter}
-        tenants={distinctTenants} severity={severity} lifecycle={lifecycle} verdictFilter={verdictFilter}
-        syncing={syncing} triagingCount={activeTriagingIds.size} visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
-        autoAdvance={prefs.autoAdvanceOnClose} copilotOpen={externalCopilotVisible} copilotMode={effectiveCopilotMode}
-        searchInputRef={searchInputRef}
-        onSelectPreset={(id) => { setActivePresetId((c) => (c === id ? "" : id)); setLifecycle("ALL"); setSeverity("ALL"); }}
-        onSaveCurrentPreset={(label) => {
-          const custom: QueuePreset = {
-            id: `custom_${Date.now()}`, label, builtin: false,
-            severities: severity !== "ALL" ? [severity.toLowerCase()] : undefined,
-            statuses: lifecycle === "OPEN" ? ["new", "in_progress", "pending"] : lifecycle === "CLOSED" ? ["closed", "resolved"] : undefined,
-            sources: disabledSources.size > 0 ? dynamicSources.filter((s) => s.enabled).map((s) => s.id) : undefined,
-          };
-          updatePrefs({ customPresets: [...(prefs.customPresets ?? []), custom] }); setActivePresetId(custom.id);
-        }}
-        onDeleteCustomPreset={(id) => {
-          updatePrefs({ customPresets: (prefs.customPresets ?? []).filter((p) => p.id !== id) });
-          if (activePresetId === id) setActivePresetId("");
-        }}
-        onToggleSource={(id) => setDisabledSources((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
-        onEnableAllSources={() => setDisabledSources(new Set())}
-        onTimeframeChange={setTimeframe} onCustomFromChange={setCustomFrom} onCustomToChange={setCustomTo}
-        onSearchChange={setSearch} onTenantFilterChange={setTenantFilter}
-        onSeverityChange={(v) => { setSeverity(v); setActivePresetId(""); }}
-        onLifecycleChange={(v) => { setLifecycle(v); setActivePresetId(""); }}
-        onVerdictFilterChange={setVerdictFilter}
-        onToggleColumn={(col) => updatePrefs({ visibleCols: { ...visibleCols, [col]: !visibleCols[col] } })}
-        onMoveColumn={handleMoveColumn}
-        onResetColumns={() => updatePrefs({ visibleCols: { ...DEFAULT_VISIBLE_COLS }, columnOrder: [...DEFAULT_QUEUE_COLUMN_ORDER] })}
-        onDensityChange={(d) => updatePrefs({ density: d })}
-        onToggleAutoAdvance={() => updatePrefs({ autoAdvanceOnClose: !prefs.autoAdvanceOnClose })}
-        onToggleCopilot={handleToggleCopilot}
-        onRefreshQueue={() => void handleRefreshQueue()}
-        onResetFilters={() => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); }}
-      />
-
-      {syncFeedback && (
-        <div role={syncFeedback.isError ? "alert" : "status"}
-          className={cn("flex items-center justify-between gap-2 border-b px-3.5 py-1.5 text-xs", syncFeedback.isError ? "border-destructive/60 bg-destructive-bg text-destructive-bright" : "border-border bg-bar text-foreground")}>
-          <span className="truncate">{syncFeedback.text}</span>
-          <Button type="button" variant="ghost" size="xs" onClick={() => setSyncFeedback(null)}>Dismiss</Button>
-        </div>
-      )}
-
       <div ref={workbenchRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         {!inspectorExpanded && (
-          <QueueTable
-            items={filtered} totalItemCount={items.length} selectedAlert={selectedAlert}
-            checkedIds={checkedIds} checkedAlerts={checkedAlerts} providers={providers}
-            visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
-            sortKey={sortKey} sortDir={sortDir} syncing={syncing} triagingAlertIds={activeTriagingIds} paneWidth={queuePaneWidth}
-            onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
-            onToggleAllVisible={() => setCheckedIds(filtered.every((f) => checkedIds.has(f.id)) ? new Set() : new Set(filtered.map((f) => f.id)))}
-            onClearChecked={() => setCheckedIds(new Set())}
-            onSort={(k) => { if (sortKey === k) setSortDir((d) => (d === "asc" ? "desc" : "asc")); else { setSortKey(k); setSortDir("desc"); } }}
-            onReorderColumn={handleReorderColumn}
-            onCorrelateSelected={handleCorrelateSelected} onOpenBulkCloseout={() => setCloseModalOpen(true)}
-            onBulkAssignToSelf={async () => {
-              let ok = 0; let lastErr = "";
-              for (const a of checkedAlerts) {
-                try { await onAssignToSelf(a.id); ok += 1; }
-                catch (err) { lastErr = String(err); }
-              }
-              if (lastErr) showToast(`Assigned ${ok}/${checkedAlerts.length} alert(s); error: ${lastErr}`, true);
-              else showToast(`Assigned ${ok} alert(s) to you.`);
-            }}
-            onRefreshQueue={() => void handleRefreshQueue()} onOpenView={onOpenView}
-          />
+          <div data-testid="queue-left-pane" className="flex min-h-0 min-w-[320px] flex-1 flex-col overflow-hidden">
+            <QueueHeaderBar
+              visibleCount={filtered.length} totalCount={items.length} presets={allPresets} activePresetId={activePresetId}
+              sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0} timeframe={timeframe}
+              customFrom={customFrom} customTo={customTo} search={search} tenantFilter={tenantFilter}
+              tenants={distinctTenants} severity={severity} lifecycle={lifecycle} verdictFilter={verdictFilter}
+              syncing={syncing} triagingCount={activeTriagingIds.size} visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
+              autoAdvance={prefs.autoAdvanceOnClose} copilotOpen={externalCopilotVisible} copilotMode={effectiveCopilotMode}
+              searchInputRef={searchInputRef}
+              onSelectPreset={(id) => { setActivePresetId((c) => (c === id ? "" : id)); setLifecycle("ALL"); setSeverity("ALL"); }}
+              onSaveCurrentPreset={(label) => {
+                const custom: QueuePreset = {
+                  id: `custom_${Date.now()}`, label, builtin: false,
+                  severities: severity !== "ALL" ? [severity.toLowerCase()] : undefined,
+                  statuses: lifecycle === "OPEN" ? ["new", "in_progress", "pending"] : lifecycle === "CLOSED" ? ["closed", "resolved"] : undefined,
+                  sources: disabledSources.size > 0 ? dynamicSources.filter((s) => s.enabled).map((s) => s.id) : undefined,
+                };
+                updatePrefs({ customPresets: [...(prefs.customPresets ?? []), custom] }); setActivePresetId(custom.id);
+              }}
+              onDeleteCustomPreset={(id) => {
+                updatePrefs({ customPresets: (prefs.customPresets ?? []).filter((p) => p.id !== id) });
+                if (activePresetId === id) setActivePresetId("");
+              }}
+              onToggleSource={(id) => setDisabledSources((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; })}
+              onEnableAllSources={() => setDisabledSources(new Set())}
+              onTimeframeChange={setTimeframe} onCustomFromChange={setCustomFrom} onCustomToChange={setCustomTo}
+              onSearchChange={setSearch} onTenantFilterChange={setTenantFilter}
+              onSeverityChange={(v) => { setSeverity(v); setActivePresetId(""); }}
+              onLifecycleChange={(v) => { setLifecycle(v); setActivePresetId(""); }}
+              onVerdictFilterChange={setVerdictFilter}
+              onToggleColumn={(col) => updatePrefs({ visibleCols: { ...visibleCols, [col]: !visibleCols[col] } })}
+              onMoveColumn={handleMoveColumn}
+              onResetColumns={() => updatePrefs({ visibleCols: { ...DEFAULT_VISIBLE_COLS }, columnOrder: [...DEFAULT_QUEUE_COLUMN_ORDER] })}
+              onDensityChange={(d) => updatePrefs({ density: d })}
+              onToggleAutoAdvance={() => updatePrefs({ autoAdvanceOnClose: !prefs.autoAdvanceOnClose })}
+              onToggleCopilot={handleToggleCopilot}
+              onRefreshQueue={() => void handleRefreshQueue()}
+              onResetFilters={() => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); }}
+            />
+
+            {syncFeedback && (
+              <div role={syncFeedback.isError ? "alert" : "status"}
+                className={cn("flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-xs", syncFeedback.isError ? "border-destructive/60 bg-destructive-bg text-destructive-bright" : "border-border bg-bar text-foreground")}>
+                <span className="truncate">{syncFeedback.text}</span>
+                <Button type="button" variant="ghost" size="xs" onClick={() => setSyncFeedback(null)}>Dismiss</Button>
+              </div>
+            )}
+
+            <QueueTable
+              items={filtered} totalItemCount={items.length} selectedAlert={selectedAlert}
+              checkedIds={checkedIds} checkedAlerts={checkedAlerts} providers={providers}
+              visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
+              sortKey={sortKey} sortDir={sortDir} syncing={syncing} triagingAlertIds={activeTriagingIds} paneWidth={queuePaneWidth}
+              onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
+              onToggleAllVisible={() => setCheckedIds(filtered.every((f) => checkedIds.has(f.id)) ? new Set() : new Set(filtered.map((f) => f.id)))}
+              onClearChecked={() => setCheckedIds(new Set())}
+              onSort={(k) => { if (sortKey === k) setSortDir((d) => (d === "asc" ? "desc" : "asc")); else { setSortKey(k); setSortDir("desc"); } }}
+              onReorderColumn={handleReorderColumn}
+              onCorrelateSelected={handleCorrelateSelected} onOpenBulkCloseout={() => setCloseModalOpen(true)}
+              onBulkAssignToSelf={async () => {
+                let ok = 0; let lastErr = "";
+                for (const a of checkedAlerts) {
+                  try { await onAssignToSelf(a.id); ok += 1; }
+                  catch (err) { lastErr = String(err); }
+                }
+                if (lastErr) showToast(`Assigned ${ok}/${checkedAlerts.length} alert(s); error: ${lastErr}`, true);
+                else showToast(`Assigned ${ok} alert(s) to you.`);
+              }}
+              onRefreshQueue={() => void handleRefreshQueue()} onOpenView={onOpenView}
+            />
+          </div>
         )}
 
         {selectedAlert && !inspectorExpanded && (
@@ -883,7 +885,7 @@ export function QueueCloseoutView(
         <div
           role={toastMsg.isError ? "alert" : "status"}
           className={cn(
-            "fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
+            "fixed bottom-9 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
             toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright",
           )}
         >

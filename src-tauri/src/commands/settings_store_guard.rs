@@ -1,0 +1,437 @@
+//! Canonical key normalization, locked-setting enforcement, and privileged-diff
+//! guards shared by `settings_store` and `settings_db`.
+
+use crate::commands::rbac::{
+    is_privileged_setting_key, is_secret_store_key, redacted_audit_log, secret_key_aliases,
+};
+use crate::hydration::{apply_effective_to_runtime, build_effective_profile};
+use crate::state::{
+    persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
+};
+use soclens_core::settings_specs::SETTING_SPECS;
+use soclens_core::{AppPreferences, ConnectorSettings};
+use soclens_storage::admin_settings_repo::{
+    load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
+};
+use soclens_storage::audit_repo;
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
+    "splunk_host",
+    "splunk_verify_ssl",
+    "ca_bundle",
+    "s1_console_url",
+    "s1_verify_ssl",
+    "rf_base_url",
+    "rf_llm_provider",
+    "rf_llm_model",
+    "rf_llm_base_url",
+    "ms_copilot_auth_mode",
+    "ms_copilot_tenant_id",
+    "ms_copilot_client_id",
+    "secret_provider",
+    "vault_url",
+    "onepassword_url",
+    "bitwarden_url",
+    "tss_url",
+    "akeyless_url",
+    "soclens_timezone",
+    "soclens_analyst_id",
+    "db_backend",
+    "db_dsn",
+    "postgres_url",
+];
+
+const EXTRA_RUNTIME_KEYS: &[&str] = &[
+    "splunk_es_default_owner",
+    "display_name",
+    "rf_user_account",
+    "token_expiry_warning_days",
+    "rf_portal_url",
+    "checkpoint_email_portal_url",
+    "knowbe4_phisher_portal_url",
+    "wazuh_allowed_active_response_commands",
+];
+
+/// Canonicalize all keys of a stored profile map to trimmed ASCII lowercase.
+pub(crate) fn canonicalize_profile_map(raw: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut entries: Vec<(&String, &String)> = raw.iter().collect();
+    entries.sort_by_key(|(a, _)| *a);
+    let mut out = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let val = v.trim().to_string();
+        if !val.is_empty() || !out.contains_key(&key) {
+            out.insert(key, val);
+        }
+    }
+    out
+}
+
+/// Canonicalize incoming setting updates to trimmed ASCII lowercase and fail closed on
+/// conflicting duplicate case-variant keys (e.g. `foo` and `FOO` with differing values).
+pub(crate) fn canonicalize_incoming_updates(
+    raw: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, String> {
+    let mut entries: Vec<(&String, &String)> = raw.iter().collect();
+    entries.sort_by_key(|(a, _)| *a);
+    let mut out: HashMap<String, String> = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let val = v.trim().to_string();
+        if let Some(prev) = out.get(&key) {
+            if prev != &val {
+                return Err(format!(
+                    "Validation error: conflicting duplicate setting key `{key}`."
+                ));
+            }
+        } else {
+            out.insert(key, val);
+        }
+    }
+    Ok(out)
+}
+
+/// Canonicalize `clear_keys` to deduplicated trimmed ASCII lowercase keys.
+pub(crate) fn canonicalize_clear_keys(keys: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        let key = k.trim().to_ascii_lowercase();
+        if !key.is_empty() && seen.insert(key.clone()) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+pub(crate) fn build_locked_value_map(
+    db_rows: &[AdminControlledSettingRow],
+) -> HashMap<String, String> {
+    let mut locked = HashMap::new();
+    for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
+        let key_lc = row.key.trim().to_ascii_lowercase();
+        if !key_lc.is_empty() {
+            let val = row.value_text.trim().to_string();
+            for alias in secret_key_aliases(&key_lc) {
+                locked
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert_with(|| val.clone());
+            }
+            locked.insert(key_lc, val);
+        }
+    }
+    locked
+}
+
+/// Merge a canonicalized profile map with live runtime `ConnectorSettings::custom_fields`
+/// so admin-configured privileged keys present only in runtime state are never silently lost.
+pub(crate) fn merge_runtime_baseline(
+    profile_map: &HashMap<String, String>,
+    runtime_settings: &ConnectorSettings,
+) -> HashMap<String, String> {
+    let mut out = canonicalize_profile_map(profile_map);
+    for (k, v) in canonicalize_profile_map(&runtime_settings.custom_fields) {
+        if !v.is_empty() {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+/// Compute the effective key/value map after applying `db_rows` over `local_map`.
+pub(crate) fn effective_values_for_diff(
+    local_map: &HashMap<String, String>,
+    db_rows: &[AdminControlledSettingRow],
+) -> HashMap<String, String> {
+    let empty = HashMap::new();
+    build_effective_profile(local_map, db_rows, &empty, &empty).values
+}
+
+pub(crate) fn map_privileged_differs(
+    current: &HashMap<String, String>,
+    incoming: &HashMap<String, String>,
+) -> bool {
+    let cur_canon = canonicalize_profile_map(current);
+    let inc_canon = canonicalize_profile_map(incoming);
+    let mut keys: HashSet<&str> = HashSet::new();
+    for k in cur_canon.keys().chain(inc_canon.keys()) {
+        if is_privileged_setting_key(k) {
+            keys.insert(k.as_str());
+        }
+    }
+    for k in keys {
+        let cur = cur_canon.get(k).map(|v| v.trim()).unwrap_or("");
+        let inc = inc_canon.get(k).map(|v| v.trim()).unwrap_or("");
+        if inc != "********" && cur != inc {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn map_db_config_changed(
+    current: &HashMap<String, String>,
+    incoming: &HashMap<String, String>,
+) -> bool {
+    let cur_canon = canonicalize_profile_map(current);
+    let inc_canon = canonicalize_profile_map(incoming);
+    for key in ["db_backend", "db_dsn"] {
+        let cur = cur_canon.get(key).map(|s| s.trim()).unwrap_or("");
+        let inc = inc_canon.get(key).map(|s| s.trim()).unwrap_or("");
+        if inc != "********" && cur != inc {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let canon = canonicalize_profile_map(map);
+    let is_pg = canon
+        .get("db_backend")
+        .map(|s| s.trim().eq_ignore_ascii_case("postgres"))
+        .unwrap_or(false);
+    if is_pg {
+        if let Some(raw_dsn) = canon
+            .get("db_dsn")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "********")
+        {
+            validate_postgres_dsn(raw_dsn)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn reject_locked_overrides(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    incoming: &HashMap<String, String>,
+    clear_keys: &[String],
+    locked_map: &HashMap<String, String>,
+) -> Result<(), String> {
+    for k in clear_keys {
+        let clean = k.trim().to_ascii_lowercase();
+        if locked_map.contains_key(&clean) {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    actor,
+                    action,
+                    &clean,
+                    "denied",
+                    &format!("Non-admin attempted to clear locked setting `{clean}`"),
+                ),
+            )
+            .await;
+            return Err(format!(
+                "Permission denied: setting `{clean}` is locked by administrator policy."
+            ));
+        }
+    }
+    for (k, v) in incoming {
+        let key = k.trim().to_ascii_lowercase();
+        let trimmed = v.trim();
+        if key.is_empty() || trimmed == "********" {
+            continue;
+        }
+        if let Some(locked_val) = locked_map.get(&key) {
+            if trimmed != locked_val.as_str() {
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        actor,
+                        action,
+                        &key,
+                        "denied",
+                        &format!("Non-admin attempted to override locked setting `{key}`"),
+                    ),
+                )
+                .await;
+                return Err(format!(
+                    "Permission denied: setting `{key}` is locked by administrator policy."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_or_remove(map: &mut HashMap<String, String>, key: &str, val: &str) {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        map.remove(key);
+    } else {
+        map.insert(key.to_string(), trimmed.to_string());
+    }
+}
+
+/// Synchronize runtime `ConnectorSettings` and `AppPreferences` updates (from `save_settings`)
+/// into the active `settings_store` profile map using canonical lowercase keys without touching
+/// secret entries or DB connection metadata.
+pub(crate) fn sync_runtime_settings_into_profile_map(
+    profile_map: &mut HashMap<String, String>,
+    settings: &ConnectorSettings,
+    prefs: &AppPreferences,
+) {
+    *profile_map = canonicalize_profile_map(profile_map);
+
+    set_or_remove(profile_map, "splunk_host", &settings.splunk_base_url);
+    profile_map.insert(
+        "splunk_verify_ssl".into(),
+        settings.splunk_verify_ssl.to_string(),
+    );
+    set_or_remove(profile_map, "ca_bundle", &settings.splunk_ca_bundle);
+    set_or_remove(profile_map, "s1_console_url", &settings.s1_base_url);
+    profile_map.insert("s1_verify_ssl".into(), settings.s1_verify_ssl.to_string());
+    set_or_remove(profile_map, "rf_base_url", &settings.rf_base_url);
+    set_or_remove(profile_map, "rf_llm_provider", &settings.llm_provider);
+    set_or_remove(profile_map, "rf_llm_model", &settings.llm_model);
+    set_or_remove(profile_map, "rf_llm_base_url", &settings.llm_base_url);
+    set_or_remove(
+        profile_map,
+        "ms_copilot_auth_mode",
+        &settings.copilot_transport,
+    );
+    set_or_remove(
+        profile_map,
+        "ms_copilot_tenant_id",
+        &settings.copilot_tenant_id,
+    );
+    set_or_remove(
+        profile_map,
+        "ms_copilot_client_id",
+        &settings.copilot_client_id,
+    );
+    set_or_remove(profile_map, "secret_provider", &settings.pam_provider);
+    let pam_url_key = match settings.pam_provider.trim() {
+        "hashicorp_vault" => Some("vault_url"),
+        "onepassword_connect" | "one_password_connect" => Some("onepassword_url"),
+        "bitwarden" => Some("bitwarden_url"),
+        "secret_server" | "delinea_secret_server" => Some("tss_url"),
+        "akeyless" => Some("akeyless_url"),
+        _ => None,
+    };
+    if let Some(uk) = pam_url_key {
+        set_or_remove(profile_map, uk, &settings.pam_url);
+    }
+    set_or_remove(profile_map, "soclens_timezone", &prefs.timezone);
+    set_or_remove(
+        profile_map,
+        "soclens_analyst_id",
+        prefs.manual_analyst_id.as_deref().unwrap_or(""),
+    );
+
+    let secret_keys: HashSet<&str> = SETTING_SPECS
+        .iter()
+        .filter(|s| s.secret)
+        .map(|s| s.key)
+        .collect();
+    let cf_canon = canonicalize_profile_map(&settings.custom_fields);
+
+    for spec in SETTING_SPECS {
+        if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
+            continue;
+        }
+        let val = cf_canon.get(spec.key).map(String::as_str).unwrap_or("");
+        set_or_remove(profile_map, spec.key, val);
+    }
+    for extra_key in EXTRA_RUNTIME_KEYS {
+        let val = cf_canon.get(*extra_key).map(String::as_str).unwrap_or("");
+        set_or_remove(profile_map, extra_key, val);
+    }
+    for (k, v) in cf_canon {
+        if DEDICATED_RUNTIME_KEYS.contains(&k.as_str())
+            || secret_keys.contains(k.as_str())
+            || is_secret_store_key(&k)
+        {
+            continue;
+        }
+        set_or_remove(profile_map, &k, &v);
+    }
+}
+
+/// Load DB-controlled admin policy rows for both `target_profile` and `active_profile`, failing closed on DB/allowlist errors.
+pub(crate) async fn load_profile_pair_db_rows(
+    state: &AppState,
+    active_profile: &str,
+    target_profile: &str,
+) -> Result<
+    (
+        Vec<AdminControlledSettingRow>,
+        Vec<AdminControlledSettingRow>,
+    ),
+    String,
+> {
+    let admin_key = state.admin_key_clone();
+    let target_rows = load_effective_admin_policy_rows_with_key(
+        &state.storage.pool,
+        Some(target_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
+    let current_rows = if active_profile == target_profile {
+        target_rows.clone()
+    } else {
+        load_effective_admin_policy_rows_with_key(
+            &state.storage.pool,
+            Some(active_profile),
+            admin_key.as_ref(),
+        )
+        .await
+        .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?
+    };
+    Ok((current_rows, target_rows))
+}
+
+/// Apply effective profile + DB admin rows to runtime state, persist KV settings,
+/// optionally sync `db_backend.json`, and refresh PAM secrets in memory.
+pub(crate) async fn apply_profile_runtime_and_sync(
+    state: &AppState,
+    active_map: &HashMap<String, String>,
+    db_rows: &[AdminControlledSettingRow],
+    cleared_keys: &[String],
+    db_keys_changed: bool,
+    clear_pam_first: bool,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.db_admin_rows.lock() {
+        *guard = db_rows.to_vec();
+    }
+    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
+        state.settings.lock(),
+        state.secrets.lock(),
+        state.secret_sources.lock(),
+        state.preferences.lock(),
+        state.policy.lock(),
+    ) {
+        apply_effective_to_runtime(
+            active_map,
+            db_rows,
+            cleared_keys,
+            &mut s,
+            &mut sec,
+            &mut src,
+            &mut p,
+            &mut pol,
+        );
+    }
+    state.invalidate_es_schema_cache();
+    persist_runtime_settings_kv(state).await?;
+    if db_keys_changed {
+        sync_db_backend_file(&state.workspace_dir, active_map)?;
+    }
+    if clear_pam_first {
+        state.clear_pam_secrets();
+    }
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    Ok(())
+}

@@ -1,10 +1,13 @@
 //! Cloudflare API v4 & GraphQL Analytics connector (`firewallEventsAdaptive`, IP Access Rules).
 
-use crate::email_util::{json_rfc3339_at, json_str_at, redact_json_value};
-use crate::http_client::{
-    validate_and_encode_path_segment, validate_external_ioc_target, validate_outbound_url,
-};
-use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
+mod parser;
+
+pub use parser::parse_cloudflare_event_to_alert;
+
+use crate::containment_guard::{is_forbidden_invisible_unicode, validate_containment_ip};
+use crate::email_util::json_str_at;
+use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
+use crate::provider::CloseoutWritebackResult;
 use crate::transport::{
     HttpJsonTransport, HttpMethod as M, ReqwestTransport, TransportBody, TransportRequest,
 };
@@ -13,13 +16,8 @@ use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use soclens_core::redaction::redact_secrets;
-use soclens_core::{
-    AlertQueueItem, AlertSource, EvidenceFact, NetworkEvidence, NormalizedAlertEvidence,
-    NormalizedObservable,
-};
+use soclens_core::AlertQueueItem;
 use std::fmt;
-use std::net::IpAddr;
-use uuid::Uuid;
 use zeroize::Zeroize;
 
 type Res<T> = Result<T, ConnectorError>;
@@ -34,6 +32,14 @@ fn d_true() -> bool {
 }
 fn d_base() -> String {
     DEFAULT_CF_BASE.into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudflareIpAccessRuleResult {
+    pub rule_id: String,
+    pub ip: String,
+    pub mode: String,
+    pub writeback: CloseoutWritebackResult,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,6 +168,23 @@ impl CloudflareConnector {
         check_cf_errors(&val)?;
         Ok(val)
     }
+    fn access_rules_base_path(&self) -> Res<String> {
+        if !self.config.zone_id.trim().is_empty() {
+            Ok(format!(
+                "/zones/{}/firewall/access_rules/rules",
+                validate_and_encode_path_segment(&self.config.zone_id)?
+            ))
+        } else if !self.config.account_id.trim().is_empty() {
+            Ok(format!(
+                "/accounts/{}/firewall/access_rules/rules",
+                validate_and_encode_path_segment(&self.config.account_id)?
+            ))
+        } else {
+            Err(NotConfigured(
+                "Cloudflare zone_id or account_id required.".into(),
+            ))
+        }
+    }
     pub async fn check_connection(&self) -> Res<String> {
         self.check_connection_with_transport(&self.transport())
             .await
@@ -208,7 +231,7 @@ impl CloudflareConnector {
         let events: Vec<Value> = body
             .pointer("/data/viewer/zones/0/firewallEventsAdaptive")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(redact_json_value).collect())
+            .map(|a| a.iter().map(crate::email_util::redact_json_value).collect())
             .unwrap_or_default();
         Ok(json!({ "zone_id": zone, "events": events, "count": events.len() }))
     }
@@ -245,25 +268,37 @@ impl CloudflareConnector {
         notes: &str,
         tx: Tx<'_>,
     ) -> Res<CloseoutWritebackResult> {
-        let (mode_s, clean_ip) = (
-            validate_ip_access_mode(mode)?,
-            validate_public_blocklist_ip(ip)?,
-        );
-        let path = if !self.config.zone_id.trim().is_empty() {
-            format!(
-                "/zones/{}/firewall/access_rules/rules",
-                validate_and_encode_path_segment(&self.config.zone_id)?
-            )
-        } else if !self.config.account_id.trim().is_empty() {
-            format!(
-                "/accounts/{}/firewall/access_rules/rules",
-                validate_and_encode_path_segment(&self.config.account_id)?
-            )
-        } else {
-            return Err(NotConfigured(
-                "Cloudflare zone_id or account_id required.".into(),
-            ));
-        };
+        self.create_ip_access_rule_with_guard_and_transport(ip, mode, notes, &[], tx)
+            .await
+            .map(|r| r.writeback)
+    }
+    pub async fn create_ip_access_rule_with_guard(
+        &self,
+        ip: &str,
+        mode: &str,
+        notes: &str,
+        protected_cidrs: &[String],
+    ) -> Res<CloudflareIpAccessRuleResult> {
+        self.create_ip_access_rule_with_guard_and_transport(
+            ip,
+            mode,
+            notes,
+            protected_cidrs,
+            &self.transport(),
+        )
+        .await
+    }
+    pub async fn create_ip_access_rule_with_guard_and_transport(
+        &self,
+        ip: &str,
+        mode: &str,
+        notes: &str,
+        protected_cidrs: &[String],
+        tx: Tx<'_>,
+    ) -> Res<CloudflareIpAccessRuleResult> {
+        let mode_s = validate_ip_access_mode(mode)?;
+        let clean_ip = validate_containment_ip(ip, protected_cidrs)?;
+        let path = self.access_rules_base_path()?;
         let n = redact_secrets(notes.trim());
         let body = json!({
             "mode": mode_s,
@@ -271,16 +306,54 @@ impl CloudflareConnector {
             "notes": if n.is_empty() { "SOCLens IP Access Rule".into() } else { n },
         });
         let resp = self.cf_json(M::Post, &path, Some(body), tx).await?;
-        let rid = json_str_at(&resp, &["/result/id"]);
-        let tail = if rid.is_empty() {
+        let rule_id = json_str_at(&resp, &["/result/id"]);
+        let tail = if rule_id.is_empty() {
             String::new()
         } else {
-            format!(" (rule_id={rid})")
+            format!(" (rule_id={rule_id})")
         };
-        Ok(CloseoutWritebackResult {
+        let writeback = CloseoutWritebackResult {
             synced: true,
             message: format!("Cloudflare IP Access Rule ({mode_s}) created for {clean_ip}{tail}."),
             upstream_action: format!("ip_access_rule:{mode_s}"),
+        };
+        Ok(CloudflareIpAccessRuleResult {
+            rule_id,
+            ip: clean_ip,
+            mode: mode_s.to_string(),
+            writeback,
+        })
+    }
+    pub async fn delete_ip_access_rule(&self, rule_id: &str) -> Res<CloseoutWritebackResult> {
+        self.delete_ip_access_rule_with_transport(rule_id, &self.transport())
+            .await
+    }
+    pub async fn delete_ip_access_rule_with_transport(
+        &self,
+        rule_id: &str,
+        tx: Tx<'_>,
+    ) -> Res<CloseoutWritebackResult> {
+        if rule_id.chars().any(is_forbidden_invisible_unicode) {
+            return Err(Guard(
+                "Cloudflare rule_id contains forbidden Unicode characters.".into(),
+            ));
+        }
+        let enc_id = validate_and_encode_path_segment(rule_id)?;
+        let base_path = self.access_rules_base_path()?;
+        let path = format!("{base_path}/{enc_id}");
+        let resp = self.cf_json(M::Delete, &path, None, tx).await?;
+        let deleted_id = {
+            let r = json_str_at(&resp, &["/result/id"]);
+            if r.is_empty() {
+                enc_id
+            } else {
+                redact_secrets(&r)
+            }
+        };
+        Ok(CloseoutWritebackResult {
+            synced: true,
+            message: format!("Cloudflare IP Access Rule '{deleted_id}' deleted."),
+            upstream_action: "ip_access_rule:delete".into(),
         })
     }
     pub async fn writeback_closeout(
@@ -357,104 +430,5 @@ pub fn validate_ip_access_mode(mode: &str) -> Res<&'static str> {
 
 /// Validate that a blocklist/access-rule target IP is a canonical, globally routable public IP.
 pub fn validate_public_blocklist_ip(ip: &str) -> Res<String> {
-    let t = ip.trim();
-    validate_external_ioc_target(t, Some("ip"))?;
-    let parsed: IpAddr = t
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse()
-        .map_err(|_| Guard("Invalid IP address.".into()))?;
-    Ok(parsed.to_string())
-}
-
-pub fn parse_cloudflare_event_to_alert(row: &Value, ws: &str, zone_id: &str) -> AlertQueueItem {
-    let ray = json_str_at(row, &["/rayName"]);
-    let ext_id = if ray.is_empty() {
-        format!("cf_{}", Uuid::new_v4().simple())
-    } else {
-        ray
-    };
-    let action = json_str_at(row, &["/action"]);
-    let src = json_str_at(row, &["/source"]);
-    let rule = json_str_at(row, &["/ruleId"]);
-    let ip = json_str_at(row, &["/clientIP"]);
-    let host = json_str_at(row, &["/clientRequestHTTPHost"]);
-    let path = redact_secrets(&json_str_at(row, &["/clientRequestPath"]));
-    let country = json_str_at(row, &["/clientCountryName"]);
-    let asn = redact_secrets(&json_str_at(row, &["/clientASNDescription"]));
-    let sev = match action.to_ascii_lowercase().as_str() {
-        "block" | "drop" | "connectionclose" => "high",
-        "log" | "simulate" => "low",
-        _ => "medium",
-    };
-    let title = redact_secrets(&format!("Cloudflare WAF {action} on {host} ({ip})"));
-    let summary = redact_secrets(&format!(
-        "action={action} source={src} rule={rule} ip={ip} ({country}/{asn}) req={host}{path}"
-    ));
-    let rep = if sev == "high" {
-        "suspicious"
-    } else {
-        "unknown"
-    };
-    let (mut entities, mut observables) = (Vec::new(), Vec::new());
-    for (k, role, v) in [
-        ("ip", "client", &ip),
-        ("domain", "target_host", &host),
-        ("rule_id", "waf_rule", &rule),
-    ] {
-        if !v.is_empty() && !entities.contains(v) {
-            entities.push(v.clone());
-            observables.push(NormalizedObservable {
-                kind: k.into(),
-                value: v.clone(),
-                role: role.into(),
-                reputation: rep.into(),
-                detail: src.clone(),
-            });
-        }
-    }
-    let mk = |l: &str, v: String, g: &str| EvidenceFact {
-        label: l.into(),
-        value: v,
-        group: g.into(),
-    };
-    let facts = vec![
-        mk("Zone ID", zone_id.trim().into(), "overview"),
-        mk("WAF Action", action, "network"),
-        mk("Source", src, "network"),
-        mk("ASN", asn, "network"),
-    ];
-    let fp = compute_alert_fingerprint(&AlertSource::Cloudflare, "global", &[&ext_id, &ip, &rule]);
-    let net = NetworkEvidence {
-        src_ip: ip,
-        dest_host: host,
-        protocol: "https".into(),
-        direction: "inbound".into(),
-        rule_name: rule,
-        ..Default::default()
-    };
-    let ev = NormalizedAlertEvidence {
-        ui_card_type: "siem_notable".into(),
-        network: Some(net),
-        facts,
-        observables,
-        ..Default::default()
-    };
-    let mut item = AlertQueueItem {
-        id: format!("cf_{ext_id}"),
-        workspace_id: ws.into(),
-        source: AlertSource::Cloudflare,
-        external_id: ext_id,
-        title,
-        severity: sev.into(),
-        entities,
-        summary,
-        raw_json: redact_json_value(row),
-        occurred_at: json_rfc3339_at(row, &["/datetime"]),
-        evidence: Some(ev),
-        fingerprint: fp,
-        ..AlertQueueItem::default()
-    };
-    item.ensure_defaults();
-    item
+    validate_containment_ip(ip, &[])
 }

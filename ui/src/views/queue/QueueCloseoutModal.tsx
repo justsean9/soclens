@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -121,8 +122,7 @@ export function QueueCloseoutModal({
             <div className="min-w-0 space-y-2">
               <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-cyan/40 bg-cyan-bg/20 px-3 py-2 text-xs">
                 <span className="flex min-w-0 items-center gap-2 font-semibold text-bright">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={useAiDrafts}
                     onChange={(e) => setUseAiDrafts(e.target.checked)}
                   />
@@ -145,12 +145,12 @@ export function QueueCloseoutModal({
                     >
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
+                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
                             {p.short_badge}
                           </Badge>
                           <span className="truncate font-semibold text-bright">{item.title}</span>
                         </div>
-                        <Badge variant={ai?.status === "ready" ? "ok" : "secondary"} className="shrink-0 whitespace-nowrap text-[9.5px]">
+                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[9.5px]">
                           {ai?.status === "ready"
                             ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
                             : "Manual override"}

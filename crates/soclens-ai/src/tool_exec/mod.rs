@@ -6,11 +6,13 @@ mod handlers_external;
 mod handlers_free10;
 mod handlers_grafana;
 mod handlers_local;
+mod handlers_s1;
+mod handlers_s1_threats;
 mod handlers_trio;
 mod helpers;
 mod tenant_filter;
 
-pub use declarations::build_native_tool_declarations;
+pub use declarations::{build_native_tool_declarations, convert_declarations_to_openai_tools};
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
     check_grafana_alert_rule_tenant, check_iris_case_tenant, check_snow_contact_tenant,
@@ -29,8 +31,16 @@ use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::tools::{is_forbidden_mutating_method, is_known_readonly_tool};
 use soclens_core::{ChatToolConfig, ForensicAuditLog, SigmaEmbedCard};
-use soclens_storage::{audit_repo, StorageEngine};
+use soclens_storage::{admin_settings_repo, audit_repo, StorageEngine};
+use std::collections::HashMap;
 use uuid::Uuid;
+
+#[derive(Default)]
+struct ToolTestOverrides<'a> {
+    grafana_tx: Option<&'a dyn HttpJsonTransport>,
+    s1_tx: Option<&'a dyn HttpJsonTransport>,
+    s1_site_map: Option<&'a HashMap<String, String>>,
+}
 
 pub(crate) const MAX_TOOL_JSON_BYTES: usize = 12_288;
 
@@ -105,7 +115,7 @@ pub async fn execute_native_tool(
         effective_cfg,
         tool_name,
         args,
-        None,
+        ToolTestOverrides::default(),
     )
     .await
 }
@@ -128,7 +138,63 @@ pub async fn execute_grafana_tool_with_transport(
         effective_cfg,
         tool_name,
         args,
-        Some(tx),
+        ToolTestOverrides {
+            grafana_tx: Some(tx),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Execute a native SentinelOne tool through the full `execute_native_tool_inner` pipeline
+/// (kill switch, allowlist, untrusted-data framing, 12 KiB cap, audit logging) using an
+/// injected pure-Rust `HttpJsonTransport` (zero network sockets).
+pub async fn execute_s1_tool_with_transport(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    tool_name: &str,
+    args: &Value,
+    tx: &dyn HttpJsonTransport,
+) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        ToolTestOverrides {
+            s1_tx: Some(tx),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn execute_s1_tool_with_transport_and_site_map(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    tool_name: &str,
+    args: &Value,
+    s1_mock: (&dyn HttpJsonTransport, &HashMap<String, String>),
+) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        ToolTestOverrides {
+            s1_tx: Some(s1_mock.0),
+            s1_site_map: Some(s1_mock.1),
+            ..Default::default()
+        },
     )
     .await
 }
@@ -140,7 +206,7 @@ async fn execute_native_tool_inner(
     effective_cfg: &ChatToolConfig,
     tool_name: &str,
     args: &Value,
-    grafana_tx: Option<&dyn HttpJsonTransport>,
+    overrides: ToolTestOverrides<'_>,
 ) -> ToolExecutionOutput {
     if kill_switch.is_engaged() {
         let out = ToolExecutionOutput {
@@ -268,13 +334,26 @@ async fn execute_native_tool_inner(
         | "grafana_loki_query"
         | "grafana_loki_labels"
         | "grafana_promql_query"
-        | "grafana_promql_labels" => match grafana_tx {
+        | "grafana_promql_labels" => match overrides.grafana_tx {
             Some(tx) => {
                 handlers_grafana::execute_grafana_tool_with_transport(params, tool_name, args, tx)
                     .await
             }
             None => handlers_grafana::execute_grafana_tool(params, tool_name, args).await,
         },
+        "s1_list_threats"
+        | "s1_list_cloud_alerts"
+        | "s1_get_agent"
+        | "s1_dv_query"
+        | "s1_list_agents"
+        | "s1_list_activities"
+        | "s1_get_threat_timeline" => {
+            let db_map = match overrides.s1_site_map {
+                Some(m) => m.clone(),
+                None => admin_settings_repo::load_s1_site_tenant_map(&storage.pool).await,
+            };
+            handlers_s1::execute_s1_tool(params, tool_name, args, &db_map, overrides.s1_tx).await
+        }
         "splunk_list_saved_searches"
         | "splunk_es_list_notables"
         | "splunk_es_get_finding"
@@ -289,13 +368,7 @@ async fn execute_native_tool_inner(
         | "rf_soar_enrich"
         | "rf_search_analyst_notes"
         | "rf_get_watchlists"
-        | "rf_get_watchlist_entities"
-        | "s1_list_threats"
-        | "s1_list_cloud_alerts"
-        | "s1_get_agent"
-        | "s1_dv_query"
-        | "s1_list_agents"
-        | "s1_list_activities" => {
+        | "rf_get_watchlist_entities" => {
             handlers_core_extra::execute_core_extra_tool(params, tool_name, args).await
         }
         _ => handlers_external::execute_external_tool(params, tool_name, args).await,

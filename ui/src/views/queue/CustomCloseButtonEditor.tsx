@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { isStatusClosed } from "../../lib/alertProviders";
 import type { CustomCloseButton, ProviderDescriptor } from "../../types";
@@ -12,7 +13,7 @@ export interface CustomCloseButtonEditorProps {
 }
 
 const SELECT_CLS =
-  "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+  "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 export function CustomCloseButtonEditor({
   provider,
@@ -142,8 +143,7 @@ export function CustomCloseButtonEditor({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted-foreground">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={allProviders}
             onChange={(e) => setAllProviders(e.target.checked)}
           />

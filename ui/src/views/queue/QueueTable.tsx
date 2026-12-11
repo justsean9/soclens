@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { GitMerge, GripVertical, Loader2, Sparkles, UserCheck, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -50,17 +51,17 @@ export interface QueueTableProps {
   onOpenView: (v: ViewId) => void;
 }
 
-function severityVariant(sev: string): "destructive" | "warn" | "default" | "secondary" {
+function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
   const s = sev.toLowerCase();
   if (s === "critical") return "destructive";
-  if (s === "high") return "warn";
+  if (s === "high") return "sevHigh";
   if (s === "medium") return "default";
-  return "secondary";
+  return "meta";
 }
 
 function verdictPillInfo(item: AlertQueueItem): {
   label: string;
-  variant: "destructive" | "ok" | "warn" | "secondary";
+  variant: "destructive" | "ok" | "warn" | "benign" | "meta";
 } {
   const ai = item.ai_triage;
   if (ai?.status === "ready") {
@@ -68,8 +69,8 @@ function verdictPillInfo(item: AlertQueueItem): {
     const pct = `${Math.round(ai.confidence)}%`;
     if (v === "true_positive" || v === "threat") return { label: `TP ${pct}`, variant: "destructive" };
     if (v === "false_positive" || v === "clean") return { label: `FP ${pct}`, variant: "ok" };
-    if (v === "benign_positive" || v === "spam") {
-      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "warn" };
+    if (v === "benign_positive" || v === "spam" || v === "benign") {
+      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "benign" };
     }
     if (v === "suspicious") return { label: `SUSP ${pct}`, variant: "warn" };
   }
@@ -80,10 +81,10 @@ function verdictPillInfo(item: AlertQueueItem): {
   if (disp === "false_positive" || disp === "clean" || disp === "disposition:3" || disp === "disposition:4") {
     return { label: "FP", variant: "ok" };
   }
-  if (disp === "benign_positive" || disp === "spam" || disp === "disposition:2") {
-    return { label: "BENIGN", variant: "warn" };
+  if (disp === "benign_positive" || disp === "spam" || disp === "benign" || disp === "disposition:2") {
+    return { label: disp === "spam" ? "SPAM" : "BENIGN", variant: "benign" };
   }
-  return { label: "Untriaged", variant: "secondary" };
+  return { label: "Untriaged", variant: "meta" };
 }
 
 function formatAgeCompact(iso: string): string {
@@ -141,7 +142,8 @@ export function QueueTable({
   const showAge = Boolean(visibleCols.time) && (paneWidth === 0 || paneWidth >= 920);
   const showTenant = Boolean(visibleCols.tenant) && (paneWidth === 0 || paneWidth >= 760);
   const rowPadding = density === "compact" ? "py-1" : density === "spacious" ? "py-2.5" : "py-1.5";
-  const cellPad = compactSplit ? cn(rowPadding, "px-2") : rowPadding;
+  const cellPad = compactSplit ? cn(rowPadding, "px-1.5") : cn(rowPadding, "px-2");
+  const allowTwoLineWrap = density !== "compact";
   const sortArrow = (k: QueueSortKey) => (sortKey === k ? (sortDir === "asc" ? "▴" : "▾") : "⇅");
 
   const effectiveOrderedCols = useMemo<QueueColKey[]>(() => {
@@ -157,30 +159,30 @@ export function QueueTable({
   function headerMeta(colKey: QueueColKey): { label: string; className: string } {
     switch (colKey) {
       case "source":
-        return { label: `SOURCE ${sortArrow("source")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[96px] px-2" : "w-28") };
+        return { label: `SOURCE ${sortArrow("source")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[74px] px-1.5" : "w-[84px] px-2") };
       case "severity":
-        return { label: `SEV ${sortArrow("severity")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[78px] px-2" : "w-24") };
+        return { label: `SEV ${sortArrow("severity")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[66px] px-1.5" : "w-[76px] px-2") };
       case "tenant":
-        return { label: `TENANT ${sortArrow("tenant")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[120px] px-2" : "w-36") };
+        return { label: `TENANT ${sortArrow("tenant")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[116px] px-1.5" : "w-32 px-2") };
       case "rule":
-        return { label: `FINDING / RULE ${sortArrow("rule")}`, className: cn("cursor-pointer", compactSplit ? "px-2" : "min-w-[220px]") };
+        return { label: `FINDING / RULE ${sortArrow("rule")}`, className: cn("cursor-pointer", compactSplit ? "px-1.5" : "min-w-[220px] px-2") };
       case "notes":
         return {
           label: ultraTight ? "AI" : "AI VERDICT & DRAFT",
-          className: cn(ultraTight ? "w-[88px] px-2 whitespace-nowrap" : compactSplit ? "w-[220px] px-2" : "min-w-[190px] max-w-[340px]"),
+          className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[44%] px-1.5" : "min-w-[250px] px-2"),
         };
       case "assignee":
-        return { label: "OWNER", className: "w-28 whitespace-nowrap" };
+        return { label: "OWNER", className: "w-24 whitespace-nowrap px-2" };
       case "time":
-        return { label: `AGE ${sortArrow("time")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-14 px-2" : "w-20") };
+        return { label: `AGE ${sortArrow("time")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-12 px-1.5" : "w-14 px-2") };
       case "id":
-        return { label: "EVENT ID", className: "w-32 whitespace-nowrap" };
+        return { label: "EVENT ID", className: "w-32 whitespace-nowrap px-2" };
       case "status":
-        return { label: "STATUS", className: "w-32 whitespace-nowrap" };
+        return { label: "STATUS", className: "w-32 whitespace-nowrap px-2" };
       case "entities":
-        return { label: "ENTITIES", className: "min-w-[160px]" };
+        return { label: "ENTITIES", className: "min-w-[160px] px-2" };
       case "verdict":
-        return { label: "DISPOSITION", className: "w-36 whitespace-nowrap" };
+        return { label: "DISPOSITION", className: "w-36 whitespace-nowrap px-2" };
     }
   }
 
@@ -188,14 +190,14 @@ export function QueueTable({
     colKey: QueueColKey,
     item: AlertQueueItem,
     prov: ProviderDescriptor,
-    vp: { label: string; variant: "destructive" | "ok" | "warn" | "secondary" },
+    vp: { label: string; variant: "destructive" | "ok" | "warn" | "benign" | "meta" },
     draftPreview: string,
   ): ReactNode {
     switch (colKey) {
       case "source":
         return (
           <TableCell key="source" className={cellPad}>
-            <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
+            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
               {prov.short_badge}
             </Badge>
           </TableCell>
@@ -217,39 +219,66 @@ export function QueueTable({
         );
       case "rule":
         return (
-          <TableCell key="rule" className={cn(cellPad, !compactSplit && "max-w-[380px]")}>
-            <div className="truncate font-semibold text-bright" title={item.title}>{item.title}</div>
+          <TableCell key="rule" className={cellPad}>
+            <div
+              className={cn(
+                "font-semibold leading-snug text-bright",
+                allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate",
+              )}
+              title={item.title}
+            >
+              {item.title}
+            </div>
             {density === "spacious" && draftPreview && (
-              <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{draftPreview}</div>
+              <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{draftPreview}</div>
             )}
           </TableCell>
         );
       case "notes": {
         const isRowTriaging = Boolean(triagingAlertIds?.has(item.id));
         return (
-          <TableCell key="notes" className={cn(cellPad, !compactSplit && "max-w-[320px]")}>
-            <div className="flex min-w-0 items-center gap-1.5">
+          <TableCell key="notes" className={cellPad}>
+            <div className={cn("flex min-w-0 gap-1.5", allowTwoLineWrap ? "items-start" : "items-center")}>
               {isRowTriaging ? (
                 <Badge
                   variant="cyan"
                   data-testid={`row-triaging-${item.id}`}
-                  className="shrink-0 animate-pulse whitespace-nowrap font-mono text-[9.5px]"
+                  className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[9.5px]"
                 >
                   <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />
                   Triaging...
                 </Badge>
               ) : (
-                <Badge variant={vp.variant} className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
+                <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
               )}
-              {!ultraTight && draftPreview && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{draftPreview}</span>}
+              {!ultraTight && draftPreview && (
+                <span
+                  title={draftPreview}
+                  className={cn(
+                    "min-w-0 text-[11px] leading-snug text-muted-foreground",
+                    allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate",
+                  )}
+                >
+                  {draftPreview}
+                </span>
+              )}
             </div>
           </TableCell>
         );
       }
       case "assignee":
         return (
-          <TableCell key="assignee" className={cn(cellPad, "truncate text-[11px] text-muted-foreground")}>
-            {item.assignee || "unassigned"}
+          <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[11px]")}>
+            {item.assignee ? (
+              <span className="truncate font-medium text-foreground">{item.assignee}</span>
+            ) : (
+              <span
+                data-testid="unassigned-pill"
+                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[10px] italic text-dim"
+              >
+                unassigned
+              </span>
+            )}
           </TableCell>
         );
       case "time":
@@ -271,7 +300,7 @@ export function QueueTable({
           <TableCell key="entities" className={rowPadding}>
             <div className="flex flex-wrap gap-1">
               {item.entities.slice(0, 2).map((e) => (
-                <Badge key={e} variant="secondary" className="font-mono text-[9.5px]">{e}</Badge>
+                <Badge key={e} variant="meta" className="font-mono text-[9.5px]">{e}</Badge>
               ))}
             </div>
           </TableCell>
@@ -286,15 +315,16 @@ export function QueueTable({
   }
 
   return (
-    <div className="sl-scroll-thin relative min-w-[320px] flex-1 overflow-auto bg-deep">
-      <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
+    <div className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+      <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
+        <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
         <TableHeader>
           <TableRow>
             <TableHead className="w-8 px-2">
-              <input
-                type="checkbox"
+              <Checkbox
                 aria-label="Select all visible alerts"
                 checked={allVisibleChecked}
+                indeterminate={checkedAlerts.length > 0 && !allVisibleChecked}
                 onChange={onToggleAllVisible}
               />
             </TableHead>
@@ -383,12 +413,11 @@ export function QueueTable({
                 <TableRow
                   key={item.id}
                   data-state={active ? "selected" : undefined}
-                  className={cn("cursor-pointer", active && "bg-accent-active")}
+                  className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
                   onClick={() => onSelectAlert(item)}
                 >
                   <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label={`Select ${item.external_id}`}
                       checked={checked}
                       onChange={() => onToggleChecked(item.id)}
@@ -400,7 +429,8 @@ export function QueueTable({
             })
           )}
         </TableBody>
-      </Table>
+        </Table>
+      </div>
 
       {checkedAlerts.length >= 2 && (
         <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">

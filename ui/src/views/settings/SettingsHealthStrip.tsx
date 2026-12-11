@@ -149,8 +149,8 @@ export function SettingsHealthStrip({
                 }
               }}
               className={cn(
-                "sl-card flex cursor-pointer items-center justify-between gap-2 rounded-md border bg-surface px-2.5 py-2 text-left transition-colors hover:border-border-strong hover:bg-hover",
-                badge.variant === "destructive" ? "border-destructive/60" : "border-border",
+                "sl-card flex cursor-pointer items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-left transition-colors hover:border-border-strong/75 hover:bg-hover/70",
+                badge.variant === "destructive" ? "border-destructive/50" : "border-border/60",
               )}
             >
               <div className="min-w-0 flex-1">

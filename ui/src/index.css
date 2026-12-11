@@ -9,15 +9,16 @@
     --bg-header: #0f1523;
     --bg-bar: #121a2b;
     --bg-surface: #151e31;
+    --bg-surface-subtle: color-mix(in srgb, var(--bg-canvas) 45%, var(--bg-surface));
     --bg-panel: #19243a;
     --bg-hover: #1f2d48;
     --bg-active: #1c3159;
     --bg-btn: #202e49;
-    --bg-table: #121a2b;
-    --bg-table-head: #151e31;
-    --bg-table-head-hover: #1f2d48;
+    --bg-table: var(--bg-surface);
+    --bg-table-head: var(--bg-bar);
+    --bg-table-head-hover: var(--bg-hover);
     --border: #273655;
-    --border-strong: #3b527f;
+    --border-strong: #5772a3;
     --accent: #549cff;
     --accent-bright: #6eb0ff;
     --accent-soft: #8ac4ff;
@@ -39,17 +40,46 @@
     --danger-bright: #ff918a;
     --danger-bg: rgba(255, 112, 104, 0.15);
     --sev-high: #ff7b3a;
+    --sev-high-bright: #ffc099;
+    --sev-high-bg: rgba(255, 123, 58, 0.16);
+    --sev-high-border: rgba(255, 123, 58, 0.48);
+    --benign: #2ea8b8;
+    --benign-bright: #9be8f0;
+    --benign-bg: rgba(46, 168, 184, 0.14);
+    --benign-border: rgba(46, 168, 184, 0.45);
+    --badge-meta-bg: rgba(148, 163, 184, 0.12);
+    --badge-meta-border: rgba(148, 163, 184, 0.20);
+    --badge-meta-text: var(--text-muted);
     --purple: #b589ff;
     --purple-bg: rgba(181, 137, 255, 0.15);
     --cyan: #39c5cf;
     --cyan-bright: #7ee7ef;
     --cyan-bg: rgba(57, 197, 207, 0.15);
+    --json-key: #7cc4fa;
+    --json-string: #7ee787;
+    --json-number: #f2cc60;
+    --json-boolean: #d2a8ff;
+    --json-null: #9fb2d6;
+    --json-punct: #8296ba;
     --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
     --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
     --radius: 6px;
     --radius-sm: 4px;
     --ui-zoom: 1;
     --text-scale: 1;
+  }
+
+  [data-theme-mode="light"] {
+    --badge-meta-bg: rgba(15, 23, 42, 0.06);
+    --badge-meta-border: rgba(15, 23, 42, 0.10);
+    --badge-meta-text: var(--text-muted);
+    --benign: #0e7490;
+    --benign-bright: #0e4a5c;
+    --benign-bg: rgba(14, 116, 144, 0.11);
+    --benign-border: rgba(14, 116, 144, 0.38);
+    --sev-high-bright: #7c2d12;
+    --sev-high-bg: rgba(194, 65, 12, 0.12);
+    --sev-high-border: rgba(194, 65, 12, 0.38);
   }
 
   * {
@@ -74,6 +104,91 @@
   body,
   #root {
     font-size: 12.5px;
+  }
+
+  :is(
+      a,
+      button,
+      input,
+      select,
+      textarea,
+      summary,
+      [role="button"],
+      [role="tab"],
+      [tabindex]:not([tabindex="-1"])
+    ):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 14px;
+    height: 14px;
+    min-width: 14px;
+    flex-shrink: 0;
+    margin: 0;
+    vertical-align: middle;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    border: 1.5px solid var(--border-strong);
+    background-color: var(--bg-deep);
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+
+  input[type="checkbox"]::after {
+    content: "";
+    width: 8px;
+    height: 5px;
+    border-left: 2px solid var(--btn-primary-fg);
+    border-bottom: 2px solid var(--btn-primary-fg);
+    transform: rotate(-45deg) scale(0);
+    transform-origin: center;
+    margin-top: -1.5px;
+    transition: transform 100ms ease;
+  }
+
+  input[type="checkbox"]:hover:not(:disabled):not(:checked) {
+    border-color: var(--accent);
+    background-color: var(--bg-surface);
+  }
+
+  input[type="checkbox"]:checked,
+  input[type="checkbox"]:indeterminate {
+    border-color: var(--accent);
+    background-color: var(--btn-primary-bg);
+  }
+
+  input[type="checkbox"]:checked::after {
+    transform: rotate(-45deg) scale(1);
+  }
+
+  input[type="checkbox"]:indeterminate::after {
+    width: 8px;
+    height: 2px;
+    border: 0;
+    background-color: var(--btn-primary-fg);
+    margin-top: 0;
+    transform: scale(1);
+  }
+
+  input[type="checkbox"]:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 2px var(--bg-canvas),
+      0 0 0 4px var(--accent);
+  }
+
+  input[type="checkbox"]:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
   }
 }
 
@@ -221,12 +336,34 @@
   font-weight: 700;
 }
 
+/* Shell Status Bar (Default Dark + Light Modern) */
+.sl-statusbar {
+  background: var(--bg-header);
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-statusbar .sl-status-item {
+  border: 1px solid transparent;
+}
+
+.sl-statusbar .sl-status-item:hover {
+  background: var(--bg-hover);
+}
+
 /* Windows 98 Classic Retro Theme */
 [data-theme="retro-win98"] .sl-topbar,
 [data-theme="retro-win98"] .theme-preview-head {
   background: linear-gradient(90deg, #000080, #1084d0);
   color: #ffffff;
   border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-topbar {
+  flex-wrap: nowrap;
+  height: 44px;
+  min-height: 40px;
+  max-height: 44px;
 }
 
 [data-theme="retro-win98"] .sl-topbar .sl-brand-title {
@@ -271,7 +408,7 @@
   border: 1px solid #404040;
 }
 
-[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]),
+[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]):not([role="menuitem"]),
 [data-theme="retro-win98"] .sl-card,
 [data-theme="retro-win98"] .theme-preview-frame {
   border-top: 2px solid #ffffff;
@@ -287,13 +424,96 @@
   color: #ffffff;
 }
 
-[data-theme="retro-win98"] .sl-btn-danger {
+[data-theme="retro-win98"] .sl-btn-danger,
+[data-theme="retro-win98"] .sl-topbar .sl-btn-danger {
   background: #a80000;
   color: #ffffff;
   border-top: 2px solid #ffffff;
   border-left: 2px solid #ffffff;
   border-right: 2px solid #404040;
   border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-badge-meta {
+  background: #e4e2dc;
+  color: #222222;
+  border-color: #808080;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-badge-meta {
+  background: #d4d0c8;
+  color: #000000;
+  border: 1px solid #404040;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-kill-switch-badge {
+  background: #a80000;
+  color: #ffffff;
+  border: 1px solid #404040;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"] {
+  background: transparent;
+  color: #000000;
+  border: 0;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover {
+  background: #000080;
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover svg,
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover kbd {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.7);
+  background: transparent;
+}
+
+[data-theme="retro-win98"] .sl-statusbar {
+  background: #d4d0c8;
+  color: #111111;
+  border-top: 1px solid #808080;
+  box-shadow: inset 0 1px 0 #ffffff;
+  padding: 0 6px;
+  gap: 4px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-pane,
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane {
+  background: #d4d0c8;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #ffffff;
+  border-bottom: 1px solid #ffffff;
+  border-radius: 0;
+  padding: 0 6px;
+  height: 20px;
+  line-height: 18px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-warn-bright {
+  color: #7c3f00;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-ok-bright {
+  color: #005c1f;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-cyan-bright {
+  color: #003d3d;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane:hover {
+  background: #e4e1da;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-divider {
+  display: none;
 }
 
 [data-theme="retro-win98"] input:not([type="checkbox"]),
@@ -411,7 +631,46 @@
   padding: 0.5px 3.5px;
 }
 
+[data-theme="retro-green-crt"] .sl-statusbar,
+[data-theme="retro-amber-crt"] .sl-statusbar,
+[data-theme="retro-dos-blue"] .sl-statusbar,
+[data-theme="retro-c64"] .sl-statusbar,
+[data-theme="retro-pipboy"] .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border-strong);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding: 0 8px;
+  gap: 6px;
+}
+
+[data-theme="retro-green-crt"] .sl-statusbar .sl-status-item,
+[data-theme="retro-amber-crt"] .sl-statusbar .sl-status-item,
+[data-theme="retro-dos-blue"] .sl-statusbar .sl-status-item,
+[data-theme="retro-c64"] .sl-statusbar .sl-status-item,
+[data-theme="retro-pipboy"] .sl-statusbar .sl-status-item {
+  border-radius: 0;
+}
+
+[data-theme="retro-pipboy"] .sl-statusbar {
+  border-top-color: #1bff80;
+  box-shadow: 0 -1px 8px rgba(27, 255, 128, 0.14);
+}
+
 /* Light-Mode Contrast & Surface Polish */
+[data-theme-mode="light"] {
+  --json-key: #0550ae;
+  --json-string: #116329;
+  --json-number: #953800;
+  --json-boolean: #6639ba;
+  --json-null: #57606a;
+  --json-punct: #6e7781;
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border);
+}
 [data-theme-mode="light"] input:not([type="checkbox"]),
 [data-theme-mode="light"] textarea,
 [data-theme-mode="light"] select,
@@ -427,7 +686,6 @@
 [data-theme-mode="light"] .sl-popover {
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
 }
-
 /* Multi-Chat Tile Containment & Clean Scrollbars */
 [data-testid="chat-tile-pane"] {
   contain: layout style;
@@ -536,19 +794,6 @@
 .sl-scroll-thin::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 999px;
-}
-
-[data-theme-mode="light"] .sl-floating-copilot,
-[data-theme-mode="light"] .sl-floating-pill {
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
-}
-
-[data-theme="retro-win98"] .sl-floating-copilot,
-[data-theme="retro-win98"] .sl-floating-pill {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-radius: 0;
-  box-shadow: 2px 2px 0 #000000;
 }
 
 /* Multi-Instance Connector Grid (Settings -> Grafana) */

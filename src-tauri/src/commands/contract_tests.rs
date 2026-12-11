@@ -384,6 +384,7 @@ fn lib_rs_registers_all_required_ipc_commands_and_camel_case_contracts() {
         "commands::studios::list_personas",
         "commands::studios::upsert_persona",
         "commands::studios::add_knowledge_entry",
+        "commands::studios::update_knowledge_entry",
         "commands::studios::test_connector_health",
     ] {
         assert!(lib_src.contains(cmd), "Missing invoke_handler entry: {cmd}");

@@ -1,13 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/soclens-guards",
     "crates/soclens-core",
     "crates/soclens-storage",
     "crates/soclens-sigma",
+    "crates/sigma-studio",
     "crates/soclens-secrets",
     "crates/soclens-connectors",
     "crates/soclens-ai",
     "crates/soclens-cli",
+    "crates/soclens-mcp",
     "crates/soclens-arch-tests",
     "src-tauri",
 ]

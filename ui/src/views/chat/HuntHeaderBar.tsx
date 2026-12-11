@@ -6,7 +6,8 @@ import {
   LayoutGrid,
   Lock,
   Minimize2,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Share2,
@@ -117,11 +118,15 @@ export function HuntHeaderBar({
           variant={sidebarOpen ? "ghost" : "outline"}
           size="icon"
           aria-label="Toggle Chat Sidebar"
-          title="Toggle Chat Sidebar (Ctrl/Cmd+B)"
+          title={sidebarOpen ? "Collapse Chat Sidebar (Ctrl/Cmd+B)" : "Expand Chat Sidebar (Ctrl/Cmd+B)"}
           className="h-7 w-7 shrink-0"
           onClick={onToggleSidebar}
         >
-          <PanelLeft className="h-3.5 w-3.5" />
+          {sidebarOpen ? (
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          ) : (
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          )}
         </Button>
 
         {focusedQueueContext ? (
@@ -299,15 +304,14 @@ export function HuntHeaderBar({
           aria-label="Knowledge Context"
           className="h-7 gap-1"
           onClick={onToggleKnowledgePopover}
-          title="On-demand tenant & knowledge context"
+          title={
+            pendingKnowledgeCount > 0
+              ? `Tenant & knowledge context (${pendingKnowledgeCount} pending review in Knowledge)`
+              : "On-demand tenant & knowledge context"
+          }
         >
           <BookOpen className="h-3 w-3" />
-          <span>Knowledge</span>
-          {pendingKnowledgeCount > 0 && (
-            <Badge variant="warn" className="px-1 py-0 text-[9px]">
-              {pendingKnowledgeCount}
-            </Badge>
-          )}
+          <span>Context</span>
         </Button>
 
         <div className="relative">

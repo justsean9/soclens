@@ -2,13 +2,13 @@
 //! variants, enforcing verified identity/RBAC, destructive confirmation, secret redaction,
 //! and redacted forensic audit logging.
 
+use crate::commands::closeout_containment::execute_provider_containment_with_transport;
 use crate::commands::closeout_top25_ext::{
     dispatch_cloudflare, dispatch_commercial, dispatch_github, dispatch_okta, dispatch_siem_cti_ir,
 };
 use crate::commands::connectors_extra::connector_not_disabled;
 use crate::commands::connectors_top25::{
-    build_reqwest_transport, build_servicenow_connector, build_slack_connector,
-    build_wazuh_connector, build_xmatters_connector, wazuh_has_manager,
+    build_servicenow_connector, build_slack_connector, build_xmatters_connector,
 };
 use crate::commands::queue_v2_validate::has_destructive_confirmation;
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
@@ -17,6 +17,7 @@ use serde_json::Value;
 use soclens_connectors::provider::CloseoutWritebackResult;
 use soclens_connectors::servicenow::ServiceNowCloseoutRequest;
 use soclens_connectors::slack::SlackCloseoutRequest;
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_connectors::xmatters::XMattersCloseoutRequest;
 use soclens_connectors::ConnectorError;
 use soclens_core::redaction::redact_secrets;
@@ -140,6 +141,7 @@ fn is_top25_source(source: &AlertSource) -> bool {
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_top25_writeback(
     state: &AppState,
@@ -151,6 +153,34 @@ pub(crate) async fn dispatch_top25_writeback(
     disposition: &str,
     clean_comment: &str,
     extra: Option<&Value>,
+) -> Option<(bool, String)> {
+    dispatch_top25_writeback_with_transport(
+        state,
+        settings,
+        secrets,
+        alert,
+        action_id,
+        status,
+        disposition,
+        clean_comment,
+        extra,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_top25_writeback_with_transport(
+    state: &AppState,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    alert: &AlertQueueItem,
+    action_id: &str,
+    status: &str,
+    disposition: &str,
+    clean_comment: &str,
+    extra: Option<&Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Option<(bool, String)> {
     if !is_top25_source(&alert.source) {
         return None;
@@ -206,7 +236,19 @@ pub(crate) async fn dispatch_top25_writeback(
             .await
         }
         AlertSource::Wazuh => {
-            dispatch_wazuh(settings, secrets, alert, &act, extra, confirmed).await
+            dispatch_wazuh(
+                state,
+                settings,
+                secrets,
+                alert,
+                &act,
+                &note,
+                extra,
+                confirmed,
+                &actor,
+                tx_override,
+            )
+            .await
         }
         AlertSource::ElasticSecurity
         | AlertSource::OpenSearchSiem
@@ -227,7 +269,17 @@ pub(crate) async fn dispatch_top25_writeback(
         }
         AlertSource::Cloudflare => {
             dispatch_cloudflare(
-                settings, secrets, alert, &act, &disp, &note, extra, confirmed,
+                state,
+                settings,
+                secrets,
+                alert,
+                &act,
+                &disp,
+                &note,
+                extra,
+                confirmed,
+                &actor,
+                tx_override,
             )
             .await
         }
@@ -242,6 +294,7 @@ pub(crate) async fn dispatch_top25_writeback(
         | AlertSource::TenableVm
         | AlertSource::ProofpointTap => {
             dispatch_commercial(
+                state,
                 settings,
                 secrets,
                 alert,
@@ -251,6 +304,8 @@ pub(crate) async fn dispatch_top25_writeback(
                 &note,
                 extra,
                 confirmed,
+                &actor,
+                tx_override,
             )
             .await
         }
@@ -293,13 +348,22 @@ async fn dispatch_snow(
     if !c.config.has_credentials() || !connector_not_disabled(s, "servicenow_enabled") {
         return (false, "Saved locally (ServiceNow not configured).".into());
     }
-    if matches!(act, "escalate_sir" | "escalate_case" | "escalate_ritm") {
-        if act == "escalate_sir" && !confirmed {
-            return need_confirm("ServiceNow SIR escalation");
+    if matches!(
+        act,
+        "escalate_sir" | "escalate_case" | "escalate_ritm" | "escalate_change"
+    ) {
+        if matches!(act, "escalate_sir" | "escalate_change") && !confirmed {
+            let lbl = if act == "escalate_change" {
+                "ServiceNow Change Request escalation"
+            } else {
+                "ServiceNow SIR escalation"
+            };
+            return need_confirm(lbl);
         }
         let target_table = match act {
             "escalate_case" => "sn_customerservice_case",
             "escalate_ritm" => "sc_req_item",
+            "escalate_change" => "change_request",
             _ => "sn_si_incident",
         };
         return crate::commands::trio_actions_snow::dispatch_snow_create_action(
@@ -417,41 +481,30 @@ async fn dispatch_slack(
     wb_res("Slack", c.writeback_closeout(&req).await)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_wazuh(
+    state: &AppState,
     s: &ConnectorSettings,
     sec: &HashMap<String, String>,
     alert: &AlertQueueItem,
     act: &str,
+    note: &str,
     extra: Option<&Value>,
     confirmed: bool,
+    actor: &str,
+    tx_override: Option<&dyn HttpJsonTransport>,
 ) -> (bool, String) {
-    if act != "active_response_block" {
-        return (
-            false,
-            "Saved locally (Wazuh Indexer alerts are read-only).".into(),
-        );
-    }
-    if !confirmed {
-        return need_confirm("Wazuh Active Response");
-    }
-    let c = build_wazuh_connector(s, sec);
-    if !wazuh_has_manager(&c) || !connector_not_disabled(s, "wazuh_enabled") {
-        return (
-            false,
-            "Saved locally (Wazuh Manager not configured).".into(),
-        );
-    }
-    let Some(aid) = find_agent_id(alert, extra, &["agent_id"]) else {
-        return (
-            false,
-            "Saved locally (Wazuh agent_id missing on alert).".into(),
-        );
-    };
-    let cmd = extra_str(extra, "command").unwrap_or_else(|| "firewall-drop".into());
-    let tx = build_reqwest_transport(s, c.config.verify_ssl);
-    wb_res(
-        "Wazuh",
-        c.trigger_active_response_with_transport(&aid, &cmd, Some(alert.raw_json.clone()), &tx)
-            .await,
+    execute_provider_containment_with_transport(
+        state,
+        s,
+        sec,
+        alert,
+        act,
+        note,
+        extra,
+        confirmed,
+        actor,
+        tx_override,
     )
+    .await
 }

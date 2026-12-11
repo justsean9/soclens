@@ -208,8 +208,8 @@ export function SettingsCategoryPanel({
           onStatus={onStatus}
         />
       )}
-    <Card className="sl-card space-y-3 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+    <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-2.5">
         <strong className="text-xs text-bright">
           {q
             ? `Search Results (${visibleItems.length})`
@@ -252,10 +252,10 @@ export function SettingsCategoryPanel({
               key={card.id}
               className={
                 card.ok
-                  ? "flex items-center justify-between gap-2 rounded border border-ok/50 bg-ok-bg px-3 py-1.5 text-[11px]"
+                  ? "flex items-center justify-between gap-2 rounded-md border border-ok/35 bg-ok-bg px-3 py-1.5 text-[11px]"
                   : card.error
-                    ? "flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-3 py-1.5 text-[11px]"
-                    : "flex items-center justify-between gap-2 rounded border border-border bg-deep px-3 py-1.5 text-[11px]"
+                    ? "flex items-center justify-between gap-2 rounded-md border border-destructive/45 bg-destructive-bg px-3 py-1.5 text-[11px]"
+                    : "flex items-center justify-between gap-2 rounded-md bg-surface px-3 py-1.5 text-[11px]"
               }
             >
               <div className="min-w-0">
@@ -285,7 +285,7 @@ export function SettingsCategoryPanel({
           const isReadOnly = meta.isLocked && !allowLocked;
 
           return (
-            <div key={item.key} className="space-y-1 border-b border-border/50 pb-2.5 last:border-b-0 last:pb-0">
+            <div key={item.key} className="space-y-1 border-b border-border/35 pb-2.5 last:border-b-0 last:pb-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex flex-wrap items-center gap-1 text-xs font-semibold text-bright">
                   {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" />}

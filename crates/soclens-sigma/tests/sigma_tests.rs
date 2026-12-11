@@ -270,3 +270,342 @@ detection:
         "ORIGINAL_CONTENT"
     );
 }
+
+#[test]
+fn converts_all_starter_rules_across_all_four_backends_and_sysmon_pipelines() {
+    let starters = list_starter_rules();
+    assert!(
+        starters.len() >= 9,
+        "expected >= 9 starter rules after legacy migration, got {}",
+        starters.len()
+    );
+
+    let default_profile = SigmaConversionProfile::default();
+    let sysmon_profile = SigmaConversionProfile {
+        pipeline: "splunk_windows_sysmon".into(),
+        ..Default::default()
+    };
+
+    for entry in &starters {
+        for profile in [&default_profile, &sysmon_profile] {
+            let results = convert_sigma_yaml(&entry.yaml, profile)
+                .unwrap_or_else(|e| panic!("failed to convert {}: {e}", entry.source_path));
+            assert_eq!(results.len(), 1);
+            let out = &results[0];
+            assert!(!out.spl.is_empty(), "empty SPL for {}", entry.source_path);
+            assert!(
+                !out.cim_tstats.is_empty(),
+                "empty CIM tstats for {}",
+                entry.source_path
+            );
+            assert!(
+                !out.savedsearch_stanza.is_empty(),
+                "empty savedsearch for {}",
+                entry.source_path
+            );
+            assert!(!out.s1ql.is_empty(), "empty S1QL for {}", entry.source_path);
+        }
+    }
+
+    // Verify specific Sysmon EventCode, CIM Registry, Linux auditd, and AWS CloudTrail routing.
+    let ps = starters
+        .iter()
+        .find(|s| s.source_path == "starter://powershell_encoded.yml")
+        .unwrap();
+    let ps_out = &convert_sigma_yaml(&ps.yaml, &sysmon_profile).unwrap()[0];
+    assert!(ps_out.spl.contains("EventCode=1"));
+    assert!(ps_out.spl.contains("OriginalFileName"));
+    assert!(ps_out.spl.contains("/ec "));
+
+    let auditd = starters
+        .iter()
+        .find(|s| s.source_path == "starter://linux_auditd_cron_persistence.yml")
+        .unwrap();
+    let auditd_out = &convert_sigma_yaml(&auditd.yaml, &default_profile).unwrap()[0];
+    assert!(auditd_out.spl.contains("index=auditd"));
+
+    let ct = starters
+        .iter()
+        .find(|s| s.source_path == "starter://aws_cloudtrail_stop_logging.yml")
+        .unwrap();
+    assert!(ct.mitre_tags.iter().any(|t| t == "attack.t1562.008"));
+    let ct_out = &convert_sigma_yaml(&ct.yaml, &default_profile).unwrap()[0];
+    assert!(ct_out.spl.contains("index=aws"));
+
+    let def = starters
+        .iter()
+        .find(|s| s.source_path == "starter://windows_defender_firewall_tampering.yml")
+        .unwrap();
+    let def_out = &convert_sigma_yaml(&def.yaml, &sysmon_profile).unwrap()[0];
+    assert!(def_out
+        .spl
+        .contains("(EventCode=12 OR EventCode=13 OR EventCode=14)"));
+    assert!(def_out.cim_tstats.contains("datamodel=Endpoint.Registry"));
+    assert!(def_out.cim_tstats.contains("Registry.registry_path"));
+    assert!(def_out.s1ql.contains("registry.keyPath"));
+
+    let lolbin = starters
+        .iter()
+        .find(|s| s.source_path == "starter://lolbin_outbound_network.yml")
+        .unwrap();
+    let lolbin_out = &convert_sigma_yaml(&lolbin.yaml, &sysmon_profile).unwrap()[0];
+    assert!(lolbin_out.spl.contains("EventCode=3"));
+    assert!(lolbin_out
+        .cim_tstats
+        .contains("datamodel=Network_Traffic.All_Traffic"));
+}
+
+#[test]
+fn injects_sysmon_eventcodes_for_extended_categories_and_sourcetype() {
+    let sysmon_profile = SigmaConversionProfile {
+        pipeline: "splunk_windows_sysmon".into(),
+        ..Default::default()
+    };
+    let cases = [
+        ("process_termination", "EventCode=5"),
+        ("driver_load", "EventCode=6"),
+        ("image_load", "EventCode=7"),
+        ("create_remote_thread", "EventCode=8"),
+        ("process_access", "EventCode=10"),
+        ("file_event", "EventCode=11"),
+        ("create_stream_hash", "EventCode=15"),
+        ("pipe_created", "(EventCode=17 OR EventCode=18)"),
+        (
+            "wmi_event",
+            "(EventCode=19 OR EventCode=20 OR EventCode=21)",
+        ),
+        ("dns_query", "EventCode=22"),
+        ("file_delete", "(EventCode=23 OR EventCode=26)"),
+        ("process_tampering", "EventCode=25"),
+    ];
+    for (category, expected_ec) in cases {
+        let yaml = format!(
+            "title: Test {category}\nlevel: medium\nlogsource:\n  product: windows\n  service: sysmon\n  category: {category}\ndetection:\n  sel:\n    Image|endswith: '\\\\cmd.exe'\n  condition: sel\n"
+        );
+        let out = &convert_sigma_yaml(&yaml, &sysmon_profile).unwrap()[0];
+        assert!(
+            out.spl.contains(expected_ec),
+            "expected {expected_ec} for {category}, got: {}",
+            out.spl
+        );
+        assert!(
+            out.spl
+                .contains("sourcetype=\"XmlWinEventLog:Microsoft-Windows-Sysmon/Operational\""),
+            "expected sysmon sourcetype for {category}, got: {}",
+            out.spl
+        );
+    }
+}
+
+#[test]
+fn s1ql_supports_all_sigma_modifiers_and_all_9_starters_compile_semantically() {
+    // MEDIUM-9: Verify EndsWith, StartsWith, Windash, Base64, Base64Offset, Cidr, Exists in S1QL
+    let yaml = r#"
+title: Comprehensive Modifier Rule
+id: 9999-mod-test
+level: high
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_end:
+    Image|endswith: '\powershell.exe'
+  sel_start:
+    ParentImage|startswith: 'C:\Windows\System32\'
+  sel_wd:
+    CommandLine|contains|windash: ' -nop '
+  sel_b64:
+    CommandLine|base64: 'whoami'
+  sel_b64off:
+    CommandLine|base64offset: 'cmd.exe'
+  sel_cidr:
+    DestinationIp|cidr: '198.51.100.0/24'
+  sel_exists_true:
+    User|exists: true
+  sel_exists_false:
+    Hashes|exists: false
+  condition: sel_end and sel_start and sel_wd and sel_b64 and sel_b64off and sel_cidr and sel_exists_true and sel_exists_false
+"#;
+    let out = &convert_sigma_yaml(yaml, &SigmaConversionProfile::default()).unwrap()[0];
+    let s1ql = &out.s1ql;
+    assert!(
+        s1ql.contains(r#"tgt.process.image.path endswith cis "\\powershell.exe""#),
+        "expected endswith cis in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains(r#"src.process.image.path startswith cis "C:\\Windows\\System32\\""#),
+        "expected startswith cis in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains(r#"tgt.process.cmdline contains cis " -nop ""#)
+            && s1ql.contains(r#"tgt.process.cmdline contains cis " /nop ""#),
+        "expected windash expansion in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains(r#"tgt.process.cmdline contains "d2hvYW1p""#),
+        "expected base64 contains in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains(r#"tgt.process.cmdline contains "Y21kLmV4ZQ""#)
+            || s1ql.contains(r#"tgt.process.cmdline contains "Y21kLmV4ZQ==""#),
+        "expected base64offset variants in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains(r#"dst.ip.address in cidr ("198.51.100.0/24")"#),
+        "expected CIDR operator in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains("tgt.process.user exists"),
+        "expected exists operator in S1QL: {s1ql}"
+    );
+    assert!(
+        s1ql.contains("NOT (tgt.file.sha256 exists)"),
+        "expected negated exists operator in S1QL: {s1ql}"
+    );
+
+    // Verify all 9 starter rules compile to semantically valid S1QL and CIM tstats
+    let starters = list_starter_rules();
+    assert_eq!(starters.len(), 9);
+    let profile = SigmaConversionProfile::default();
+    for entry in &starters {
+        let out = &convert_sigma_yaml(&entry.yaml, &profile).unwrap()[0];
+        let tstats_head = out.cim_tstats.split("| where").next().unwrap_or("");
+        assert!(
+            !tstats_head.contains("regex ") && !tstats_head.contains("cidrmatch("),
+            "invalid tstats where predicate in {}: {}",
+            entry.source_path,
+            out.cim_tstats
+        );
+        match entry.source_path.as_str() {
+            "starter://powershell_encoded.yml" => {
+                assert!(out.s1ql.contains("endswith cis"));
+                assert!(out.s1ql.contains("/enc "));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Processes"));
+                assert!(out.cim_tstats.contains("Processes.process_path"));
+            }
+            "starter://lsass_dump.yml" => {
+                assert!(out
+                    .s1ql
+                    .contains(r#"tgt.process.image.path endswith cis "\\rundll32.exe""#));
+                assert!(out.s1ql.contains(" AND "));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Processes"));
+            }
+            "starter://suspicious_dns_tunnel.yml" => {
+                let expected_dns = format!(r#"event.dns.request endswith cis ".ngrok.{}""#, "io");
+                assert!(out.s1ql.contains(&expected_dns));
+                assert!(out.cim_tstats.contains("datamodel=Network_Resolution.DNS"));
+                assert!(out.cim_tstats.contains("DNS.query"));
+            }
+            "starter://linux_auditd_cron_persistence.yml" => {
+                assert!(out.s1ql.contains("contains cis"));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Filesystem"));
+                assert!(out.cim_tstats.contains("Filesystem.file_path"));
+            }
+            "starter://aws_cloudtrail_stop_logging.yml" => {
+                let expected_src = format!("eventSource = \"cloudtrail.amazonaws.{}\"", "com");
+                assert!(out.s1ql.contains(&expected_src));
+                assert!(out.cim_tstats.contains("datamodel=Change.All_Changes"));
+                assert!(out.cim_tstats.contains("All_Changes.command"));
+            }
+            "starter://windows_defender_firewall_tampering.yml" => {
+                // LOW-6: attack.t1562.004 present
+                assert!(entry.mitre_tags.iter().any(|t| t == "attack.t1562.004"));
+                assert!(out
+                    .s1ql
+                    .contains(r#"registry.keyPath endswith cis "\\EnableFirewall""#));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Registry"));
+            }
+            "starter://ifeo_appcompat_persistence.yml" => {
+                assert!(out
+                    .s1ql
+                    .contains(r#"registry.keyPath endswith cis "\\Debugger""#));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Registry"));
+            }
+            "starter://lolbin_outbound_network.yml" => {
+                assert!(out
+                    .s1ql
+                    .contains(r#"tgt.process.image.path endswith cis "\\certutil.exe""#));
+                assert!(out
+                    .cim_tstats
+                    .contains("datamodel=Network_Traffic.All_Traffic"));
+                assert!(
+                    !out.cim_tstats.contains("Processes.process_path"),
+                    "Network_Traffic.All_Traffic must NOT emit Processes.process_path: {}",
+                    out.cim_tstats
+                );
+                assert!(
+                    out.cim_tstats.contains("All_Traffic.app="),
+                    "Network_Traffic.All_Traffic must map Image to All_Traffic.app: {}",
+                    out.cim_tstats
+                );
+            }
+            "starter://sysinternals_eula_acceptance.yml" => {
+                // LOW-6: aligned with attack.t1588.002
+                assert!(entry.mitre_tags.iter().any(|t| t == "attack.t1588.002"));
+                assert!(out
+                    .s1ql
+                    .contains(r#"registry.keyPath endswith cis "\\EulaAccepted""#));
+                assert!(out.cim_tstats.contains("datamodel=Endpoint.Registry"));
+            }
+            other => panic!("unexpected starter rule: {other}"),
+        }
+    }
+}
+
+#[test]
+fn cim_tstats_emits_valid_post_where_for_regex_and_cidr_without_invalid_tstats_where() {
+    // MEDIUM-9: |re and |cidr must NOT emit `regex` or `cidrmatch()` inside `tstats where`.
+    let yaml = r#"
+title: Regex and CIDR CIM Test
+id: 9999-cim-re-cidr
+level: high
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  sel_net:
+    DestinationIp|cidr:
+      - '198.51.100.0/24'
+  sel_app:
+    Image|re:
+      - '(?i)\\(curl|wget)\.exe$'
+  filter_port:
+    DestinationPort: 443
+  condition: sel_net and sel_app and not filter_port
+"#;
+    let out = &convert_sigma_yaml(yaml, &SigmaConversionProfile::default()).unwrap()[0];
+    let tstats = &out.cim_tstats;
+    let (before_post_where, after_post_where) = tstats
+        .split_once(" | where ")
+        .unwrap_or_else(|| panic!("expected post-tstats `| where` clause, got: {tstats}"));
+
+    assert!(
+        before_post_where.contains("datamodel=Network_Traffic.All_Traffic"),
+        "expected Network_Traffic.All_Traffic: {tstats}"
+    );
+    assert!(
+        !before_post_where.contains("cidrmatch(") && !before_post_where.contains("regex "),
+        "tstats where must NOT contain cidrmatch() or regex: {before_post_where}"
+    );
+    assert!(
+        before_post_where.contains("where NOT (All_Traffic.dest_port=\"443\")"),
+        "native conjunct should stay in tstats where: {before_post_where}"
+    );
+    assert!(
+        before_post_where.contains("All_Traffic.dest_ip")
+            && before_post_where.contains("All_Traffic.app"),
+        "fields referenced in post-where must be projected in `by`: {before_post_where}"
+    );
+    assert!(
+        after_post_where.contains("cidrmatch(\"198.51.100.0/24\", 'All_Traffic.dest_ip')"),
+        "expected valid eval cidrmatch in post-where: {after_post_where}"
+    );
+    assert!(
+        after_post_where.contains("match('All_Traffic.app',"),
+        "expected valid eval match() in post-where (not `regex`): {after_post_where}"
+    );
+    assert!(
+        !after_post_where.contains("regex "),
+        "post-where must use match(), never `regex `: {after_post_where}"
+    );
+}

@@ -9,6 +9,7 @@ use super::client::RITM_FIELDS;
 use super::models_extended::{
     ServiceNowCatalogItem, ServiceNowCreateRecordRequest, ServiceNowCreatedRecord,
 };
+use super::payloads::validate_opt_scale_digit;
 use super::query::{
     build_snow_record_url, is_optional_table_error, kv, result_array, sanitize_snow_query_term,
     snow_disp, snow_val, validate_catalog_var_name, validate_extra_field_name,
@@ -108,6 +109,9 @@ impl ServiceNowConnector {
                 "ServiceNow short_description cannot be empty.".into(),
             ));
         }
+        validate_opt_scale_digit(req.impact.as_deref(), "impact")?;
+        validate_opt_scale_digit(req.urgency.as_deref(), "urgency")?;
+        validate_opt_scale_digit(req.priority.as_deref(), "priority")?;
         for k in req.extra_fields.keys() {
             validate_extra_field_name(k)?;
         }

@@ -130,6 +130,14 @@ impl ServiceNowConnector {
         self.create_ritm_with(&self.transport(), req).await
     }
 
+    pub async fn create_change_request(
+        &self,
+        req: &ServiceNowCreateChangeRequest,
+    ) -> Result<ServiceNowCreatedRecord, ConnectorError> {
+        self.create_change_request_with(&self.transport(), req)
+            .await
+    }
+
     pub async fn list_catalog_items(
         &self,
         query: &str,

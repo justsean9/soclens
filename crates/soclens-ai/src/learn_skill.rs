@@ -118,6 +118,7 @@ pub async fn run_ai_learn_skill(
         req.system_prompt = build_curator_system_prompt(&effective_tenant);
         req.user_prompt =
             build_curator_user_prompt(&user_input, &transcript, alert_ctx.as_ref(), &existing);
+        req.response_format = Some(serde_json::json!({ "type": "json_object" }));
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let req_clone = req.clone();
@@ -361,8 +362,8 @@ pub fn parse_llm_learning_proposals(
             tags: raw_item
                 .tags
                 .into_iter()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
+                .map(|t| redact_secrets(t.trim()))
+                .filter(|t| !t.is_empty() && !contains_prompt_injection(t))
                 .take(5)
                 .collect(),
             selected: true,

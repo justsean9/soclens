@@ -12,6 +12,7 @@ use soclens_ai::learning::strip_speculative_recommendations;
 use soclens_ai::prompt_safety::contains_prompt_injection;
 use soclens_connectors::recorded_future::is_rf_playbook_alert;
 use soclens_connectors::splunk::EsClosingSchema;
+use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AlertNote, AlertQueueItem, AlertSource, CustomProviderConfig, ForensicAuditLog,
@@ -261,6 +262,34 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
     es_schema: Option<&EsClosingSchema>,
     self_owner: Option<&str>,
 ) -> (bool, String) {
+    dispatch_upstream_writeback_with_schema_and_transport(
+        state,
+        alert,
+        action_id,
+        status,
+        disposition,
+        clean_comment,
+        extra_params,
+        es_schema,
+        self_owner,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
+    state: &AppState,
+    alert: &AlertQueueItem,
+    action_id: &str,
+    status: &str,
+    disposition: &str,
+    clean_comment: &str,
+    extra_params: Option<&Value>,
+    es_schema: Option<&EsClosingSchema>,
+    self_owner: Option<&str>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> (bool, String) {
     let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
         return (false, "Saved locally (settings lock unavailable).".into());
     };
@@ -465,18 +494,20 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
         }
         AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
         _ => {
-            if let Some(res) = crate::commands::closeout_top25::dispatch_top25_writeback(
-                state,
-                &settings,
-                &secrets,
-                alert,
-                action_id,
-                status,
-                disposition,
-                clean_comment,
-                extra_params,
-            )
-            .await
+            if let Some(res) =
+                crate::commands::closeout_top25::dispatch_top25_writeback_with_transport(
+                    state,
+                    &settings,
+                    &secrets,
+                    alert,
+                    action_id,
+                    status,
+                    disposition,
+                    clean_comment,
+                    extra_params,
+                    tx_override,
+                )
+                .await
             {
                 return res;
             }

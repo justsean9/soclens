@@ -100,6 +100,7 @@ pub fn run() {
             commands::studios::list_knowledge,
             commands::studios::review_knowledge_item,
             commands::studios::add_knowledge_entry,
+            commands::studios::update_knowledge_entry,
             commands::studios::commit_learning_proposals,
             commands::studios::dismiss_learning_proposal,
             commands::studios::list_audit_logs,
@@ -129,6 +130,8 @@ pub fn run() {
             commands::grafana::search_grafana_dashboards,
             commands::grafana::get_grafana_dashboard,
             commands::grafana::build_grafana_deep_link,
+            commands::containment_blocks::list_containment_blocks,
+            commands::containment_blocks::expire_containment_blocks,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

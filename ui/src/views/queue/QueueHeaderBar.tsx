@@ -1,10 +1,11 @@
-import { useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   ArrowDown, ArrowUp, BookmarkPlus, Columns3, FastForward, Loader2, MessageSquare, PanelRight,
-  RefreshCw, RotateCcw, Sparkles, X,
+  RefreshCw, RotateCcw, Rows3, SlidersHorizontal, Sparkles, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import {
   DEFAULT_QUEUE_COLUMN_ORDER, DEFAULT_VISIBLE_QUEUE_COLS, normalizeQueueColumnOrder,
@@ -91,7 +92,26 @@ const PRESET_SHORT: Record<string, string> = {
   email_security: "Email Security", my_queue: "My Queue", closed_reviewed: "Closed",
 };
 const DENSITIES: QueueDensity[] = ["compact", "comfortable", "spacious"];
-const SELECT_CLS = "h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+const SELECT_CLS = "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
+
+const VERDICT_LABELS: Record<string, string> = {
+  true_positive: "True Positive",
+  false_positive: "False Positive",
+  benign_positive: "Benign / Spam",
+  suspicious: "Suspicious",
+  undetermined: "Undetermined",
+};
+
+const TIMEFRAME_LABELS: Record<string, string> = {
+  last_15m: "Last 15m",
+  last_1h: "Last 1h",
+  last_4h: "Last 4h",
+  last_24h: "Last 24h",
+  last_48h: "Last 48h",
+  last_7d: "Last 7d",
+  last_30d: "Last 30d",
+  custom: "Custom Range",
+};
 
 export function QueueHeaderBar({
   visibleCount, totalCount, presets, activePresetId, sources, allSourcesEnabled,
@@ -105,8 +125,36 @@ export function QueueHeaderBar({
   onRefreshQueue, onResetFilters,
 }: QueueHeaderBarProps) {
   const [colsOpen, setColsOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
+  const colsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const filtersPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!colsOpen && !filtersOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (colsOpen && colsPopoverRef.current && !colsPopoverRef.current.contains(target)) {
+        setColsOpen(false);
+      }
+      if (filtersOpen && filtersPopoverRef.current && !filtersPopoverRef.current.contains(target)) {
+        setFiltersOpen(false);
+      }
+    };
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setColsOpen(false);
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [colsOpen, filtersOpen]);
 
   const orderedCols = useMemo(
     () => normalizeQueueColumnOrder(columnOrder ?? DEFAULT_QUEUE_COLUMN_ORDER).map((k) => COL_DEF_BY_KEY[k]),
@@ -115,13 +163,73 @@ export function QueueHeaderBar({
   const copilotLabel = copilotOpen ? (copilotMode === "docked" ? "Dock AI" : "Hover AI") : "Open AI";
   const cycleDensity = () => onDensityChange(DENSITIES[(DENSITIES.indexOf(density) + 1) % DENSITIES.length]);
 
+  const activeFacetChips = useMemo(() => {
+    const chips: Array<{ key: string; label: string; removeLabel: string; onRemove: () => void }> = [];
+    if (tenantFilter !== "__all__") {
+      chips.push({
+        key: "tenant",
+        label: `Tenant: ${tenantFilter}`,
+        removeLabel: "Remove Tenant filter",
+        onRemove: () => onTenantFilterChange("__all__"),
+      });
+    }
+    if (severity !== "ALL") {
+      chips.push({
+        key: "severity",
+        label: `Severity: ${severity}`,
+        removeLabel: "Remove Severity filter",
+        onRemove: () => onSeverityChange("ALL"),
+      });
+    }
+    if (lifecycle !== "ALL") {
+      chips.push({
+        key: "lifecycle",
+        label: `Lifecycle: ${lifecycle === "OPEN" ? "Open" : "Closed"}`,
+        removeLabel: "Remove Lifecycle filter",
+        onRemove: () => onLifecycleChange("ALL"),
+      });
+    }
+    if (verdictFilter !== "__all__") {
+      chips.push({
+        key: "verdict",
+        label: `Verdict: ${VERDICT_LABELS[verdictFilter] ?? verdictFilter}`,
+        removeLabel: "Remove AI Verdict filter",
+        onRemove: () => onVerdictFilterChange("__all__"),
+      });
+    }
+    if (timeframe !== "any") {
+      const tfLabel =
+        timeframe === "custom" && (customFrom || customTo)
+          ? `${customFrom || "…"} → ${customTo || "…"}`
+          : (TIMEFRAME_LABELS[timeframe] ?? timeframe);
+      chips.push({
+        key: "timeframe",
+        label: `Time: ${tfLabel}`,
+        removeLabel: "Remove Timeframe filter",
+        onRemove: () => {
+          onTimeframeChange("any");
+          onCustomFromChange("");
+          onCustomToChange("");
+        },
+      });
+    }
+    return chips;
+  }, [
+    tenantFilter, severity, lifecycle, verdictFilter, timeframe, customFrom, customTo,
+    onTenantFilterChange, onSeverityChange, onLifecycleChange, onVerdictFilterChange,
+    onTimeframeChange, onCustomFromChange, onCustomToChange,
+  ]);
+
+  const activeFacetCount = activeFacetChips.length;
+  const hasAnyFilter = Boolean(activePresetId || !allSourcesEnabled || search.trim() || activeFacetCount > 0);
+
   return (
-    <div className="shrink-0 border-b border-border">
-      {/* Row 1: Compact Toolbar — Title, Count, Saved Filter Presets, Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div data-testid="queue-header-bar" className="shrink-0 border-b border-border">
+      {/* Row 1: Queue Title + Uniform Action Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <strong className="shrink-0 text-xs text-bright">Unified Security Queue</strong>
-          <Badge variant="default" className="shrink-0 font-mono text-[10.5px]">
+          <Badge variant="meta" className="shrink-0 font-mono text-[10.5px]">
             {visibleCount}{visibleCount !== totalCount ? ` / ${totalCount}` : ""} Visible
           </Badge>
           {triagingCount > 0 && (
@@ -130,141 +238,315 @@ export function QueueHeaderBar({
               {triagingCount} Triaging
             </Badge>
           )}
-
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Saved Filter Presets">
-            {presets.map((preset) => {
-              const active = preset.id === activePresetId;
-              return (
-                <div key={preset.id} className="inline-flex items-center">
-                  <button
-                    type="button" onClick={() => onSelectPreset(preset.id)} title={preset.description || preset.label}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
-                      active ? "border-primary-border bg-accent-active text-bright" : "border-border bg-deep/70 text-muted-foreground hover:border-border-strong hover:text-foreground",
-                      !preset.builtin && "rounded-r-none border-r-0",
-                    )}
-                  >
-                    <span>{PRESET_SHORT[preset.id] ?? preset.label}</span>
-                    <span className="font-mono text-[9.5px] opacity-75">{preset.count}</span>
-                  </button>
-                  {!preset.builtin && (
-                    <button
-                      type="button" aria-label={`Delete preset ${preset.label}`} onClick={() => onDeleteCustomPreset(preset.id)}
-                      className="rounded-r-full border border-border bg-deep/70 px-1 py-0.5 text-[10px] text-dim hover:text-destructive-bright"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            {savingPreset ? (
-              <form className="inline-flex items-center gap-1" onSubmit={(e) => {
-                e.preventDefault();
-                if (presetName.trim()) { onSaveCurrentPreset(presetName.trim()); setPresetName(""); setSavingPreset(false); }
-              }}>
-                <Input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name..." className="h-6 w-28 px-1.5 text-[11px]" autoFocus />
-                <Button type="submit" size="xs" variant="ok">Save</Button>
-                <Button type="button" size="xs" variant="ghost" onClick={() => { setSavingPreset(false); setPresetName(""); }}><X className="h-3 w-3" /></Button>
-              </form>
-            ) : (
-              <button
-                type="button" onClick={() => setSavingPreset(true)} title="Save active filters as a preset"
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong px-2 py-0.5 text-[10.5px] text-dim transition-colors hover:border-primary-border hover:text-bright"
-              >
-                <BookmarkPlus className="h-3 w-3" />+ Save
-              </button>
-            )}
-          </div>
         </div>
 
-        <div className="relative flex flex-wrap items-center gap-1.5">
-          <Button type="button" variant={copilotOpen ? "cyan" : "secondary"} size="xs" className="sl-win98-btn" onClick={onToggleCopilot} title="Toggle AI Copilot (i) · Float/Dock (Ctrl/Cmd+Shift+D)">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button type="button" variant={copilotOpen ? "cyan" : "outline"} size="xs" className="sl-win98-btn" onClick={onToggleCopilot} title="Toggle AI Copilot (i) · Float/Dock (Ctrl/Cmd+Shift+D)">
             {copilotMode === "docked" && copilotOpen ? <PanelRight className="h-3 w-3" /> : copilotOpen ? <Sparkles className="h-3 w-3" /> : <MessageSquare className="h-3 w-3" />}
             <span>{copilotLabel}</span>
           </Button>
-          <Button type="button" variant="ghost" size="xs" className="hidden capitalize sm:inline-flex" onClick={cycleDensity} title="Cycle row density">
-            {density}
+          <Button type="button" variant="outline" size="xs" className="sl-win98-btn hidden capitalize sm:inline-flex" onClick={cycleDensity} title="Cycle row density">
+            <Rows3 className="h-3 w-3" />
+            <span>{density}</span>
           </Button>
-          <Button type="button" variant={autoAdvance ? "ok" : "ghost"} size="xs" className="sl-win98-btn" onClick={onToggleAutoAdvance} aria-pressed={autoAdvance} title="Auto-advance to next open alert on closeout">
+          <Button type="button" variant={autoAdvance ? "ok" : "outline"} size="xs" className="sl-win98-btn" onClick={onToggleAutoAdvance} aria-pressed={autoAdvance} title="Auto-advance to next open alert on closeout">
             <FastForward className="h-3 w-3" /><span className="hidden md:inline">Auto-Advance</span>
           </Button>
-          <Button type="button" variant="outline" size="xs" className="sl-win98-btn" onClick={() => setColsOpen((v) => !v)}>
-            <Columns3 className="h-3 w-3" />Columns &amp; View ▾
-          </Button>
 
-          {colsOpen && (
-            <div className="sl-popover absolute right-0 top-full z-40 mt-1 w-72 rounded-md border border-border-strong bg-popover p-2.5 shadow-2xl">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-bright">
-                <span>Visible Columns</span>
-                <button type="button" onClick={onResetColumns} className="text-[10.5px] text-accent-bright hover:underline">Reset</button>
-              </div>
-              <div className="grid grid-cols-1 gap-1 text-[11px]">
-                {orderedCols.map((col, idx) => (
-                  <div key={col.key} className="flex items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-hover/60">
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                      <input type="checkbox" checked={Boolean(visibleCols[col.key])} onChange={() => onToggleColumn(col.key)} />
-                      <span className="truncate text-foreground">{col.label}</span>
-                    </label>
-                    {onMoveColumn && (
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          aria-label={`Move ${col.label} up`}
-                          title={`Move ${col.label} up`}
-                          disabled={idx === 0}
-                          onClick={() => onMoveColumn(col.key, -1)}
-                          className="rounded border border-border/70 bg-deep p-0.5 text-muted-foreground hover:border-border-strong hover:text-bright disabled:opacity-35"
-                        >
-                          <ArrowUp className="h-2.5 w-2.5" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Move ${col.label} down`}
-                          title={`Move ${col.label} down`}
-                          disabled={idx === orderedCols.length - 1}
-                          onClick={() => onMoveColumn(col.key, 1)}
-                          className="rounded border border-border/70 bg-deep p-0.5 text-muted-foreground hover:border-border-strong hover:text-bright disabled:opacity-35"
-                        >
-                          <ArrowDown className="h-2.5 w-2.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="mt-1.5 text-[10px] text-dim">Tip: You can also drag table column headers to reorder.</div>
-              <div className="mt-2 border-t border-border pt-2">
-                <div className="mb-1 text-[10.5px] font-semibold text-muted-foreground">Row Density</div>
-                <div className="flex gap-1">
-                  {DENSITIES.map((d) => (
-                    <Button key={d} type="button" size="xs" variant={density === d ? "default" : "outline"} onClick={() => onDensityChange(d)} className="capitalize">
-                      {d}
-                    </Button>
+          <div className="relative" ref={colsPopoverRef}>
+            <Button type="button" variant="outline" size="xs" className="sl-win98-btn" aria-expanded={colsOpen} onClick={() => { setColsOpen((v) => !v); setFiltersOpen(false); }}>
+              <Columns3 className="h-3 w-3" />Columns &amp; View ▾
+            </Button>
+
+            {colsOpen && (
+              <div className="sl-popover absolute right-0 top-full z-40 mt-1 w-72 rounded-md border border-border-strong bg-popover p-2.5 shadow-2xl">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-bright">
+                  <span>Visible Columns</span>
+                  <button type="button" onClick={onResetColumns} className="text-[10.5px] text-accent-bright hover:underline">Reset</button>
+                </div>
+                <div className="grid grid-cols-1 gap-1 text-[11px]">
+                  {orderedCols.map((col, idx) => (
+                    <div key={col.key} className="flex items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-hover/60">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <Checkbox checked={Boolean(visibleCols[col.key])} onChange={() => onToggleColumn(col.key)} />
+                        <span className="truncate text-foreground">{col.label}</span>
+                      </label>
+                      {onMoveColumn && (
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={`Move ${col.label} up`}
+                            title={`Move ${col.label} up`}
+                            disabled={idx === 0}
+                            onClick={() => onMoveColumn(col.key, -1)}
+                            className="rounded border border-border/70 bg-deep p-0.5 text-muted-foreground hover:border-border-strong hover:text-bright disabled:opacity-35"
+                          >
+                            <ArrowUp className="h-2.5 w-2.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Move ${col.label} down`}
+                            title={`Move ${col.label} down`}
+                            disabled={idx === orderedCols.length - 1}
+                            onClick={() => onMoveColumn(col.key, 1)}
+                            className="rounded border border-border/70 bg-deep p-0.5 text-muted-foreground hover:border-border-strong hover:text-bright disabled:opacity-35"
+                          >
+                            <ArrowDown className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
+                <div className="mt-1.5 text-[10px] text-dim">Tip: You can also drag table column headers to reorder.</div>
+                <div className="mt-2 border-t border-border pt-2">
+                  <div className="mb-1 text-[10.5px] font-semibold text-muted-foreground">Row Density</div>
+                  <div className="flex gap-1">
+                    {DENSITIES.map((d) => (
+                      <Button key={d} type="button" size="xs" variant={density === d ? "default" : "outline"} onClick={() => onDensityChange(d)} className="capitalize">
+                        {d}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
-          <Button type="button" variant="secondary" size="xs" className="sl-win98-btn" disabled={syncing} onClick={onRefreshQueue}>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="sl-win98-btn"
+            disabled={syncing}
+            onClick={onRefreshQueue}
+            title="Reload Queue alerts from configured connectors"
+          >
             <RefreshCw className={cn("h-3 w-3", syncing && "animate-spin")} />{syncing ? "Syncing..." : "Refresh Queue"}
           </Button>
-          <Button type="button" variant="ghost" size="xs" className="sl-win98-btn" onClick={onResetFilters}>
+          <Button
+            type="button"
+            variant={hasAnyFilter ? "secondary" : "outline"}
+            size="xs"
+            className="sl-win98-btn"
+            onClick={onResetFilters}
+          >
             <RotateCcw className="h-3 w-3" />Reset Filters
           </Button>
         </div>
       </div>
 
-      {/* Row 2: Available Source Strip + Inline Filters */}
-      <div className="space-y-1.5 bg-header px-3.5 py-2">
+      {/* Row 2: Pane-Scoped Search + Compact Filters Popover + Saved Views + Sources */}
+      <div className="space-y-1.5 bg-header px-3 py-1.5">
+        {/* Search + Filters Popover + Saved Views */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">Sources:</span>
+          <div className="min-w-[180px] flex-1">
+            <Input
+              ref={searchInputRef}
+              type="search"
+              aria-label="Search queue alerts"
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search host, sender, IP, rule... (/)"
+              className="h-7 text-[11px]"
+            />
+          </div>
+
+          <div className="relative" ref={filtersPopoverRef}>
+            <Button
+              type="button"
+              variant={activeFacetCount > 0 ? "cyan" : "outline"}
+              size="xs"
+              aria-expanded={filtersOpen}
+              aria-label="Filters"
+              onClick={() => { setFiltersOpen((v) => !v); setColsOpen(false); }}
+              className="h-7 px-2.5"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>Filters</span>
+              {activeFacetCount > 0 && (
+                <span
+                  data-testid="active-filter-count"
+                  className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-cyan-bright/20 px-1 font-mono text-[10px] font-bold text-cyan-bright"
+                >
+                  {activeFacetCount}
+                </span>
+              )}
+            </Button>
+
+            {filtersOpen && (
+              <div
+                data-testid="queue-filters-popover"
+                className="sl-popover absolute right-0 top-full z-40 mt-1 w-80 rounded-md border border-border-strong bg-popover p-3 shadow-2xl"
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-bright">Queue Filters</span>
+                  {activeFacetCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTenantFilterChange("__all__");
+                        onSeverityChange("ALL");
+                        onLifecycleChange("ALL");
+                        onVerdictFilterChange("__all__");
+                        onTimeframeChange("any");
+                        onCustomFromChange("");
+                        onCustomToChange("");
+                      }}
+                      className="text-[10.5px] text-accent-bright hover:underline"
+                    >
+                      Clear facets
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Tenant / FI</span>
+                    <select aria-label="Tenant / FI" value={tenantFilter} onChange={(e) => onTenantFilterChange(e.target.value)} className={SELECT_CLS}>
+                      <option value="__all__">Tenant / FI: All ({tenants.length})</option>
+                      {tenants.map((t) => <option key={t} value={t}>Tenant: {t}</option>)}
+                    </select>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Severity</span>
+                      <select aria-label="Severity" value={severity} onChange={(e) => onSeverityChange(e.target.value)} className={SELECT_CLS}>
+                        <option value="ALL">Severity: All</option>
+                        <option value="Critical">Critical</option>
+                        <option value="High">High</option>
+                        <option value="Medium">Medium</option>
+                        <option value="Low">Low</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Lifecycle</span>
+                      <select aria-label="Lifecycle" value={lifecycle} onChange={(e) => onLifecycleChange(e.target.value)} className={SELECT_CLS}>
+                        <option value="ALL">Lifecycle: All</option>
+                        <option value="OPEN">Open / In Progress</option>
+                        <option value="CLOSED">Closed / Resolved</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">AI Verdict</span>
+                      <select aria-label="AI Verdict" value={verdictFilter} onChange={(e) => onVerdictFilterChange(e.target.value)} className={SELECT_CLS}>
+                        <option value="__all__">AI Verdict: All</option>
+                        <option value="true_positive">True Positive / Threat</option>
+                        <option value="false_positive">False Positive / Clean</option>
+                        <option value="benign_positive">Benign / Spam</option>
+                        <option value="suspicious">Suspicious</option>
+                        <option value="undetermined">Undetermined / Untriaged</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Timeframe</span>
+                      <select aria-label="Queue Timeframe" value={timeframe} onChange={(e) => onTimeframeChange(e.target.value)} className={SELECT_CLS}>
+                        <option value="any">Timeframe: All Time</option>
+                        <option value="last_15m">Last 15m</option>
+                        <option value="last_1h">Last 1h</option>
+                        <option value="last_4h">Last 4h</option>
+                        <option value="last_24h">Last 24h</option>
+                        <option value="last_48h">Last 48h</option>
+                        <option value="last_7d">Last 7d</option>
+                        <option value="last_30d">Last 30d</option>
+                        <option value="custom">Custom Range…</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {timeframe === "custom" && (
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <Input type="date" aria-label="Custom start date" value={customFrom} onChange={(e) => onCustomFromChange(e.target.value)} className="h-7 text-[11px]" />
+                      <Input type="date" aria-label="Custom end date" value={customTo} onChange={(e) => onCustomToChange(e.target.value)} className="h-7 text-[11px]" />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Removable Active Facet Chips */}
+        {activeFacetChips.length > 0 && (
+          <div data-testid="active-filter-chips" className="flex flex-wrap items-center gap-1">
+            {activeFacetChips.map((chip) => (
+              <span
+                key={chip.key}
+                className="inline-flex items-center gap-1 rounded-full border border-cyan/45 bg-cyan-bg/35 px-2 py-0.5 text-[10.5px] font-medium text-cyan-bright"
+              >
+                <span>{chip.label}</span>
+                <button
+                  type="button"
+                  aria-label={chip.removeLabel}
+                  onClick={chip.onRemove}
+                  className="rounded-full p-0.5 hover:bg-cyan/20 hover:text-bright"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Quick Views / Saved Presets */}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Saved Filter Presets">
+          {presets.map((preset) => {
+            const active = preset.id === activePresetId;
+            return (
+              <div key={preset.id} className="inline-flex items-center">
+                <button
+                  type="button" onClick={() => onSelectPreset(preset.id)} title={preset.description || preset.label}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                    active ? "border-primary-border bg-accent-active text-bright" : "border-border bg-deep/70 text-muted-foreground hover:border-border-strong hover:text-foreground",
+                    !preset.builtin && "rounded-r-none border-r-0",
+                  )}
+                >
+                  <span>{PRESET_SHORT[preset.id] ?? preset.label}</span>
+                  <span className="font-mono text-[9.5px] opacity-75">{preset.count}</span>
+                </button>
+                {!preset.builtin && (
+                  <button
+                    type="button" aria-label={`Delete preset ${preset.label}`} onClick={() => onDeleteCustomPreset(preset.id)}
+                    className="rounded-r-full border border-border bg-deep/70 px-1 py-0.5 text-[10px] text-dim hover:text-destructive-bright"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {savingPreset ? (
+            <form className="inline-flex items-center gap-1" onSubmit={(e) => {
+              e.preventDefault();
+              if (presetName.trim()) { onSaveCurrentPreset(presetName.trim()); setPresetName(""); setSavingPreset(false); }
+            }}>
+              <Input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name..." className="h-6 w-28 px-1.5 text-[11px]" autoFocus />
+              <Button type="submit" size="xs" variant="ok">Save</Button>
+              <Button type="button" size="xs" variant="ghost" onClick={() => { setSavingPreset(false); setPresetName(""); }}><X className="h-3 w-3" /></Button>
+            </form>
+          ) : (
+            <button
+              type="button" onClick={() => setSavingPreset(true)} title="Save active filters as a preset"
+              className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong px-2 py-0.5 text-[10.5px] text-dim transition-colors hover:border-primary-border hover:text-bright"
+            >
+              <BookmarkPlus className="h-3 w-3" />+ Save
+            </button>
+          )}
+        </div>
+
+        {/* Sources Strip */}
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-0.5 text-[10px] font-bold uppercase tracking-wider text-dim">Sources:</span>
           <button
             type="button" onClick={onEnableAllSources}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors",
+              "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors",
               allSourcesEnabled ? "border-primary-border bg-accent-active text-bright" : "border-border bg-deep text-muted-foreground hover:border-border-strong hover:text-foreground",
             )}
           >
@@ -274,55 +556,19 @@ export function QueueHeaderBar({
             <button
               key={src.id} type="button" onClick={() => onToggleSource(src.id)} aria-pressed={src.enabled}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
-                src.enabled ? "border-ok/50 bg-ok-bg/45 text-ok-bright" : "border-border bg-deep/60 text-muted-foreground opacity-65 hover:opacity-100",
+                "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
+                allSourcesEnabled
+                  ? "border-border bg-card text-foreground hover:border-border-strong hover:bg-hover"
+                  : src.enabled
+                    ? "border-accent-brand bg-accent-active text-bright"
+                    : "border-border/60 bg-deep/40 text-dim opacity-55 line-through hover:opacity-90",
               )}
             >
-              <span className="font-mono text-[9.5px] opacity-80">{src.shortBadge}</span>
+              <span className="font-mono text-[9px] text-dim">{src.shortBadge}</span>
               <span>{src.label}</span>
-              <span className="font-mono text-[10px] opacity-80">({src.count})</span>
+              <span className="font-mono text-[9.5px] opacity-75">({src.count})</span>
             </button>
           ))}
-        </div>
-
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
-          <Input ref={searchInputRef} type="search" aria-label="Search queue alerts" value={search} onChange={(e) => onSearchChange(e.target.value)} placeholder="Search / filter host, sender, IP, rule... (/)" className="h-7 text-[11px]" />
-          <select aria-label="Tenant / FI" value={tenantFilter} onChange={(e) => onTenantFilterChange(e.target.value)} className={SELECT_CLS}>
-            <option value="__all__">Tenant / FI: All ({tenants.length})</option>
-            {tenants.map((t) => <option key={t} value={t}>Tenant: {t}</option>)}
-          </select>
-          <select aria-label="Severity" value={severity} onChange={(e) => onSeverityChange(e.target.value)} className={SELECT_CLS}>
-            <option value="ALL">Severity: All</option>
-            <option value="Critical">Critical</option><option value="High">High</option>
-            <option value="Medium">Medium</option><option value="Low">Low</option>
-          </select>
-          <select aria-label="Lifecycle" value={lifecycle} onChange={(e) => onLifecycleChange(e.target.value)} className={SELECT_CLS}>
-            <option value="ALL">Lifecycle: All</option>
-            <option value="OPEN">Open / In Progress</option><option value="CLOSED">Closed / Resolved</option>
-          </select>
-          <select aria-label="AI Verdict" value={verdictFilter} onChange={(e) => onVerdictFilterChange(e.target.value)} className={SELECT_CLS}>
-            <option value="__all__">AI Verdict: All</option>
-            <option value="true_positive">True Positive / Threat</option>
-            <option value="false_positive">False Positive / Clean</option>
-            <option value="benign_positive">Benign / Spam</option>
-            <option value="suspicious">Suspicious</option>
-            <option value="undetermined">Undetermined / Untriaged</option>
-          </select>
-          <div className="flex items-center gap-1">
-            <select aria-label="Queue Timeframe" value={timeframe} onChange={(e) => onTimeframeChange(e.target.value)} className={cn(SELECT_CLS, "w-full")}>
-              <option value="any">Timeframe: All Time</option>
-              <option value="last_15m">Last 15m</option><option value="last_1h">Last 1h</option>
-              <option value="last_4h">Last 4h</option><option value="last_24h">Last 24h</option>
-              <option value="last_48h">Last 48h</option><option value="last_7d">Last 7d</option>
-              <option value="last_30d">Last 30d</option><option value="custom">Custom Range…</option>
-            </select>
-            {timeframe === "custom" && (
-              <>
-                <Input type="date" aria-label="Custom start date" value={customFrom} onChange={(e) => onCustomFromChange(e.target.value)} className="h-7 w-28 text-[11px]" />
-                <Input type="date" aria-label="Custom end date" value={customTo} onChange={(e) => onCustomToChange(e.target.value)} className="h-7 w-28 text-[11px]" />
-              </>
-            )}
-          </div>
         </div>
       </div>
     </div>

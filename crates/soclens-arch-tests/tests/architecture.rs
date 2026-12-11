@@ -402,3 +402,54 @@ fn soclens_core_dependency_isolation() {
         }
     }
 }
+
+#[test]
+fn soclens_guards_and_mcp_zero_tauri_or_gui_dependencies() {
+    let root = repo_root();
+    let forbidden_guards = [
+        "tauri",
+        "tauri-build",
+        "soclens-app",
+        "soclens-core",
+        "soclens-storage",
+        "soclens-connectors",
+        "soclens-ai",
+        "reqwest",
+        "sqlx",
+    ];
+    let forbidden_mcp = ["tauri", "tauri-build", "soclens-app"];
+
+    for (rel, forbidden) in [
+        (
+            "crates/soclens-guards/Cargo.toml",
+            forbidden_guards.as_slice(),
+        ),
+        ("crates/soclens-mcp/Cargo.toml", forbidden_mcp.as_slice()),
+    ] {
+        let manifest_path = root.join(rel);
+        let txt = std::fs::read_to_string(&manifest_path).unwrap();
+        let mut in_deps = false;
+        for (idx, line) in txt.lines().enumerate() {
+            let trimmed = line.split('#').next().unwrap_or("").trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                in_deps = trimmed.contains("dependencies");
+                continue;
+            }
+            if !in_deps {
+                continue;
+            }
+            let key = trimmed.split('=').next().unwrap_or("").trim();
+            for dep in forbidden {
+                assert!(
+                    key != *dep,
+                    "{rel} must not depend on '{dep}' ({}:{})",
+                    manifest_path.display(),
+                    idx + 1
+                );
+            }
+        }
+    }
+}
