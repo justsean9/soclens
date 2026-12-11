@@ -1,15 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Wrench } from "lucide-react";
+import { Plus } from "lucide-react";
 import { ChatDragGhost } from "../components/chat/ChatDragGhost";
 import { ChatGroupModal } from "../components/chat/ChatGroupModal";
 import { ChatModelPopover } from "../components/chat/ChatModelPopover";
 import { ChatShareModal } from "../components/chat/ChatShareModal";
 import {
   ChatToolPickerModal,
-  countEnabledTools,
   DEFAULT_CHAT_TOOL_CONFIG,
-  FALLBACK_TOOL_CATALOG,
 } from "../components/chat/ChatToolPickerModal";
+import { ChatToolsSummaryButton } from "../components/chat/ChatToolsSummaryButton";
 import { ChatComposer, ChatTimeline } from "../components/chat/DualChat";
 import {
   KnowledgeContextPopover,
@@ -319,8 +318,6 @@ export function FreeChatView({
 
   const activeToolConfig =
     toolConfigsByKey[activeChannelKey] ?? activeThread?.tool_config ?? DEFAULT_CHAT_TOOL_CONFIG;
-  const totalTools = FALLBACK_TOOL_CATALOG.length;
-  const toolCount = countEnabledTools(activeToolConfig, totalTools);
 
   async function handleRefreshModels() {
     setProbingModels(true);
@@ -525,13 +522,9 @@ export function FreeChatView({
         onRefreshModels={() => void handleRefreshModels()}
       />
       {activeThread && (
-        <Button
-          type="button"
-          variant={toolCount === 0 ? "destructive" : "outline"}
-          size="xs"
-          aria-label="Chat Tools"
-          className="h-7 gap-1 px-2 text-[11px]"
-          onClick={() =>
+        <ChatToolsSummaryButton
+          config={activeToolConfig}
+          onOpenPicker={() =>
             setToolPickerTarget({
               scopeType: "channel",
               scopeId: activeThread.id,
@@ -540,11 +533,7 @@ export function FreeChatView({
               config: activeToolConfig,
             })
           }
-          title="Select tools enabled for this chat"
-        >
-          <Wrench className="h-3 w-3" />
-          <span>{toolCount === 0 ? `Ask-Only (0/${totalTools})` : `Tools (${toolCount}/${totalTools})`}</span>
-        </Button>
+        />
       )}
     </div>
   );
