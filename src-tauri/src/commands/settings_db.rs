@@ -6,6 +6,7 @@ use crate::commands::rbac::{
 };
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, sync_runtime_settings_into_profile_map,
+    validate_notification_setting_value,
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
@@ -135,6 +136,7 @@ pub async fn save_settings_inner(
     }
     for (k, v) in &payload.settings.custom_fields {
         validate_verify_ssl_setting_value(k, v)?;
+        validate_notification_setting_value(k, v)?;
     }
     for (k, v) in &payload.settings.custom_fields {
         let key_lc = k.trim().to_ascii_lowercase();

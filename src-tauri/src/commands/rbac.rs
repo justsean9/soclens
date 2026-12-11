@@ -3,7 +3,7 @@
 
 use crate::commands::settings_db::SaveSettingsPayload;
 use crate::commands::settings_store_guard::{merge_runtime_baseline, DEDICATED_RUNTIME_KEYS};
-use crate::hydration::{is_grafana_instance_secret_key, SECRET_KEY_PAIRS};
+use crate::hydration::{is_dynamic_secret_key, SECRET_KEY_PAIRS};
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_core::identity::{resolve_analyst_identity, AnalystIdentity};
@@ -22,7 +22,7 @@ pub const ADMIN_ANALYSTS_SETTING_KEY: &str = "soclens_admin_analysts";
 pub(crate) fn is_secret_store_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "db_dsn" | "postgres_url" | "llm_api_key")
-        || is_grafana_instance_secret_key(&lower)
+        || is_dynamic_secret_key(&lower)
         || is_secret_setting_key(&lower)
         || SECRET_KEY_PAIRS
             .iter()
@@ -59,6 +59,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "protected_email_domains"
             | "max_ip_block_duration_days"
             | "wazuh_allowed_active_response_commands"
+            | "notification_routing_rules_json"
     )
 }
 

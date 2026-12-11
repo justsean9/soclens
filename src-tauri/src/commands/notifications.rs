@@ -474,6 +474,7 @@ pub async fn send_test_notification_with_transport(
     platform: String,
     target_id: Option<String>,
     channel_id: Option<String>,
+    confirmed: Option<bool>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<NotificationDispatchResult, String> {
     let norm = platform.trim().to_ascii_lowercase();
@@ -485,6 +486,19 @@ pub async fn send_test_notification_with_transport(
         .to_string();
     let audit_target = format!("{norm}:{target_label}");
     let actor = resolve_verified_actor(state, "notification_test_sent", &audit_target).await?;
+    if confirmed != Some(true) {
+        let msg = "Confirmation required: sending an outbound test notification requires explicit analyst confirmation.".to_string();
+        log_trio_audit(
+            state,
+            &actor,
+            "notification_test_sent",
+            &audit_target,
+            "denied",
+            &msg,
+        )
+        .await;
+        return Err(msg);
+    }
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     match norm.as_str() {
@@ -492,8 +506,17 @@ pub async fn send_test_notification_with_transport(
             let (slug, conn, enabled) =
                 resolve_slack_connector(&settings, &secrets, target_id.as_deref())?;
             if !enabled || (!conn.config.has_bot_token() && !conn.config.has_webhook()) {
-                let msg = format!("Slack target '{slug}' is not configured or disabled in Settings.");
-                log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "not_configured", &msg).await;
+                let msg =
+                    format!("Slack target '{slug}' is not configured or disabled in Settings.");
+                log_trio_audit(
+                    state,
+                    &actor,
+                    "notification_test_sent",
+                    &audit_target,
+                    "not_configured",
+                    &msg,
+                )
+                .await;
                 return Ok(NotificationDispatchResult {
                     ok: false,
                     platform: "slack".into(),
@@ -506,14 +529,32 @@ pub async fn send_test_notification_with_transport(
             }
             let prefer_wh = !conn.config.has_bot_token() && conn.config.has_webhook();
             let res = match tx_override {
-                Some(tx) => conn.send_test_notification_with(tx, channel_id.as_deref(), prefer_wh).await,
-                None => conn.send_test_notification(channel_id.as_deref(), prefer_wh).await,
+                Some(tx) => {
+                    conn.send_test_notification_with(tx, channel_id.as_deref(), prefer_wh)
+                        .await
+                }
+                None => {
+                    conn.send_test_notification(channel_id.as_deref(), prefer_wh)
+                        .await
+                }
             };
             match res {
                 Ok(posted) => {
-                    let mode = if posted.used_webhook { "incoming_webhook" } else { "bot_api" };
+                    let mode = if posted.used_webhook {
+                        "incoming_webhook"
+                    } else {
+                        "bot_api"
+                    };
                     let msg = format!("Test Slack notification delivered via {mode}.");
-                    log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "ok", &msg).await;
+                    log_trio_audit(
+                        state,
+                        &actor,
+                        "notification_test_sent",
+                        &audit_target,
+                        "ok",
+                        &msg,
+                    )
+                    .await;
                     Ok(NotificationDispatchResult {
                         ok: true,
                         platform: "slack".into(),
@@ -525,8 +566,19 @@ pub async fn send_test_notification_with_transport(
                     })
                 }
                 Err(e) => {
-                    let msg = format!("Test Slack notification failed: {}", redact_secrets(&e.to_string()));
-                    log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "error", &msg).await;
+                    let msg = format!(
+                        "Test Slack notification failed: {}",
+                        redact_secrets(&e.to_string())
+                    );
+                    log_trio_audit(
+                        state,
+                        &actor,
+                        "notification_test_sent",
+                        &audit_target,
+                        "error",
+                        &msg,
+                    )
+                    .await;
                     Ok(NotificationDispatchResult {
                         ok: false,
                         platform: "slack".into(),
@@ -543,8 +595,18 @@ pub async fn send_test_notification_with_transport(
             let (slug, conn, enabled) =
                 resolve_teams_connector(&settings, &secrets, target_id.as_deref())?;
             if !enabled || !conn.config.is_configured() {
-                let msg = format!("Microsoft Teams target '{slug}' is not configured or disabled in Settings.");
-                log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "not_configured", &msg).await;
+                let msg = format!(
+                    "Microsoft Teams target '{slug}' is not configured or disabled in Settings."
+                );
+                log_trio_audit(
+                    state,
+                    &actor,
+                    "notification_test_sent",
+                    &audit_target,
+                    "not_configured",
+                    &msg,
+                )
+                .await;
                 return Ok(NotificationDispatchResult {
                     ok: false,
                     platform: "teams".into(),
@@ -561,8 +623,19 @@ pub async fn send_test_notification_with_transport(
             };
             match res {
                 Ok(sent) => {
-                    let msg = format!("Test Microsoft Teams notification delivered via {}.", sent.delivery_mode);
-                    log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "ok", &msg).await;
+                    let msg = format!(
+                        "Test Microsoft Teams notification delivered via {}.",
+                        sent.delivery_mode
+                    );
+                    log_trio_audit(
+                        state,
+                        &actor,
+                        "notification_test_sent",
+                        &audit_target,
+                        "ok",
+                        &msg,
+                    )
+                    .await;
                     Ok(NotificationDispatchResult {
                         ok: true,
                         platform: "teams".into(),
@@ -574,8 +647,19 @@ pub async fn send_test_notification_with_transport(
                     })
                 }
                 Err(e) => {
-                    let msg = format!("Test Microsoft Teams notification failed: {}", redact_secrets(&e.to_string()));
-                    log_trio_audit(state, &actor, "notification_test_sent", &audit_target, "error", &msg).await;
+                    let msg = format!(
+                        "Test Microsoft Teams notification failed: {}",
+                        redact_secrets(&e.to_string())
+                    );
+                    log_trio_audit(
+                        state,
+                        &actor,
+                        "notification_test_sent",
+                        &audit_target,
+                        "error",
+                        &msg,
+                    )
+                    .await;
                     Ok(NotificationDispatchResult {
                         ok: false,
                         platform: "teams".into(),
@@ -588,9 +672,21 @@ pub async fn send_test_notification_with_transport(
                 }
             }
         }
-        other => Err(format!(
-            "Validation error: unsupported notification platform '{other}'; expected 'slack' or 'teams'."
-        )),
+        other => {
+            let msg = format!(
+                "Validation error: unsupported notification platform '{other}'; expected 'slack' or 'teams'."
+            );
+            log_trio_audit(
+                state,
+                &actor,
+                "notification_test_sent",
+                &audit_target,
+                "error",
+                &msg,
+            )
+            .await;
+            Err(msg)
+        }
     }
 }
 
@@ -621,19 +717,77 @@ pub async fn evaluate_notification_routing_inner(
         });
     }
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let rules = parse_routing_rules_json(&cf_str(&settings, "notification_routing_rules_json"))
-        .map_err(|e| redact_secrets(&e.to_string()))?;
+    let rules =
+        match parse_routing_rules_json(&cf_str(&settings, "notification_routing_rules_json")) {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = redact_secrets(&e.to_string());
+                log_trio_audit(
+                    state,
+                    &actor,
+                    "notification_routing_evaluated",
+                    &ctx.alert_id,
+                    "error",
+                    &msg,
+                )
+                .await;
+                return Err(msg);
+            }
+        };
     let now = Utc::now().timestamp();
     let matched = {
         let mut guard = ROUTING_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
         evaluate_routing_rules(&rules, &ctx, false, &mut guard, now)
     };
-    let count = matched.iter().filter(|m| !m.suppressed_by_cooldown).count();
+    let active_count = matched.iter().filter(|m| !m.suppressed_by_cooldown).count();
+    let suppressed_count = matched.iter().filter(|m| m.suppressed_by_cooldown).count();
+    let status = if active_count > 0 {
+        "matched"
+    } else if suppressed_count > 0 {
+        "suppressed_cooldown"
+    } else {
+        "no_match"
+    };
+    let route_summary = matched
+        .iter()
+        .take(10)
+        .map(|m| {
+            let state_lbl = if m.suppressed_by_cooldown {
+                "cooldown"
+            } else {
+                "active"
+            };
+            format!("{}:{}:{}({state_lbl})", m.rule_id, m.platform, m.target_id)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detail = if route_summary.is_empty() {
+        format!(
+            "source={} severity={} matched=0 suppressed=0",
+            ctx.source.trim(),
+            ctx.severity.trim()
+        )
+    } else {
+        format!(
+            "source={} severity={} active={active_count} suppressed={suppressed_count} routes=[{route_summary}]",
+            ctx.source.trim(),
+            ctx.severity.trim()
+        )
+    };
+    log_trio_audit(
+        state,
+        &actor,
+        "notification_routing_evaluated",
+        &ctx.alert_id,
+        status,
+        &detail,
+    )
+    .await;
     Ok(NotificationRoutingEvalResult {
         ok: true,
         kill_switch_engaged: false,
         matched,
-        message: format!("Matched {count} active notification route(s)."),
+        message: format!("Matched {active_count} active notification route(s)."),
     })
 }
 
@@ -668,8 +822,10 @@ pub async fn send_test_notification(
     platform: String,
     target_id: Option<String>,
     channel_id: Option<String>,
+    confirmed: Option<bool>,
 ) -> Result<NotificationDispatchResult, String> {
-    send_test_notification_with_transport(&state, platform, target_id, channel_id, None).await
+    send_test_notification_with_transport(&state, platform, target_id, channel_id, confirmed, None)
+        .await
 }
 
 #[tauri::command]

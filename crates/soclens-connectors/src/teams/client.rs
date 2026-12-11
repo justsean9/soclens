@@ -7,7 +7,9 @@ use super::models::{
     TeamsNotificationResult,
 };
 use crate::tenable::scrub_secrets_err;
-use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportBody, TransportRequest};
+use crate::transport::{
+    HttpJsonTransport, SsrfPinnedReqwestTransport, TransportBody, TransportRequest,
+};
 use crate::ConnectorError;
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
@@ -23,13 +25,12 @@ impl TeamsConnector {
         Self { config }
     }
 
-    pub fn transport(&self) -> ReqwestTransport {
-        ReqwestTransport {
+    pub fn transport(&self) -> SsrfPinnedReqwestTransport {
+        SsrfPinnedReqwestTransport {
             verify_ssl: self.config.verify_ssl,
             ca_bundle: self.config.ca_bundle.clone(),
             https_proxy: self.config.https_proxy.clone(),
             timeout_secs: 30,
-            allow_loopback_http: false,
         }
     }
 

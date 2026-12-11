@@ -1,12 +1,61 @@
-use crate::http_client::{
-    validate_and_encode_path_segment, validate_outbound_url, validate_public_https_url,
-};
+use crate::http_client::{validate_and_encode_path_segment, validate_public_https_url};
 use crate::slack::validate_target_slug;
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
 use std::fmt;
 use zeroize::Zeroize;
+
+const ALLOWED_MICROSOFT_GRAPH_HOSTS: &[&str] = &[
+    "graph.microsoft.com",
+    "graph.microsoft.us",
+    "dod-graph.microsoft.us",
+    "microsoftgraph.chinacloudapi.cn",
+];
+
+/// Validate and canonicalize a Microsoft Graph API base URL against official Microsoft Graph
+/// commercial and sovereign cloud origins so `graph_access_token` Bearer auth can never be
+/// exfiltrated to RFC 1918, metadata, loopback, or arbitrary public origins.
+pub fn validate_teams_graph_base_url(raw: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() {
+        "https://graph.microsoft.com/v1.0"
+    } else {
+        trimmed
+    };
+    let parsed = validate_public_https_url(candidate)?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Teams graph_base_url must not contain query parameters or fragments.".into(),
+        ));
+    }
+    if parsed.port().is_some_and(|p| p != 443) {
+        return Err(ConnectorError::GuardBlocked(
+            "Teams graph_base_url must use standard HTTPS port 443.".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !ALLOWED_MICROSOFT_GRAPH_HOSTS.contains(&host.as_str()) {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Teams graph_base_url host '{host}' is not an official Microsoft Graph origin."
+        )));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let canonical_path = match path {
+        "" | "/v1.0" => "/v1.0",
+        "/beta" => "/beta",
+        _ => {
+            return Err(ConnectorError::GuardBlocked(
+                "Teams graph_base_url path must be '/v1.0' or '/beta'.".into(),
+            ));
+        }
+    };
+    Ok(format!("https://{host}{canonical_path}"))
+}
 
 fn default_true() -> bool {
     true
@@ -146,23 +195,17 @@ impl TeamsConfig {
                 "Microsoft Teams webhook_url is not configured.".into(),
             ));
         }
-        let _ = validate_public_https_url(raw)?;
+        let parsed = validate_public_https_url(raw)?;
+        if parsed.fragment().is_some() {
+            return Err(ConnectorError::GuardBlocked(
+                "Microsoft Teams webhook_url must not contain a URL fragment.".into(),
+            ));
+        }
         Ok(raw.to_string())
     }
 
     pub fn validated_graph_base_url(&self) -> Result<String, ConnectorError> {
-        let raw = if self.graph_base_url.trim().is_empty() {
-            "https://graph.microsoft.com/v1.0"
-        } else {
-            self.graph_base_url.trim()
-        };
-        let parsed = validate_outbound_url(raw)?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(ConnectorError::GuardBlocked(
-                "Teams graph_base_url must not embed credentials.".into(),
-            ));
-        }
-        Ok(raw.trim_end_matches('/').to_string())
+        validate_teams_graph_base_url(&self.graph_base_url)
     }
 }
 
@@ -265,6 +308,9 @@ pub fn parse_teams_targets_json(raw: &str) -> Result<Vec<TeamsTargetMetadata>, C
     let mut out = Vec::with_capacity(parsed.len());
     for mut item in parsed {
         item.id = validate_target_slug(&item.id)?;
+        if !item.graph_base_url.trim().is_empty() {
+            item.graph_base_url = validate_teams_graph_base_url(&item.graph_base_url)?;
+        }
         item.name = redact_secrets(item.name.trim());
         if item.name.is_empty() {
             item.name = item.id.clone();

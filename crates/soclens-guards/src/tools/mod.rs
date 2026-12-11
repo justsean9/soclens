@@ -174,7 +174,13 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
                 GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
                     || matches!(
                         tok,
-                        "send" | "notify" | "escalate" | "invite" | "dispatch" | "trigger" | "react"
+                        "send"
+                            | "notify"
+                            | "escalate"
+                            | "invite"
+                            | "dispatch"
+                            | "trigger"
+                            | "react"
                     )
             });
     }

@@ -1,7 +1,5 @@
 use crate::commands::rbac::{is_caller_admin, RbacContext};
-use crate::hydration::{
-    apply_effective_to_runtime, is_grafana_instance_secret_key, SECRET_KEY_PAIRS,
-};
+use crate::hydration::{apply_effective_to_runtime, is_dynamic_secret_key, SECRET_KEY_PAIRS};
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
@@ -381,10 +379,10 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(extra_key);
         }
     }
-    // Never retain credential-bearing DSN or secret-store keys in custom_fields.
+    // Never retain credential-bearing DSN, secret-store, or dynamic secret keys in custom_fields.
     settings
         .custom_fields
-        .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
+        .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k) && !is_dynamic_secret_key(k));
 
     prefs.timezone = get("soclens_timezone")
         .unwrap_or("America/New_York")
@@ -406,10 +404,10 @@ pub fn apply_profile_to_runtime(
         }
     }
 
-    // Route dynamic per-instance Grafana secret keys strictly into `secrets` (never `custom_fields`).
+    // Route dynamic per-instance/target secret keys strictly into `secrets` (never `custom_fields`).
     for (raw_k, raw_v) in &norm_profile {
         let key = raw_k.as_str();
-        if !is_grafana_instance_secret_key(key) {
+        if !is_dynamic_secret_key(key) {
             continue;
         }
         let val = raw_v.trim();
@@ -423,7 +421,7 @@ pub fn apply_profile_to_runtime(
         }
     }
     for cleared in &cleared_set {
-        if is_grafana_instance_secret_key(cleared) && get(cleared).is_none() {
+        if is_dynamic_secret_key(cleared) && get(cleared).is_none() {
             secrets.remove(cleared);
         }
     }

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 const SID: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const SNOW_URL: &str = "https://dev12345.service-now.example.com";
 const XM_URL: &str = "https://acme.xmatters.example.com";
-const SLACK_URL: &str = "https://slack.example.com/api";
+const SLACK_URL: &str = "https://slack.com/api";
 
 fn slack_tok() -> String {
     format!(

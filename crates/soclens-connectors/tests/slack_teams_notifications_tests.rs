@@ -1,18 +1,21 @@
 use serde_json::Value;
+use soclens_connectors::http_client::validate_resolved_addrs;
 use soclens_connectors::slack::{
     build_rich_slack_notification_blocks, escape_slack_mrkdwn, parse_slack_targets_json,
-    SlackConfig, SlackConnector, SlackField, SlackNotificationLink, SlackNotificationRequest,
+    validate_slack_api_base_url, SlackConfig, SlackConnector, SlackField, SlackNotificationLink,
+    SlackNotificationRequest,
 };
 use soclens_connectors::teams::{
     build_teams_adaptive_card, escape_html, escape_teams_text, evaluate_routing_rules,
-    parse_routing_rules_json, parse_teams_targets_json, NotificationCooldownTracker,
-    RoutingAlertContext, TeamsConfig, TeamsConnector, TeamsDeliveryMode, TeamsFact,
-    TeamsNotificationLink, TeamsNotificationRequest,
+    parse_routing_rules_json, parse_teams_targets_json, validate_teams_graph_base_url,
+    NotificationCooldownTracker, RoutingAlertContext, TeamsConfig, TeamsConnector,
+    TeamsDeliveryMode, TeamsFact, TeamsNotificationLink, TeamsNotificationRequest,
 };
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{HttpMethod, TransportBody, TransportResponse};
 use soclens_connectors::ConnectorError;
 use soclens_core::redaction::redact_secrets;
+use std::net::SocketAddr;
 
 fn synth_openai_key() -> String {
     format!("{}0123456789abcdef0123456789", concat!("sk-", "proj-"))
@@ -157,7 +160,7 @@ async fn slack_webhook_and_bot_delivery_rate_limit_and_ssrf_guards() {
     let webhook = synth_slack_webhook();
     let bot_tok = synth_slack_bot_token();
     let conn = SlackConnector::new(mk_slack_cfg(
-        "https://slack.example.com/api",
+        "https://slack.com/api",
         &bot_tok,
         &webhook,
         "C0123456789",
@@ -327,7 +330,7 @@ async fn teams_adaptive_card_workflow_legacy_and_graph_delivery() {
 
     // 3. Microsoft Graph Channel API
     let graph_conn = TeamsConnector::new(mk_teams_graph_cfg(
-        "https://graph.microsoft.example.com/v1.0",
+        "https://graph.microsoft.com/v1.0",
         "mock-graph-bearer-token-999999",
         "11111111-2222-3333-4444-555555555555",
         "19:abc123def456@thread.tacv2",
@@ -423,7 +426,7 @@ async fn teams_rate_limit_ssrf_errors_and_secret_redaction() {
 
     // Graph path traversal blocked
     let bad_graph = TeamsConnector::new(mk_teams_graph_cfg(
-        "https://graph.microsoft.example.com/v1.0",
+        "https://graph.microsoft.com/v1.0",
         "mock-token-123456",
         "../admin",
         "19:chan@thread.tacv2",
@@ -487,4 +490,182 @@ fn multi_target_parsing_rejects_raw_secrets_and_routing_enforces_kill_switch_and
     let third = evaluate_routing_rules(&rules, &ctx, false, &mut tracker, 1125);
     assert_eq!(third.len(), 1);
     assert!(!third[0].suppressed_by_cooldown);
+}
+
+#[tokio::test]
+async fn nt_b2_origin_allowlists_and_ssrf_pinned_webhook_transport_reject_exfil_and_imds() {
+    // Official Slack Web API & Microsoft Graph commercial/sovereign origins succeed and normalize.
+    assert_eq!(
+        validate_slack_api_base_url("").unwrap(),
+        "https://slack.com/api"
+    );
+    assert_eq!(
+        validate_slack_api_base_url("https://slack.com./api/").unwrap(),
+        "https://slack.com/api"
+    );
+    assert_eq!(
+        validate_slack_api_base_url("https://slack-gov.com/api").unwrap(),
+        "https://slack-gov.com/api"
+    );
+    for (raw, expected) in [
+        ("", "https://graph.microsoft.com/v1.0"),
+        (
+            "https://graph.microsoft.com/v1.0/",
+            "https://graph.microsoft.com/v1.0",
+        ),
+        (
+            "https://graph.microsoft.com/beta",
+            "https://graph.microsoft.com/beta",
+        ),
+        (
+            "https://graph.microsoft.us/v1.0",
+            "https://graph.microsoft.us/v1.0",
+        ),
+        (
+            "https://dod-graph.microsoft.us/v1.0",
+            "https://dod-graph.microsoft.us/v1.0",
+        ),
+        (
+            "https://microsoftgraph.chinacloudapi.cn/v1.0",
+            "https://microsoftgraph.chinacloudapi.cn/v1.0",
+        ),
+    ] {
+        assert_eq!(validate_teams_graph_base_url(raw).unwrap(), expected);
+    }
+
+    // Reject arbitrary public origins, subdomain lookalikes, RFC 1918, loopback, IMDS, obfuscated IPs,
+    // non-443 ports, query/fragment smuggling, and unexpected paths (preventing Bearer token theft).
+    for bad_slack in [
+        "http://slack.com/api",
+        "https://evil.example.com/api",
+        "https://slack.example.com/api",
+        "https://slack.com.evil.example/api",
+        "https://10.0.0.1/api",
+        "https://192.168.1.5/api",
+        "https://127.0.0.1/api",
+        "https://localhost/api",
+        "https://[::1]/api",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "https://010.0.0.1/api",
+        "https://0x7f000001/api",
+        "https://slack.com:8443/api",
+        "https://slack.com/api?next=https://evil.example.com",
+        "https://slack.com/api#frag",
+        "https://slack.com/evil",
+    ] {
+        assert!(
+            matches!(
+                mk_slack_cfg(bad_slack, "", "", "").validated_api_base_url(),
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "Expected SlackConfig::validated_api_base_url to reject '{bad_slack}'"
+        );
+    }
+
+    for bad_graph in [
+        "http://graph.microsoft.com/v1.0",
+        "https://evil.example.com/v1.0",
+        "https://graph.microsoft.example.com/v1.0",
+        "https://graph.microsoft.com.evil.example/v1.0",
+        "https://10.0.0.1/v1.0",
+        "https://192.168.1.5/v1.0",
+        "https://127.0.0.1/v1.0",
+        "https://localhost/v1.0",
+        "https://[::1]/v1.0",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "https://[fd00:ec2::254]/latest/meta-data/",
+        "https://010.0.0.1/v1.0",
+        "https://0x7f000001/v1.0",
+        "https://graph.microsoft.com:8443/v1.0",
+        "https://graph.microsoft.com/v1.0?steal=1",
+        "https://graph.microsoft.com/v1.0#frag",
+        "https://graph.microsoft.com/v1.0/me",
+    ] {
+        assert!(
+            matches!(
+                mk_teams_graph_cfg(bad_graph, "", "", "").validated_graph_base_url(),
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "Expected TeamsConfig::validated_graph_base_url to reject '{bad_graph}'"
+        );
+    }
+
+    // Target metadata parsing rejects poisoned api_base_url / graph_base_url.
+    assert!(parse_slack_targets_json(
+        r#"[{"id":"soc","api_base_url":"https://evil.example.com/api","enabled":true}]"#,
+    )
+    .is_err());
+    assert!(parse_teams_targets_json(
+        r#"[{"id":"soc","delivery_mode":"graph_api","graph_base_url":"https://10.0.0.5/v1.0","enabled":true}]"#,
+    )
+    .is_err());
+
+    // Live default-transport path (SsrfPinnedReqwestTransport, NOT mock) rejects IMDS,
+    // obfuscated IPv4, loopback, and fragment-smuggling webhook URLs before any socket I/O.
+    let bot_tok = synth_slack_bot_token();
+    for bad_hook in [
+        "https://169.254.169.254/hook",
+        "https://[fd00:ec2::254]/hook",
+        "https://100.100.100.200/hook",
+        "https://010.0.0.1/hook",
+        "https://localhost./hook",
+        "https://hooks.slack.example.com/services/T1/B1/tok#frag",
+    ] {
+        let sl = SlackConnector::new(mk_slack_cfg("", "", bad_hook, ""));
+        assert!(
+            matches!(
+                sl.send_test_notification(None, true).await,
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "Expected Slack live transport to block webhook '{bad_hook}'"
+        );
+        let tm = TeamsConnector::new(mk_teams_webhook_cfg(
+            TeamsDeliveryMode::WorkflowWebhook,
+            bad_hook,
+        ));
+        assert!(
+            matches!(
+                tm.send_test_notification().await,
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "Expected Teams live transport to block webhook '{bad_hook}'"
+        );
+    }
+
+    // Live default-transport path rejects poisoned Slack/Graph API base URLs before Bearer auth egress.
+    let evil_sl = SlackConnector::new(mk_slack_cfg(
+        "https://evil.example.com/api",
+        &bot_tok,
+        "",
+        "C0123",
+    ));
+    assert!(matches!(
+        evil_sl.send_test_notification(None, false).await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    let evil_gr = TeamsConnector::new(mk_teams_graph_cfg(
+        "https://evil.example.com/v1.0",
+        "mock-graph-token-999999",
+        "11111111-2222-3333-4444-555555555555",
+        "19:chan@thread.tacv2",
+    ));
+    assert!(matches!(
+        evil_gr.send_test_notification().await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+
+    // DNS pinning guard fails closed on IMDS / private / mixed resolved socket addresses.
+    let pub_ip: SocketAddr = "1.1.1.1:443".parse().unwrap();
+    for bad_ip in [
+        "169.254.169.254:443",
+        "[fd00:ec2::254]:443",
+        "100.100.100.200:443",
+    ] {
+        let addr: SocketAddr = bad_ip.parse().unwrap();
+        assert!(validate_resolved_addrs("hooks.slack.example.com", &[addr]).is_err());
+        assert!(validate_resolved_addrs("hooks.slack.example.com", &[pub_ip, addr]).is_err());
+    }
 }

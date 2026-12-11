@@ -14,7 +14,8 @@ pub(crate) use crate::commands::settings_store_guard::{
     apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_clear_keys,
     canonicalize_incoming_updates, canonicalize_profile_map, effective_values_for_diff,
     load_profile_pair_db_rows, map_db_config_changed, map_privileged_differs,
-    merge_runtime_baseline, reject_locked_overrides, validate_postgres_dsn_in_map,
+    merge_runtime_baseline, reject_locked_overrides, validate_notification_setting_value,
+    validate_postgres_dsn_in_map,
 };
 use crate::hydration::build_sanitized_settings;
 use crate::state::AppState;
@@ -229,6 +230,7 @@ pub async fn save_structured_settings_inner(
             continue;
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
+        validate_notification_setting_value(key, trimmed)?;
         if key == "grafana_instances_json" && !trimmed.is_empty() {
             let canonical =
                 soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)

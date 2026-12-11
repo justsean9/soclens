@@ -210,6 +210,33 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
     Ok(())
 }
 
+/// Fail-closed validation for Slack/Teams target metadata, routing rules, and API base URLs.
+pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "********" {
+        return Ok(());
+    }
+    let res = match key.trim().to_ascii_lowercase().as_str() {
+        "slack_targets_json" => {
+            soclens_connectors::slack::parse_slack_targets_json(trimmed).map(|_| ())
+        }
+        "teams_targets_json" => {
+            soclens_connectors::teams::parse_teams_targets_json(trimmed).map(|_| ())
+        }
+        "notification_routing_rules_json" => {
+            soclens_connectors::teams::parse_routing_rules_json(trimmed).map(|_| ())
+        }
+        "slack_api_base_url" => {
+            soclens_connectors::slack::validate_slack_api_base_url(trimmed).map(|_| ())
+        }
+        "teams_graph_base_url" => {
+            soclens_connectors::teams::validate_teams_graph_base_url(trimmed).map(|_| ())
+        }
+        _ => return Ok(()),
+    };
+    res.map_err(|e| format!("Validation error: {e}"))
+}
+
 pub(crate) async fn reject_locked_overrides(
     state: &AppState,
     actor: &str,

@@ -2,7 +2,7 @@
 //! Strictly one-way outbound HTTPS delivery (Incoming Webhooks or chat.postMessage).
 
 use super::client::SlackConnector;
-use super::models::{SlackField, SlackPostedMessage};
+use super::models::{validate_slack_api_base_url, SlackField, SlackPostedMessage};
 use crate::http_client::validate_public_https_url;
 use crate::transport::HttpJsonTransport;
 use crate::ConnectorError;
@@ -137,6 +137,9 @@ pub fn parse_slack_targets_json(raw: &str) -> Result<Vec<SlackTargetMetadata>, C
     let mut out = Vec::with_capacity(parsed.len());
     for mut item in parsed {
         item.id = validate_target_slug(&item.id)?;
+        if !item.api_base_url.trim().is_empty() {
+            item.api_base_url = validate_slack_api_base_url(&item.api_base_url)?;
+        }
         item.name = redact_secrets(item.name.trim());
         if item.name.is_empty() {
             item.name = item.id.clone();

@@ -6,16 +6,25 @@ use crate::commands::notifications::{
     send_slack_notification_with_transport, send_teams_notification_with_transport,
     send_test_notification_with_transport,
 };
+use crate::commands::queue_v2_validate::validate_custom_auth_secret_key;
+use crate::commands::rbac::{is_privileged_setting_key, is_secret_store_key, CallerRole};
+use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
+use crate::commands::settings_store::save_structured_settings_inner;
 use crate::commands::top25_contract_tests::{synthetic_openai_key, TempDirGuard};
-use crate::hydration::is_notification_target_secret_key;
-use crate::state::AppState;
+use crate::hydration::{
+    apply_effective_to_runtime, is_dynamic_secret_key, is_notification_target_secret_key,
+    summarize_configured_secrets,
+};
+use crate::state::{apply_profile_to_runtime, AppState};
 use soclens_connectors::slack::SlackNotificationRequest;
 use soclens_connectors::teams::{RoutingAlertContext, TeamsNotificationRequest};
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{HttpMethod, TransportBody, TransportResponse};
 use soclens_core::settings_specs::is_secret_setting_key;
 use soclens_core::tools::is_forbidden_mutating_method;
+use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings};
 use soclens_storage::audit_repo;
+use std::collections::HashMap;
 
 async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
@@ -202,15 +211,21 @@ async fn notification_ipc_mocked_delivery_redaction_and_kill_switch() {
     assert_eq!(tm_res.target_id, "soc-ir");
     assert_eq!(tm_res.status_code, 202);
 
-    // Test notification
+    // Test notification (requires confirmed = Some(true))
     mock.enqueue(
         RequestMatcher::new(HttpMethod::Post, "prod-01.westus.logic.example.com"),
         MockResponse::Status(202, "".into()),
     );
-    let test_res =
-        send_test_notification_with_transport(&st, "teams".into(), None, None, Some(&mock))
-            .await
-            .unwrap();
+    let test_res = send_test_notification_with_transport(
+        &st,
+        "teams".into(),
+        None,
+        None,
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap();
     assert!(test_res.ok);
 
     // Outbound payloads contain zero unredacted secrets
@@ -259,4 +274,286 @@ async fn notification_ipc_mocked_delivery_redaction_and_kill_switch() {
             .any(|l| l.action == "notification_routing_evaluated"
                 && l.status == "blocked_kill_switch")
     );
+}
+
+#[test]
+fn nt_b1_dynamic_notification_secrets_hydrate_and_scrub_from_custom_fields() {
+    let mut profile = HashMap::from([
+        (
+            "slack_target_soc-ir_webhook_url".into(),
+            "https://hooks.slack.example.com/services/T1/B1/dynhook01".into(),
+        ),
+        (
+            "slack_target_soc-ir_bot_token".into(),
+            "mock-dyn-slack-bot-tok-01".into(),
+        ),
+        (
+            "teams_target_soc-ir_webhook_url".into(),
+            "https://prod-01.westus.logic.example.com/workflows/1/triggers/manual?sig=dyn01".into(),
+        ),
+        (
+            "teams_target_soc-ir_graph_token".into(),
+            "mock-dyn-teams-graph-tok-01".into(),
+        ),
+        ("slack_enabled".into(), "true".into()),
+    ]);
+    let mut settings = ConnectorSettings::default();
+    // Pre-seed custom_fields to verify stale/injected dynamic secrets are scrubbed.
+    settings.custom_fields.insert(
+        "slack_target_soc-ir_webhook_url".into(),
+        "stale-leak-in-cf".into(),
+    );
+    settings.custom_fields.insert(
+        "teams_target_soc-ir_graph_token".into(),
+        "stale-graph-in-cf".into(),
+    );
+    let mut secrets = HashMap::new();
+    let mut prefs = AppPreferences::default();
+
+    apply_profile_to_runtime(&profile, &[], &mut settings, &mut secrets, &mut prefs);
+
+    let dyn_keys = [
+        "slack_target_soc-ir_webhook_url",
+        "slack_target_soc-ir_bot_token",
+        "teams_target_soc-ir_webhook_url",
+        "teams_target_soc-ir_graph_token",
+    ];
+    for key in dyn_keys {
+        assert!(is_dynamic_secret_key(key));
+        assert!(is_secret_store_key(key));
+        assert!(
+            secrets.get(key).is_some_and(|v| !v.is_empty()),
+            "Expected '{key}' to hydrate into secrets"
+        );
+        assert!(
+            !settings.custom_fields.contains_key(key),
+            "Secret '{key}' must be scrubbed from custom_fields"
+        );
+    }
+    assert_eq!(
+        settings
+            .custom_fields
+            .get("slack_enabled")
+            .map(String::as_str),
+        Some("true")
+    );
+
+    // summarize_configured_secrets surfaces dynamic notification secret key names (never values)
+    let mut secret_sources = HashMap::new();
+    let mut policy = AIPolicyConfig::default();
+    apply_effective_to_runtime(
+        &profile,
+        &[],
+        &[],
+        &mut settings,
+        &mut secrets,
+        &mut secret_sources,
+        &mut prefs,
+        &mut policy,
+    );
+    let (configured_keys, _) = summarize_configured_secrets(&secrets, &secret_sources);
+    for key in dyn_keys {
+        assert!(
+            configured_keys.iter().any(|k| k == key),
+            "summarize_configured_secrets missing '{key}'"
+        );
+    }
+
+    // pam:// values and cleared_keys must scrub secrets without storing literal pam:// URI
+    profile.insert(
+        "teams_target_soc-ir_graph_token".into(),
+        "pam://secret/data/teams#graph".into(),
+    );
+    apply_profile_to_runtime(
+        &profile,
+        &["slack_target_soc-ir_bot_token".into()],
+        &mut settings,
+        &mut secrets,
+        &mut prefs,
+    );
+    assert!(!secrets.contains_key("teams_target_soc-ir_graph_token"));
+    assert!(secrets.contains_key("teams_target_soc-ir_webhook_url"));
+
+    profile.remove("slack_target_soc-ir_bot_token");
+    apply_profile_to_runtime(
+        &profile,
+        &["slack_target_soc-ir_bot_token".into()],
+        &mut settings,
+        &mut secrets,
+        &mut prefs,
+    );
+    assert!(!secrets.contains_key("slack_target_soc-ir_bot_token"));
+
+    // Custom providers cannot reference dynamic notification secret keys
+    assert!(
+        validate_custom_auth_secret_key("acme_feed", "slack_target_soc_ir_webhook_url").is_err()
+    );
+    assert!(
+        validate_custom_auth_secret_key("acme_feed", "teams_target_soc_ir_graph_token").is_err()
+    );
+}
+
+#[tokio::test]
+async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
+    let (_dir, st) = setup_notif_state("notif_ntb3").await;
+    assert!(is_privileged_setting_key("notification_routing_rules_json"));
+
+    // 1. Non-admin cannot add, edit, or delete notification_routing_rules_json via save_settings
+    // or save_structured_settings (fail closed + audited).
+    st.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    let mut edit_payload = SaveSettingsPayload {
+        settings: st.settings.lock().unwrap().clone(),
+        policy: st.policy.lock().unwrap().clone(),
+        preferences: st.preferences.lock().unwrap().clone(),
+        branding: st.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    edit_payload.settings.custom_fields.insert(
+        "notification_routing_rules_json".into(),
+        r#"[{"id":"evil","enabled":true,"platform":"slack","target_id":"default"}]"#.into(),
+    );
+    let edit_err = save_settings_inner(&st, edit_payload).await.unwrap_err();
+    assert!(edit_err.contains("Permission denied"));
+
+    let mut del_payload = SaveSettingsPayload {
+        settings: st.settings.lock().unwrap().clone(),
+        policy: st.policy.lock().unwrap().clone(),
+        preferences: st.preferences.lock().unwrap().clone(),
+        branding: st.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    del_payload
+        .settings
+        .custom_fields
+        .remove("notification_routing_rules_json");
+    let del_err = save_settings_inner(&st, del_payload).await.unwrap_err();
+    assert!(del_err.contains("Permission denied"));
+
+    let struct_err = save_structured_settings_inner(
+        &st,
+        "default".into(),
+        HashMap::from([(
+            "notification_routing_rules_json".into(),
+            r#"[{"id":"evil","enabled":true,"platform":"slack","target_id":"default"}]"#.into(),
+        )]),
+        Vec::new(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(struct_err.contains("Permission denied"));
+
+    // Admin CAN update notification_routing_rules_json, while invalid targets/URLs still fail closed.
+    st.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let mut bad_url_payload = SaveSettingsPayload {
+        settings: st.settings.lock().unwrap().clone(),
+        policy: st.policy.lock().unwrap().clone(),
+        preferences: st.preferences.lock().unwrap().clone(),
+        branding: st.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    bad_url_payload.settings.custom_fields.insert(
+        "slack_api_base_url".into(),
+        "https://evil.example.com/api".into(),
+    );
+    assert!(save_settings_inner(&st, bad_url_payload)
+        .await
+        .unwrap_err()
+        .contains("Validation error"));
+
+    let mut admin_ok = SaveSettingsPayload {
+        settings: st.settings.lock().unwrap().clone(),
+        policy: st.policy.lock().unwrap().clone(),
+        preferences: st.preferences.lock().unwrap().clone(),
+        branding: st.branding.lock().unwrap().clone(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    admin_ok.settings.custom_fields.insert(
+        "notification_routing_rules_json".into(),
+        r#"[{"id":"rule-ntb3","name":"NT-B3 Teams","enabled":true,"platform":"teams","target_id":"soc-ir","severities":["critical"],"cooldown_secs":60}]"#.into(),
+    );
+    save_settings_inner(&st, admin_ok).await.unwrap();
+
+    // 2. send_test_notification requires confirmed == Some(true) (no HTTP on None / Some(false))
+    let mock = MockJsonTransport::new();
+    for unconfirmed in [None, Some(false)] {
+        let err = send_test_notification_with_transport(
+            &st,
+            "teams".into(),
+            None,
+            None,
+            unconfirmed,
+            Some(&mock),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Confirmation required"));
+    }
+    assert!(
+        mock.recorded_requests().is_empty(),
+        "Unconfirmed test notification must not send any HTTP request"
+    );
+
+    // 3. evaluate_notification_routing emits forensic audit logs for matched, cooldown, and no_match
+    let match_ctx = RoutingAlertContext {
+        alert_id: "alert-ntb3-match".into(),
+        fingerprint: "fp-ntb3-unique-1".into(),
+        source: "splunk".into(),
+        tenant: "acme".into(),
+        severity: "critical".into(),
+        verdict: "true_positive".into(),
+    };
+    let r1 = evaluate_notification_routing_inner(&st, match_ctx.clone())
+        .await
+        .unwrap();
+    assert!(r1.ok && r1.matched.len() == 1 && !r1.matched[0].suppressed_by_cooldown);
+
+    let r2 = evaluate_notification_routing_inner(&st, match_ctx)
+        .await
+        .unwrap();
+    assert!(r2.ok && r2.matched.len() == 1 && r2.matched[0].suppressed_by_cooldown);
+
+    let nomatch_ctx = RoutingAlertContext {
+        alert_id: "alert-ntb3-nomatch".into(),
+        fingerprint: "fp-ntb3-nomatch-1".into(),
+        source: "splunk".into(),
+        tenant: "acme".into(),
+        severity: "low".into(),
+        verdict: "benign".into(),
+    };
+    let r3 = evaluate_notification_routing_inner(&st, nomatch_ctx)
+        .await
+        .unwrap();
+    assert!(r3.ok && r3.matched.is_empty());
+
+    let logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "save_settings" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "notification_test_sent" && l.status == "denied"));
+    assert!(logs.iter().any(|l| {
+        l.action == "notification_routing_evaluated"
+            && l.target == "alert-ntb3-match"
+            && l.status == "matched"
+            && l.detail.contains("rule-ntb3:teams:soc-ir(active)")
+    }));
+    assert!(logs.iter().any(|l| {
+        l.action == "notification_routing_evaluated"
+            && l.target == "alert-ntb3-match"
+            && l.status == "suppressed_cooldown"
+            && l.detail.contains("rule-ntb3:teams:soc-ir(cooldown)")
+    }));
+    assert!(logs.iter().any(|l| {
+        l.action == "notification_routing_evaluated"
+            && l.target == "alert-ntb3-nomatch"
+            && l.status == "no_match"
+    }));
 }

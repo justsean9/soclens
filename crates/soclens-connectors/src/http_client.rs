@@ -455,6 +455,11 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
             "Public HTTPS URL exceeds {MAX_URL_LEN} characters."
         )));
     }
+    if extract_raw_url_authority_host(trimmed).is_some_and(has_leading_zero_numeric_label) {
+        return Err(ConnectorError::GuardBlocked(
+            "URL cannot use obfuscated or non-canonical numeric IP addresses.".into(),
+        ));
+    }
     let parsed = Url::parse(trimmed)
         .map_err(|e| ConnectorError::GuardBlocked(format!("Invalid URL: {e}")))?;
     if parsed.scheme() != "https" {
@@ -546,14 +551,33 @@ pub async fn build_ssrf_pinned_client(
     raw_url: &str,
     cfg: &HttpClientConfig,
 ) -> Result<(Client, Url), ConnectorError> {
+    build_ssrf_pinned_client_with_options(
+        raw_url,
+        &HttpClientOptions {
+            verify_ssl: cfg.verify_ssl,
+            ca_bundle_path: cfg.ca_bundle.as_deref(),
+            https_proxy: None,
+            timeout_secs: cfg.timeout_secs,
+            connect_timeout_secs: 10,
+        },
+    )
+    .await
+}
+
+/// Validate a public HTTPS URL with full `HttpClientOptions` (CA bundle, proxy, timeouts),
+/// resolve DNS upfront, fail closed if any resolved IP is non-public, and pin socket addresses.
+pub async fn build_ssrf_pinned_client_with_options(
+    raw_url: &str,
+    opts: &HttpClientOptions<'_>,
+) -> Result<(Client, Url), ConnectorError> {
     let parsed = validate_public_https_url(raw_url)?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let mut builder = configure_client_builder(
-        cfg.verify_ssl,
-        cfg.ca_bundle.as_deref(),
-        None,
-        cfg.timeout_secs,
-        10,
+        opts.verify_ssl,
+        opts.ca_bundle_path,
+        opts.https_proxy,
+        opts.timeout_secs,
+        opts.connect_timeout_secs,
     )?;
 
     match parsed.host() {
