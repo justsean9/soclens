@@ -180,6 +180,17 @@ export const READONLY_TOOL_GROUPS: ReadOnlyToolGroup[] = [
       { name: "grafana_promql_labels", group: "grafana", label: "Grafana PromQL Labels", description: "List available Prometheus/Mimir metric label names or values for telemetry scoping." },
     ],
   },
+  {
+    id: "salesforce",
+    label: "Salesforce Service Cloud",
+    tools: [
+      { name: "sf_search_cases", group: "salesforce", label: "Salesforce Search Cases", description: "Search Salesforce Service Cloud Cases using bounded read-only SOQL filters." },
+      { name: "sf_get_case", group: "salesforce", label: "Salesforce Get Case", description: "Inspect a single Salesforce Service Cloud Case record and its comment history (read-only)." },
+      { name: "sf_list_hydrated_users", group: "salesforce", label: "Salesforce List Hydrated Users & Queues", description: "List locally hydrated Salesforce Users and escalation Queues (read-only)." },
+      { name: "sf_list_hydrated_accounts", group: "salesforce", label: "Salesforce List Hydrated Accounts & Contacts", description: "List locally hydrated Salesforce client Accounts and Contacts (read-only)." },
+      { name: "sf_get_case_comments", group: "salesforce", label: "Salesforce Get Case Comments", description: "Read internal and published CaseComment entries for a Salesforce Case (read-only)." },
+    ],
+  },
 ];
 
 export const FALLBACK_TOOL_CATALOG: ToolDefinition[] = READONLY_TOOL_GROUPS.flatMap(

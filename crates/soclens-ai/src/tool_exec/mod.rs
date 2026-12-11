@@ -8,6 +8,7 @@ mod handlers_grafana;
 mod handlers_local;
 mod handlers_s1;
 mod handlers_s1_threats;
+mod handlers_salesforce;
 mod handlers_trio;
 mod helpers;
 mod tenant_filter;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 #[derive(Default)]
 struct ToolTestOverrides<'a> {
     grafana_tx: Option<&'a dyn HttpJsonTransport>,
+    salesforce_tx: Option<&'a dyn HttpJsonTransport>,
     s1_tx: Option<&'a dyn HttpJsonTransport>,
     s1_site_map: Option<&'a HashMap<String, String>>,
 }
@@ -140,6 +142,32 @@ pub async fn execute_grafana_tool_with_transport(
         args,
         ToolTestOverrides {
             grafana_tx: Some(tx),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Execute a native tool with an injected pure-Rust `HttpJsonTransport` for
+/// offline Salesforce tests (zero network sockets).
+pub async fn execute_native_tool_with_salesforce_transport(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    tool_name: &str,
+    args: &Value,
+    tx: &dyn HttpJsonTransport,
+) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        ToolTestOverrides {
+            salesforce_tx: Some(tx),
             ..Default::default()
         },
     )
@@ -340,6 +368,21 @@ async fn execute_native_tool_inner(
                     .await
             }
             None => handlers_grafana::execute_grafana_tool(params, tool_name, args).await,
+        },
+        "sf_search_cases"
+        | "sf_get_case"
+        | "sf_list_hydrated_users"
+        | "sf_list_hydrated_accounts"
+        | "sf_get_case_comments" => match overrides.salesforce_tx {
+            Some(tx) => {
+                handlers_salesforce::execute_salesforce_tool_with_transport(
+                    storage, params, tool_name, args, tx,
+                )
+                .await
+            }
+            None => {
+                handlers_salesforce::execute_salesforce_tool(storage, params, tool_name, args).await
+            }
         },
         "s1_list_threats"
         | "s1_list_cloud_alerts"

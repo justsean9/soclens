@@ -6,6 +6,7 @@ mod specs_grafana;
 mod specs_integrations;
 mod specs_notifications;
 mod specs_platform;
+mod specs_salesforce;
 mod specs_webhooks;
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,7 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
     ("knowbe4", "KnowBe4 PhishER / KMSAT"),
     // Full-featured company trio
     ("servicenow", "ServiceNow ITSM / SecOps SIR"),
+    ("salesforce", "Salesforce Service Cloud"),
     ("xmatters", "Everbridge xMatters"),
     ("webhooks", "Outbound Webhooks & Notifications"),
     ("slack", "Slack (Outbound Web API)"),
@@ -268,6 +270,7 @@ const TOTAL_SETTING_SPECS: usize = specs_core::CORE_SETTING_SPECS.len()
     + specs_platform::PLATFORM_SETTING_SPECS.len()
     + specs_integrations::INTEGRATION_SETTING_SPECS.len()
     + specs_grafana::GRAFANA_SETTING_SPECS.len()
+    + specs_salesforce::SALESFORCE_SETTING_SPECS.len()
     + specs_webhooks::WEBHOOK_SETTING_SPECS.len()
     + specs_notifications::NOTIFICATION_SETTING_SPECS.len()
     + specs_commercial::COMMERCIAL_SETTING_SPECS.len();
@@ -296,6 +299,8 @@ const fn build_all_setting_specs() -> [SettingSpec; TOTAL_SETTING_SPECS] {
     off += specs_integrations::INTEGRATION_SETTING_SPECS.len();
     out = copy_slice(out, specs_grafana::GRAFANA_SETTING_SPECS, off);
     off += specs_grafana::GRAFANA_SETTING_SPECS.len();
+    out = copy_slice(out, specs_salesforce::SALESFORCE_SETTING_SPECS, off);
+    off += specs_salesforce::SALESFORCE_SETTING_SPECS.len();
     out = copy_slice(out, specs_webhooks::WEBHOOK_SETTING_SPECS, off);
     off += specs_webhooks::WEBHOOK_SETTING_SPECS.len();
     out = copy_slice(out, specs_notifications::NOTIFICATION_SETTING_SPECS, off);

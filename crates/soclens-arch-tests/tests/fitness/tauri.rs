@@ -234,6 +234,7 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "save_structured_settings",
         "switch_or_create_profile",
         "save_grafana_instances",
+        "save_salesforce_instances",
         "save_webhook_targets",
         "save_notification_rules",
         "import_settings_from_path",
@@ -265,6 +266,7 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
                 | "save_structured_settings"
                 | "switch_or_create_profile"
                 | "save_grafana_instances"
+                | "save_salesforce_instances"
                 | "save_webhook_targets"
                 | "import_settings_from_path"
                 | "rehydrate_settings"

@@ -188,14 +188,14 @@ describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped too
     );
 
     const toolsBtn = screen.getByRole("button", { name: "Chat Tools" });
-    expect(toolsBtn).toHaveTextContent("15 Suites · 83 Tools");
+    expect(toolsBtn).toHaveTextContent("16 Suites · 88 Tools");
 
     // Open suite summary preview popover
     await user.click(screen.getByRole("button", { name: "Preview Tool Suites" }));
     const popover = screen.getByRole("region", { name: "Enabled Tool Suites" });
     expect(within(popover).getByText("Splunk ES / Mission Control")).toBeTruthy();
     expect(within(popover).getByText("SentinelOne EDR")).toBeTruthy();
-    expect(within(popover).getByText("15 of 15 suites active")).toBeTruthy();
+    expect(within(popover).getByText("16 of 16 suites active")).toBeTruthy();
 
     // Clicking Configure opens the picker
     await user.click(within(popover).getByRole("button", { name: "Configure..." }));

@@ -558,7 +558,7 @@ function installDevPreviewIpc(): void {
       auto_splunk_learning_enabled: true, auto_s1_learning_enabled: true, auto_rf_learning_enabled: false,
       auto_checkpoint_email_learning_enabled: true, auto_knowbe4_learning_enabled: true,
       auto_servicenow_learning_enabled: false, auto_xmatters_learning_enabled: false, auto_slack_learning_enabled: false,
-      grafana_enabled: true, auto_grafana_learning_enabled: false,
+      grafana_enabled: true, auto_grafana_learning_enabled: false, auto_salesforce_learning_enabled: false,
     },
     preferences: { minimize_to_tray: false, quit_on_close: true, desktop_notifications: true, timezone: "UTC", show_thinking: true, show_tools: true, show_matched_findings: true },
     branding: { app_title: "SOCLens", subtitle: "Native Threat Hunt & Triage", logo_text: "SL", accent_color: "#38bdf8", banner_text: "", banner_tone: "info" },

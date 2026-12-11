@@ -25,11 +25,14 @@ use soclens_core::settings_specs::{
     validate_verify_ssl_setting_value, TLS_VERIFICATION_REQUIRED_MSG,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
-use soclens_secrets::legacy_settings::save_original_settings_store;
+use soclens_secrets::legacy_settings::{
+    default_local_keyfile_path, save_original_settings_store, save_settings_to_path,
+    KeystoreFallbackPolicy,
+};
 use soclens_secrets::local_vault::save_encrypted_secrets;
 use soclens_storage::admin_settings_repo::load_effective_admin_policy_rows_with_key;
 use soclens_storage::audit_repo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tauri::State;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -159,6 +162,10 @@ pub async fn save_settings_inner(
 
     for special_key in [
         "grafana_instances_json",
+        "salesforce_instances_json",
+        "salesforce_api_url",
+        "salesforce_login_url",
+        "salesforce_web_base_url",
         "slack_targets_json",
         "teams_targets_json",
     ] {
@@ -222,6 +229,10 @@ pub async fn save_settings_inner(
     clean_settings.custom_fields = canonicalize_profile_map(&clean_settings.custom_fields);
     for special_key in [
         "grafana_instances_json",
+        "salesforce_instances_json",
+        "salesforce_api_url",
+        "salesforce_login_url",
+        "salesforce_web_base_url",
         "slack_targets_json",
         "teams_targets_json",
     ] {
@@ -325,6 +336,11 @@ pub async fn save_settings_inner(
                 &cur_s.splunk_ca_bundle,
             );
             restore_field(
+                "splunk_ca_bundle",
+                &mut clean_settings.splunk_ca_bundle,
+                &cur_s.splunk_ca_bundle,
+            );
+            restore_field(
                 "s1_console_url",
                 &mut clean_settings.s1_base_url,
                 &cur_s.s1_base_url,
@@ -392,9 +408,53 @@ pub async fn save_settings_inner(
             }
         }
     }
+    for (field_name, val) in [
+        ("splunk_host", clean_settings.splunk_base_url.as_str()),
+        ("ca_bundle", clean_settings.splunk_ca_bundle.as_str()),
+        ("s1_console_url", clean_settings.s1_base_url.as_str()),
+        ("rf_base_url", clean_settings.rf_base_url.as_str()),
+        ("rf_llm_provider", clean_settings.llm_provider.as_str()),
+        ("rf_llm_model", clean_settings.llm_model.as_str()),
+        ("rf_llm_base_url", clean_settings.llm_base_url.as_str()),
+        (
+            "ms_copilot_auth_mode",
+            clean_settings.copilot_transport.as_str(),
+        ),
+        (
+            "ms_copilot_tenant_id",
+            clean_settings.copilot_tenant_id.as_str(),
+        ),
+        (
+            "ms_copilot_client_id",
+            clean_settings.copilot_client_id.as_str(),
+        ),
+        ("secret_provider", clean_settings.pam_provider.as_str()),
+        ("pam_url", clean_settings.pam_url.as_str()),
+        ("soclens_timezone", clean_prefs.timezone.as_str()),
+        (
+            "soclens_analyst_id",
+            clean_prefs.manual_analyst_id.as_deref().unwrap_or(""),
+        ),
+    ] {
+        if val.trim() == "********" {
+            return Err(format!(
+                "Validation error: masked placeholder '********' cannot overwrite non-sensitive `{field_name}` setting."
+            ));
+        }
+    }
+    let mut cf_keys: Vec<(&String, &String)> = clean_settings.custom_fields.iter().collect();
+    cf_keys.sort_by_key(|(k, _)| *k);
+    for (k, v) in cf_keys {
+        if v.trim() == "********" {
+            return Err(format!(
+                "Validation error: masked placeholder '********' cannot overwrite non-sensitive setting `{k}`."
+            ));
+        }
+    }
 
     // Persist encrypted vault secrets BEFORE mutating runtime state so a missing keyring/passphrase
     // fails closed cleanly without leaving partial state.
+    let mut vault_rotated_keys: Vec<String> = Vec::new();
     if let Some(new_secrets) = payload.secrets.take().map(ZeroizeSecretMap) {
         let mut candidate = ZeroizeSecretMap({
             let guard = state.secrets.lock().map_err(|e| e.to_string())?;
@@ -458,8 +518,10 @@ pub async fn save_settings_inner(
                 if let Some(v) = candidate.0.get(&k) {
                     guard.insert(k.clone(), v.clone());
                     src_guard.insert(k.clone(), "vault".to_string());
+                    vault_rotated_keys.push(k.clone());
                     for alias in secret_key_aliases(&k) {
                         src_guard.insert(alias.to_ascii_lowercase(), "vault".to_string());
+                        vault_rotated_keys.push(alias.to_ascii_lowercase());
                     }
                 }
             }
@@ -477,7 +539,39 @@ pub async fn save_settings_inner(
         };
         let entry = store.profiles.entry(active).or_default();
         sync_runtime_settings_into_profile_map(entry, &clean_settings, &clean_prefs);
-        entry.clone()
+        // Remove stale settings_store secret copies (case-insensitively) whenever save_settings
+        // rotates those secrets into vault.enc.json so local_profile cannot shadow vault.
+        let rotated_set: HashSet<String> = vault_rotated_keys.into_iter().collect();
+        let mut stale_removed = false;
+        if !rotated_set.is_empty() {
+            entry.retain(|k, _| {
+                let kl = k.trim().to_ascii_lowercase();
+                if rotated_set.contains(&kl) {
+                    stale_removed = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let out_map = entry.clone();
+        if stale_removed && !state.settings_path.trim().is_empty() {
+            let sp = std::path::Path::new(&state.settings_path);
+            if sp.is_file() {
+                save_settings_to_path(
+                    &store,
+                    sp,
+                    &default_local_keyfile_path(),
+                    KeystoreFallbackPolicy::FailClosed,
+                )
+                .map_err(|e| {
+                    redact_secrets(&format!(
+                        "Failed to remove stale secrets from settings store: {e}"
+                    ))
+                })?;
+            }
+        }
+        out_map
     } else {
         HashMap::new()
     };

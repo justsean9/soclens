@@ -38,7 +38,7 @@ const fn build_readonly_tool_catalog() -> [ToolDefinition; TOTAL_READONLY_TOOLS]
 static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
     build_readonly_tool_catalog();
 
-/// Canonical 83 allowlisted read-only SOC tools (35 core + 48 integration tools)
+/// Canonical 88 allowlisted read-only SOC tools (35 core + 53 integration tools)
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
@@ -95,6 +95,24 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "send_slack_notification",
     "send_teams_notification",
     "send_test_notification",
+    // Salesforce Service Cloud mutating/write IPC methods (strictly analyst-initiated)
+    "sf_create_case",
+    "sf_update_case",
+    "sf_assign_case",
+    "sf_add_case_comment",
+    "sf_delete_case",
+    "sf_close_case",
+    "salesforce_create_case",
+    "salesforce_update_case",
+    "salesforce_assign_case",
+    "salesforce_add_case_comment",
+    "create_salesforce_case",
+    "update_salesforce_case",
+    "assign_salesforce_case",
+    "add_salesforce_case_comment",
+    "save_salesforce_instances",
+    "hydrate_salesforce_reference_data",
+    "test_salesforce_connection",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
@@ -233,6 +251,30 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
                     )
             });
     }
+    if lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "sf" | "salesforce"))
+    {
+        return lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| {
+                GRAFANA_MUTATING_VERB_TOKENS.contains(&tok)
+                    || matches!(
+                        tok,
+                        "assign"
+                            | "close"
+                            | "comment"
+                            | "publish"
+                            | "escalate"
+                            | "edit"
+                            | "reassign"
+                            | "merge"
+                            | "send"
+                            | "transfer"
+                            | "reopen"
+                    )
+            });
+    }
     false
 }
 
@@ -262,7 +304,7 @@ impl Default for ReadOnlyToolRegistry {
 }
 
 impl ReadOnlyToolRegistry {
-    /// Build a registry pre-populated with all 83 canonical read-only SOC tools.
+    /// Build a registry pre-populated with all 88 canonical read-only SOC tools.
     pub fn new() -> Self {
         let mut tools = BTreeMap::new();
         for def in READONLY_TOOL_CATALOG {
@@ -392,16 +434,21 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_contains_83_unique_readonly_tools() {
-        assert_eq!(READONLY_TOOL_CATALOG.len(), 83);
+    fn catalog_contains_88_unique_readonly_tools() {
+        assert_eq!(READONLY_TOOL_CATALOG.len(), 88);
         let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 83);
+        assert_eq!(names.len(), 88);
 
         assert!(is_known_readonly_tool("sigma_convert_rule"));
         assert!(is_known_readonly_tool("splunk_es_list_notables"));
         assert!(is_known_readonly_tool("osint_lookup_ioc"));
         assert!(is_known_readonly_tool("grafana_loki_query"));
         assert!(is_known_readonly_tool("grafana_promql_query"));
+        assert!(is_known_readonly_tool("sf_search_cases"));
+        assert!(is_known_readonly_tool("sf_get_case"));
+        assert!(is_known_readonly_tool("sf_list_hydrated_users"));
+        assert!(is_known_readonly_tool("sf_list_hydrated_accounts"));
+        assert!(is_known_readonly_tool("sf_get_case_comments"));
         assert!(!is_known_readonly_tool("unknown_tool"));
     }
 
@@ -446,6 +493,9 @@ mod tests {
             "teams_trigger_webhook",
             "teams_post_adaptive_card",
             "TEAMS_NOTIFY_CHANNEL",
+            "sf_assign_owner",
+            "salesforce_publish_comment",
+            "sf_escalate_case",
         ] {
             assert!(is_forbidden_mutating_method(adhoc_mutating));
         }
@@ -465,7 +515,7 @@ mod tests {
     #[test]
     fn registry_fails_closed_on_unknown_case_variant_mutating_and_bad_args() {
         let reg = ReadOnlyToolRegistry::new();
-        assert_eq!(reg.len(), 83);
+        assert_eq!(reg.len(), 88);
         assert!(reg.authorize_tool("splunk_search").is_ok());
         assert!(reg.authorize_tool("grafana_loki_query").is_ok());
         assert!(reg.authorize_tool("grafana_promql_query").is_ok());
@@ -535,6 +585,11 @@ mod tests {
             "teams_post_channel_message",
             "slack_send_alert",
             "teams_dispatch_card",
+            "sf_create_case",
+            "sf_update_case",
+            "sf_assign_case",
+            "sf_add_case_comment",
+            "salesforce_create_case",
         ] {
             assert!(
                 is_forbidden_mutating_method(mutating),

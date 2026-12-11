@@ -8,7 +8,8 @@ use crate::commands::rbac::{
 use crate::commands::settings_store_guard::{
     build_locked_value_map, canonicalize_profile_map, effective_values_for_diff,
     ensure_not_system_identity, load_profile_pair_db_rows, map_privileged_differs,
-    merge_runtime_baseline, reject_locked_overrides, validate_profile_security_constraints,
+    merge_runtime_baseline, reject_locked_overrides, salesforce_mutates_db_locked_instances,
+    validate_profile_security_constraints, webhook_mutates_db_locked_targets,
 };
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{persist_runtime_settings_kv, AppState};
@@ -263,7 +264,24 @@ pub async fn rehydrate_settings_inner(
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&target_map, &target_db_rows);
-    if map_privileged_differs(&current_map, &target_map)
+    if webhook_mutates_db_locked_targets(
+        &current_map,
+        &target_map,
+        &current_db_rows,
+        &target_db_rows,
+    ) || salesforce_mutates_db_locked_instances(
+        &current_map,
+        &target_map,
+        &current_db_rows,
+        &target_db_rows,
+        false,
+    ) || salesforce_mutates_db_locked_instances(
+        &before_effective,
+        &after_effective,
+        &current_db_rows,
+        &target_db_rows,
+        false,
+    ) || map_privileged_differs(&current_map, &target_map)
         || map_privileged_differs(&before_effective, &after_effective)
     {
         let _ = require_admin(state, "rehydrate_settings").await?;

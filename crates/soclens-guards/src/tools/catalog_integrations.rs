@@ -298,4 +298,35 @@ pub(super) const INTEGRATION_READONLY_TOOLS: &[ToolDefinition] = &[
         label: "Grafana PromQL Labels",
         description: "List Prometheus or Mimir label names or label values for metric discovery (read-only).",
     },
+    // Salesforce Service Cloud (5)
+    ToolDefinition {
+        name: "sf_search_cases",
+        group: "salesforce",
+        label: "Salesforce Search Cases",
+        description: "Search Salesforce Service Cloud Cases using bounded read-only SOQL filters.",
+    },
+    ToolDefinition {
+        name: "sf_get_case",
+        group: "salesforce",
+        label: "Salesforce Get Case",
+        description: "Inspect a single Salesforce Service Cloud Case record and its comment history (read-only).",
+    },
+    ToolDefinition {
+        name: "sf_list_hydrated_users",
+        group: "salesforce",
+        label: "Salesforce List Hydrated Users & Queues",
+        description: "List locally hydrated Salesforce Users and escalation Queues (read-only).",
+    },
+    ToolDefinition {
+        name: "sf_list_hydrated_accounts",
+        group: "salesforce",
+        label: "Salesforce List Hydrated Accounts & Contacts",
+        description: "List locally hydrated Salesforce client Accounts and Contacts (read-only).",
+    },
+    ToolDefinition {
+        name: "sf_get_case_comments",
+        group: "salesforce",
+        label: "Salesforce Get Case Comments",
+        description: "Read internal and published CaseComment entries for a Salesforce Case (read-only).",
+    },
 ];

@@ -302,7 +302,10 @@ pub fn apply_profile_to_runtime(
     settings.splunk_verify_ssl = get("splunk_verify_ssl")
         .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
         .unwrap_or(true);
-    settings.splunk_ca_bundle = get("ca_bundle").unwrap_or("").to_string();
+    settings.splunk_ca_bundle = get("ca_bundle")
+        .or_else(|| get("splunk_ca_bundle"))
+        .unwrap_or("")
+        .to_string();
     settings.s1_base_url = get("s1_console_url").unwrap_or("").to_string();
     settings.s1_verify_ssl = get("s1_verify_ssl")
         .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
@@ -339,6 +342,7 @@ pub fn apply_profile_to_runtime(
         "splunk_host",
         "splunk_verify_ssl",
         "ca_bundle",
+        "splunk_ca_bundle",
         "s1_console_url",
         "s1_verify_ssl",
         "rf_base_url",

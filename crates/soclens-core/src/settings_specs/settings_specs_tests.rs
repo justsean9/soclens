@@ -249,6 +249,52 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
 }
 
 #[test]
+fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
+    let ssl_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "salesforce_verify_ssl")
+        .expect("salesforce_verify_ssl spec");
+    assert_eq!(ssl_spec.default_val, "true");
+    assert_eq!(ssl_spec.choices, &["true"]);
+    assert!(validate_verify_ssl_setting_value("salesforce_verify_ssl", "false").is_err());
+
+    for secret_key in [
+        "salesforce_client_secret",
+        "salesforce_password",
+        "salesforce_security_token",
+        "salesforce_refresh_token",
+        "salesforce_access_token",
+        "salesforce_instance_emea_client_secret",
+    ] {
+        assert!(
+            is_secret_setting_key(secret_key),
+            "expected '{secret_key}' to be classified as secret"
+        );
+    }
+
+    for non_secret_key in [
+        "salesforce_api_url",
+        "salesforce_login_url",
+        "salesforce_web_base_url",
+        "salesforce_api_version",
+        "salesforce_auth_mode",
+        "salesforce_client_id",
+        "salesforce_username",
+        "salesforce_instances_json",
+        "salesforce_sync_interval_mins",
+        "salesforce_verify_ssl",
+        "salesforce_enabled",
+        "auto_salesforce_learning_enabled",
+    ] {
+        assert!(
+            !is_secret_setting_key(non_secret_key),
+            "expected '{non_secret_key}' NOT to be classified as secret"
+        );
+        assert_eq!(setting_category_for_key(non_secret_key), "salesforce");
+    }
+}
+
+#[test]
 fn containment_allowlist_and_duration_specs_are_workspace_non_secret_with_defaults() {
     for (key, expected_default) in [
         ("protected_blocklist_cidrs", ""),

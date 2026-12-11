@@ -82,6 +82,16 @@ fn redacts_expanded_secret_formats_and_at_in_uri_password() {
         redacted.contains("bob@example.com"),
         "trailing email must not be eaten by URI redaction"
     );
+
+    // JSON object containing both a plain website URL and a subsequent contact email must stay valid JSON.
+    let json_url_and_email = r#"{"website":"https://acme.example.com","contacts":[{"id":"003","email":"lead@acme.example.com"}]}"#;
+    assert_eq!(redact_secrets(json_url_and_email), json_url_and_email);
+
+    // Embedded URI credentials inside JSON must still be redacted.
+    let json_uri_creds = r#"{"proxy":"https://svc:TopSecret99@proxy.example.com:8443"}"#;
+    let red_json_uri = redact_secrets(json_uri_creds);
+    assert!(!red_json_uri.contains("TopSecret99"));
+    assert!(red_json_uri.contains("https://svc:[REDACTED]@proxy.example.com:8443"));
 }
 
 #[test]
@@ -275,4 +285,52 @@ fn streaming_redactor_handles_truncated_pem_and_large_non_private_certificate() 
         "large non-private-key certificate must not stall streaming"
     );
     assert!(!cert_out.contains("[REDACTED_PRIVATE_KEY]"));
+}
+
+#[test]
+fn redacts_salesforce_session_ids_and_security_tokens_including_streaming() {
+    let sf_sid_15 = ["00D5g0000012345", "!AQ8AQMockSessionSecret15"].concat();
+    let sf_sid_18 = ["00D5g0000012345AAA", "!AQ8AQMockSessionSecret18"].concat();
+    let sf_hdr_sid = ["00D5g0000099999", "!AQ8AQHeaderSessionSecret"].concat();
+    let sf_sec_tok = ["SecTok", "Canary987654321"].concat();
+
+    let combined = format!(
+        "Authorization: Bearer {sf_sid_15}\n\
+         bearer {sf_sid_18}\n\
+         X-Auth-Token: {sf_hdr_sid}\n\
+         raw_token={sf_sid_15}\n\
+         {{\"security_token\":\"{sf_sec_tok}\",\"org_id\":\"00D5g0000012345\"}}"
+    );
+    let red = redact_secrets(&combined);
+    assert_canary_redacted(&red, "sf_sid_15", &sf_sid_15);
+    assert_canary_redacted(&red, "sf_sid_18", &sf_sid_18);
+    assert_canary_redacted(&red, "sf_hdr_sid", &sf_hdr_sid);
+    assert_canary_redacted(&red, "sf_sec_tok", &sf_sec_tok);
+    assert!(
+        !red.contains("AQ8AQMockSessionSecret"),
+        "opaque tail after '!' must not remain intact: {red}"
+    );
+    assert!(
+        red.contains("\"org_id\":\"00D5g0000012345\""),
+        "non-secret 15-char org id without '!' session tail must remain intact"
+    );
+
+    // Streaming redactor across 1-byte chunks must never emit any secret substring.
+    let stream_in = format!(
+        "{}Authorization: Bearer {sf_sid_15} and {{\"security_token\": \"{sf_sec_tok}\"}} end.",
+        "Telemetry context line. ".repeat(25)
+    );
+    let mut redactor = StreamingSecretRedactor::default();
+    let mut streamed = String::new();
+    for b in stream_in.as_bytes() {
+        let s = std::str::from_utf8(std::slice::from_ref(b)).unwrap();
+        let piece = redactor.push(s);
+        assert!(!piece.contains("AQ8AQMockSessionSecret"));
+        assert!(!piece.contains(&sf_sec_tok));
+        streamed.push_str(&piece);
+    }
+    streamed.push_str(&redactor.finish());
+    assert!(!streamed.contains("AQ8AQMockSessionSecret"));
+    assert!(!streamed.contains(&sf_sec_tok));
+    assert!(streamed.contains("end."));
 }

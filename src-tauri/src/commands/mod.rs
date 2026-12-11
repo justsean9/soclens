@@ -22,6 +22,9 @@ pub mod queue_v2;
 pub(crate) mod queue_v2_ops;
 pub(crate) mod queue_v2_validate;
 pub mod rbac;
+pub mod salesforce;
+pub(crate) mod salesforce_store;
+pub(crate) mod salesforce_types;
 pub mod settings_db;
 pub mod settings_store;
 pub(crate) mod settings_store_guard;
@@ -66,6 +69,12 @@ mod rbac_save_settings_hardening_tests;
 mod rbac_settings_hardening_tests;
 #[cfg(test)]
 mod rbac_store_hardening_tests;
+#[cfg(test)]
+mod salesforce_hardening_tests;
+#[cfg(test)]
+mod salesforce_security_tests;
+#[cfg(test)]
+mod salesforce_tests;
 #[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]

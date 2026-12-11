@@ -37,6 +37,7 @@ export function AiPolicyPanel({
     ...bootstrap.policy,
     grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
     auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
+    auto_salesforce_learning_enabled: Boolean(bootstrap.policy.auto_salesforce_learning_enabled),
     disabled_tools: bootstrap.policy.disabled_tools ?? [],
     max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
     max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
@@ -69,6 +70,7 @@ export function AiPolicyPanel({
       ...bootstrap.policy,
       grafana_enabled: bootstrap.policy.grafana_enabled ?? true,
       auto_grafana_learning_enabled: Boolean(bootstrap.policy.auto_grafana_learning_enabled),
+      auto_salesforce_learning_enabled: Boolean(bootstrap.policy.auto_salesforce_learning_enabled),
       disabled_tools: bootstrap.policy.disabled_tools ?? [],
       max_identical_tool_calls: bootstrap.policy.max_identical_tool_calls ?? 2,
       max_same_tool_failures: bootstrap.policy.max_same_tool_failures ?? 10,
@@ -355,6 +357,16 @@ export function AiPolicyPanel({
               checked={Boolean(draft.auto_grafana_learning_enabled)}
               onCheckedChange={(v) => {
                 setDraft((p) => ({ ...p, auto_grafana_learning_enabled: v }));
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65">
+            <span>Background Learning: Salesforce</span>
+            <Switch
+              checked={Boolean(draft.auto_salesforce_learning_enabled)}
+              onCheckedChange={(v) => {
+                setDraft((p) => ({ ...p, auto_salesforce_learning_enabled: v }));
                 setDirty(true);
               }}
             />

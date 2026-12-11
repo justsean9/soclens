@@ -289,6 +289,7 @@ export interface AIPolicyConfig {
   auto_slack_learning_enabled?: boolean;
   grafana_enabled?: boolean;
   auto_grafana_learning_enabled?: boolean;
+  auto_salesforce_learning_enabled?: boolean;
   disabled_tools?: string[];
   max_identical_tool_calls?: number;
   max_same_tool_failures?: number;

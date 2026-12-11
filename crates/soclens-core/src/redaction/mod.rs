@@ -59,13 +59,13 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             "$1: $2 [REDACTED]",
         ),
         (
-            Regex::new(r"(?i)\b(bearer|splunk|apitoken|ssws|apikey)\s+[A-Za-z0-9._\-+/=]{16,}")
+            Regex::new(r"(?i)\b(bearer|splunk|apitoken|ssws|apikey)\s+[A-Za-z0-9._\-+/=!]{16,}")
                 .unwrap(),
             "$1 [REDACTED]",
         ),
         (
             Regex::new(
-                r#"(?i)\b(x-rftoken|x-goog-api-key|x-api-key|x-apikey|x-apikeys|x-vault-token|auth-key|x-auth-token)\s*[:=]\s*["']?[A-Za-z0-9._\-+/=]{12,}["']?"#,
+                r#"(?i)\b(x-rftoken|x-goog-api-key|x-api-key|x-apikey|x-apikeys|x-vault-token|auth-key|x-auth-token)\s*[:=]\s*["']?[A-Za-z0-9._\-+/=!]{12,}["']?"#,
             )
             .unwrap(),
             "$1: [REDACTED]",
@@ -117,15 +117,19 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             "[REDACTED_GEMINI_KEY]",
         ),
         (
+            Regex::new(r"\b00D[A-Za-z0-9]{12,15}![A-Za-z0-9._\-+/=]{12,}").unwrap(),
+            "[REDACTED_SF_SESSION]",
+        ),
+        (
             Regex::new(
-                r"(?i)\b((?:https?|postgres(?:ql)?|rediss?|mysql|mariadb|mongodb(?:\+srv)?|amqps?|ftps?|socks5h?|ldaps?)://[^:@/\s]+:)([^\s/?#]+)(@)",
+                r#"(?i)\b((?:https?|postgres(?:ql)?|rediss?|mysql|mariadb|mongodb(?:\+srv)?|amqps?|ftps?|socks5h?|ldaps?)://[^:@/\s"'<>\{\}\[\],]+:)([^\s/?#"<>]+)(@)"#,
             )
             .unwrap(),
             "${1}[REDACTED]${3}",
         ),
         (
             Regex::new(
-                r#"(?i)("(?:api_?key|access_?token|refresh_?token|client_?secret|secret_?key|private_?key|password|passwd|auth_?token|vault_?token|bearer_?token|session_?token)"\s*:\s*")([^"\r\n]{8,})(")"#,
+                r#"(?i)("(?:api_?key|access_?token|refresh_?token|client_?secret|secret_?key|private_?key|password|passwd|auth_?token|vault_?token|bearer_?token|session_?token|security_?token)"\s*:\s*")([^"\r\n]{8,})(")"#,
             )
             .unwrap(),
             "${1}[REDACTED]${3}",
@@ -203,6 +207,8 @@ pub(crate) fn is_credential_lead_token(word: &str) -> bool {
             | "bearertoken"
             | "session_token"
             | "sessiontoken"
+            | "security_token"
+            | "securitytoken"
             | "aws_secret_access_key"
             | "aws_session_token"
     )
