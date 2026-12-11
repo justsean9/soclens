@@ -20,6 +20,7 @@ Welcome to the **SOCLens** documentation. **SOCLens v4.0** is an open-source (`A
 - **[CHANGELOG.md](../CHANGELOG.md)** — Versioned release notes
 - **[SECURITY.md](../SECURITY.md)** — Coordinated Vulnerability Disclosure (GitHub PVR), v4.0 desktop security architecture, and SLSA / Cosign / CycloneDX SBOM release verification commands
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Contributor workflow and anti-leak checks
+- **[Legacy SOC Repositories Consolidation & Archival Plan](legacy-audit/README.md)** — Master migration matrix, archival README notices, and cutover checklist for the 7 legacy SOC repositories
 - **[LICENSE](../LICENSE)** — GNU Affero General Public License v3.0 (`AGPL-3.0-only`)
 - **[NOTICE](../NOTICE)** — Copyright, AGPL-3.0 summary & vendor non-affiliation notice
 
