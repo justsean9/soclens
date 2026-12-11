@@ -1,4 +1,7 @@
+mod replay_benchmark;
+mod replay_cmd;
 use clap::{Parser, Subcommand};
+use replay_cmd::{execute_replay_cli, ReplayAction};
 use soclens_core::leak_scanner::{scan_diff_range, scan_repository, ScanMode};
 use soclens_core::redaction::redact_secrets;
 use soclens_secrets::legacy_settings::load_original_settings_store;
@@ -53,6 +56,11 @@ enum Commands {
         #[arg(long)]
         analyst_id: Option<String>,
     },
+    /// Purple-Team telemetry replay harness & AI triage benchmark
+    Replay {
+        #[command(subcommand)]
+        action: ReplayAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -93,6 +101,7 @@ pub fn try_run_cli_from_args() -> Option<i32> {
             | "leak-check"
             | "doctor"
             | "e2e-seed"
+            | "replay"
             | "-h"
             | "--help"
             | "-V"
@@ -260,6 +269,7 @@ fn execute_cli(cli: Cli) -> i32 {
             export_json,
             analyst_id,
         } => run_e2e_seed_command(database_url, reset, export_json, analyst_id),
+        Commands::Replay { action } => execute_replay_cli(action),
     }
 }
 

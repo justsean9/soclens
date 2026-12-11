@@ -1,0 +1,63 @@
+name: Purple-Team Replay & AI Benchmark
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - "labs/purple-team/**"
+      - "crates/soclens-connectors/src/replay/**"
+      - "crates/soclens-ai/src/benchmark.rs"
+      - "crates/soclens-cli/src/replay_*"
+      - ".github/workflows/purple-team-benchmark.yml"
+  pull_request:
+    paths:
+      - "labs/purple-team/**"
+      - "crates/soclens-connectors/src/replay/**"
+      - "crates/soclens-ai/src/benchmark.rs"
+      - "crates/soclens-cli/src/replay_*"
+      - ".github/workflows/purple-team-benchmark.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: purple-team-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay-and-benchmark:
+    name: Replay Corpus & AI Triage Regression Gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Validate all Purple-Team scenarios
+        run: |
+          for f in labs/purple-team/scenarios/*.yaml; do
+            cargo run --locked -p soclens-cli -- replay validate "$f"
+          done
+
+      - name: Run replay harness & corpus tests
+        run: |
+          cargo test --locked -p soclens-connectors --test replay_harness_tests
+          cargo test --locked -p soclens-ai --test purple_team_corpus_tests
+
+      - name: Run offline AI triage regression benchmark
+        run: |
+          cargo run --locked -p soclens-cli -- replay benchmark \
+            --scenarios-dir labs/purple-team/scenarios \
+            --mock \
+            --baseline labs/purple-team/baseline.json

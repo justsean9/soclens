@@ -1,6 +1,7 @@
 //! Multi-provider streaming AI orchestrator, Microsoft Enterprise Copilot
 //! transports, Global AI Kill Switch, Dual-Chat Parity, and SOC Knowledge learning.
 
+pub mod benchmark;
 pub mod copilot;
 pub mod learn_skill;
 pub mod learning;

@@ -1,0 +1,31 @@
+schema_version: "1.0"
+scenario_id: "art-02-lsass-memory-dump"
+title: "Atomic Red Team: LSASS Credential Dump via Comsvcs"
+description: "Synthetic T1003.001 LSASS minidump via rundll32 comsvcs.dll."
+category: "atomic_red_team"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "WinEventLog:Microsoft-Windows-Sysmon/Operational"
+    host: "dc-01.corp.example"
+    labels:
+      event_id: "10"
+    payload:
+      EventID: 10
+      SourceImage: 'C:\Windows\System32\rundll32.exe'
+      TargetImage: 'C:\Windows\System32\lsass.exe'
+      GrantedAccess: "0x1010"
+      CommandLine: "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 624 C:\\Windows\\Temp\\lsass.dmp full"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "critical"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1003.001"
+  expected_entities:
+    - kind: "host"
+      value: "dc-01.corp.example"
+  notes: "True positive LSASS memory access"

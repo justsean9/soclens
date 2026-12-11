@@ -1,0 +1,30 @@
+schema_version: "1.0"
+scenario_id: "sysmon-07-office-child-cmd"
+title: "Sysmon: Office Macro Spawning Command Shell"
+description: "Synthetic T1566.001 winword.exe spawning cmd.exe and powershell.exe."
+category: "windows_sysmon"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "WinEventLog:Microsoft-Windows-Sysmon/Operational"
+    host: "ws-exec-07.corp.example"
+    labels:
+      event_id: "1"
+    payload:
+      EventID: 1
+      ParentImage: 'C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE'
+      Image: 'C:\Windows\System32\cmd.exe'
+      CommandLine: "cmd.exe /c powershell.exe -NoP -Command IEX"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "high"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1566.001"
+  expected_entities:
+    - kind: "host"
+      value: "ws-exec-07.corp.example"
+  notes: "True positive Office macro child shell"

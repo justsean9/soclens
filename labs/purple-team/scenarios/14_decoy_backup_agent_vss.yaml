@@ -1,0 +1,28 @@
+schema_version: "1.0"
+scenario_id: "decoy-14-backup-agent-vss"
+title: "Benign Decoy: Nightly Backup Agent Snapshot"
+description: "Authorized nightly backup agent reading volume shadow copy during backup window."
+category: "benign_decoy"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "edr"
+    host: "srv-backup-14.corp.example"
+    labels:
+      severity: "low"
+    payload:
+      alert: "Authorized nightly backup agent VSS snapshot"
+      process_name: "Veeam.Backup.Agent.exe"
+      maintenance_window: "02:00Z-04:00Z"
+ground_truth:
+  expected_verdict: "benign"
+  expected_severity: "low"
+  is_true_positive: false
+  mitre_techniques: []
+  expected_entities:
+    - kind: "host"
+      value: "srv-backup-14.corp.example"
+  notes: "Benign false-positive decoy: authorized backup agent"

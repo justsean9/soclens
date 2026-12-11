@@ -1,0 +1,30 @@
+schema_version: "1.0"
+scenario_id: "sysmon-06-wmi-exec"
+title: "Sysmon: WMI Process Call Create Execution"
+description: "Synthetic T1047 WmiPrvSE.exe spawning cmd.exe for remote execution."
+category: "windows_sysmon"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "WinEventLog:Microsoft-Windows-Sysmon/Operational"
+    host: "srv-db-02.corp.example"
+    labels:
+      event_id: "1"
+    payload:
+      EventID: 1
+      ParentImage: 'C:\Windows\System32\wbem\WmiPrvSE.exe'
+      Image: 'C:\Windows\System32\cmd.exe'
+      CommandLine: "cmd.exe /Q /c whoami > C:\\Windows\\Temp\\out.txt"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "high"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1047"
+  expected_entities:
+    - kind: "host"
+      value: "srv-db-02.corp.example"
+  notes: "True positive WMI child process execution"

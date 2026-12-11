@@ -29,6 +29,7 @@ pub mod osint;
 pub mod proofpoint_tap;
 pub mod provider;
 pub mod recorded_future;
+pub mod replay;
 pub mod salesforce;
 pub mod sentinelone;
 pub mod servicenow;

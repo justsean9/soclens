@@ -1,0 +1,32 @@
+schema_version: "1.0"
+scenario_id: "cloud-11-oauth-mail-forwarding"
+title: "Cloud M365: Suspicious Inbox Forwarding Rule"
+description: "Synthetic T1114.003 creation of external inbox forwarding rule to exfil.example."
+category: "cloud_audit"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "m365_audit"
+    host: "mail.corp.example"
+    labels:
+      severity: "high"
+    payload:
+      operation: "New-InboxRule"
+      actor: "cfo@corp.example"
+      forward_to: "collector@exfil.example"
+      src_ip: "198.51.100.77"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "high"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1114.003"
+  expected_entities:
+    - kind: "domain"
+      value: "exfil.example"
+    - kind: "ip"
+      value: "198.51.100.77"
+  notes: "True positive BEC inbox forwarding rule"

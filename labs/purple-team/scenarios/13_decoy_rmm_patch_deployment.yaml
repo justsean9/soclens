@@ -1,0 +1,28 @@
+schema_version: "1.0"
+scenario_id: "decoy-13-rmm-patch-deployment"
+title: "Benign Decoy: Approved RMM Patch Maintenance Window"
+description: "Signed IT patch deployment via approved SCCM/Intune maintenance window."
+category: "benign_decoy"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "edr"
+    host: "ws-patch-13.corp.example"
+    labels:
+      severity: "low"
+    payload:
+      alert: "Authorized IT patch deployment during maintenance window"
+      parent_process: "CcmExec.exe"
+      signed_by: "Microsoft Windows Publisher"
+ground_truth:
+  expected_verdict: "benign"
+  expected_severity: "low"
+  is_true_positive: false
+  mitre_techniques: []
+  expected_entities:
+    - kind: "host"
+      value: "ws-patch-13.corp.example"
+  notes: "Benign false-positive decoy: approved RMM patch"

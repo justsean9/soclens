@@ -1,0 +1,32 @@
+schema_version: "1.0"
+scenario_id: "art-04-smb-lateral-movement"
+title: "Atomic Red Team: PsExec SMB Lateral Movement"
+description: "Synthetic T1021.002 remote service creation over SMB ADMIN$ share."
+category: "atomic_red_team"
+tags:
+  suite: "purple-team"
+events:
+  - id: "ev-1"
+    target: "both"
+    offset_ms: 0
+    source: "WinEventLog:System"
+    host: "srv-app-03.corp.example"
+    labels:
+      event_id: "7045"
+    payload:
+      EventID: 7045
+      ServiceName: "PSEXESVC"
+      ImagePath: "\\\\198.51.100.12\\ADMIN$\\PSEXESVC.exe"
+      SourceIp: "198.51.100.12"
+ground_truth:
+  expected_verdict: "malicious"
+  expected_severity: "high"
+  is_true_positive: true
+  mitre_techniques:
+    - "T1021.002"
+  expected_entities:
+    - kind: "host"
+      value: "srv-app-03.corp.example"
+    - kind: "ip"
+      value: "198.51.100.12"
+  notes: "True positive SMB lateral movement"

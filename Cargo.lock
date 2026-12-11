@@ -4376,8 +4376,11 @@ dependencies = [
 name = "soclens-cli"
 version = "4.0.0"
 dependencies = [
+ "chrono",
  "clap",
  "serde_json",
+ "soclens-ai",
+ "soclens-connectors",
  "soclens-core",
  "soclens-secrets",
  "soclens-sigma",
@@ -4406,6 +4409,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "yaml-rust2",
  "zeroize",
 ]
 
