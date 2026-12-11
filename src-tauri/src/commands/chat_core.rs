@@ -90,7 +90,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
-    let is_admin = Some(is_caller_admin(state).unwrap_or(false));
+    let is_admin = is_caller_admin(state).unwrap_or(false);
 
     Ok(BootstrapState {
         workspaces,

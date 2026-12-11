@@ -39,6 +39,7 @@ interface Props {
   timezone: string;
   queueCount: number;
   pendingKnowledgeCount: number;
+  isAdmin?: boolean;
   killSwitchEngaged: boolean;
   activeRuns: ActiveRunInfo[];
   keysConfigured: boolean;
@@ -84,6 +85,7 @@ export function Topbar({
   timezone,
   queueCount,
   pendingKnowledgeCount,
+  isAdmin = false,
   killSwitchEngaged,
   activeRuns,
   keysConfigured,
@@ -260,12 +262,12 @@ export function Topbar({
           <span className="sl-brand-title text-sm font-bold tracking-tight text-bright">
             {branding.app_title || "SOCLens"}
           </span>
-          <Badge variant="outline" className="sl-pill font-mono text-[10px]">
+          <Badge variant="meta" className="font-mono text-[10px]">
             v4.0
           </Badge>
           <Badge
-            variant="secondary"
-            className="sl-pill font-mono text-[10px]"
+            variant="meta"
+            className="font-mono text-[10px]"
             title="Active Profile and Storage"
           >
             {workspace.slug} • {workspace.backend}
@@ -433,7 +435,7 @@ export function Topbar({
         >
           <span className="h-1.5 w-1.5 rounded-full bg-ok-bright" />
           <span>Analyst: {identity.display_name}</span>
-          <Badge variant="secondary" className="ml-1 px-1 py-0 text-[9px]">
+          <Badge variant="subtle" className="ml-1 px-1 py-0 text-[9px]">
             {identity.source === "manual" ? "MANUAL" : "AUTO"}
           </Badge>
         </Button>
@@ -449,15 +451,30 @@ export function Topbar({
           <span className="text-muted-foreground">{tzAbbr}</span>
         </Button>
 
-        <Button
-          variant={killSwitchEngaged ? "ok" : "destructive"}
-          size="xs"
-          className={killSwitchEngaged ? "sl-win98-btn" : "sl-btn-danger"}
-          onClick={onToggleKillSwitch}
-        >
-          <ShieldAlert className="h-3.5 w-3.5" />
-          {killSwitchEngaged ? "AI Kill Switch: ON" : "AI Kill Switch: OFF"}
-        </Button>
+        {isAdmin ? (
+          <Button
+            variant={killSwitchEngaged ? "destructive" : "secondary"}
+            size="xs"
+            className={
+              killSwitchEngaged
+                ? "sl-btn-danger"
+                : "sl-win98-btn border-border bg-bar text-muted-foreground hover:bg-hover hover:text-bright"
+            }
+            onClick={onToggleKillSwitch}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            {killSwitchEngaged ? "AI Kill Switch: ON" : "AI Kill Switch: OFF"}
+          </Button>
+        ) : killSwitchEngaged ? (
+          <Badge
+            variant="destructive"
+            className="sl-kill-switch-badge gap-1 px-2 py-0.5 font-semibold"
+            title="AI Kill Switch is engaged by an administrator"
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            AI Kill Switch: ON
+          </Badge>
+        ) : null}
 
         <div className="relative" ref={displayPopoverRef}>
           <Button

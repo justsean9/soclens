@@ -410,7 +410,7 @@ export function KnowledgeInspector({
                     {selectedEntry.tags.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {selectedEntry.tags.map((tag) => (
-                          <Badge key={tag} variant="secondary" className="font-mono text-[10px]">
+                          <Badge key={tag} variant="subtle" className="font-mono text-[10px]">
                             {tag}
                           </Badge>
                         ))}

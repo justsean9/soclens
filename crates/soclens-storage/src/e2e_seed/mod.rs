@@ -508,13 +508,11 @@ pub async fn export_e2e_snapshot(
     settings.custom_fields.remove("db_dsn");
     settings.custom_fields.remove("postgres_url");
 
-    let is_admin = Some(
-        rbac_role_specs()
-            .into_iter()
-            .find(|r| r.analyst_id.eq_ignore_ascii_case(actor))
-            .map(|r| r.is_admin)
-            .unwrap_or(false),
-    );
+    let is_admin = rbac_role_specs()
+        .into_iter()
+        .find(|r| r.analyst_id.eq_ignore_ascii_case(actor))
+        .map(|r| r.is_admin)
+        .unwrap_or(false);
 
     let bootstrap = BootstrapState {
         workspaces,

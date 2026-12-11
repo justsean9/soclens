@@ -18,6 +18,7 @@ export default {
         deep: "var(--bg-deep)",
         header: "var(--bg-header)",
         bar: "var(--bg-bar)",
+        hover: "var(--bg-hover)",
         foreground: "var(--text)",
         bright: "var(--text-bright)",
         dim: "var(--text-dim)",
@@ -66,6 +67,18 @@ export default {
           DEFAULT: "var(--warn)",
           bright: "var(--warn-bright)",
           bg: "var(--warn-bg)",
+        },
+        benign: {
+          DEFAULT: "var(--benign)",
+          bright: "var(--benign-bright)",
+          bg: "var(--benign-bg)",
+          border: "var(--benign-border)",
+        },
+        "sev-high": {
+          DEFAULT: "var(--sev-high)",
+          bright: "var(--sev-high-bright)",
+          bg: "var(--sev-high-bg)",
+          border: "var(--sev-high-border)",
         },
         cyan: {
           DEFAULT: "var(--cyan)",

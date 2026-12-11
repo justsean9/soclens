@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandPaletteModal } from "./components/shell/CommandPaletteModal";
+import { KillSwitchConfirmDialog } from "./components/shell/KillSwitchConfirmDialog";
 import { ShortcutsModal } from "./components/shell/ShortcutsModal";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
+import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
 import { ipcListen, soclensApi } from "./ipc/client";
 import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
@@ -157,6 +159,13 @@ export function App() {
     onStatus: setStatusBanner,
     onRefreshBootstrap: loadBootstrap,
     onAlertMutated: handleAlertMutated,
+  });
+
+  const killSwitchDialog = useKillSwitchDialog({
+    bootstrap,
+    onLoadBootstrap: loadBootstrap,
+    onRefreshActiveRuns: refreshActiveRuns,
+    onStatus: setStatusBanner,
   });
 
   const runLiveConnectorSync = useCallback(async (silentOnZero = false) => {
@@ -321,7 +330,12 @@ export function App() {
       } else if (evt.scope_type === "knowledge" || evt.event_type === "knowledge_updated") {
         void loadPendingKnowledge();
         setSyncRevision((v) => v + 1);
-      } else if (evt.event_type === "queue_updated" || evt.event_type === "alert_updated") {
+      } else if (
+        evt.event_type === "queue_updated" ||
+        evt.event_type === "alert_updated" ||
+        evt.event_type === "policy_updated" ||
+        evt.event_type === "settings_updated"
+      ) {
         void loadBootstrap();
       }
 
@@ -382,6 +396,7 @@ export function App() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (killSwitchDialog.isOpenRef.current) return;
         e.preventDefault();
         setCommandOpen((prev) => !prev);
         return;
@@ -517,19 +532,6 @@ export function App() {
         DEFAULT_TEXT_SCALE,
       );
     } catch { /* non-fatal */ }
-  }
-
-  async function handleToggleKillSwitch() {
-    if (!bootstrap) return;
-    try {
-      const next = !bootstrap.policy.kill_switch_engaged;
-      await soclensApi.setKillSwitch(next);
-      await loadBootstrap();
-      await refreshActiveRuns();
-      setStatusBanner(next ? "Global AI Kill Switch ENGAGED." : "Global AI Kill Switch released.");
-    } catch (err) {
-      setStatusBanner(`Kill Switch toggle failed: ${String(err)}`);
-    }
   }
 
   async function handleSaveDesktopPrefs(prefs: AppPreferences) {
@@ -801,6 +803,7 @@ export function App() {
   }
 
   const keyReadiness = computeKeyReadiness(bootstrap);
+  const isAdmin = bootstrap.is_admin === true;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
@@ -814,6 +817,7 @@ export function App() {
         timezone={bootstrap.preferences.timezone}
         queueCount={bootstrap.queue_items.length}
         pendingKnowledgeCount={pendingKnowledgeCount}
+        isAdmin={isAdmin}
         killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
         activeRuns={activeRuns}
         keysConfigured={keyReadiness.keysReady}
@@ -830,7 +834,9 @@ export function App() {
         onSelectView={(v) => { setActiveView(v); setVerticalNavOpen(false); }}
         onToggleNavOrientation={() => void handleToggleNavOrientation()}
         onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
-        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onToggleKillSwitch={() =>
+          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
+        }
         onStopRun={handleStopRun}
         onJumpToRun={handleJumpToRun}
         onOpenCommandPalette={() => setCommandOpen(true)}
@@ -843,7 +849,13 @@ export function App() {
       {bootstrap.policy.kill_switch_engaged && (
         <div id="killSwitchBanner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
           <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
-          <Button variant="outline" size="xs" onClick={() => void handleToggleKillSwitch()}>Release Kill Switch</Button>
+          {isAdmin ? (
+            <Button variant="outline" size="xs" onClick={() => killSwitchDialog.requestKillSwitch(false)}>
+              Release Kill Switch
+            </Button>
+          ) : (
+            <span className="text-[11px] font-medium">Contact an administrator to release.</span>
+          )}
         </div>
       )}
 
@@ -1029,16 +1041,26 @@ export function App() {
 
       <CommandPaletteModal
         open={commandOpen}
+        isAdmin={isAdmin}
         onClose={() => setCommandOpen(false)}
         onSelectView={setActiveView}
         onSelectTheme={(id) => void handleSelectTheme(id)}
-        onToggleKillSwitch={() => void handleToggleKillSwitch()}
+        onToggleKillSwitch={() =>
+          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
+        }
         onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
         onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
         onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
         onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
         activeRuns={activeRuns}
         onStopRun={handleStopRun}
+      />
+
+      <KillSwitchConfirmDialog
+        targetEngaged={killSwitchDialog.targetEngaged}
+        submitting={killSwitchDialog.submitting}
+        onClose={killSwitchDialog.closeDialog}
+        onConfirm={killSwitchDialog.confirmKillSwitch}
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

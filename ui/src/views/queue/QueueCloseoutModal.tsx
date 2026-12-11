@@ -145,12 +145,12 @@ export function QueueCloseoutModal({
                     >
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
+                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
                             {p.short_badge}
                           </Badge>
                           <span className="truncate font-semibold text-bright">{item.title}</span>
                         </div>
-                        <Badge variant={ai?.status === "ready" ? "ok" : "secondary"} className="shrink-0 whitespace-nowrap text-[9.5px]">
+                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[9.5px]">
                           {ai?.status === "ready"
                             ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
                             : "Manual override"}

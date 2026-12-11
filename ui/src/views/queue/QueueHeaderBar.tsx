@@ -228,7 +228,7 @@ export function QueueHeaderBar({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <strong className="shrink-0 text-xs text-bright">Unified Security Queue</strong>
-          <Badge variant="default" className="shrink-0 font-mono text-[10.5px]">
+          <Badge variant="meta" className="shrink-0 font-mono text-[10.5px]">
             {visibleCount}{visibleCount !== totalCount ? ` / ${totalCount}` : ""} Visible
           </Badge>
           {triagingCount > 0 && (
@@ -548,11 +548,11 @@ export function QueueHeaderBar({
               key={src.id} type="button" onClick={() => onToggleSource(src.id)} aria-pressed={src.enabled}
               className={cn(
                 "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
-                src.enabled
-                  ? allSourcesEnabled
-                    ? "border-border bg-deep/80 text-foreground hover:border-border-strong"
-                    : "border-primary-border bg-accent-active/70 text-bright"
-                  : "border-border/60 bg-deep/40 text-muted-foreground opacity-55 line-through hover:opacity-90",
+                allSourcesEnabled
+                  ? "border-border bg-card text-foreground hover:border-border-strong hover:bg-hover"
+                  : src.enabled
+                    ? "border-accent-brand bg-accent-active text-bright"
+                    : "border-border/60 bg-deep/40 text-dim opacity-55 line-through hover:opacity-90",
               )}
             >
               <span className="font-mono text-[9px] text-dim">{src.shortBadge}</span>

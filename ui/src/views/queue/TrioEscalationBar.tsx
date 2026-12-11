@@ -51,7 +51,7 @@ export function TrioEscalationBar({
           <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">
             Response &amp; Escalation
           </span>
-          <Badge variant="outline" className="font-mono text-[9.5px]">
+          <Badge variant="meta" className="font-mono text-[9.5px]">
             SNOW · xMatters · Slack
           </Badge>
         </div>

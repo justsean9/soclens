@@ -33,7 +33,7 @@ function renderCleanInlineText(raw: string): ReactNode[] {
   });
 }
 
-function verdictStyle(verdict?: string): { label: string; badge: "destructive" | "ok" | "warn" | "secondary"; bar: string; ring: string } {
+function verdictStyle(verdict?: string): { label: string; badge: "destructive" | "ok" | "warn" | "benign" | "meta"; bar: string; ring: string } {
   const v = (verdict || "").toLowerCase();
   if (v === "true_positive" || v === "threat" || v === "malicious") {
     return { label: v === "threat" ? "THREAT" : "TRUE POSITIVE", badge: "destructive", bar: "bg-destructive", ring: "border-destructive/40 bg-destructive-bg/20" };
@@ -42,10 +42,10 @@ function verdictStyle(verdict?: string): { label: string; badge: "destructive" |
     return { label: v === "clean" ? "CLEAN" : "FALSE POSITIVE", badge: "ok", bar: "bg-ok", ring: "border-ok/40 bg-ok-bg/20" };
   }
   if (v === "benign_positive" || v === "spam" || v === "benign") {
-    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
+    return { label: v === "spam" ? "SPAM / GRAYMAIL" : "BENIGN POSITIVE", badge: "benign", bar: "bg-benign", ring: "border-benign-border bg-benign-bg" };
   }
   if (v === "suspicious") return { label: "SUSPICIOUS", badge: "warn", bar: "bg-warn", ring: "border-warn/40 bg-warn-bg/20" };
-  return { label: "UNTRIAGED", badge: "secondary", bar: "bg-muted-foreground", ring: "border-border bg-deep/60" };
+  return { label: "UNTRIAGED", badge: "meta", bar: "bg-muted-foreground", ring: "border-border bg-deep" };
 }
 
 function StepIcon({ outcome }: { outcome: TriageReasoningStep["outcome"] }) {
@@ -199,7 +199,7 @@ export function AiTriageCloseoutCard({
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-dim">
                   <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
                   <span className="flex items-center gap-1.5">
-                    {n.kind && <Badge variant="secondary" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
+                    {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
                     <span title={n.created_at}>{formatAgeShort(n.created_at) || n.created_at}</span>
                   </span>
                 </div>

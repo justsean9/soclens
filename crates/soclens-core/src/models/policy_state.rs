@@ -296,5 +296,5 @@ pub struct BootstrapState {
     #[serde(default)]
     pub discovered_tenants: Vec<DiscoveredTenant>,
     #[serde(default)]
-    pub is_admin: Option<bool>,
+    pub is_admin: bool,
 }

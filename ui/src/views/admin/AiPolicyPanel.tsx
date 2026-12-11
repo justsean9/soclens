@@ -359,11 +359,21 @@ export function AiPolicyPanel({
               }}
             />
           </label>
-          <label className="flex cursor-pointer items-center justify-between rounded border border-destructive/50 bg-destructive-bg/40 px-3 py-2 text-xs sm:col-span-2">
-            <span className="text-destructive-bright">AI Kill Switch Engaged</span>
+          <label
+            className={
+              draft.kill_switch_engaged
+                ? `flex ${bootstrap.is_admin === true ? "cursor-pointer" : "cursor-not-allowed opacity-75"} items-center justify-between rounded border border-destructive bg-destructive-bg px-3 py-2 text-xs sm:col-span-2`
+                : `flex ${bootstrap.is_admin === true ? "cursor-pointer" : "cursor-not-allowed opacity-75"} items-center justify-between rounded border border-border bg-deep px-3 py-2 text-xs sm:col-span-2`
+            }
+          >
+            <span className={draft.kill_switch_engaged ? "font-semibold text-destructive-bright" : "text-foreground"}>
+              AI Kill Switch Engaged
+            </span>
             <Switch
               checked={draft.kill_switch_engaged}
+              disabled={bootstrap.is_admin !== true}
               onCheckedChange={(v) => {
+                if (bootstrap.is_admin !== true) return;
                 setDraft((p) => ({ ...p, kill_switch_engaged: v }));
                 setDirty(true);
               }}

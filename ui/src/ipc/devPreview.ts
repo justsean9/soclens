@@ -568,7 +568,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: {},
     },
-    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants,
+    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, is_admin: true,
   };
 
   let nextCbId = 1;

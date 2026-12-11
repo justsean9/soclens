@@ -204,6 +204,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
         custom_fields: {},
       },
       active_runs: activeRuns,
+      is_admin: true,
     };
   }
 
@@ -515,7 +516,13 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     await user.click(screen.getByText("Action: Toggle Emergency AI Kill Switch"));
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: /Engage Global AI Kill Switch\?/i,
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_kill_switch", expect.anything());
+    await user.click(within(confirmDialog).getByRole("button", { name: "Engage Kill Switch" }));
     await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("set_kill_switch", { engaged: true });
       expect(screen.getByText(/all outbound LLM calls are blocked/i)).toBeTruthy();
     });
   });

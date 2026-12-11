@@ -70,12 +70,12 @@ export interface QueueInspectorSheetProps {
   onQueueMutated?: () => void | Promise<void>;
 }
 
-function severityVariant(sev: string): "destructive" | "warn" | "default" | "secondary" {
+function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
   const s = sev.toLowerCase();
   if (s === "critical") return "destructive";
-  if (s === "high") return "warn";
+  if (s === "high") return "sevHigh";
   if (s === "medium") return "default";
-  return "secondary";
+  return "meta";
 }
 
 function formatAge(iso: string): string {
@@ -142,7 +142,7 @@ export function QueueInspectorSheet({
       <div className="shrink-0 border-b border-border bg-header px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <Badge variant="default" className="mt-0.5 shrink-0 font-mono text-[10px]">
+            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[10px]">
               {provider.short_badge}
             </Badge>
             <h2 className="line-clamp-2 min-w-0 text-[13px] font-bold leading-snug text-bright">
@@ -231,9 +231,9 @@ export function QueueInspectorSheet({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
             <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
-            <Badge variant="secondary">{resolveStatusDisplayLabel(alert, provider)}</Badge>
+            <Badge variant="meta">{resolveStatusDisplayLabel(alert, provider)}</Badge>
             {alert.disposition && alert.disposition !== "undetermined" && (
-              <Badge variant="outline" className="text-[10px]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
+              <Badge variant="meta" className="text-[10px]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
             )}
             {alert.tenant_id && (
               <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-foreground">

@@ -350,7 +350,7 @@ export function ForensicLogsView({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-1.5">
             <div className="flex items-center gap-2">
               <strong className="text-xs text-bright">Log &amp; Audit Event Stream</strong>
-              <Badge variant="default" className="font-mono text-[10.5px] tabular-nums">
+              <Badge variant="meta" className="font-mono text-[10.5px] tabular-nums">
                 {filtered.length} Event{filtered.length === 1 ? "" : "s"}
               </Badge>
             </div>
@@ -461,7 +461,7 @@ export function ForensicLogsView({
                           ? "warn"
                           : n.level === "AUDIT"
                             ? "cyan"
-                            : "secondary";
+                            : "meta";
 
                     return (
                       <Fragment key={n.id}>
@@ -534,7 +534,7 @@ export function ForensicLogsView({
                               {summaryText}
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5">
-                              <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[9.5px]">
+                              <Badge variant="meta" className="px-1.5 py-0 font-mono text-[9.5px]">
                                 {n.service}
                               </Badge>
                               <span className="truncate text-[10px] text-dim">{n.raw.actor}</span>
