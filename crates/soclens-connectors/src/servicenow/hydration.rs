@@ -13,8 +13,8 @@ use super::models_extended::{
 use super::parsers::{parse_ci, parse_group, parse_user};
 use super::payloads::resolve_opt_table;
 use super::query::{
-    extract_dv_pair, is_optional_table_error, result_array, sanitize_snow_query_term, snow_disp,
-    snow_val, validate_snow_hex_sys_id,
+    extract_dv_pair, is_optional_table_error, result_array, sanitize_snow_exact_identity,
+    sanitize_snow_query_term, snow_disp, snow_val, validate_snow_hex_sys_id,
 };
 use crate::transport::HttpJsonTransport;
 use crate::ConnectorError;
@@ -356,6 +356,21 @@ impl ServiceNowConnector {
         let auth = self.resolve_auth(tx, &base).await?;
         self.search_assignees_with_auth(tx, &base, &auth, query, limit)
             .await
+    }
+
+    pub async fn find_active_assignees_exact_with(
+        &self,
+        tx: &dyn HttpJsonTransport,
+        identity: &str,
+    ) -> Result<Vec<ServiceNowUser>, ConnectorError> {
+        let ident = sanitize_snow_exact_identity(identity)?;
+        let base = self.config.validated_base_url()?;
+        let auth = self.resolve_auth(tx, &base).await?;
+        let fq = format!("active=true^user_name={ident}^ORemail={ident}");
+        let body = self
+            .table_list(tx, &base, "sys_user", &auth, (&fq, USER_FIELDS, "2"))
+            .await?;
+        Ok(result_array(&body).iter().map(parse_user).collect())
     }
 
     pub async fn hydrate_options_with(

@@ -417,7 +417,7 @@ pub(crate) fn parse_attachment(
         file_name: if resp_file.is_empty() {
             safe_file
         } else {
-            resp_file
+            redact_secrets(&resp_file)
         },
         table_name: table.into(),
         table_sys_id: clean_id,

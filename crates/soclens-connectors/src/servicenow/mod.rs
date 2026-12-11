@@ -2,6 +2,7 @@
 //! Service Catalog RITM (`sc_req_item`), SecOps SIR (`sn_si_incident`),
 //! CMDB, Users/Groups, Live Hydration, Journal History, and Attachment API connector.
 
+mod actions;
 mod auth;
 mod catalog;
 mod catalog_parse;
@@ -24,10 +25,10 @@ pub use parsers::{
 pub use payloads::map_servicenow_closeout_state;
 pub use query::{
     extract_dv_pair, format_escalated_closing_note, is_forbidden_invisible_unicode,
-    sanitize_attachment_filename, sanitize_snow_query_term, validate_catalog_var_name,
-    validate_extra_field_name, validate_servicenow_reference_table, validate_servicenow_table,
-    validate_snow_hex_sys_id, validate_snow_sys_id, validate_snow_ticket_number,
-    SNOW_RECORD_TABLES, SNOW_REFERENCE_TABLES,
+    sanitize_attachment_filename, sanitize_snow_exact_identity, sanitize_snow_query_term,
+    validate_catalog_var_name, validate_extra_field_name, validate_servicenow_reference_table,
+    validate_servicenow_table, validate_servicenow_url, validate_snow_hex_sys_id,
+    validate_snow_sys_id, validate_snow_ticket_number, SNOW_RECORD_TABLES, SNOW_REFERENCE_TABLES,
 };
 
 use crate::provider::CloseoutWritebackResult;
@@ -201,6 +202,14 @@ impl ServiceNowConnector {
             .await
     }
 
+    pub async fn find_active_assignees_exact(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<ServiceNowUser>, ConnectorError> {
+        self.find_active_assignees_exact_with(&self.transport(), identity)
+            .await
+    }
+
     pub async fn fetch_table_choices(
         &self,
         table: &str,
@@ -225,6 +234,50 @@ impl ServiceNowConnector {
         req: &ServiceNowCloseoutRequest,
     ) -> Result<CloseoutWritebackResult, ConnectorError> {
         self.update_closeout_with(&self.transport(), req).await
+    }
+
+    pub async fn list_attachments(
+        &self,
+        table_name: &str,
+        table_sys_id: &str,
+    ) -> Result<Vec<ServiceNowAttachment>, ConnectorError> {
+        self.list_attachments_with(&self.transport(), table_name, table_sys_id)
+            .await
+    }
+
+    pub async fn update_record(
+        &self,
+        req: &ServiceNowUpdateRecordRequest,
+    ) -> Result<ServiceNowUpdatedRecord, ConnectorError> {
+        self.update_record_with(&self.transport(), req).await
+    }
+
+    pub async fn assign_record(
+        &self,
+        table: Option<&str>,
+        sys_id: &str,
+        assigned_to: Option<&str>,
+        assignment_group: Option<&str>,
+    ) -> Result<ServiceNowUpdatedRecord, ConnectorError> {
+        self.assign_record_with(
+            &self.transport(),
+            table,
+            sys_id,
+            assigned_to,
+            assignment_group,
+        )
+        .await
+    }
+
+    pub async fn post_journal_note(
+        &self,
+        table: Option<&str>,
+        sys_id: &str,
+        note: &str,
+        customer_visible: bool,
+    ) -> Result<ServiceNowUpdatedRecord, ConnectorError> {
+        self.post_journal_note_with(&self.transport(), table, sys_id, note, customer_visible)
+            .await
     }
 
     pub async fn upload_attachment_text(

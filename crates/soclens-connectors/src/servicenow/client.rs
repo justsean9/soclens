@@ -74,6 +74,7 @@ impl ServiceNowConnector {
         workspace_id: &str,
         limit: usize,
     ) -> Result<Vec<AlertQueueItem>, ConnectorError> {
+        let portal_base = self.config.validated_portal_base_url()?;
         let (base, table, auth) = self.prepare(tx).await?;
         let lim = limit.clamp(1, 100).to_string();
         let body = self
@@ -91,7 +92,7 @@ impl ServiceNowConnector {
             .await?;
         Ok(result_array(&body)
             .iter()
-            .map(|r| parse_servicenow_incident_to_alert(r, table, &base, workspace_id))
+            .map(|r| parse_servicenow_incident_to_alert(r, table, &portal_base, workspace_id))
             .collect())
     }
 
@@ -102,7 +103,7 @@ impl ServiceNowConnector {
         auth: &str,
         sys_id: &str,
     ) -> Result<Vec<ServiceNowJournalEntry>, ConnectorError> {
-        let clean = validate_snow_sys_id(sys_id)?;
+        let clean = validate_snow_hex_sys_id(sys_id)?;
         let fq = format!("element_id={clean}^elementINwork_notes,comments^ORDERBYsys_created_on");
         let q = [
             ("sysparm_query", fq.as_str()),
@@ -125,10 +126,10 @@ impl ServiceNowConnector {
         tx: &dyn HttpJsonTransport,
         sys_id: &str,
     ) -> Result<Vec<ServiceNowJournalEntry>, ConnectorError> {
-        let _ = validate_snow_sys_id(sys_id)?;
+        let clean = validate_snow_hex_sys_id(sys_id)?;
         let base = self.config.validated_base_url()?;
         let auth = self.resolve_auth(tx, &base).await?;
-        self.fetch_journal_entries_with_auth(tx, &base, &auth, sys_id)
+        self.fetch_journal_entries_with_auth(tx, &base, &auth, &clean)
             .await
     }
 
@@ -148,6 +149,7 @@ impl ServiceNowConnector {
             validate_snow_ticket_number(t)?
         };
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let fields = fields_for_table(valid_table);
         let auth = self.resolve_auth(tx, &base).await?;
         let row = if is_hex {
@@ -174,7 +176,7 @@ impl ServiceNowConnector {
                 detail: format!("ServiceNow {valid_table} record '{t}' not found."),
             });
         };
-        let incident = parse_servicenow_incident(&row, valid_table, &base);
+        let incident = parse_servicenow_incident(&row, valid_table, &portal_base);
         let journal_entries = if !incident.sys_id.is_empty() {
             self.fetch_journal_entries_with_auth(tx, &base, &auth, &incident.sys_id)
                 .await?
@@ -204,6 +206,7 @@ impl ServiceNowConnector {
     ) -> Result<Vec<ServiceNowIncident>, ConnectorError> {
         let term = sanitize_snow_query_term(query)?;
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let valid_table = resolve_opt_table(&self.config, table)?;
         let auth = self.resolve_auth(tx, &base).await?;
         let fq = if term.is_empty() {
@@ -223,7 +226,7 @@ impl ServiceNowConnector {
             .await?;
         Ok(result_array(&body)
             .iter()
-            .map(|r| parse_servicenow_incident(r, valid_table, &base))
+            .map(|r| parse_servicenow_incident(r, valid_table, &portal_base))
             .collect())
     }
 
@@ -293,6 +296,7 @@ impl ServiceNowConnector {
         req: &ServiceNowCreateIncidentRequest,
     ) -> Result<ServiceNowCreatedIncident, ConnectorError> {
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let table = resolve_opt_table(&self.config, req.table.as_deref())?;
         if req.short_description.trim().is_empty() {
             return Err(ConnectorError::GuardBlocked(
@@ -312,7 +316,7 @@ impl ServiceNowConnector {
             });
         }
         Ok(ServiceNowCreatedIncident {
-            url: build_snow_record_url(&base, table, &sys_id),
+            url: build_snow_record_url(&portal_base, table, &sys_id),
             sys_id,
             number: snow_disp(res, "number"),
             table: table.into(),
@@ -329,6 +333,7 @@ impl ServiceNowConnector {
             return self.create_ritm_with(tx, req).await;
         }
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let payload = build_create_record_payload(table, req)?;
         let auth = self.resolve_auth(tx, &base).await?;
         let body = self.table_post(tx, &base, table, &auth, payload).await?;
@@ -343,7 +348,7 @@ impl ServiceNowConnector {
             });
         }
         Ok(ServiceNowCreatedRecord {
-            url: build_snow_record_url(&base, table, &sys_id),
+            url: build_snow_record_url(&portal_base, table, &sys_id),
             sys_id,
             number: snow_disp(res, "number"),
             table: table.into(),
@@ -357,6 +362,7 @@ impl ServiceNowConnector {
         req: &ServiceNowCreateChangeRequest,
     ) -> Result<ServiceNowCreatedRecord, ConnectorError> {
         let base = self.config.validated_base_url()?;
+        let portal_base = self.config.validated_portal_base_url()?;
         let payload = build_create_change_payload(req)?;
         let auth = self.resolve_auth(tx, &base).await?;
         let body = self
@@ -371,7 +377,7 @@ impl ServiceNowConnector {
             });
         }
         Ok(ServiceNowCreatedRecord {
-            url: build_snow_record_url(&base, "change_request", &sys_id),
+            url: build_snow_record_url(&portal_base, "change_request", &sys_id),
             sys_id,
             number: snow_disp(res, "number"),
             table: "change_request".into(),
@@ -424,21 +430,14 @@ impl ServiceNowConnector {
         }
         let auth = self.resolve_auth(tx, &base).await?;
         let mut req = TransportRequest::post(format!("{base}/api/now/attachment/file"))
-            .header("Accept", "application/json")
-            .header("Content-Type", mime)
-            .header("Authorization", auth.as_str());
+            .header("Content-Type", mime);
         req.query = kv(&[
             ("table_name", table),
             ("table_sys_id", &clean_id),
             ("file_name", &safe_file),
         ]);
         req.body = Some(TransportBody::Text(redact_secrets(text_body)));
-        let body = tx
-            .execute(req)
-            .await
-            .and_then(|r| r.ensure_success())
-            .and_then(|r| r.json())
-            .map_err(|e| self.scrub_err_with_auth(e, auth.as_str()))?;
+        let body = self.send_json(tx, req, &auth).await?;
         Ok(parse_attachment(&body, table, clean_id, safe_file, mime))
     }
 }

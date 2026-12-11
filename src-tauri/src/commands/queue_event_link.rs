@@ -209,6 +209,7 @@ mod tests {
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
+            snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         (dir, state)
     }
