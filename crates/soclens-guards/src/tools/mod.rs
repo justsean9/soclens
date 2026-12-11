@@ -161,6 +161,8 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
     }
     if lower.starts_with("webhook_")
         || lower.starts_with("webhook-")
+        || lower.starts_with("webhooks_")
+        || lower.starts_with("webhooks-")
         || lower.starts_with("xmatters_")
         || lower.starts_with("xmatters-")
         || lower.starts_with("xm_")
@@ -182,6 +184,11 @@ pub fn is_forbidden_mutating_method(name: &str) -> bool {
                             | "notify"
                             | "save"
                             | "evaluate"
+                            | "writeback"
+                            | "escalate"
+                            | "forward"
+                            | "broadcast"
+                            | "fire"
                     )
             });
     }
@@ -456,7 +463,13 @@ mod tests {
             "save_webhook_targets",
             "save_notification_rules",
             "webhook_send_alert",
+            "webhooks_save",
             "xm_page_on_call",
+            "xm_writeback",
+            "webhook_escalate",
+            "webhook_forward",
+            "webhooks_broadcast",
+            "xm_fire",
         ] {
             assert!(
                 is_forbidden_mutating_method(mutating),

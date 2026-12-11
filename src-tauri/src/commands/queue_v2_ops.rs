@@ -4,7 +4,9 @@ use crate::commands::connectors::{
     get_or_fetch_es_closing_schema, resolve_connector_http_options,
 };
 use crate::commands::queue_v2_validate::{has_destructive_confirmation, is_destructive_action};
-use crate::commands::rbac::{is_caller_admin, resolve_verified_identity};
+use crate::commands::rbac::{
+    is_caller_admin, refresh_active_db_admin_rows, resolve_verified_identity,
+};
 use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
@@ -154,6 +156,7 @@ pub(crate) async fn maybe_record_closeout_learning(
         return Ok(false);
     }
 
+    refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
     let learning_mode = state
         .policy

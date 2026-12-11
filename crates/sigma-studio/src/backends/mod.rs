@@ -1,5 +1,6 @@
 pub mod kql;
 pub mod logql;
+pub mod logql_selector;
 pub mod s1ql;
 pub mod spl;
 

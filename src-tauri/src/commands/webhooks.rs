@@ -416,7 +416,29 @@ pub async fn evaluate_notification_rules_with_transport(
         .get("webhook_rules_json")
         .map(String::as_str)
         .unwrap_or("");
-    let rules = validate_notification_rules_json(raw_rules).unwrap_or_default();
+    let rules = if raw_rules.trim().is_empty() {
+        Vec::new()
+    } else {
+        match validate_notification_rules_json(raw_rules) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                let msg =
+                    redact_secrets(&format!("Invalid webhook_rules_json configuration: {err}"));
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "notification_rule_evaluated",
+                        &event_target,
+                        "error",
+                        &msg,
+                    ),
+                )
+                .await;
+                return Err(format!("Validation error: {msg}"));
+            }
+        }
+    };
     let decisions = {
         let mut guard = tracker.lock().map_err(|e| e.to_string())?;
         guard.evaluate_at(&rules, &context, kill_switch_active, Utc::now())

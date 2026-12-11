@@ -214,6 +214,8 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         return false;
     }
     let seg = v6.segments();
+    let is_ipv4_translated =
+        seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0;
     let is_ula = (seg[0] & 0xfe00) == 0xfc00;
     let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
     let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
@@ -248,7 +250,8 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         || is_discard
         || is_nat64_well_known
         || is_nat64_local
-        || is_6to4)
+        || is_6to4
+        || is_ipv4_translated)
 }
 
 /// Returns `true` strictly for globally routable public IPv4/IPv6 addresses.
@@ -282,7 +285,7 @@ fn has_leading_zero_numeric_label(host: &str) -> bool {
     }) || labels.len() < 4
 }
 
-fn extract_raw_url_authority_host(raw_url: &str) -> Option<&str> {
+pub(crate) fn extract_raw_url_authority_host(raw_url: &str) -> Option<&str> {
     let (_, after_scheme) = raw_url.split_once("://")?;
     let authority = after_scheme
         .split(['/', '\\', '?', '#'])
@@ -294,6 +297,40 @@ fn extract_raw_url_authority_host(raw_url: &str) -> Option<&str> {
     } else {
         Some(host_port.split(':').next().unwrap_or(host_port))
     }
+}
+
+pub(crate) fn has_explicit_http_scheme_authority(raw_url: &str) -> bool {
+    raw_url
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || raw_url
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+}
+
+pub(crate) fn validate_canonical_parsed_ipv4(
+    raw_url: &str,
+    v4: Ipv4Addr,
+) -> Result<(), ConnectorError> {
+    let raw_host = extract_raw_url_authority_host(raw_url).ok_or_else(|| {
+        ConnectorError::GuardBlocked("URL is missing an explicit `://` authority host.".into())
+    })?;
+    if raw_host.contains('%') {
+        return Err(ConnectorError::GuardBlocked(
+            "URL uses a disallowed obfuscated or percent-encoded host.".into(),
+        ));
+    }
+    let bare = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if bare != v4.to_string() {
+        return Err(ConnectorError::GuardBlocked(
+            "URL uses a disallowed obfuscated or non-canonical numeric IP address.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn is_obfuscated_ipv4_url_host(raw_url: &str) -> bool {
@@ -411,25 +448,101 @@ pub fn validate_external_ioc_target(
             validate_external_host_target(domain)
         }
         Some("url") => {
-            if let Some(raw_host) = extract_raw_url_authority_host(trimmed) {
-                validate_external_host_target(raw_host)?;
+            if trimmed.chars().any(char::is_whitespace) {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL indicator cannot contain whitespace.".into(),
+                ));
             }
+            let raw_host = extract_raw_url_authority_host(trimmed).ok_or_else(|| {
+                ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
+            })?;
+            if raw_host.contains('%') {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked obfuscated or percent-encoded URL host.".into(),
+                ));
+            }
+            validate_external_host_target(raw_host)?;
             let parsed = Url::parse(trimmed).map_err(|_| {
                 ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
             })?;
-            let host = parsed.host_str().ok_or_else(|| {
-                ConnectorError::GuardBlocked("URL indicator missing host.".into())
-            })?;
-            validate_external_host_target(host)
+            match parsed.host() {
+                Some(Host::Ipv4(v4)) => {
+                    validate_canonical_parsed_ipv4(trimmed, v4)?;
+                    if !is_public_ip(IpAddr::V4(v4)) {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound enrichment for non-public IP address.".into(),
+                        ));
+                    }
+                    Ok(())
+                }
+                Some(Host::Ipv6(v6)) => {
+                    if !is_public_ip(IpAddr::V6(v6)) {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound enrichment for non-public IP address.".into(),
+                        ));
+                    }
+                    Ok(())
+                }
+                Some(Host::Domain(dom)) => validate_external_host_target(dom),
+                None => Err(ConnectorError::GuardBlocked(
+                    "URL indicator missing host.".into(),
+                )),
+            }
         }
         _ => {
+            let has_scheme_without_authority = !trimmed.contains("://")
+                && (trimmed
+                    .get(..5)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http:"))
+                    || trimmed
+                        .get(..6)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("https:")));
+            if has_scheme_without_authority {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked malformed URL indicator missing `://` authority.".into(),
+                ));
+            }
             if trimmed.contains("://") {
+                if trimmed.chars().any(char::is_whitespace) {
+                    return Err(ConnectorError::GuardBlocked(
+                        "URL indicator cannot contain whitespace.".into(),
+                    ));
+                }
                 if let Some(raw_host) = extract_raw_url_authority_host(trimmed) {
+                    if raw_host.contains('%') {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked obfuscated or percent-encoded URL host.".into(),
+                        ));
+                    }
                     validate_external_host_target(raw_host)?;
+                } else {
+                    return Err(ConnectorError::GuardBlocked(
+                        "Blocked malformed URL indicator.".into(),
+                    ));
                 }
                 if let Ok(parsed) = Url::parse(trimmed) {
-                    if let Some(host) = parsed.host_str() {
-                        validate_external_host_target(host)?;
+                    match parsed.host() {
+                        Some(Host::Ipv4(v4)) => {
+                            validate_canonical_parsed_ipv4(trimmed, v4)?;
+                            if !is_public_ip(IpAddr::V4(v4)) {
+                                return Err(ConnectorError::GuardBlocked(
+                                    "Blocked outbound enrichment for non-public IP address.".into(),
+                                ));
+                            }
+                        }
+                        Some(Host::Ipv6(v6)) => {
+                            if !is_public_ip(IpAddr::V6(v6)) {
+                                return Err(ConnectorError::GuardBlocked(
+                                    "Blocked outbound enrichment for non-public IP address.".into(),
+                                ));
+                            }
+                        }
+                        Some(Host::Domain(dom)) => validate_external_host_target(dom)?,
+                        None => {
+                            return Err(ConnectorError::GuardBlocked(
+                                "Blocked malformed URL indicator.".into(),
+                            ));
+                        }
                     }
                     return Ok(());
                 }
@@ -463,10 +576,27 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
             "Public HTTPS URL cannot be empty.".into(),
         ));
     }
-    if trimmed.len() > MAX_URL_LEN {
+    if trimmed.len() > MAX_URL_LEN
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
         return Err(ConnectorError::GuardBlocked(format!(
-            "Public HTTPS URL exceeds {MAX_URL_LEN} characters."
+            "Public HTTPS URL exceeds {MAX_URL_LEN} characters or contains control/whitespace characters."
         )));
+    }
+    if !trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "URL must use https://.".into(),
+        ));
+    }
+    if extract_raw_url_authority_host(trimmed).is_some_and(|h| h.contains('%')) {
+        return Err(ConnectorError::GuardBlocked(
+            "URL host must not contain percent-encoded characters.".into(),
+        ));
     }
     if is_obfuscated_ipv4_url_host(trimmed) {
         return Err(ConnectorError::GuardBlocked(
@@ -487,6 +617,7 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
     }
     match parsed.host() {
         Some(Host::Ipv4(v4)) => {
+            validate_canonical_parsed_ipv4(trimmed, v4)?;
             if !is_public_ip(IpAddr::V4(v4)) {
                 return Err(ConnectorError::GuardBlocked(
                     "URL cannot target loopback, private, link-local, documentation, or reserved IP addresses.".into(),
@@ -501,6 +632,11 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
             }
         }
         Some(Host::Domain(dom)) => {
+            if dom.contains('%') {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL host must not contain percent-encoded characters.".into(),
+                ));
+            }
             let lower = dom.trim().to_ascii_lowercase();
             let bare = lower.trim_end_matches('.');
             if bare.is_empty()

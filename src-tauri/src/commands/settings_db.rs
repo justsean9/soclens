@@ -7,6 +7,7 @@ use crate::commands::rbac::{
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, sync_runtime_settings_into_profile_map,
 };
+use crate::hydration::{apply_effective_to_runtime, scrub_stale_pam_secrets_from_effective};
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
@@ -234,6 +235,42 @@ pub async fn save_settings_inner(
             .custom_fields
             .insert("webhook_rules_json".to_string(), canonical);
     }
+
+    if let Some(ref incoming_secrets) = payload.secrets {
+        let wt_raw = clean_settings
+            .custom_fields
+            .get("webhook_targets_json")
+            .map(String::as_str)
+            .unwrap_or("");
+        let wt_targets =
+            soclens_connectors::webhooks::validate_webhook_targets_json(wt_raw).unwrap_or_default();
+        for (k, v) in incoming_secrets {
+            let trimmed = v.trim();
+            if trimmed.is_empty() || trimmed == "********" || has_pam_ref_prefix(trimmed) {
+                continue;
+            }
+            if let Some((target_id, "_url")) =
+                crate::commands::rbac::parse_webhook_target_secret_key(k)
+            {
+                let meta = wt_targets.iter().find(|t| t.id == target_id);
+                if meta.is_some_and(|t| {
+                    !matches!(
+                        t.auth_mode,
+                        soclens_connectors::webhooks::WebhookAuthMode::SignedUrl
+                    )
+                }) {
+                    return Err(format!(
+                        "Validation error: `webhook_target_{target_id}_url` requires auth_mode 'signed_url'."
+                    ));
+                }
+                let allow_priv = meta.is_some_and(|t| t.allow_private_network);
+                let allow_http = meta.is_some_and(|t| t.allow_insecure_http);
+                soclens_connectors::webhooks::validate_webhook_url(trimmed, allow_priv, allow_http)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            }
+        }
+    }
+
     clean_settings
         .custom_fields
         .retain(|k, _| !is_secret_store_key(k));
@@ -316,7 +353,7 @@ pub async fn save_settings_inner(
     if let Ok(mut s) = state.settings.lock() {
         *s = clean_settings.clone();
     }
-    if let Ok(mut store) = state.settings_store.lock() {
+    let active_profile_map = if let Ok(mut store) = state.settings_store.lock() {
         let active = if store.active_profile.trim().is_empty() {
             "default".to_string()
         } else {
@@ -324,7 +361,10 @@ pub async fn save_settings_inner(
         };
         let entry = store.profiles.entry(active).or_default();
         sync_runtime_settings_into_profile_map(entry, &clean_settings, &payload.preferences);
-    }
+        entry.clone()
+    } else {
+        HashMap::new()
+    };
     state.invalidate_es_schema_cache();
     if is_admin {
         if let Ok(mut p) = state.policy.lock() {
@@ -341,8 +381,39 @@ pub async fn save_settings_inner(
         *pr = payload.preferences.clone();
     }
 
+    // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
+    // cannot be shadowed by stale in-memory state in shared DB mode.
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
+        state.settings.lock(),
+        state.secrets.lock(),
+        state.secret_sources.lock(),
+        state.preferences.lock(),
+        state.policy.lock(),
+    ) {
+        let eff = apply_effective_to_runtime(
+            &active_profile_map,
+            &db_rows,
+            &[],
+            &mut s,
+            &mut sec,
+            &mut src,
+            &mut pr,
+            &mut pol,
+        );
+        clean_settings = s.clone();
+        Some((eff, pr.clone()))
+    } else {
+        None
+    };
+    let effective_prefs = if let Some((eff, pr_clone)) = eff_opt {
+        scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
+        pr_clone
+    } else {
+        payload.preferences.clone()
+    };
+
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
-    save_local_preferences(&state.workspace_dir, &payload.preferences)?;
+    save_local_preferences(&state.workspace_dir, &effective_prefs)?;
 
     let is_shared = state.is_shared_db_mode();
     if !is_shared {
@@ -356,7 +427,7 @@ pub async fn save_settings_inner(
         audit_repo::set_kv_setting(
             &state.storage.pool,
             "app_preferences",
-            &serde_json::to_string(&payload.preferences).map_err(|e| e.to_string())?,
+            &serde_json::to_string(&effective_prefs).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;

@@ -205,6 +205,8 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
     if resolved.is_empty() {
         0
     } else {
-        state.apply_pam_secrets_in_memory(resolved).unwrap_or(0)
+        state
+            .apply_pam_secrets_in_memory_scoped(resolved, true)
+            .unwrap_or(0)
     }
 }

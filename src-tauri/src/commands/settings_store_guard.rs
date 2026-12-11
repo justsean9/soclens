@@ -4,11 +4,13 @@
 use crate::commands::rbac::{
     is_privileged_setting_key, is_secret_store_key, redacted_audit_log, secret_key_aliases,
 };
-use crate::hydration::{apply_effective_to_runtime, build_effective_profile};
+use crate::hydration::{
+    apply_effective_to_runtime, build_effective_profile, scrub_stale_pam_secrets_from_effective,
+};
 use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
 };
-use soclens_core::settings_specs::SETTING_SPECS;
+use soclens_core::settings_specs::{validate_verify_ssl_setting_value, SETTING_SPECS};
 use soclens_core::{AppPreferences, ConnectorSettings};
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
@@ -111,23 +113,38 @@ pub(crate) fn canonicalize_clear_keys(keys: &[String]) -> Vec<String> {
     out
 }
 
-pub(crate) fn build_locked_value_map(
-    db_rows: &[AdminControlledSettingRow],
-) -> HashMap<String, String> {
-    let mut locked = HashMap::new();
+pub(crate) struct LockedPolicyMap {
+    pub(crate) values: HashMap<String, String>,
+    pub(crate) sensitive_keys: HashSet<String>,
+}
+
+pub(crate) fn build_locked_value_map(db_rows: &[AdminControlledSettingRow]) -> LockedPolicyMap {
+    let mut values = HashMap::new();
+    let mut sensitive_keys = HashSet::new();
     for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
         let key_lc = row.key.trim().to_ascii_lowercase();
         if !key_lc.is_empty() {
             let val = row.value_text.trim().to_string();
+            let is_sensitive = row.is_sensitive || is_secret_store_key(&key_lc);
             for alias in secret_key_aliases(&key_lc) {
-                locked
-                    .entry(alias.to_ascii_lowercase())
+                let alias_lc = alias.to_ascii_lowercase();
+                values
+                    .entry(alias_lc.clone())
                     .or_insert_with(|| val.clone());
+                if is_sensitive {
+                    sensitive_keys.insert(alias_lc);
+                }
             }
-            locked.insert(key_lc, val);
+            values.insert(key_lc.clone(), val);
+            if is_sensitive {
+                sensitive_keys.insert(key_lc);
+            }
         }
     }
-    locked
+    LockedPolicyMap {
+        values,
+        sensitive_keys,
+    }
 }
 
 /// Merge a canonicalized profile map with live runtime `ConnectorSettings::custom_fields`
@@ -181,10 +198,27 @@ pub(crate) fn map_privileged_differs(
         .get("webhook_targets_json")
         .map(|v| v.trim())
         .unwrap_or("");
-    inc_wt != "********"
+    if inc_wt != "********"
         && cur_wt != inc_wt
         && crate::commands::rbac::webhook_targets_mutates_privileged_opt_in(cur_wt, inc_wt)
             .unwrap_or(true)
+    {
+        return true;
+    }
+    for k in cur_canon.keys().chain(inc_canon.keys()) {
+        if crate::commands::rbac::parse_webhook_target_secret_key(k).is_none() {
+            continue;
+        }
+        let cur = cur_canon.get(k).map(|v| v.trim()).unwrap_or("");
+        let inc = inc_canon.get(k).map(|v| v.trim()).unwrap_or("");
+        if inc != "********"
+            && cur != inc
+            && crate::commands::rbac::webhook_target_secret_requires_admin(cur_wt, inc_wt, k)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn map_db_config_changed(
@@ -193,7 +227,7 @@ pub(crate) fn map_db_config_changed(
 ) -> bool {
     let cur_canon = canonicalize_profile_map(current);
     let inc_canon = canonicalize_profile_map(incoming);
-    for key in ["db_backend", "db_dsn"] {
+    for key in ["db_backend", "db_dsn", "postgres_url"] {
         let cur = cur_canon.get(key).map(|s| s.trim()).unwrap_or("");
         let inc = inc_canon.get(key).map(|s| s.trim()).unwrap_or("");
         if inc != "********" && cur != inc {
@@ -209,14 +243,107 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
         .get("db_backend")
         .map(|s| s.trim().eq_ignore_ascii_case("postgres"))
         .unwrap_or(false);
-    if is_pg {
-        if let Some(raw_dsn) = canon
-            .get("db_dsn")
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "********")
-        {
+    let db_dsn = canon
+        .get("db_dsn")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "********");
+    let pg_url = canon
+        .get("postgres_url")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "********");
+    if let (Some(a), Some(b)) = (db_dsn, pg_url) {
+        if a != b {
+            return Err("Validation error: conflicting `db_dsn` and `postgres_url` values.".into());
+        }
+    }
+    for raw_dsn in [db_dsn, pg_url].into_iter().flatten() {
+        let lower_dsn = raw_dsn.to_ascii_lowercase();
+        if is_pg || lower_dsn.starts_with("postgres://") || lower_dsn.starts_with("postgresql://") {
             validate_postgres_dsn(raw_dsn)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_profile_security_constraints(
+    map: &HashMap<String, String>,
+) -> Result<(), String> {
+    let wt_raw = map
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("webhook_targets_json"))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty() && *v != "********");
+    let wt_targets = if let Some(raw) = wt_raw {
+        let canonical = soclens_connectors::webhooks::canonicalize_webhook_targets_json(raw)
+            .map_err(|e| format!("Validation error: {e}"))?;
+        soclens_connectors::webhooks::validate_webhook_targets_json(&canonical)
+            .map_err(|e| format!("Validation error: {e}"))?
+    } else {
+        Vec::new()
+    };
+
+    for (k, v) in map {
+        let trimmed = v.trim();
+        if trimmed != "********" {
+            validate_verify_ssl_setting_value(k, trimmed)?;
+            if k.trim().eq_ignore_ascii_case("grafana_instances_json") && !trimmed.is_empty() {
+                soclens_connectors::grafana::canonicalize_grafana_instances_json(trimmed)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            }
+            if k.trim().eq_ignore_ascii_case("webhook_rules_json") && !trimmed.is_empty() {
+                soclens_connectors::webhooks::validate_notification_rules_json(trimmed)
+                    .map_err(|e| format!("Validation error: {e}"))?;
+            }
+            if !trimmed.is_empty() && !crate::pam_auto::has_pam_ref_prefix(trimmed) {
+                if let Some((target_id, "_url")) =
+                    crate::commands::rbac::parse_webhook_target_secret_key(k)
+                {
+                    let meta = wt_targets.iter().find(|t| t.id == target_id);
+                    if meta.is_some_and(|t| {
+                        !matches!(
+                            t.auth_mode,
+                            soclens_connectors::webhooks::WebhookAuthMode::SignedUrl
+                        )
+                    }) {
+                        return Err(format!(
+                            "Validation error: `webhook_target_{target_id}_url` requires auth_mode 'signed_url'."
+                        ));
+                    }
+                    let allow_priv = meta.is_some_and(|t| t.allow_private_network);
+                    let allow_http = meta.is_some_and(|t| t.allow_insecure_http);
+                    soclens_connectors::webhooks::validate_webhook_url(
+                        trimmed, allow_priv, allow_http,
+                    )
+                    .map_err(|e| format!("Validation error: {e}"))?;
+                }
+            }
+        }
+    }
+    validate_postgres_dsn_in_map(map)
+}
+
+pub(crate) async fn ensure_not_system_identity(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    map: &HashMap<String, String>,
+) -> Result<(), String> {
+    if map
+        .get("soclens_analyst_id")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
+    {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                actor,
+                action,
+                "soclens_analyst_id",
+                "denied",
+                "Attempted to persist reserved `system` analyst identity",
+            ),
+        )
+        .await;
+        return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
     }
     Ok(())
 }
@@ -227,11 +354,11 @@ pub(crate) async fn reject_locked_overrides(
     action: &str,
     incoming: &HashMap<String, String>,
     clear_keys: &[String],
-    locked_map: &HashMap<String, String>,
+    locked_policy: &LockedPolicyMap,
 ) -> Result<(), String> {
     for k in clear_keys {
         let clean = k.trim().to_ascii_lowercase();
-        if locked_map.contains_key(&clean) {
+        if locked_policy.values.contains_key(&clean) {
             let _ = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
@@ -254,8 +381,12 @@ pub(crate) async fn reject_locked_overrides(
         if key.is_empty() || trimmed == "********" {
             continue;
         }
-        if let Some(locked_val) = locked_map.get(&key) {
-            if trimmed != locked_val.as_str() {
+        if let Some(locked_val) = locked_policy.values.get(&key) {
+            // For locked sensitive settings, reject unconditionally without comparing to
+            // `locked_val` so callers cannot confirm secret values via response differential.
+            let is_violation =
+                locked_policy.sensitive_keys.contains(&key) || trimmed != locked_val.as_str();
+            if is_violation {
                 let _ = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
@@ -417,14 +548,14 @@ pub(crate) async fn apply_profile_runtime_and_sync(
     if let Ok(mut guard) = state.db_admin_rows.lock() {
         *guard = db_rows.to_vec();
     }
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
         state.settings.lock(),
         state.secrets.lock(),
         state.secret_sources.lock(),
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        apply_effective_to_runtime(
+        Some(apply_effective_to_runtime(
             active_map,
             db_rows,
             cleared_keys,
@@ -433,7 +564,12 @@ pub(crate) async fn apply_profile_runtime_and_sync(
             &mut src,
             &mut p,
             &mut pol,
-        );
+        ))
+    } else {
+        None
+    };
+    if let Some(eff) = eff_opt {
+        scrub_stale_pam_secrets_from_effective(state, db_rows, &eff);
     }
     state.invalidate_es_schema_cache();
     persist_runtime_settings_kv(state).await?;

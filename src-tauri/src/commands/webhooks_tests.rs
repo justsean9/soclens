@@ -365,6 +365,148 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
 }
 
 #[tokio::test]
+async fn edge_audit_paths_and_corrupt_rules_fail_closed() {
+    let dir = TempDirGuard::new("webhooks_audit_edges");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    let mut secrets = HashMap::new();
+    secrets.insert(
+        "soc-hook".to_string(),
+        WebhookTargetSecretInput {
+            auth_token: Some("mock-tok-edges".into()),
+            ..WebhookTargetSecretInput::default()
+        },
+    );
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![sample_target_input(
+            "soc-hook",
+            "https://hooks.example.com/alerts",
+        )],
+        Some(secrets),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // 1) Spoofed context.analyst is overwritten with verified identity & empty title/summary audits "denied"
+    let empty_ctx = NotificationContext {
+        event_key: "evt-empty".into(),
+        source: "splunk_es".into(),
+        tenant: "acme".into(),
+        severity: "high".into(),
+        analyst: "spoofed_admin".into(),
+        ..NotificationContext::default()
+    };
+    let mock = MockJsonTransport::new();
+    let empty_err = send_webhook_notification_with_transport(
+        &state,
+        "soc-hook".into(),
+        empty_ctx.clone(),
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap_err();
+    assert!(empty_err.contains("title or summary"));
+
+    // 2) Valid confirmed send overwrites caller-supplied spoofed analyst in outbound payload
+    let captured_analyst = Arc::new(Mutex::new(String::new()));
+    let cap_clone = captured_analyst.clone();
+    mock.set_handler(move |req: &TransportRequest| {
+        if let Some(TransportBody::Text(t)) = &req.body {
+            let v: serde_json::Value = serde_json::from_str(t).unwrap();
+            *cap_clone.lock().unwrap() = v["analyst"].as_str().unwrap_or("").to_string();
+        }
+        Ok(TransportResponse::new(202, r#"{"requestId":"edge-1"}"#))
+    });
+    let mut spoof_ctx = empty_ctx.clone();
+    spoof_ctx.title = "Real Alert Title".into();
+    spoof_ctx.summary = "Real Summary".into();
+    send_webhook_notification_with_transport(
+        &state,
+        "soc-hook".into(),
+        spoof_ctx.clone(),
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap();
+    assert_ne!(captured_analyst.lock().unwrap().as_str(), "spoofed_admin");
+
+    // 3) Rule pointing to missing target emits denied dispatch audit log
+    let missing_rule = vec![NotificationRule {
+        id: "missing-target-rule".into(),
+        name: "Missing Target".into(),
+        enabled: true,
+        target_ids: vec!["nonexistent-target".into()],
+        min_severity: "info".into(),
+        cooldown_secs: 60,
+        ..NotificationRule::default()
+    }];
+    save_notification_rules_inner(&state, "default".into(), missing_rule, false)
+        .await
+        .unwrap();
+    let tracker = Mutex::new(NotificationCooldownTracker::new());
+    // Unconfirmed rule evaluation must not pollute cooldown tracker.
+    let unconf_err = evaluate_notification_rules_with_transport(
+        &state,
+        spoof_ctx.clone(),
+        Some(false),
+        &tracker,
+        Some(&mock),
+    )
+    .await
+    .unwrap_err();
+    assert!(unconf_err.contains("Confirmation required"));
+    let rep = evaluate_notification_rules_with_transport(
+        &state,
+        spoof_ctx.clone(),
+        Some(true),
+        &tracker,
+        Some(&mock),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep.decisions.len(), 1);
+    assert_eq!(rep.decisions[0].suppressed_reason, None);
+    assert!(rep.deliveries.is_empty());
+
+    // 4) Corrupt webhook_rules_json fails closed and emits "error" audit log
+    state
+        .settings
+        .lock()
+        .unwrap()
+        .custom_fields
+        .insert("webhook_rules_json".into(), "{not-valid-json".into());
+    let err_corrupt = evaluate_notification_rules_with_transport(
+        &state,
+        spoof_ctx,
+        Some(true),
+        &tracker,
+        Some(&mock),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_corrupt.contains("Validation error"));
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "webhook_notification_sent" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "notification_rule_dispatched" && l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "notification_rule_evaluated" && l.status == "error"));
+    assert!(!logs.iter().any(|l| l.actor == "spoofed_admin"));
+}
+
+#[tokio::test]
 async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     let dir = TempDirGuard::new("webhooks_save_rbac");
     let state = AppState::new_for_test(dir.0.clone()).await;
@@ -452,14 +594,119 @@ async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     let err_ssrf_dup = save_settings_inner(&state, p_ssrf_dup).await.unwrap_err();
     assert!(err_ssrf_dup.contains("conflicting duplicate"));
 
-    // 3) Non-admin smuggling webhook_target_*_url into custom_fields fails
+    // 3) Non-admin smuggling privileged webhook_target_*_url into custom_fields fails RBAC first;
+    //    smuggling a non-privileged target secret into custom_fields fails the secrets validation guard.
     let mut p_smuggle = snapshot();
     p_smuggle.settings.custom_fields.insert(
         "webhook_target_corp-hook_url".into(),
         "https://evil.example.com/hook?tok=leak".into(),
     );
     let err_smuggle = save_settings_inner(&state, p_smuggle).await.unwrap_err();
-    assert!(err_smuggle.contains("secrets, not custom_fields"));
+    assert!(err_smuggle.contains("Permission denied"));
+
+    // Seed an additional public signed_url target as admin so Analyst custom_fields vs secrets checks are exercised.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let mut priv_again = sample_target_input("corp-hook", "https://10.20.30.40/hook");
+    priv_again.allow_private_network = true;
+    let pub_signed = WebhookTargetInput {
+        id: "pub-signed".into(),
+        name: "Public Signed".into(),
+        kind: "xmatters_flow".into(),
+        url: "https://acme.example.com/hook?apiKey=initial-signed".into(),
+        auth_mode: "signed_url".into(),
+        enabled: true,
+        ..WebhookTargetInput::default()
+    };
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![priv_again, pub_signed],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let mut p_cf_pub = snapshot();
+    p_cf_pub.settings.custom_fields.insert(
+        "webhook_target_pub-signed_signing_secret".into(),
+        "smuggled-secret".into(),
+    );
+    let err_cf_pub = save_settings_inner(&state, p_cf_pub).await.unwrap_err();
+    assert!(err_cf_pub.contains("secrets, not custom_fields"));
+
+    // 3b) Non-admin hijacking privileged/unregistered/non-signed_url webhook_target_<id>_* via payload.secrets fails closed
+    for (sec_key, sec_val) in [
+        (
+            "webhook_target_corp-hook_url",
+            "https://evil.example.com/hijack",
+        ),
+        ("webhook_target_corp-hook_auth_token", "evil-token-override"),
+        (
+            "webhook_target_unknown_url",
+            "https://evil.example.com/rogue",
+        ),
+    ] {
+        let mut p_sec_hijack = snapshot();
+        p_sec_hijack.secrets = Some(HashMap::from([(sec_key.into(), sec_val.into())]));
+        let err_hijack = save_settings_inner(&state, p_sec_hijack).await.unwrap_err();
+        assert!(
+            err_hijack.contains("Permission denied"),
+            "expected Permission denied for payload.secrets key '{sec_key}', got '{err_hijack}'"
+        );
+    }
+
+    // 3c) Non-admin injecting/clearing privileged webhook_target_<id>_* via save_structured_settings_inner fails closed
+    let err_struct_url = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([(
+            "webhook_target_corp-hook_url".into(),
+            "https://evil.example.com/hijack".into(),
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_struct_url.contains("Permission denied"));
+
+    let err_struct_clear = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::new(),
+        vec!["webhook_target_corp-hook_auth_token".into()],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_struct_clear.contains("Permission denied"));
+
+    // 3d) Non-admin attempting cross-profile wipe via rogue_profile fails closed without switching away from admin settings
+    let rogue_pub = sample_target_input("rogue-pub", "https://hooks.example.com/rogue");
+    let err_rogue_prof =
+        save_webhook_targets_inner(&state, "rogue_profile".into(), vec![rogue_pub], None, false)
+            .await
+            .unwrap_err();
+    assert!(err_rogue_prof.contains("Permission denied"));
+    assert_eq!(
+        state.settings_store.lock().unwrap().active_profile,
+        "default"
+    );
+
+    // 3e) Admin attempting SSRF or non-signed_url _url in payload.secrets fails validation before vault write
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let mut p_bad_admin_url = snapshot();
+    p_bad_admin_url.secrets = Some(HashMap::from([(
+        "webhook_target_corp-hook_url".into(),
+        "https://10.20.30.50/hook".into(),
+    )]));
+    let err_non_signed = save_settings_inner(&state, p_bad_admin_url)
+        .await
+        .unwrap_err();
+    assert!(err_non_signed.contains("signed_url"));
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     // 4) Non-admin mutating an existing private-network target URL fails
     let mut p_pivot = snapshot();

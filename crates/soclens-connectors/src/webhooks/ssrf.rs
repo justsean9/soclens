@@ -2,8 +2,9 @@
 //! for outbound webhooks and xMatters notification triggers.
 
 use crate::http_client::{
-    build_ssrf_pinned_client, configure_client_builder, is_loopback_host,
-    is_obfuscated_ipv4_url_host, is_public_ip, read_bounded_text, validate_public_https_url,
+    build_ssrf_pinned_client, configure_client_builder, extract_raw_url_authority_host,
+    has_explicit_http_scheme_authority, is_loopback_host, is_obfuscated_ipv4_url_host,
+    is_public_ip, read_bounded_text, validate_canonical_parsed_ipv4, validate_public_https_url,
     HttpClientConfig, HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
 };
 use crate::transport::{
@@ -78,10 +79,15 @@ pub fn is_always_blocked_webhook_ip(ip: IpAddr) -> bool {
                 || o == [168, 63, 129, 16]
         }
         IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            // NAT64 local-use prefix (RFC 8215, 64:ff9b:1::/48) can translate arbitrary formats.
+            let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+            if is_nat64_local {
+                return true;
+            }
             if let Some(v4) = embedded_ipv4_from_special_v6(v6) {
                 return is_always_blocked_webhook_ip(IpAddr::V4(v4));
             }
-            let seg = v6.segments();
             let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
             let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
             // AWS IPv6 IMDS (fd00:ec2::254 / fd00:ec2::/32)
@@ -137,9 +143,23 @@ pub fn validate_webhook_url(
             "Webhook target URL cannot be empty.".into(),
         ));
     }
-    if trimmed.len() > MAX_URL_LEN || trimmed.chars().any(char::is_control) {
+    if trimmed.len() > MAX_URL_LEN
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
         return Err(ConnectorError::GuardBlocked(
-            "Webhook URL exceeds length cap or contains control characters.".into(),
+            "Webhook URL exceeds length cap or contains control/whitespace characters.".into(),
+        ));
+    }
+    if !has_explicit_http_scheme_authority(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "Webhook URL must use an explicit `https://` or `http://` authority.".into(),
+        ));
+    }
+    if extract_raw_url_authority_host(trimmed).is_some_and(|h| h.contains('%')) {
+        return Err(ConnectorError::GuardBlocked(
+            "Webhook URL host must not contain percent-encoded characters.".into(),
         ));
     }
     if is_obfuscated_ipv4_url_host(trimmed) {
@@ -186,6 +206,7 @@ pub fn validate_webhook_url(
     let is_http = parsed.scheme() == "http";
     match parsed.host() {
         Some(Host::Ipv4(v4)) => {
+            validate_canonical_parsed_ipv4(trimmed, v4)?;
             let ip = IpAddr::V4(v4);
             if is_always_blocked_webhook_ip(ip) {
                 return Err(ConnectorError::GuardBlocked(
@@ -226,6 +247,11 @@ pub fn validate_webhook_url(
             }
         }
         Some(Host::Domain(dom)) => {
+            if dom.contains('%') {
+                return Err(ConnectorError::GuardBlocked(
+                    "Webhook URL host must not contain percent-encoded characters.".into(),
+                ));
+            }
             let bare = dom.trim().to_ascii_lowercase();
             let bare = bare.trim_end_matches('.');
             if !allow_private_network
@@ -298,13 +324,62 @@ pub async fn build_webhook_pinned_client(
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
     if let Some(proxy_raw) = opts.https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(proxy_url) = Url::parse(proxy_raw) {
-            if let Some(proxy_host) = proxy_url.host_str() {
-                if is_metadata_or_link_local_host(proxy_host) {
+        if proxy_raw
+            .chars()
+            .any(|c| c.is_control() || c.is_ascii_whitespace())
+            || is_obfuscated_ipv4_url_host(proxy_raw)
+            || extract_raw_url_authority_host(proxy_raw).is_some_and(|h| h.contains('%'))
+        {
+            return Err(ConnectorError::GuardBlocked(
+                "Proxy URL contains control/whitespace characters, percent encoding, or obfuscated IP notation."
+                    .into(),
+            ));
+        }
+        let proxy_url = Url::parse(proxy_raw).map_err(|_| {
+            ConnectorError::GuardBlocked("Webhook HTTPS proxy URL is invalid.".into())
+        })?;
+        let proxy_host = proxy_url.host_str().ok_or_else(|| {
+            ConnectorError::GuardBlocked("Webhook HTTPS proxy URL is missing a host.".into())
+        })?;
+        if is_metadata_or_link_local_host(proxy_host) {
+            return Err(ConnectorError::GuardBlocked(
+                "Proxy host targets a blocked cloud metadata or link-local address.".into(),
+            ));
+        }
+        let proxy_port = proxy_url.port_or_known_default().unwrap_or(8080);
+        match proxy_url.host() {
+            Some(Host::Ipv4(v4)) => {
+                validate_canonical_parsed_ipv4(proxy_raw, v4)?;
+                if is_always_blocked_webhook_ip(IpAddr::V4(v4)) {
                     return Err(ConnectorError::GuardBlocked(
-                        "Proxy host targets a blocked cloud metadata or link-local address.".into(),
+                        "Proxy IPv4 host targets a blocked cloud metadata or link-local address."
+                            .into(),
                     ));
                 }
+            }
+            Some(Host::Ipv6(v6)) => {
+                if is_always_blocked_webhook_ip(IpAddr::V6(v6)) {
+                    return Err(ConnectorError::GuardBlocked(
+                        "Proxy IPv6 host targets a blocked cloud metadata or link-local address."
+                            .into(),
+                    ));
+                }
+            }
+            Some(Host::Domain(proxy_dom)) => {
+                let resolved: Vec<SocketAddr> = tokio::net::lookup_host((proxy_dom, proxy_port))
+                    .await
+                    .map_err(|e| {
+                        ConnectorError::Http(redact_secrets(&format!(
+                            "Proxy DNS resolution failed for '{proxy_dom}': {e}"
+                        )))
+                    })?
+                    .collect();
+                let _ = validate_webhook_resolved_addrs(proxy_dom, &resolved, true, false)?;
+            }
+            None => {
+                return Err(ConnectorError::GuardBlocked(
+                    "Webhook HTTPS proxy URL is missing a host.".into(),
+                ));
             }
         }
     }

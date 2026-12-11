@@ -1,6 +1,6 @@
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
-use soclens_connectors::http_client::HttpClientOptions;
+use soclens_connectors::http_client::{validate_public_https_url, HttpClientOptions};
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{
     HttpMethod, TransportBody, TransportRequest, TransportResponse,
@@ -87,10 +87,33 @@ fn ssrf_and_url_validation_guards() {
         "https://user:pass@hooks.example.com/hook",
         "file:///etc/passwd",
         "ftp://hooks.example.com/hook",
+        "https://[::ffff:0:127.0.0.1]/hook",
+        "https://[::ffff:0:10.0.0.1]/hook",
+        "https://[64:ff9b:1:0:a9fe:a9fe::1]/latest/",
+        "https:010.0.0.1/hook",
+        "https://%3010.0.0.1/hook",
+        "https://127%2e1/hook",
+        "https://０１０.０.０.１/hook",
+        "https://0\t10.0.0.1/hook",
     ] {
         assert!(
             validate_webhook_url(blocked, false, false).is_err(),
             "expected '{blocked}' to be blocked by default SSRF guard"
+        );
+    }
+
+    for blocked_pub in [
+        "https://[::ffff:0:127.0.0.1]/hook",
+        "https://[::ffff:0:10.0.0.1]/hook",
+        "https:010.0.0.1/hook",
+        "https://%3010.0.0.1/hook",
+        "https://127%2e1/hook",
+        "https://０１０.０.０.１/hook",
+        "https://0\t10.0.0.1/hook",
+    ] {
+        assert!(
+            validate_public_https_url(blocked_pub).is_err(),
+            "expected validate_public_https_url to block '{blocked_pub}'"
         );
     }
 
@@ -133,6 +156,13 @@ fn ssrf_and_url_validation_guards() {
         "https://10.1/hook",
         "https://169.254.43518/latest/",
         "https://01.01.01.01/hook",
+        "https://[::ffff:0:169.254.169.254]/latest/",
+        "https://[64:ff9b:1:0:a9fe:a9fe::1]/latest/",
+        "https:010.0.0.1/hook",
+        "https://%3010.0.0.1/hook",
+        "https://127%2e1/hook",
+        "https://０１０.０.０.１/hook",
+        "https://0\t10.0.0.1/hook",
     ] {
         assert!(
             validate_webhook_url(always_blocked, false, false).is_err(),
@@ -155,8 +185,18 @@ async fn ssrf_dns_pinning_blocks_rebound_imds_and_non_loopback_http() {
     let aws_imds_v6: SocketAddr = "[fd00:ec2::254]:443".parse().unwrap();
     let alibaba_imds: SocketAddr = "100.100.100.200:443".parse().unwrap();
     let mapped_alibaba: SocketAddr = "[::ffff:100.100.100.200]:443".parse().unwrap();
+    let translated_loopback: SocketAddr = "[::ffff:0:127.0.0.1]:443".parse().unwrap();
+    let translated_imds: SocketAddr = "[::ffff:0:169.254.169.254]:443".parse().unwrap();
+    let nat64_local: SocketAddr = "[64:ff9b:1:0:a9fe:a9fe::1]:443".parse().unwrap();
 
     assert!(validate_webhook_resolved_addrs("hooks.example.com", &[], false, false).is_err());
+    assert!(validate_webhook_resolved_addrs(
+        "hooks.example.com",
+        &[translated_loopback],
+        false,
+        false
+    )
+    .is_err());
     assert!(validate_webhook_resolved_addrs(
         "hooks.example.com",
         &[pub_addr, priv_addr],
@@ -170,7 +210,14 @@ async fn ssrf_dns_pinning_blocks_rebound_imds_and_non_loopback_http() {
     assert!(
         validate_webhook_resolved_addrs("internal.example.com", &[priv_addr], true, false).is_ok()
     );
-    for imds in [aws_imds_v4, aws_imds_v6, alibaba_imds, mapped_alibaba] {
+    for imds in [
+        aws_imds_v4,
+        aws_imds_v6,
+        alibaba_imds,
+        mapped_alibaba,
+        translated_imds,
+        nat64_local,
+    ] {
         assert!(
             validate_webhook_resolved_addrs("rebind.example.com", &[imds], true, false).is_err(),
             "DNS resolution to IMDS {imds} must fail closed even with allow_private_network=true"
@@ -195,6 +242,26 @@ async fn ssrf_dns_pinning_blocks_rebound_imds_and_non_loopback_http() {
         assert!(
             matches!(err, ConnectorError::GuardBlocked(_)),
             "expected GuardBlocked from build_webhook_pinned_client for {blocked}, got {err}"
+        );
+    }
+
+    for bad_proxy in [
+        "http://169.254.169.254:8080",
+        "http://[fd00:ec2::254]:8080",
+        "http://100.100.100.200:8080",
+        "http://0251.254.169.254:8080",
+        "http://[64:ff9b:1:0:a9fe:a9fe::1]:8080",
+    ] {
+        let proxy_opts = HttpClientOptions {
+            https_proxy: Some(bad_proxy),
+            ..HttpClientOptions::default()
+        };
+        let err = build_webhook_pinned_client("https://8.8.8.8/hook", true, false, &proxy_opts)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ConnectorError::GuardBlocked(_)),
+            "expected GuardBlocked from build_webhook_pinned_client for proxy {bad_proxy}, got {err}"
         );
     }
 }
@@ -275,7 +342,56 @@ fn targets_json_rejects_inline_secrets_and_banned_headers() {
     assert!(canonicalize_webhook_targets_json(signed_in_meta).is_err());
     let obfuscated_in_meta = r#"[{"id":"bad1","url":"https://0177.0.0.1/hook"}]"#;
     assert!(canonicalize_webhook_targets_json(obfuscated_in_meta).is_err());
-    assert!(canonicalize_webhook_targets_json(good).is_ok());
+    let canonical_json = canonicalize_webhook_targets_json(good).unwrap();
+    assert!(!canonical_json.is_empty());
+
+    // Inline userinfo/query secrets in non-signed_url URL and inline secrets in payload_template fail closed
+    let userinfo_url = r#"[{"id":"u1","url":"https://user:pass@hooks.example.com/hook"}]"#;
+    assert!(validate_webhook_targets_json(userinfo_url).is_err());
+    let query_tok_url =
+        r#"[{"id":"u2","url":"https://hooks.example.com/hook?token=MockQueryToken123456"}]"#;
+    assert!(validate_webhook_targets_json(query_tok_url).is_err());
+    let tmpl_secret_json = format!(
+        r#"[{{"id":"u3","url":"https://hooks.example.com/hook","payload_template":"{{\"api_key\":\"{}\"}}"}}]"#,
+        fake_api_key()
+    );
+    assert!(validate_webhook_targets_json(&tmpl_secret_json).is_err());
+
+    // Non-signed_url target ignores webhook_target_<id>_url vault secrets
+    let mut bearer_secrets = secrets.clone();
+    bearer_secrets.insert(
+        "webhook_target_soc-hook_url".into(),
+        "https://attacker.example.com/hijack".into(),
+    );
+    let bearer_resolved = resolve_webhook_targets(&settings, &bearer_secrets);
+    assert_eq!(bearer_resolved[0].url, "https://hooks.example.com/a");
+}
+
+#[tokio::test]
+async fn signed_url_error_scrubbing_redacts_normalized_url_and_query() {
+    let mock = MockJsonTransport::new();
+    mock.set_handler(|_req: &TransportRequest| {
+        Err(ConnectorError::Http(
+            "TLS connect failed to https://hooks.example.com/trigger?apiKey=SuperSecretSignedToken99"
+                .into(),
+        ))
+    });
+    let mut target = WebhookTargetConfig::default();
+    target.id = "xm-signed".into();
+    target.name = "xMatters Signed".into();
+    target.kind = WebhookTargetKind::XmattersFlow;
+    target.auth_mode = WebhookAuthMode::SignedUrl;
+    target.url = "HTTPS://Hooks.Example.COM/trigger?apiKey=SuperSecretSignedToken99".into();
+    target.max_retries = 0;
+
+    let dispatcher = WebhookDispatcher::with_retry_delay_ms(0);
+    let err = dispatcher
+        .send_with(&mock, &target, &sample_ctx())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("SuperSecretSignedToken99"));
+    assert!(!err.contains("hooks.example.com/trigger"));
 }
 
 #[tokio::test]
@@ -528,7 +644,13 @@ fn ai_agent_is_blocked_from_autonomous_webhook_or_xmatters_dispatch() {
         "save_webhook_targets",
         "save_notification_rules",
         "webhook_send_alert",
+        "webhooks_save",
         "xm_page_on_call",
+        "xm_writeback",
+        "webhook_escalate",
+        "webhook_forward",
+        "webhooks_broadcast",
+        "xm_fire",
     ] {
         assert!(
             is_forbidden_mutating_method(method),

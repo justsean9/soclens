@@ -18,6 +18,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use std::time::Duration;
+use url::Url;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone)]
@@ -59,20 +60,55 @@ impl WebhookDispatcher {
     fn scrub_target_err(
         &self,
         target: &WebhookTargetConfig,
+        parsed_url: Option<&Url>,
         err: ConnectorError,
     ) -> ConnectorError {
-        let url_secret = if matches!(target.auth_mode, WebhookAuthMode::SignedUrl) {
-            target.url.as_str()
+        let mut owned_url_secrets: Vec<String> = Vec::new();
+        if matches!(target.auth_mode, WebhookAuthMode::SignedUrl) {
+            if !target.url.trim().is_empty() {
+                owned_url_secrets.push(target.url.trim().to_string());
+                owned_url_secrets.push(redact_secrets(target.url.trim()));
+            }
+            if let Some(u) = parsed_url {
+                owned_url_secrets.push(u.as_str().to_string());
+                owned_url_secrets.push(redact_secrets(u.as_str()));
+                if let Some(q) = u.query() {
+                    if !q.is_empty() {
+                        owned_url_secrets.push(q.to_string());
+                    }
+                }
+            }
+            owned_url_secrets.sort_by_key(|a| std::cmp::Reverse(a.len()));
+            owned_url_secrets.dedup();
+        }
+        let scrub_urls = |msg: String| -> String {
+            let mut out = msg;
+            for pat in &owned_url_secrets {
+                if !pat.is_empty() {
+                    out = out.replace(pat.as_str(), "[REDACTED]");
+                }
+            }
+            out
+        };
+        let pre_scrubbed = if owned_url_secrets.is_empty() {
+            err
         } else {
-            ""
+            match err {
+                ConnectorError::Http(m) => ConnectorError::Http(scrub_urls(m)),
+                ConnectorError::Upstream { status, detail } => ConnectorError::Upstream {
+                    status,
+                    detail: scrub_urls(detail),
+                },
+                ConnectorError::GuardBlocked(m) => ConnectorError::GuardBlocked(scrub_urls(m)),
+                ConnectorError::NotConfigured(m) => ConnectorError::NotConfigured(scrub_urls(m)),
+            }
         };
         scrub_secrets_err(
-            err,
+            pre_scrubbed,
             &[
                 target.auth_token.as_str(),
                 target.password.as_str(),
                 target.signing_secret.as_str(),
-                url_secret,
             ],
         )
     }
@@ -187,7 +223,7 @@ impl WebhookDispatcher {
             target.allow_private_network,
             target.allow_insecure_http,
         )
-        .map_err(|e| self.scrub_target_err(target, e))?;
+        .map_err(|e| self.scrub_target_err(target, None, e))?;
 
         let payload_val: Value = match (&target.payload_template, target.kind) {
             (Some(tmpl), _) if !tmpl.trim().is_empty() => render_webhook_template(tmpl, ctx)?,
@@ -242,7 +278,7 @@ impl WebhookDispatcher {
                 .execute(req)
                 .await
                 .and_then(|r| r.ensure_success())
-                .map_err(|e| self.scrub_target_err(target, e));
+                .map_err(|e| self.scrub_target_err(target, Some(&parsed_url), e));
 
             match res {
                 Ok(resp) => {

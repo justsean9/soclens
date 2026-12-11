@@ -2,6 +2,7 @@ use crate::ConnectorError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::ConnectorSettings;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -556,11 +557,29 @@ pub fn validate_webhook_targets_json(raw: &str) -> Result<Vec<WebhookTargetMeta>
             meta.auth_header_name = validate_header_name(&meta.auth_header_name, true)?;
         }
         meta.custom_headers = validate_custom_headers(&meta.custom_headers)?;
+        if !matches!(meta.auth_mode, WebhookAuthMode::SignedUrl) {
+            let trimmed_url = meta.url.trim();
+            if !trimmed_url.is_empty()
+                && (redact_secrets(trimmed_url) != trimmed_url
+                    || redact_url_userinfo(trimmed_url) != trimmed_url)
+            {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Webhook target '{}' URL appears to embed credentials or query tokens; use auth_mode 'signed_url' to store tokenized URLs in the encrypted vault.",
+                    meta.id
+                )));
+            }
+        }
         if let Some(ref tmpl) = meta.payload_template {
             if tmpl.len() > MAX_TEMPLATE_BYTES {
                 return Err(ConnectorError::GuardBlocked(
                     "Webhook payload_template exceeds 32 KiB limit.".into(),
                 ));
+            }
+            if redact_secrets(tmpl) != *tmpl {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Webhook target '{}' payload_template must not embed literal credentials or secrets; store credentials in encrypted vault secrets or X-SOCLens-Signature instead.",
+                    meta.id
+                )));
             }
         }
         meta.timeout_secs = meta.timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
@@ -622,11 +641,15 @@ pub fn resolve_webhook_targets(
         .unwrap_or_default()
         .into_iter()
         .map(|meta| {
-            let vault_url = secrets
-                .get(&webhook_target_url_secret_key(&meta.id))
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let url = vault_url.unwrap_or_else(|| meta.url.trim().to_string());
+            let url = if matches!(meta.auth_mode, WebhookAuthMode::SignedUrl) {
+                secrets
+                    .get(&webhook_target_url_secret_key(&meta.id))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_default()
+            } else {
+                meta.url.trim().to_string()
+            };
             let auth_token = secrets
                 .get(&webhook_target_auth_secret_key(&meta.id))
                 .cloned()
