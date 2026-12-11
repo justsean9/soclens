@@ -5,21 +5,18 @@
 
 use crate::error::McpError;
 use crate::redact::SecretScrubber;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Client;
-use soclens_connectors::http_client::{build_http_client_with_options, HttpClientOptions};
+use soclens_connectors::http_client::{
+    build_http_client_with_options, validate_and_encode_path_segment as shared_encode_path_segment,
+    validate_outbound_url as shared_validate_outbound_url, HttpClientOptions,
+};
+use soclens_connectors::ConnectorError;
 use std::future::Future;
-use std::net::IpAddr;
 use std::pin::Pin;
 use url::Url;
 
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
-const PATH_SEG_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -62,71 +59,41 @@ pub trait HttpExecutor: Send + Sync {
     ) -> BoxFuture<'a, Result<HttpResponse, McpError>>;
 }
 
-/// Returns `true` for localhost / IPv4 loopback / IPv6 loopback host strings.
-pub fn is_loopback_host(host: &str) -> bool {
-    let lower = host.trim().to_ascii_lowercase();
-    let bare = lower
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    bare == "localhost"
-        || bare.ends_with(".localhost")
-        || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
-/// Validate an outbound datasource base URL.
+/// Validate an outbound datasource base URL via SOCLens's shared connector URL validator.
 /// Requires `https://` for remote hosts; permits `http://` only for loopback hosts.
-/// Rejects embedded credentials (`user:pass@host`) and control characters.
+/// Rejects embedded credentials (`user:pass@host`), query/fragment strings, obfuscated IPs,
+/// and control/whitespace characters.
 pub fn validate_outbound_url(raw: &str) -> Result<Url, McpError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(McpError::NotConfigured("Datasource URL is empty.".into()));
     }
-    if trimmed.chars().any(char::is_control) {
-        return Err(McpError::Config(
-            "Datasource URL contains control characters.".into(),
-        ));
-    }
-    let parsed =
-        Url::parse(trimmed).map_err(|_| McpError::Config("Datasource URL is malformed.".into()))?;
+    let parsed = shared_validate_outbound_url(trimmed).map_err(|err| match err {
+        ConnectorError::NotConfigured(msg) => McpError::NotConfigured(msg),
+        other => McpError::Config(other.to_string()),
+    })?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(McpError::Config(
             "Datasource URL must not embed username/password credentials.".into(),
         ));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| McpError::Config("Datasource URL must include a host.".into()))?;
-    match parsed.scheme() {
-        "https" => Ok(parsed),
-        "http" if is_loopback_host(host) => Ok(parsed),
-        "http" => Err(McpError::Config(
-            "Plaintext http:// is blocked for remote datasources; use https://.".into(),
-        )),
-        other => Err(McpError::Config(format!(
-            "Unsupported datasource URL scheme '{other}'; only https is allowed."
-        ))),
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(McpError::Config(
+            "Datasource base URL must not contain query parameters or fragments.".into(),
+        ));
     }
+    Ok(parsed)
 }
 
 /// Validate and percent-encode a single URL path segment (prevents path traversal/injection).
 pub fn validate_and_encode_path_segment(segment: &str) -> Result<String, McpError> {
     let trimmed = segment.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 256
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.chars().any(char::is_control)
-    {
+    if trimmed.len() > 256 {
         return Err(McpError::InvalidParams(
-            "Path segment is empty, oversized, or contains disallowed characters.".into(),
+            "Path segment exceeds 256 characters.".into(),
         ));
     }
-    Ok(utf8_percent_encode(trimmed, PATH_SEG_ENCODE_SET).to_string())
+    shared_encode_path_segment(trimmed).map_err(|err| McpError::InvalidParams(err.to_string()))
 }
 
 /// Production `reqwest` (`rustls-tls`) executor enforcing SOCLens outbound HTTP hardening.
@@ -232,6 +199,8 @@ mod tests {
         assert!(validate_outbound_url("http://localhost:9090").is_ok());
         assert!(validate_outbound_url("http://splunk.example.com:8089").is_err());
         assert!(validate_outbound_url("https://user:pass@splunk.example.com:8089").is_err());
+        assert!(validate_outbound_url("https://splunk.example.com:8089?q=1").is_err());
+        assert!(validate_outbound_url("https://splunk.example.com:8089#frag").is_err());
         assert!(validate_outbound_url("file:///etc/passwd").is_err());
     }
 

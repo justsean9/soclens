@@ -140,7 +140,7 @@ pub struct McpConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct FileConfig {
     timeout_secs: Option<u64>,
     max_rows: Option<usize>,
@@ -154,7 +154,7 @@ struct FileConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct FileSplunkConfig {
     url: Option<String>,
     token: Option<String>,
@@ -170,7 +170,7 @@ struct FileSplunkConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct FileHttpDatasourceConfig {
     url: Option<String>,
     token: Option<String>,
@@ -184,6 +184,14 @@ struct FileHttpDatasourceConfig {
     timeout_secs: Option<u64>,
     max_rows: Option<usize>,
     max_response_bytes: Option<usize>,
+}
+
+struct GlobalEnvOverrides {
+    timeout_secs: Option<u64>,
+    max_rows: Option<usize>,
+    max_response_bytes: Option<usize>,
+    ca_bundle: Option<String>,
+    https_proxy: Option<String>,
 }
 
 fn env_first(keys: &[&str]) -> Option<String> {
@@ -256,12 +264,12 @@ impl McpConfig {
     pub fn from_file_and_env(config_path: Option<&Path>) -> Result<Self, McpError> {
         let file_cfg = match config_path {
             Some(path) => {
-                let raw = std::fs::read_to_string(path).map_err(|e| {
+                let raw = Zeroizing::new(std::fs::read_to_string(path).map_err(|e| {
                     McpError::Config(format!(
                         "Failed to read config file '{}': {e}",
                         path.display()
                     ))
-                })?;
+                })?);
                 serde_json::from_str::<FileConfig>(&raw).map_err(|e| {
                     McpError::Config(format!(
                         "Invalid JSON in config file '{}': {e}",
@@ -277,32 +285,55 @@ impl McpConfig {
             .unwrap_or(true);
         ensure_tls_verified(global_verify)?;
 
+        let env_overrides = GlobalEnvOverrides {
+            timeout_secs: parse_u64_env(&["SOCLENS_MCP_TIMEOUT_SECS"])?,
+            max_rows: parse_usize_env(&["SOCLENS_MCP_MAX_ROWS"])?,
+            max_response_bytes: parse_usize_env(&["SOCLENS_MCP_MAX_RESPONSE_BYTES"])?,
+            ca_bundle: env_first(&["SOCLENS_MCP_CA_BUNDLE"]),
+            https_proxy: env_first(&["SOCLENS_MCP_HTTPS_PROXY", "HTTPS_PROXY"]),
+        };
+
         let mut limits = SafetyLimits {
-            timeout_secs: parse_u64_env(&["SOCLENS_MCP_TIMEOUT_SECS"])?
+            timeout_secs: env_overrides
+                .timeout_secs
                 .or(file_cfg.timeout_secs)
                 .unwrap_or(DEFAULT_TIMEOUT_SECS),
-            max_rows: parse_usize_env(&["SOCLENS_MCP_MAX_ROWS"])?
+            max_rows: env_overrides
+                .max_rows
                 .or(file_cfg.max_rows)
                 .unwrap_or(DEFAULT_MAX_ROWS),
-            max_response_bytes: parse_usize_env(&["SOCLENS_MCP_MAX_RESPONSE_BYTES"])?
+            max_response_bytes: env_overrides
+                .max_response_bytes
                 .or(file_cfg.max_response_bytes)
                 .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES),
             max_frame_bytes: MAX_JSONRPC_FRAME_BYTES,
         };
         limits.clamp();
 
-        let global_ca =
-            env_first(&["SOCLENS_MCP_CA_BUNDLE"]).or_else(|| clean_opt(file_cfg.ca_bundle));
-        let global_proxy = env_first(&["SOCLENS_MCP_HTTPS_PROXY", "HTTPS_PROXY"])
-            .or_else(|| clean_opt(file_cfg.https_proxy));
+        let file_ca = clean_opt(file_cfg.ca_bundle);
+        let file_proxy = clean_opt(file_cfg.https_proxy);
 
-        let splunk = build_splunk_config(file_cfg.splunk, &limits, &global_ca, &global_proxy)?;
-        let loki = build_http_ds_config(file_cfg.loki, &limits, &global_ca, &global_proxy, "LOKI")?;
+        let splunk = build_splunk_config(
+            file_cfg.splunk,
+            &limits,
+            &env_overrides,
+            &file_ca,
+            &file_proxy,
+        )?;
+        let loki = build_http_ds_config(
+            file_cfg.loki,
+            &limits,
+            &env_overrides,
+            &file_ca,
+            &file_proxy,
+            "LOKI",
+        )?;
         let prometheus = build_http_ds_config(
             file_cfg.prometheus,
             &limits,
-            &global_ca,
-            &global_proxy,
+            &env_overrides,
+            &file_ca,
+            &file_proxy,
             "PROMETHEUS",
         )?;
 
@@ -324,6 +355,7 @@ impl McpConfig {
             if let Some(p) = &sp.password {
                 scrubber.register_secret(p);
             }
+            register_basic_auth(&mut scrubber, sp.username.as_deref(), sp.password.as_ref());
         }
         for ds in [self.loki.as_ref(), self.prometheus.as_ref()]
             .into_iter()
@@ -338,16 +370,32 @@ impl McpConfig {
             if let Some(p) = &ds.password {
                 scrubber.register_secret(p);
             }
+            register_basic_auth(&mut scrubber, ds.username.as_deref(), ds.password.as_ref());
         }
         scrubber
+    }
+}
+
+fn register_basic_auth(
+    scrubber: &mut SecretScrubber,
+    username: Option<&str>,
+    password: Option<&Zeroizing<String>>,
+) {
+    if let (Some(u), Some(p)) = (
+        username.map(str::trim).filter(|s| !s.is_empty()),
+        password.map(|s| s.trim()).filter(|s| !s.is_empty()),
+    ) {
+        let b64 = crate::adapters::base64_basic::encode_basic_auth_token(u, p);
+        scrubber.register_secret(&b64);
     }
 }
 
 fn build_splunk_config(
     file: Option<FileSplunkConfig>,
     limits: &SafetyLimits,
-    global_ca: &Option<String>,
-    global_proxy: &Option<String>,
+    env_overrides: &GlobalEnvOverrides,
+    file_ca: &Option<String>,
+    file_proxy: &Option<String>,
 ) -> Result<Option<SplunkConfig>, McpError> {
     let f = file.unwrap_or_default();
     let url = env_first(&["SOCLENS_SPLUNK_URL", "SPLUNK_URL"]).or_else(|| clean_opt(f.url));
@@ -359,15 +407,18 @@ fn build_splunk_config(
         .unwrap_or(true);
     ensure_tls_verified(verify_ssl)?;
     let timeout_secs = parse_u64_env(&["SOCLENS_SPLUNK_TIMEOUT_SECS", "SPLUNK_TIMEOUT_SECS"])?
+        .or(env_overrides.timeout_secs)
         .or(f.timeout_secs)
         .unwrap_or(limits.timeout_secs)
         .clamp(1, MAX_TIMEOUT_SECS);
-    let max_rows = f
+    let max_rows = env_overrides
         .max_rows
+        .or(f.max_rows)
         .unwrap_or(limits.max_rows)
         .clamp(1, HARD_MAX_ROWS);
-    let max_response_bytes = f
+    let max_response_bytes = env_overrides
         .max_response_bytes
+        .or(f.max_response_bytes)
         .unwrap_or(limits.max_response_bytes)
         .clamp(MIN_RESPONSE_BYTES, HARD_MAX_RESPONSE_BYTES);
     Ok(Some(SplunkConfig {
@@ -381,9 +432,14 @@ fn build_splunk_config(
         app: env_first(&["SOCLENS_SPLUNK_APP", "SPLUNK_APP"]).or_else(|| clean_opt(f.app)),
         verify_ssl,
         ca_bundle: env_first(&["SOCLENS_SPLUNK_CA_BUNDLE", "SPLUNK_CA_BUNDLE"])
+            .or_else(|| env_overrides.ca_bundle.clone())
             .or_else(|| clean_opt(f.ca_bundle))
-            .or_else(|| global_ca.clone()),
-        https_proxy: clean_opt(f.https_proxy).or_else(|| global_proxy.clone()),
+            .or_else(|| file_ca.clone()),
+        https_proxy: env_overrides
+            .https_proxy
+            .clone()
+            .or_else(|| clean_opt(f.https_proxy))
+            .or_else(|| file_proxy.clone()),
         timeout_secs,
         max_rows,
         max_response_bytes,
@@ -393,8 +449,9 @@ fn build_splunk_config(
 fn build_http_ds_config(
     file: Option<FileHttpDatasourceConfig>,
     limits: &SafetyLimits,
-    global_ca: &Option<String>,
-    global_proxy: &Option<String>,
+    env_overrides: &GlobalEnvOverrides,
+    file_ca: &Option<String>,
+    file_proxy: &Option<String>,
     prefix: &str,
 ) -> Result<Option<HttpDatasourceConfig>, McpError> {
     let f = file.unwrap_or_default();
@@ -413,6 +470,7 @@ fn build_http_ds_config(
     let k_to_a = format!("SOCLENS_{prefix}_TIMEOUT_SECS");
     let k_to_b = format!("{prefix}_TIMEOUT_SECS");
     let timeout_secs = parse_u64_env(&[&k_to_a, &k_to_b])?
+        .or(env_overrides.timeout_secs)
         .or(f.timeout_secs)
         .unwrap_or(limits.timeout_secs)
         .clamp(1, MAX_TIMEOUT_SECS);
@@ -428,12 +486,14 @@ fn build_http_ds_config(
     let k_ten_b = format!("{prefix}_TENANT_ID");
     let k_ca_a = format!("SOCLENS_{prefix}_CA_BUNDLE");
     let k_ca_b = format!("{prefix}_CA_BUNDLE");
-    let max_rows = f
+    let max_rows = env_overrides
         .max_rows
+        .or(f.max_rows)
         .unwrap_or(limits.max_rows)
         .clamp(1, HARD_MAX_ROWS);
-    let max_response_bytes = f
+    let max_response_bytes = env_overrides
         .max_response_bytes
+        .or(f.max_response_bytes)
         .unwrap_or(limits.max_response_bytes)
         .clamp(MIN_RESPONSE_BYTES, HARD_MAX_RESPONSE_BYTES);
     Ok(Some(HttpDatasourceConfig {
@@ -445,9 +505,14 @@ fn build_http_ds_config(
         tenant_id: env_first(&[&k_ten_a, &k_ten_b]).or_else(|| clean_opt(f.tenant_id)),
         verify_ssl,
         ca_bundle: env_first(&[&k_ca_a, &k_ca_b])
+            .or_else(|| env_overrides.ca_bundle.clone())
             .or_else(|| clean_opt(f.ca_bundle))
-            .or_else(|| global_ca.clone()),
-        https_proxy: clean_opt(f.https_proxy).or_else(|| global_proxy.clone()),
+            .or_else(|| file_ca.clone()),
+        https_proxy: env_overrides
+            .https_proxy
+            .clone()
+            .or_else(|| clean_opt(f.https_proxy))
+            .or_else(|| file_proxy.clone()),
         timeout_secs,
         max_rows,
         max_response_bytes,
@@ -490,5 +555,43 @@ mod tests {
         .unwrap();
         let err = McpConfig::from_file_and_env(Some(tmp.path())).unwrap_err();
         assert!(err.to_string().contains("verify_ssl"));
+    }
+
+    #[test]
+    fn unknown_config_fields_rejected_fail_closed() {
+        let mut tmp = tempfile::NamedTempFile::new().expect("temp config");
+        writeln!(
+            tmp,
+            r#"{{"splunk":{{"url":"https://splunk.example.com:8089","verifySsl":false}}}}"#
+        )
+        .unwrap();
+        let err = McpConfig::from_file_and_env(Some(tmp.path())).unwrap_err();
+        assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn basic_auth_base64_credentials_registered_in_scrubber() {
+        let cfg = McpConfig {
+            splunk: Some(SplunkConfig {
+                base_url: "https://splunk.example.com:8089".into(),
+                token: None,
+                username: Some("svc_user".into()),
+                password: Some(Zeroizing::new("basic-pass-9191".into())),
+                app: None,
+                verify_ssl: true,
+                ca_bundle: None,
+                https_proxy: None,
+                timeout_secs: 30,
+                max_rows: 100,
+                max_response_bytes: 65_536,
+            }),
+            ..McpConfig::default()
+        };
+        let scrubber = cfg.build_scrubber();
+        let raw_b64 =
+            crate::adapters::base64_basic::encode_basic_auth_token("svc_user", "basic-pass-9191");
+        let clean = scrubber.scrub(&format!("upstream rejected Basic {}", raw_b64.as_str()));
+        assert!(!clean.contains(raw_b64.as_str()));
+        assert!(clean.contains("[REDACTED]"));
     }
 }

@@ -97,9 +97,9 @@ pub(crate) fn configure_client_builder(
 
     if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         let parsed = validate_https_proxy_url(proxy_raw)?;
-        let proxy = reqwest::Proxy::all(parsed.as_str()).map_err(|e| {
-            ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}")))
-        })?;
+        let proxy = reqwest::Proxy::all(parsed.as_str())
+            .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}"))))?
+            .no_proxy(reqwest::NoProxy::from_env());
         builder = builder.proxy(proxy);
     }
 

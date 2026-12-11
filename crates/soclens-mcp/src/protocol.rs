@@ -63,21 +63,26 @@ impl McpServer {
         &self.scrubber
     }
 
+    /// Reject an oversized JSON-RPC frame cleanly without allocating a full mirror buffer.
+    pub fn reject_oversized_frame(&self, bytes_read: usize) -> Value {
+        audit_stderr(
+            "frame_rejected",
+            json!({"reason": "frame_too_large", "bytes": bytes_read}),
+            &self.scrubber,
+        );
+        jsonrpc_error(
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            "JSON-RPC frame exceeds maximum allowed size.",
+            Some(json!({"code": "frame_too_large"})),
+        )
+    }
+
     /// Process one raw JSON-RPC 2.0 frame string. Returns `Some(response)` for requests
     /// and `None` for notifications (which must not emit any stdout frame).
     pub async fn handle_raw_line(&mut self, raw: &str) -> Option<Value> {
         if raw.len() > self.config.limits.max_frame_bytes {
-            audit_stderr(
-                "frame_rejected",
-                json!({"reason": "frame_too_large", "bytes": raw.len()}),
-                &self.scrubber,
-            );
-            return Some(jsonrpc_error(
-                Value::Null,
-                ERR_INVALID_REQUEST,
-                "JSON-RPC frame exceeds maximum allowed size.",
-                Some(json!({"code": "frame_too_large"})),
-            ));
+            return Some(self.reject_oversized_frame(raw.len()));
         }
         let parsed: Value = match serde_json::from_str(raw) {
             Ok(v) => v,
@@ -171,10 +176,11 @@ impl McpServer {
                     return None;
                 }
                 audit_stderr("method_not_found", json!({"method": other}), &self.scrubber);
+                let safe_other = self.scrubber.scrub(other);
                 Some(jsonrpc_error(
                     response_id,
                     ERR_METHOD_NOT_FOUND,
-                    &format!("Method not found: {other}"),
+                    &format!("Method not found: {safe_other}"),
                     None,
                 ))
             }
@@ -271,10 +277,11 @@ impl McpServer {
                     GuardError::QueryBlocked(_) => "query_blocked",
                 };
                 let msg = self.scrubber.scrub(&err.to_string());
+                let safe_tool = self.scrubber.scrub(tool_name);
                 audit_stderr(
                     "tools_call_denied",
                     json!({
-                        "tool": tool_name,
+                        "tool": safe_tool,
                         "code": code,
                         "elapsed_ms": started.elapsed().as_millis() as u64,
                     }),
@@ -286,7 +293,7 @@ impl McpServer {
                     &msg,
                     Some(json!({
                         "code": code,
-                        "tool": tool_name,
+                        "tool": safe_tool,
                         "message": msg,
                     })),
                 );
@@ -302,6 +309,39 @@ impl McpServer {
             );
         };
 
+        if let Some(allowed_props) = tool_input_schema(def.name)
+            .get("properties")
+            .and_then(Value::as_object)
+        {
+            for key in args_map.keys() {
+                if !allowed_props.contains_key(key) {
+                    let msg = self.scrubber.scrub(&format!(
+                        "Invalid tool arguments for '{}': unexpected property '{key}'.",
+                        def.name
+                    ));
+                    audit_stderr(
+                        "tools_call_denied",
+                        json!({
+                            "tool": def.name,
+                            "code": "invalid_arguments",
+                            "elapsed_ms": started.elapsed().as_millis() as u64,
+                        }),
+                        &self.scrubber,
+                    );
+                    return jsonrpc_error(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        &msg,
+                        Some(json!({
+                            "code": "invalid_arguments",
+                            "tool": def.name,
+                            "message": msg,
+                        })),
+                    );
+                }
+            }
+        }
+
         // 2. Dispatch through adapter (runs deterministic SPL/LogQL/PromQL guards before HTTP).
         match dispatch_tool(
             def.name,
@@ -313,7 +353,8 @@ impl McpServer {
         .await
         {
             Ok(result_json) => {
-                let text = self.serialize_bounded_output(&result_json);
+                let cap = self.effective_max_response_bytes(def.name);
+                let text = self.serialize_bounded_output(&result_json, cap);
                 audit_stderr(
                     "tools_call_ok",
                     json!({
@@ -343,14 +384,8 @@ impl McpServer {
                     }),
                     &self.scrubber,
                 );
-                let payload = json!({
-                    "error": {
-                        "code": code,
-                        "tool": def.name,
-                        "message": msg,
-                    }
-                })
-                .to_string();
+                let cap = self.effective_max_response_bytes(def.name);
+                let payload = self.serialize_bounded_error(code, def.name, &msg, cap);
                 jsonrpc_ok(
                     id,
                     json!({
@@ -362,25 +397,110 @@ impl McpServer {
         }
     }
 
-    fn serialize_bounded_output(&self, value: &Value) -> String {
+    fn effective_max_response_bytes(&self, tool_name: &str) -> usize {
+        match tool_name {
+            "splunk_search" => self
+                .config
+                .splunk
+                .as_ref()
+                .map_or(self.config.limits.max_response_bytes, |s| {
+                    s.max_response_bytes
+                }),
+            "grafana_loki_query" | "grafana_loki_labels" => self
+                .config
+                .loki
+                .as_ref()
+                .map_or(self.config.limits.max_response_bytes, |l| {
+                    l.max_response_bytes
+                }),
+            "grafana_promql_query" | "grafana_promql_labels" => self
+                .config
+                .prometheus
+                .as_ref()
+                .map_or(self.config.limits.max_response_bytes, |p| {
+                    p.max_response_bytes
+                }),
+            _ => self.config.limits.max_response_bytes,
+        }
+    }
+
+    fn serialize_bounded_output(&self, value: &Value, cap: usize) -> String {
         let raw = self.scrubber.scrub(&value.to_string());
-        let cap = self.config.limits.max_response_bytes;
         if raw.len() <= cap {
             return raw;
         }
-        let mut cut = cap.saturating_sub(256).min(raw.len());
-        while cut > 0 && !raw.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let preview = &raw[..cut];
-        json!({
-            "truncated": true,
-            "max_response_bytes": cap,
-            "original_bytes": raw.len(),
-            "preview": preview,
+        fit_utf8_prefix_within_bytes(&raw, cap, |cut| {
+            json!({
+                "truncated": true,
+                "max_response_bytes": cap,
+                "original_bytes": raw.len(),
+                "preview": &raw[..cut],
+            })
+            .to_string()
         })
-        .to_string()
+        .unwrap_or_else(|| {
+            json!({
+                "truncated": true,
+                "max_response_bytes": cap,
+                "original_bytes": raw.len(),
+            })
+            .to_string()
+        })
     }
+
+    fn serialize_bounded_error(&self, code: &str, tool: &str, msg: &str, cap: usize) -> String {
+        let build = |m: &str| -> String {
+            json!({
+                "error": {
+                    "code": code,
+                    "tool": tool,
+                    "message": m,
+                }
+            })
+            .to_string()
+        };
+        let full = build(msg);
+        if full.len() <= cap {
+            return full;
+        }
+        fit_utf8_prefix_within_bytes(msg, cap, |cut| {
+            if cut == msg.len() {
+                build(msg)
+            } else {
+                build(&format!("{}...", &msg[..cut]))
+            }
+        })
+        .unwrap_or_else(|| build(""))
+    }
+}
+
+/// Binary-search the longest UTF-8 char-boundary prefix of `source` whose formatted JSON payload fits within `cap` bytes.
+fn fit_utf8_prefix_within_bytes<F>(source: &str, cap: usize, format_with_cut: F) -> Option<String>
+where
+    F: Fn(usize) -> String,
+{
+    let mut lo = 0usize;
+    let mut hi = cap.min(source.len());
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let mut mid = lo + (hi - lo) / 2;
+        while mid > lo && !source.is_char_boundary(mid) {
+            mid -= 1;
+        }
+        let candidate = format_with_cut(mid);
+        if candidate.len() <= cap {
+            best = Some(candidate);
+            lo = mid + 1;
+            while lo <= hi && !source.is_char_boundary(lo) {
+                lo += 1;
+            }
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {

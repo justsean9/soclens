@@ -40,6 +40,8 @@ impl SecretScrubber {
         if encoded != trimmed && !self.literals.iter().any(|s| s.as_str() == encoded) {
             self.literals.push(Zeroizing::new(encoded));
         }
+        // Sort longest-first so shorter substring secrets cannot cause partial redaction.
+        self.literals.sort_by_key(|a| std::cmp::Reverse(a.len()));
     }
 
     /// Scrub all registered secret literals and known credential patterns from `input`.
@@ -114,5 +116,14 @@ mod tests {
         let mut val = json!({"nested": [{"err": "failed with splunk-pass-4242"}]});
         scrubber.scrub_json(&mut val);
         assert_eq!(val["nested"][0]["err"], "failed with [REDACTED]");
+    }
+
+    #[test]
+    fn scrubs_overlapping_secrets_longest_first() {
+        let mut scrubber = SecretScrubber::new();
+        scrubber.register_secret("tok1");
+        scrubber.register_secret("tok1-longer-secret-9999");
+        let clean = scrubber.scrub("val=tok1-longer-secret-9999");
+        assert_eq!(clean, "val=[REDACTED]");
     }
 }

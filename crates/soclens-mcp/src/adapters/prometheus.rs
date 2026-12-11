@@ -145,24 +145,45 @@ pub async fn execute_promql_labels(
         None => None,
     };
 
+    let start_opt = optional_i64_arg(args, "start_secs")?
+        .map(|s| validate_unix_secs(s, "Prometheus label start_secs"))
+        .transpose()?;
+    let end_opt = optional_i64_arg(args, "end_secs")?
+        .map(|e| validate_unix_secs(e, "Prometheus label end_secs"))
+        .transpose()?;
+
     let mut query_params = Vec::new();
-    if let (Some(s), Some(e)) = (
-        optional_i64_arg(args, "start_secs")?,
-        optional_i64_arg(args, "end_secs")?,
-    ) {
-        let s = validate_unix_secs(s, "Prometheus label start_secs")?;
-        let e = validate_unix_secs(e, "Prometheus label end_secs")?;
-        let span = e
-            .checked_sub(s)
-            .ok_or_else(|| GuardError::QueryBlocked("Prometheus label window overflow.".into()))?;
-        if span <= 0 || span > MAX_PROM_RANGE_SECS {
-            return Err(GuardError::QueryBlocked(
-                "Prometheus label window must be positive and <= 30 days.".into(),
-            )
-            .into());
+    match (start_opt, end_opt) {
+        (Some(s), Some(e)) => {
+            let span = e.checked_sub(s).ok_or_else(|| {
+                GuardError::QueryBlocked("Prometheus label window overflow.".into())
+            })?;
+            if span <= 0 || span > MAX_PROM_RANGE_SECS {
+                return Err(GuardError::QueryBlocked(
+                    "Prometheus label window must be positive and <= 30 days.".into(),
+                )
+                .into());
+            }
+            query_params.push(("start".into(), s.to_string()));
+            query_params.push(("end".into(), e.to_string()));
         }
-        query_params.push(("start".into(), s.to_string()));
-        query_params.push(("end".into(), e.to_string()));
+        (Some(s), None) => {
+            let now = Utc::now().timestamp();
+            let span = now.checked_sub(s).ok_or_else(|| {
+                GuardError::QueryBlocked("Prometheus label window overflow.".into())
+            })?;
+            if span <= 0 || span > MAX_PROM_RANGE_SECS {
+                return Err(GuardError::QueryBlocked(
+                    "Prometheus label window must be positive and <= 30 days.".into(),
+                )
+                .into());
+            }
+            query_params.push(("start".into(), s.to_string()));
+        }
+        (None, Some(e)) => {
+            query_params.push(("end".into(), e.to_string()));
+        }
+        (None, None) => {}
     }
 
     let Some(prom) = config.prometheus.as_ref() else {

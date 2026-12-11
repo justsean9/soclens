@@ -151,13 +151,15 @@ pub(crate) fn build_ds_headers(cfg: &HttpDatasourceConfig) -> Vec<(String, Strin
 }
 
 pub(crate) mod base64_basic {
+    use zeroize::Zeroizing;
+
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-    pub fn encode_basic_auth(username: &str, password: &str) -> String {
-        let raw = format!("{username}:{password}");
+    /// Base64-encode `username:password` into a `Zeroizing<String>` buffer.
+    pub fn encode_basic_auth_token(username: &str, password: &str) -> Zeroizing<String> {
+        let raw = Zeroizing::new(format!("{username}:{password}"));
         let bytes = raw.as_bytes();
-        let mut out = String::with_capacity(6 + bytes.len().div_ceil(3) * 4);
-        out.push_str("Basic ");
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
         for chunk in bytes.chunks(3) {
             let b0 = chunk[0] as u32;
             let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -176,6 +178,11 @@ pub(crate) mod base64_basic {
                 out.push('=');
             }
         }
-        out
+        Zeroizing::new(out)
+    }
+
+    pub fn encode_basic_auth(username: &str, password: &str) -> String {
+        let b64 = encode_basic_auth_token(username, password);
+        format!("Basic {}", b64.as_str())
     }
 }

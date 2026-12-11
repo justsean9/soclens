@@ -22,3 +22,5 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
+wiremock = "0.6"

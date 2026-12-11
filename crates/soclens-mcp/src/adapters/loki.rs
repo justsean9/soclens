@@ -169,22 +169,44 @@ pub async fn execute_loki_labels(
         None => None,
     };
 
+    let start_opt = optional_i64_arg(args, "start_secs")?
+        .map(|s| validate_unix_secs(s, "Loki label start_secs"))
+        .transpose()?;
+    let end_opt = optional_i64_arg(args, "end_secs")?
+        .map(|e| validate_unix_secs(e, "Loki label end_secs"))
+        .transpose()?;
+
     let mut query_params = Vec::new();
-    if let (Some(s), Some(e)) = (
-        optional_i64_arg(args, "start_secs")?,
-        optional_i64_arg(args, "end_secs")?,
-    ) {
-        let s = validate_unix_secs(s, "Loki label start_secs")?;
-        let e = validate_unix_secs(e, "Loki label end_secs")?;
-        let s_ns = s
-            .checked_mul(1_000_000_000)
-            .ok_or_else(|| GuardError::QueryBlocked("Loki label start overflow.".into()))?;
-        let e_ns = e
-            .checked_mul(1_000_000_000)
-            .ok_or_else(|| GuardError::QueryBlocked("Loki label end overflow.".into()))?;
-        validate_loki_window(s_ns, e_ns, DEFAULT_LOKI_LIMIT)?;
-        query_params.push(("start".into(), s_ns.to_string()));
-        query_params.push(("end".into(), e_ns.to_string()));
+    match (start_opt, end_opt) {
+        (Some(s), Some(e)) => {
+            let s_ns = s
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label start overflow.".into()))?;
+            let e_ns = e
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label end overflow.".into()))?;
+            validate_loki_window(s_ns, e_ns, DEFAULT_LOKI_LIMIT)?;
+            query_params.push(("start".into(), s_ns.to_string()));
+            query_params.push(("end".into(), e_ns.to_string()));
+        }
+        (Some(s), None) => {
+            let s_ns = s
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label start overflow.".into()))?;
+            let now_ns = Utc::now()
+                .timestamp()
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label end overflow.".into()))?;
+            validate_loki_window(s_ns, now_ns, DEFAULT_LOKI_LIMIT)?;
+            query_params.push(("start".into(), s_ns.to_string()));
+        }
+        (None, Some(e)) => {
+            let e_ns = e
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label end overflow.".into()))?;
+            query_params.push(("end".into(), e_ns.to_string()));
+        }
+        (None, None) => {}
     }
 
     let Some(loki) = config.loki.as_ref() else {

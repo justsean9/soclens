@@ -47,9 +47,7 @@ where
             break;
         }
         if exceeded {
-            if let Some(resp) = server.handle_raw_line(&"x".repeat(max_frame + 1)).await {
-                write_frame(&mut writer, &resp).await?;
-            }
+            write_frame(&mut writer, &server.reject_oversized_frame(bytes_read)).await?;
             continue;
         }
         let line = String::from_utf8_lossy(&buf);

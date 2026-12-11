@@ -478,4 +478,36 @@ mod tests {
         let parse_err = prom_srv.handle_raw_line("{not-json").await.unwrap();
         assert_eq!(parse_err["error"]["code"], -32700);
     }
+
+    #[tokio::test]
+    async fn bounded_output_respects_cap_with_heavy_json_escaping() {
+        let mut cfg = configured_test_config();
+        cfg.limits.max_response_bytes = 1024;
+        if let Some(sp) = cfg.splunk.as_mut() {
+            sp.max_response_bytes = 1024;
+        }
+        let escape_heavy = r#"\"C:\\win\\sys\\"#.repeat(55);
+        let mock_spl = Arc::new(MockExecutor::ok(json!({
+            "results": [{"path": escape_heavy}]
+        })));
+        let mut server =
+            McpServer::with_executor(build_default_mcp_registry().unwrap(), cfg, mock_spl);
+        let res = server
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": {
+                    "name": "splunk_search",
+                    "arguments": {"query": "index=security | head 1"}
+                }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(res["result"]["isError"], false);
+        let text = res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.len() <= 1024, "actual len={}", text.len());
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["truncated"], true);
+    }
 }
