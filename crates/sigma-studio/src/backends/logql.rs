@@ -1,3 +1,7 @@
+pub use super::logql_selector::{
+    validate_logql_stream_selector, MAX_LOGQL_LABEL_LEN, MAX_LOGQL_SELECTOR_BYTES,
+    MAX_LOGQL_SELECTOR_MATCHERS,
+};
 use crate::ast::{ConditionExpr, FieldMatch, SelectionDef, SigmaModifier, SigmaRule, SigmaScalar};
 use crate::backends::{
     check_unknown_modifiers, expand_string_modifiers, matching_selections, numeric_op,
@@ -48,26 +52,10 @@ fn resolve_stream_selector(
     rule: &SigmaRule,
     options: &TranspileOptions,
 ) -> Result<String, SigmaError> {
-    if let Some(custom) = options
-        .logql_stream_selector
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !custom.starts_with('{')
-            || !custom.ends_with('}')
-            || custom.contains('|')
-            || custom.contains('\n')
-            || custom.contains('\r')
-        {
-            return Err(SigmaError::InvalidValue {
-                field: "logql_stream_selector".into(),
-                message:
-                    "Stream selector must be a single `{...}` matcher without pipes or newlines"
-                        .into(),
-            });
+    if let Some(raw) = options.logql_stream_selector.as_deref() {
+        if !raw.is_empty() && !raw.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+            return validate_logql_stream_selector(raw);
         }
-        return Ok(custom.to_string());
     }
     let mut matchers = Vec::new();
     if let Some(p) = rule.logsource.product.as_deref().filter(|s| !s.is_empty()) {
@@ -82,7 +70,7 @@ fn resolve_stream_selector(
     if matchers.is_empty() {
         Ok("{job=~\".+\"}".into())
     } else {
-        Ok(format!("{{{}}}", matchers.join(", ")))
+        validate_logql_stream_selector(&format!("{{{}}}", matchers.join(", ")))
     }
 }
 
