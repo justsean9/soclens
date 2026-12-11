@@ -326,5 +326,89 @@ class TestMacosDispatch(unittest.TestCase):
                 self.assertTrue(ok_res["signing"]["verified"])
 
 
+    def test_security_tauri_env_and_symlink_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "out"
+            # CRITICAL-01: leading-hyphen --repo-dir and metacharacters rejected with USAGE_ERROR (2)
+            self.assertEqual(
+                macos_worker.main(["--run-id", "r1", "--git-ref", "dev", "--mode", "dry-run", "--output-dir", str(out_dir), "--repo-dir=-evil"]),
+                int(contract.ExitCode.USAGE_ERROR),
+            )
+            with self.assertRaises(ValueError):
+                macos_dispatch.build_macos_worker_argv(run_id="r1", git_ref="dev", mode="dry-run", bundles=[], repo_dir="foo; id")
+
+            # HIGH-05: _resolve_tauri_cmd uses ['tauri', ...] when only tauri exists (never ['cargo', 'tauri', ...])
+            def _which_only_tauri(name: str, path: str | None = None) -> str | None:
+                return "/opt/homebrew/bin/tauri" if name == "tauri" else None
+            with mock.patch.object(macos_worker.worker_common.shutil, "which", side_effect=_which_only_tauri):
+                cmd = macos_worker._resolve_tauri_cmd(root, {"PATH": "/opt/homebrew/bin"}, ["app", "dmg"])
+            self.assertEqual(cmd[:2], ["tauri", "build"])
+            self.assertIn("--config", cmd)
+
+            # HIGH-03: npm ci and cargo test do NOT receive signing/peer secrets when unsigned=False
+            repo_dir = root / "repo"
+            (repo_dir / ".git").mkdir(parents=True)
+            cmd_envs: list[tuple[list[str], dict[str, str]]] = []
+            def _rec_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                cmd_envs.append((list(argv), dict(kwargs.get("env") or {})))
+                if argv[:2] == ["xcode-select", "-p"]:
+                    return _cp(0, "/Library/Developer/CommandLineTools\n")
+                if argv[:3] == ["rustup", "target", "list"]:
+                    return _cp(0, "aarch64-apple-darwin\n")
+                if argv[:2] == ["security", "show-keychain-info"]:
+                    return _cp(0)
+                if argv[:2] == ["security", "find-identity"]:
+                    return _cp(0, "1 valid identities found\n")
+                if "rev-parse" in argv:
+                    return _cp(0, "a" * 40 + "\n")
+                if "worktree" in argv and "add" in argv:
+                    wt = Path(argv[argv.index("--detach") + 1])
+                    (wt / "ui").mkdir(parents=True, exist_ok=True)
+                    return _cp(0)
+                return _cp(0)
+            with mock.patch.object(macos_worker.shutil, "which", return_value="/usr/bin/fake"), mock.patch.object(macos_worker.worker_common.shutil, "which", return_value="/usr/bin/fake"), mock.patch.object(macos_worker.subprocess, "run", side_effect=_rec_run):
+                macos_worker.run_macos_worker(
+                    run_id="r-env", git_ref="dev", mode="fast-check", output_dir=root / "out-env", bundles=[],
+                    repo_dir=repo_dir, unsigned=False, platform_name="darwin", cache_root=root / "cache",
+                    base_env={"PATH": "/usr/bin", "APPLE_PASSWORD": "p1", "KEYCHAIN_PASSWORD": "p2", "APPLE_CERTIFICATE": "p3", "HERMES_PEER_MACBOOK_KEY": "p4"},
+                )
+            npm_and_cargo = [e for argv, e in cmd_envs if argv[:1] in (["npm"], ["cargo"])]
+            self.assertTrue(npm_and_cargo)
+            for env_map in npm_and_cargo:
+                for secret_k in ("APPLE_PASSWORD", "KEYCHAIN_PASSWORD", "APPLE_CERTIFICATE", "HERMES_PEER_MACBOOK_KEY"):
+                    self.assertNotIn(secret_k, env_map)
+
+            # HIGH-04: symlinked artifact & dangling symlink dst rejected
+            wt = root / "wt_sym"
+            dmg_dir = wt / "target" / macos_worker.MACOS_TARGET / "release" / "bundle" / "dmg"
+            dmg_dir.mkdir(parents=True)
+            secret = root / "secret.txt"
+            secret.write_text("TOP_SECRET", encoding="utf-8")
+            (dmg_dir / "evil.dmg").symlink_to(secret)
+            with self.assertRaises(ValueError):
+                macos_worker._collect_and_verify_artifacts(worktree=wt, output_dir=root / "o_sym", bundles=["dmg"], unsigned=True, notarize=False, env={}, logs=[])
+            (dmg_dir / "evil.dmg").unlink()
+            (dmg_dir / "ok.dmg").write_bytes(b"dmg")
+            art_out = root / "o_dang" / "artifacts"
+            art_out.mkdir(parents=True)
+            (art_out / "ok.dmg").symlink_to(root / "nonexistent_target")
+            with self.assertRaises(ValueError):
+                macos_worker._collect_and_verify_artifacts(worktree=wt, output_dir=root / "o_dang", bundles=["dmg"], unsigned=True, notarize=False, env={}, logs=[])
+
+            # MEDIUM-03: step timeout returns ExitCode.TIMEOUT (41)
+            with mock.patch.object(macos_worker.shutil, "which", return_value="/usr/bin/fake"), mock.patch.object(macos_worker.worker_common.shutil, "which", return_value="/usr/bin/fake"):
+                def _timeout_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    if argv[:2] == ["cargo", "check"]:
+                        raise subprocess.TimeoutExpired(argv, 1.0)
+                    return _rec_run(argv, **kwargs)
+                with mock.patch.object(macos_worker.subprocess, "run", side_effect=_timeout_run):
+                    r_to = macos_worker.run_macos_worker(
+                        run_id="r-to", git_ref="dev", mode="fast-check", output_dir=root / "o_to", bundles=[],
+                        repo_dir=repo_dir, unsigned=True, platform_name="darwin", cache_root=root / "cache", step_timeout_s=1.0,
+                    )
+                self.assertEqual(r_to["exit_code"], int(contract.ExitCode.TIMEOUT))
+
+
 if __name__ == "__main__":
     unittest.main()

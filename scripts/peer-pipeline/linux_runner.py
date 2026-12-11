@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import io
 import json
 import math
@@ -12,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -50,14 +52,16 @@ def check_linux_prereqs(
     requested_bundles: Sequence[str],
     *,
     worktree_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Check Linux toolchain, WebKitGTK 4.1 libraries, and requested bundle tools."""
     missing: list[str] = []
     warnings: list[str] = []
+    path_env = env.get("PATH") if env is not None else None
     for tool in ("git", "rustc", "cargo", "node", "pkg-config"):
-        if shutil.which(tool) is None:
+        if shutil.which(tool, path=path_env) is None:
             missing.append(tool)
-    if shutil.which("npm") is None and shutil.which("pnpm") is None:
+    if worker_common.resolve_node_pkg_manager(env) is None:
         missing.append("npm_or_pnpm")
     for lib in LINUX_REQUIRED_PKG_CONFIG:
         if not _pkg_config_exists(lib):
@@ -66,9 +70,9 @@ def check_linux_prereqs(
         missing.append("appindicator3")
 
     available_bundles: list[str] = []
-    if shutil.which("dpkg-deb") is not None:
+    if shutil.which("dpkg-deb", path=path_env) is not None:
         available_bundles.append("deb")
-    if shutil.which("patchelf") is not None:
+    if shutil.which("patchelf", path=path_env) is not None:
         available_bundles.append("appimage")
 
     if mode == "full":
@@ -78,21 +82,14 @@ def check_linux_prereqs(
             missing.append("dpkg-deb")
         if not requested_bundles and not available_bundles:
             warnings.append("Neither patchelf nor dpkg-deb installed; will run `tauri build --no-bundle`")
-        if worktree_dir is not None and resolve_tauri_cmd(worktree_dir) is None:
+        if worktree_dir is not None and resolve_tauri_cmd(worktree_dir, env=env) is None:
             missing.append("tauri_cli")
     return missing, available_bundles, warnings
 
 
-def resolve_tauri_cmd(worktree_dir: Path) -> list[str] | None:
+def resolve_tauri_cmd(worktree_dir: Path, *, env: Mapping[str, str] | None = None) -> list[str] | None:
     """Locate the Tauri v2 CLI executable using explicit argv (no shell)."""
-    local_bin = worktree_dir / "ui" / "node_modules" / ".bin" / "tauri"
-    if local_bin.is_file() and os.access(local_bin, os.X_OK):
-        return [str(local_bin)]
-    if shutil.which("cargo-tauri") is not None:
-        return ["cargo", "tauri"]
-    if shutil.which("tauri") is not None:
-        return ["tauri"]
-    return None
+    return worker_common.resolve_tauri_cmd(worktree_dir, env=env)
 
 
 def _build_plan(mode: str, requested_bundles: Sequence[str], available_bundles: Sequence[str]) -> list[dict[str, Any]]:
@@ -107,6 +104,40 @@ def _build_plan(mode: str, requested_bundles: Sequence[str], available_bundles: 
     ]
 
 
+@contextlib.contextmanager
+def _target_dir_lock(target_dir: Path) -> Iterator[None]:
+    """Serialize concurrent builds sharing CARGO_TARGET_DIR via flock."""
+    worker_common.ensure_dir_0700(target_dir)
+    lock_path = target_dir / ".pipeline.lock"
+    if lock_path.is_symlink():
+        raise ValueError("Refusing symlink lock file in CARGO_TARGET_DIR")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _purge_stale_linux_bundles(cargo_target_dir: Path) -> None:
+    """Purge stale bundles and release binaries before running a fresh Tauri build."""
+    bundle_root = cargo_target_dir / "release" / "bundle"
+    if bundle_root.is_symlink():
+        bundle_root.unlink()
+    elif bundle_root.exists():
+        shutil.rmtree(bundle_root)
+    release_dir = cargo_target_dir / "release"
+    if release_dir.is_dir() and not release_dir.is_symlink():
+        for candidate in release_dir.glob("soclens*"):
+            if candidate.is_symlink() or candidate.is_file():
+                candidate.unlink()
+
+
 def collect_linux_artifacts(
     *,
     cargo_target_dir: Path,
@@ -119,15 +150,25 @@ def collect_linux_artifacts(
     bundle_root = cargo_target_dir / "release" / "bundle"
     if "deb" in bundles:
         deb_dir = bundle_root / "deb"
-        if deb_dir.is_dir():
-            found.extend(("deb", p) for p in sorted(deb_dir.glob("*.deb")) if p.is_file())
+        if deb_dir.is_dir() and not deb_dir.is_symlink():
+            for p in sorted(deb_dir.glob("*.deb")):
+                if p.is_symlink():
+                    raise ValueError(f"Refusing symlink Linux artifact: {p.name}")
+                if p.is_file():
+                    found.append(("deb", p))
     if "appimage" in bundles:
         app_dir = bundle_root / "appimage"
-        if app_dir.is_dir():
-            found.extend(("appimage", p) for p in sorted(app_dir.glob("*.AppImage")) if p.is_file())
+        if app_dir.is_dir() and not app_dir.is_symlink():
+            for p in sorted(app_dir.glob("*.AppImage")):
+                if p.is_symlink():
+                    raise ValueError(f"Refusing symlink Linux artifact: {p.name}")
+                if p.is_file():
+                    found.append(("appimage", p))
     if no_bundle or not found:
         for bin_name in ("soclens-app", "soclens"):
             candidate = cargo_target_dir / "release" / bin_name
+            if candidate.is_symlink():
+                raise ValueError(f"Refusing symlink Linux binary artifact: {candidate.name}")
             if candidate.is_file():
                 found.append(("binary", candidate))
                 break
@@ -135,7 +176,7 @@ def collect_linux_artifacts(
     records: list[dict[str, Any]] = []
     checksum_lines: list[str] = []
     for kind, src in found:
-        copied = worker_common.copy_artifact_0644(src, artifacts_dir)
+        copied = worker_common.copy_artifact_0600(src, artifacts_dir, allowed_root=cargo_target_dir)
         digest = worker_common.sha256_file(copied)
         records.append({
             "bundle": kind,
@@ -150,35 +191,42 @@ def collect_linux_artifacts(
     return records
 
 
-def _run_ui_verify(worktree_dir: Path, log_fh: TextIO, timeout_s: float) -> tuple[contract.ExitCode, dict[str, int], str | None]:
+def _step_fail_code(rc: int, default: contract.ExitCode) -> contract.ExitCode:
+    return contract.ExitCode.TIMEOUT if rc == 124 else default
+
+
+def _run_ui_verify(
+    worktree_dir: Path, log_fh: TextIO, timeout_s: float, *, env: Mapping[str, str] | None = None
+) -> tuple[contract.ExitCode, dict[str, int], str | None]:
     ui_dir = worktree_dir / "ui"
     if not (ui_dir / "package.json").is_file():
         return contract.ExitCode.OK, {"passed": 0, "failed": 0, "skipped": 0}, None
+    pkg_mgr = worker_common.resolve_node_pkg_manager(env)
+    if pkg_mgr is None:
+        return contract.ExitCode.PREREQ_MISSING, {"passed": 0, "failed": 0, "skipped": 0}, "Neither npm nor pnpm found on PATH"
     if not (ui_dir / "node_modules").is_dir():
         rc, _, _ = worker_common.run_logged_cmd(
-            ["npm", "--prefix", "ui", "ci", "--no-audit", "--no-fund"],
-            cwd=worktree_dir,
-            log_fh=log_fh,
-            timeout_s=timeout_s,
+            worker_common.node_ui_cmd(pkg_mgr, "ci"),
+            cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s,
         )
         if rc != 0:
-            return contract.ExitCode.BUILD_FAILED, {"passed": 0, "failed": 0, "skipped": 0}, "npm --prefix ui ci failed"
+            return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), {"passed": 0, "failed": 0, "skipped": 0}, f"{pkg_mgr} ui install failed"
     rc, _, _ = worker_common.run_logged_cmd(
-        ["npm", "--prefix", "ui", "run", "typecheck"], cwd=worktree_dir, log_fh=log_fh, timeout_s=timeout_s
+        worker_common.node_ui_cmd(pkg_mgr, "typecheck"), cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
     if rc != 0:
-        return contract.ExitCode.BUILD_FAILED, {"passed": 0, "failed": 0, "skipped": 0}, "UI typecheck failed"
+        return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), {"passed": 0, "failed": 0, "skipped": 0}, "UI typecheck failed"
     rc, test_out, _ = worker_common.run_logged_cmd(
-        ["npm", "--prefix", "ui", "test", "--", "--testTimeout=15000"], cwd=worktree_dir, log_fh=log_fh, timeout_s=timeout_s
+        worker_common.node_ui_cmd(pkg_mgr, "test"), cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
     ui_counts = worker_common.parse_vitest_counts(test_out)
     if rc != 0:
-        return contract.ExitCode.TEST_FAILED, ui_counts, "UI test suite failed"
+        return _step_fail_code(rc, contract.ExitCode.TEST_FAILED), ui_counts, "UI test suite failed"
     rc, _, _ = worker_common.run_logged_cmd(
-        ["npm", "--prefix", "ui", "run", "build"], cwd=worktree_dir, log_fh=log_fh, timeout_s=timeout_s
+        worker_common.node_ui_cmd(pkg_mgr, "build"), cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
     if rc != 0:
-        return contract.ExitCode.BUILD_FAILED, ui_counts, "UI production build failed"
+        return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), ui_counts, "UI production build failed"
     return contract.ExitCode.OK, ui_counts, None
 
 
@@ -190,13 +238,13 @@ def _run_rust_verify(
         ["cargo", "check", "--workspace", "--all-targets"], cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
     if rc != 0:
-        return contract.ExitCode.BUILD_FAILED, empty, "cargo check --workspace --all-targets failed"
+        return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), empty, "cargo check --workspace --all-targets failed"
     rc, test_out, _ = worker_common.run_logged_cmd(
         ["cargo", "test", "--workspace"], cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
     counts = worker_common.parse_cargo_test_counts(test_out)
     if rc != 0:
-        return contract.ExitCode.TEST_FAILED, counts, "cargo test --workspace failed"
+        return _step_fail_code(rc, contract.ExitCode.TEST_FAILED), counts, "cargo test --workspace failed"
     rc, arch_out, _ = worker_common.run_logged_cmd(
         ["cargo", "test", "-p", "soclens-arch-tests"], cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
     )
@@ -204,24 +252,24 @@ def _run_rust_verify(
     counts["arch_passed"] = arch_counts["passed"]
     counts["arch_failed"] = arch_counts["failed"]
     if rc != 0:
-        return contract.ExitCode.TEST_FAILED, counts, "cargo test -p soclens-arch-tests failed"
+        return _step_fail_code(rc, contract.ExitCode.TEST_FAILED), counts, "cargo test -p soclens-arch-tests failed"
+    rc, _, _ = worker_common.run_logged_cmd(
+        ["cargo", "run", "-p", "soclens-cli", "--", "leak-check"], cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s
+    )
+    if rc != 0:
+        return _step_fail_code(rc, contract.ExitCode.TEST_FAILED), counts, "cargo run -p soclens-cli -- leak-check failed"
     return contract.ExitCode.OK, counts, None
 
 
 def _run_tauri_bundle(
-    *,
-    worktree_dir: Path,
-    cargo_target_dir: Path,
-    artifacts_dir: Path,
-    requested_bundles: Sequence[str],
-    available_bundles: Sequence[str],
-    log_fh: TextIO,
-    env: dict[str, str],
-    timeout_s: float,
+    *, worktree_dir: Path, cargo_target_dir: Path, artifacts_dir: Path,
+    requested_bundles: Sequence[str], available_bundles: Sequence[str],
+    log_fh: TextIO, env: dict[str, str], timeout_s: float,
 ) -> tuple[contract.ExitCode, list[dict[str, Any]], str | None]:
-    tauri_cmd = resolve_tauri_cmd(worktree_dir)
+    tauri_cmd = resolve_tauri_cmd(worktree_dir, env=env)
     if tauri_cmd is None:
         return contract.ExitCode.PREREQ_MISSING, [], "Tauri CLI not found after UI setup"
+    _purge_stale_linux_bundles(cargo_target_dir)
     effective_bundles = list(requested_bundles) if requested_bundles else list(available_bundles)
     no_bundle = not effective_bundles
     override_cfg = json.dumps({"build": {"beforeBuildCommand": ""}})
@@ -229,7 +277,7 @@ def _run_tauri_bundle(
     cmd.extend(["--no-bundle"] if no_bundle else ["--bundles", ",".join(effective_bundles)])
     rc, _, _ = worker_common.run_logged_cmd(cmd, cwd=worktree_dir, log_fh=log_fh, env=env, timeout_s=timeout_s)
     if rc != 0:
-        return contract.ExitCode.BUILD_FAILED, [], "Linux Tauri GUI build failed"
+        return _step_fail_code(rc, contract.ExitCode.BUILD_FAILED), [], "Linux Tauri GUI build failed"
     artifacts = collect_linux_artifacts(
         cargo_target_dir=cargo_target_dir,
         artifacts_dir=artifacts_dir,
@@ -242,21 +290,10 @@ def _run_tauri_bundle(
 
 
 def execute_linux_run(
-    *,
-    run_id: str,
-    peer: str,
-    mode: str,
-    git_ref: str,
-    git_commit: str | None,
-    repo_dir: Path | None,
-    repo_url: str | None,
-    requested_bundles: Sequence[str],
-    output_dir: Path,
-    work_root: Path,
-    cargo_target_dir: Path | None,
-    unsigned: bool,
-    keep_worktree: bool,
-    step_timeout_s: float,
+    *, run_id: str, peer: str, mode: str, git_ref: str, git_commit: str | None,
+    repo_dir: Path | None, repo_url: str | None, requested_bundles: Sequence[str],
+    output_dir: Path, work_root: Path, cargo_target_dir: Path | None,
+    unsigned: bool, keep_worktree: bool, step_timeout_s: float,
 ) -> dict[str, Any]:
     """Execute the Linux build/test workflow and write redacted outputs."""
     started = time.monotonic()
@@ -280,31 +317,21 @@ def execute_linux_run(
 
     def _finalize() -> dict[str, Any]:
         payload = contract.redact_value({
-            "schema": "peer_worker_result",
-            "schema_version": contract.SCHEMA_VERSION,
-            "run_id": run_id,
-            "role": "linux",
-            "peer": peer,
-            "mode": mode,
-            "git_ref": git_ref,
-            "git_commit": resolved_commit,
-            "exit_code": int(exit_code),
+            "schema": "peer_worker_result", "schema_version": contract.SCHEMA_VERSION,
+            "run_id": run_id, "role": "linux", "peer": peer, "mode": mode,
+            "git_ref": git_ref, "git_commit": resolved_commit, "exit_code": int(exit_code),
             "status": "ok" if exit_code == contract.ExitCode.OK else exit_code.name.lower(),
-            "unsigned": bool(unsigned),
-            "duration_s": round(time.monotonic() - started, 2),
-            "steps": steps,
-            "tests": tests_summary,
-            "artifacts": artifacts,
-            "warnings": warnings,
-            "errors": errors,
-            "log_relpath": "logs/worker.log",
+            "unsigned": bool(unsigned), "duration_s": round(time.monotonic() - started, 2),
+            "steps": steps, "tests": tests_summary, "artifacts": artifacts,
+            "warnings": warnings, "errors": errors, "log_relpath": "logs/worker.log",
         })
         worker_common.write_text_0600_atomic(log_path, contract.redact_text(log_buf.getvalue()))
         worker_common.write_json_0600_atomic(result_path, payload)
         return payload
 
     t0 = time.monotonic()
-    missing_prereqs, available_bundles, prereq_warnings = check_linux_prereqs(mode, requested_bundles)
+    base_build_env = worker_common.build_worker_env()
+    missing_prereqs, available_bundles, prereq_warnings = check_linux_prereqs(mode, requested_bundles, env=base_build_env)
     warnings.extend(prereq_warnings)
 
     if mode == "dry-run":
@@ -325,7 +352,7 @@ def execute_linux_run(
     run_work_dir = worker_common.ensure_dir_0700(work_root / run_id)
     worktree_dir = run_work_dir / "worktree"
     effective_target_dir = worker_common.ensure_dir_0700(cargo_target_dir or (work_root / "_cargo-target"))
-    build_env = {**os.environ, "CARGO_TARGET_DIR": str(effective_target_dir), "CI": "true"}
+    build_env = worker_common.build_worker_env(extra={"CARGO_TARGET_DIR": str(effective_target_dir)})
 
     t_sync = time.monotonic()
     head_sha, sync_err, cleanup_fn = worker_common.sync_isolated_worktree(
@@ -335,19 +362,20 @@ def execute_linux_run(
         git_commit=git_commit,
         worktree_dir=worktree_dir,
         log_fh=log_buf,
+        env=build_env,
         timeout_s=min(300.0, step_timeout_s),
     )
     try:
         if sync_err is not None or head_sha is None:
             steps.append({"name": "git_sync", "status": "failed", "duration_s": round(time.monotonic() - t_sync, 2)})
             errors.append(sync_err or "git_sync failed")
-            exit_code = contract.ExitCode.GIT_SYNC_FAILED
+            exit_code = contract.ExitCode.TIMEOUT if (sync_err and "timed out" in sync_err) else contract.ExitCode.GIT_SYNC_FAILED
             return _finalize()
         resolved_commit = head_sha
         steps.append({"name": "git_sync", "status": "ok", "duration_s": round(time.monotonic() - t_sync, 2)})
 
         t_ui = time.monotonic()
-        ui_code, ui_counts, ui_err = _run_ui_verify(worktree_dir, log_buf, step_timeout_s)
+        ui_code, ui_counts, ui_err = _run_ui_verify(worktree_dir, log_buf, step_timeout_s, env=build_env)
         tests_summary["ui"] = ui_counts
         steps.append({"name": "ui_verify", "status": "ok" if ui_code == contract.ExitCode.OK else "failed", "duration_s": round(time.monotonic() - t_ui, 2)})
         if ui_code != contract.ExitCode.OK:
@@ -355,36 +383,37 @@ def execute_linux_run(
             exit_code = ui_code
             return _finalize()
 
-        t_rust = time.monotonic()
-        rust_code, rust_counts, rust_err = _run_rust_verify(worktree_dir, log_buf, build_env, step_timeout_s)
-        tests_summary["rust"] = rust_counts
-        steps.append({"name": "rust_verify", "status": "ok" if rust_code == contract.ExitCode.OK else "failed", "duration_s": round(time.monotonic() - t_rust, 2)})
-        if rust_code != contract.ExitCode.OK:
-            errors.append(rust_err or "rust_verify failed")
-            exit_code = rust_code
-            return _finalize()
+        with _target_dir_lock(effective_target_dir):
+            t_rust = time.monotonic()
+            rust_code, rust_counts, rust_err = _run_rust_verify(worktree_dir, log_buf, build_env, step_timeout_s)
+            tests_summary["rust"] = rust_counts
+            steps.append({"name": "rust_verify", "status": "ok" if rust_code == contract.ExitCode.OK else "failed", "duration_s": round(time.monotonic() - t_rust, 2)})
+            if rust_code != contract.ExitCode.OK:
+                errors.append(rust_err or "rust_verify failed")
+                exit_code = rust_code
+                return _finalize()
 
-        if mode == "fast-check":
-            steps.append({"name": "tauri_bundle", "status": "skipped", "duration_s": 0.0})
-            return _finalize()
+            if mode == "fast-check":
+                steps.append({"name": "tauri_bundle", "status": "skipped", "duration_s": 0.0})
+                return _finalize()
 
-        t_tauri = time.monotonic()
-        tauri_code, built_artifacts, tauri_err = _run_tauri_bundle(
-            worktree_dir=worktree_dir,
-            cargo_target_dir=effective_target_dir,
-            artifacts_dir=artifacts_dir,
-            requested_bundles=requested_bundles,
-            available_bundles=available_bundles,
-            log_fh=log_buf,
-            env=build_env,
-            timeout_s=step_timeout_s,
-        )
-        artifacts.extend(built_artifacts)
-        steps.append({"name": "tauri_bundle", "status": "ok" if tauri_code == contract.ExitCode.OK else "failed", "duration_s": round(time.monotonic() - t_tauri, 2)})
-        if tauri_code != contract.ExitCode.OK:
-            errors.append(tauri_err or "tauri_bundle failed")
-            exit_code = tauri_code
-        return _finalize()
+            t_tauri = time.monotonic()
+            tauri_code, built_artifacts, tauri_err = _run_tauri_bundle(
+                worktree_dir=worktree_dir,
+                cargo_target_dir=effective_target_dir,
+                artifacts_dir=artifacts_dir,
+                requested_bundles=requested_bundles,
+                available_bundles=available_bundles,
+                log_fh=log_buf,
+                env=build_env,
+                timeout_s=step_timeout_s,
+            )
+            artifacts.extend(built_artifacts)
+            steps.append({"name": "tauri_bundle", "status": "ok" if tauri_code == contract.ExitCode.OK else "failed", "duration_s": round(time.monotonic() - t_tauri, 2)})
+            if tauri_code != contract.ExitCode.OK:
+                errors.append(tauri_err or "tauri_bundle failed")
+                exit_code = tauri_code
+            return _finalize()
     finally:
         if not keep_worktree:
             cleanup_fn()
@@ -448,20 +477,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         result = execute_linux_run(
-            run_id=run_id,
-            peer=peer,
-            mode=args.mode,
-            git_ref=git_ref,
-            git_commit=git_commit,
-            repo_dir=repo_dir,
-            repo_url=repo_url,
-            requested_bundles=bundles,
-            output_dir=output_dir,
-            work_root=work_root,
-            cargo_target_dir=cargo_target_dir,
-            unsigned=bool(args.unsigned),
-            keep_worktree=bool(args.keep_worktree),
-            step_timeout_s=float(args.step_timeout),
+            run_id=run_id, peer=peer, mode=args.mode, git_ref=git_ref, git_commit=git_commit,
+            repo_dir=repo_dir, repo_url=repo_url, requested_bundles=bundles, output_dir=output_dir,
+            work_root=work_root, cargo_target_dir=cargo_target_dir, unsigned=bool(args.unsigned),
+            keep_worktree=bool(args.keep_worktree), step_timeout_s=float(args.step_timeout),
         )
     except (OSError, ValueError) as exc:
         print(f"Output/runtime error: {contract.redact_text(str(exc))}", file=sys.stderr)

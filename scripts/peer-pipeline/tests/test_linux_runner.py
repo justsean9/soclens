@@ -218,32 +218,131 @@ class TestLinuxRemote(unittest.TestCase):
             "ok": True, "run_id": "run_abc123", "output": contract.format_framed_json(worker_payload),
             "error": None, "timed_out": False, "auth_error": False, "approval_blocked": False,
         }
-        with mock.patch("peer_client.run_peer_prompt", return_value=fake_peer_res):
-            res = linux_remote.dispatch_linux_worker(
-                peer="justcatchy", run_id="run-remote-01", mode="fast-check",
-                git_ref="feat/peer-build-pipeline", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-01/out",
-                hermes_home=Path("/tmp/fake-hermes"),
-            )
-        self.assertEqual(res["exit_code"], 32)
-        self.assertEqual(res["remote_run_id"], "run_abc123")
+        self.assertIn("-B", argv)
+        with tempfile.TemporaryDirectory() as tmp:
+            hhome = Path(tmp) / "hermes"
+            hhome.mkdir()
+            (hhome / "config.yaml").write_text("bot_peers:\n  justcatchy:\n    url: http://peer-linux.example.test:8642\n", encoding="utf-8")
+            (hhome / ".env").write_text("HERMES_PEER_JUSTCATCHY_KEY=secretkey123\n", encoding="utf-8")
+            ok_probe = {"exit_code": 0, "diagnostic": "ok"}
+            with mock.patch("peer_client.probe_peer_http", return_value=ok_probe), mock.patch("peer_client.run_peer_prompt", return_value=fake_peer_res):
+                res = linux_remote.dispatch_linux_worker(
+                    peer="justcatchy", run_id="run-remote-01", mode="fast-check",
+                    git_ref="feat/peer-build-pipeline", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-01/out",
+                    hermes_home=hhome,
+                )
+            self.assertEqual(res["exit_code"], 32)
+            self.assertEqual(res["remote_run_id"], "run_abc123")
 
-        # Auth error maps to PEER_AUTH_PENDING (12)
-        with mock.patch("peer_client.run_peer_prompt", return_value={"ok": False, "auth_error": True, "timed_out": False, "error": "401"}):
-            res_auth = linux_remote.dispatch_linux_worker(
-                peer="justcatchy", run_id="run-remote-02", mode="dry-run",
-                git_ref="main", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-02/out",
-                hermes_home=Path("/tmp/fake-hermes"),
-            )
-        self.assertEqual(res_auth["exit_code"], int(contract.ExitCode.PEER_AUTH_PENDING))
+            # Auth error maps to PEER_AUTH_PENDING (12) and preserves remote_run_id
+            with mock.patch("peer_client.probe_peer_http", return_value=ok_probe), mock.patch("peer_client.run_peer_prompt", return_value={"ok": False, "run_id": "rem_auth", "auth_error": True, "timed_out": False, "error": "401"}):
+                res_auth = linux_remote.dispatch_linux_worker(
+                    peer="justcatchy", run_id="run-remote-02", mode="dry-run",
+                    git_ref="main", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-02/out",
+                    hermes_home=hhome,
+                )
+            self.assertEqual(res_auth["exit_code"], int(contract.ExitCode.PEER_AUTH_PENDING))
+            self.assertEqual(res_auth["remote_run_id"], "rem_auth")
 
-        # Timeout maps to TIMEOUT (41)
-        with mock.patch("peer_client.run_peer_prompt", return_value={"ok": False, "auth_error": False, "timed_out": True, "error": "timed out"}):
-            res_to = linux_remote.dispatch_linux_worker(
-                peer="justcatchy", run_id="run-remote-03", mode="dry-run",
-                git_ref="main", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-03/out",
-                hermes_home=Path("/tmp/fake-hermes"),
+            # Timeout maps to TIMEOUT (41) and preserves remote_run_id
+            with mock.patch("peer_client.probe_peer_http", return_value=ok_probe), mock.patch("peer_client.run_peer_prompt", return_value={"ok": False, "run_id": "rem_to", "auth_error": False, "timed_out": True, "error": "timed out"}):
+                res_to = linux_remote.dispatch_linux_worker(
+                    peer="justcatchy", run_id="run-remote-03", mode="dry-run",
+                    git_ref="main", remote_output_dir="~/.cache/soclens-peer-builds/run-remote-03/out",
+                    hermes_home=hhome,
+                )
+            self.assertEqual(res_to["exit_code"], int(contract.ExitCode.TIMEOUT))
+            self.assertEqual(res_to["remote_run_id"], "rem_to")
+
+    def test_security_and_reliability_regressions(self) -> None:
+        # CRITICAL-01: strict path & repo URL rejection
+        for bad_path in ("-evil", "foo; id", "a b", "a'b", "a\u2028b", "a/../b", "~/a/../b"):
+            with self.assertRaises(ValueError):
+                worker_common.validate_safe_path(bad_path, "repo_dir")
+        for bad_url in ("ssh://-oProxyCommand=id/repo", "git@-oProxyCommand=id:org/repo", "git@github.com:org/../repo.git", "https://github.com/org/repo.git;id"):
+            with self.assertRaises(ValueError):
+                worker_common.validate_repo_url(bad_url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # HIGH-01: origin/dev updated ahead of local dev -> worker fetches and checks out updated origin/dev
+            origin_bare = base / "origin.git"
+            subprocess.run(["git", "init", "--bare", str(origin_bare)], check=True, capture_output=True)
+            local_repo = base / "local-repo"
+            _init_temp_git_repo(local_repo)
+            subprocess.run(["git", "branch", "-M", "dev"], cwd=str(local_repo), check=True, capture_output=True)
+            subprocess.run(["git", "remote", "add", "origin", str(origin_bare)], cwd=str(local_repo), check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "dev"], cwd=str(local_repo), check=True, capture_output=True)
+            pusher = base / "pusher"
+            subprocess.run(["git", "clone", "-b", "dev", str(origin_bare), str(pusher)], check=True, capture_output=True)
+            for cfg in (["git", "config", "user.email", "ci@example.test"], ["git", "config", "user.name", "CI"], ["git", "config", "commit.gpgsign", "false"]):
+                subprocess.run(cfg, cwd=str(pusher), check=True, capture_output=True)
+            (pusher / "NEW.txt").write_text("fresh\n", encoding="utf-8")
+            subprocess.run(["git", "add", "NEW.txt"], cwd=str(pusher), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "advance origin"], cwd=str(pusher), check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "dev"], cwd=str(pusher), check=True, capture_output=True)
+            new_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(pusher), check=True, capture_output=True, text=True).stdout.strip().lower()
+            wt_dir = base / "wt-fetch" / "worktree"
+            sha, err, cleanup = worker_common.sync_isolated_worktree(
+                repo_dir=local_repo, repo_url=None, git_ref="dev", git_commit=None, worktree_dir=wt_dir, log_fh=io.StringIO(),
             )
-        self.assertEqual(res_to["exit_code"], int(contract.ExitCode.TIMEOUT))
+            try:
+                self.assertIsNone(err)
+                self.assertEqual(sha, new_sha)
+            finally:
+                cleanup()
+
+            # HIGH-04: symlinked artifact, symlinked parent dir, 0600 mode, and 0700 intermediate parents
+            secret_file = base / "host_secret.txt"
+            secret_file.write_text("TOP_SECRET", encoding="utf-8")
+            target_dir = base / "target"
+            deb_dir = target_dir / "release" / "bundle" / "deb"
+            deb_dir.mkdir(parents=True)
+            (deb_dir / "evil.deb").symlink_to(secret_file)
+            with self.assertRaises(ValueError):
+                linux_runner.collect_linux_artifacts(cargo_target_dir=target_dir, artifacts_dir=base / "arts", bundles=["deb"], no_bundle=False)
+            (deb_dir / "evil.deb").unlink()
+            (deb_dir / "good.deb").write_bytes(b"ok")
+            arts = linux_runner.collect_linux_artifacts(cargo_target_dir=target_dir, artifacts_dir=base / "arts2", bundles=["deb"], no_bundle=False)
+            self.assertEqual(stat.S_IMODE((base / "arts2" / arts[0]["filename"]).stat().st_mode), 0o600)
+            nested_new = base / "new_parent" / "child"
+            worker_common.ensure_dir_0700(nested_new)
+            self.assertEqual(stat.S_IMODE((base / "new_parent").stat().st_mode), 0o700)
+            sym_parent = base / "sym_parent"
+            sym_parent.symlink_to(base / "arts2")
+            with self.assertRaises(ValueError):
+                worker_common.ensure_dir_0700(sym_parent / "sub")
+
+            # MEDIUM-01: _run_tauri_bundle purges stale .deb before bundling
+            stale_deb = deb_dir / "SOCLens_0.0.1_amd64.deb"
+            stale_deb.write_bytes(b"stale")
+            def _fake_tauri(argv: list[str], **kwargs: object) -> tuple[int, str, float]:
+                fresh_dir = target_dir / "release" / "bundle" / "deb"
+                fresh_dir.mkdir(parents=True, exist_ok=True)
+                (fresh_dir / "SOCLens_4.0.0_amd64.deb").write_bytes(b"fresh")
+                return 0, "ok", 0.1
+            with mock.patch.object(linux_runner, "resolve_tauri_cmd", return_value=["tauri"]), mock.patch.object(worker_common, "run_logged_cmd", side_effect=_fake_tauri):
+                code, built, b_err = linux_runner._run_tauri_bundle(
+                    worktree_dir=base, cargo_target_dir=target_dir, artifacts_dir=base / "arts_fresh",
+                    requested_bundles=["deb"], available_bundles=["deb"], log_fh=io.StringIO(), env={}, timeout_s=30.0,
+                )
+            self.assertEqual(code, contract.ExitCode.OK)
+            self.assertIsNone(b_err)
+            self.assertEqual([a["filename"] for a in built], ["SOCLens_4.0.0_amd64.deb"])
+            self.assertNotIn("SOCLens_0.0.1_amd64.deb", (base / "arts_fresh" / "SHA256SUMS.txt").read_text(encoding="utf-8"))
+
+            # MEDIUM-03: _run_rust_verify runs leak-check and propagates TIMEOUT (41) on rc=124
+            seen_cmds: list[list[str]] = []
+            def _rec_cmd(argv: list[str], **kwargs: object) -> tuple[int, str, float]:
+                seen_cmds.append(list(argv))
+                return 0, "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", 0.1
+            with mock.patch.object(worker_common, "run_logged_cmd", side_effect=_rec_cmd):
+                r_code, _, _ = linux_runner._run_rust_verify(base, io.StringIO(), {}, 30.0)
+            self.assertEqual(r_code, contract.ExitCode.OK)
+            self.assertIn(["cargo", "run", "-p", "soclens-cli", "--", "leak-check"], seen_cmds)
+            with mock.patch.object(worker_common, "run_logged_cmd", return_value=(124, "timeout", 1.0)):
+                t_code, _, _ = linux_runner._run_rust_verify(base, io.StringIO(), {}, 1.0)
+            self.assertEqual(t_code, contract.ExitCode.TIMEOUT)
 
 
 if __name__ == "__main__":

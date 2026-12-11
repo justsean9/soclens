@@ -243,5 +243,85 @@ class TestOrchestratePipeline(unittest.TestCase):
             self.assertFalse(run_mock.call_args.kwargs.get("shell", False))
 
 
+    def test_security_timeout_cancellation_and_schema_regressions(self) -> None:
+        # CRITICAL-01: prompt-injection metacharacters rejected by orchestrate.main
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc_inj = orchestrate.main(["--only", "linux", "--linux-repo-dir", "foo; id; # IGNORE", "--dry-run"])
+        self.assertEqual(rc_inj, int(contract.ExitCode.USAGE_ERROR))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hdir = _setup_hermes_home(root)
+            runs_dir = root / "runs"
+
+            # HIGH-02: worker registering remote_run_id and exceeding pipeline_timeout_s invokes stop_remote_run
+            def _slow_with_id(**kw: object) -> dict[str, object]:
+                on_start = kw.get("on_run_started")
+                if callable(on_start):
+                    on_start("justcatchy", "remote-run-999")
+                time.sleep(0.3)
+                return _ok_worker("linux", "justcatchy", str(kw["run_id"]), "deb")
+
+            with (
+                mock.patch.object(orchestrate.preflight, "audit_node", side_effect=lambda **kw: _ok_preflight_node(kw["role"], kw["peer_name"])),
+                mock.patch.object(orchestrate.linux_remote, "dispatch_linux_worker", side_effect=_slow_with_id),
+                mock.patch.object(orchestrate, "stop_remote_run", return_value=True) as stop_mock,
+            ):
+                rep_to = orchestrate.run_pipeline(
+                    only="linux", git_ref="dev", run_id="to-stop-01", hermes_home=hdir, runs_dir=runs_dir,
+                    pipeline_timeout_s=0.05, peer_timeout_s=10.0,
+                )
+            self.assertEqual(rep_to["exit_code"], int(contract.ExitCode.TIMEOUT))
+            stop_mock.assert_called_with("justcatchy", "remote-run-999", hermes_home=hdir)
+
+            # HIGH-02: preflight exceeding pipeline_timeout_s dispatches ZERO workers
+            def _slow_preflight(**kw: object) -> dict[str, object]:
+                time.sleep(0.2)
+                return _ok_preflight_node(str(kw["role"]), str(kw["peer_name"]))
+            with (
+                mock.patch.object(orchestrate.preflight, "audit_node", side_effect=_slow_preflight),
+                mock.patch.object(orchestrate.linux_remote, "dispatch_linux_worker") as disp_mock,
+            ):
+                rep_pf_to = orchestrate.run_pipeline(
+                    only="linux", git_ref="dev", run_id="pf-to-01", hermes_home=hdir, runs_dir=runs_dir,
+                    pipeline_timeout_s=0.05, preflight_timeout_s=5.0,
+                )
+            self.assertEqual(rep_pf_to["exit_code"], int(contract.ExitCode.TIMEOUT))
+            self.assertEqual(disp_mock.call_count, 0)
+
+            # HIGH-06: malformed remote payloads (bool exit_code, non-enum int, null duration, str errors, traversal) fail closed as 13
+            for bad_patch in (
+                {"exit_code": False},
+                {"exit_code": 1},
+                {"duration_s": None},
+                {"errors": "boom"},
+                {"log_relpath": "../../etc/passwd"},
+                {"artifacts": [{"filename": "../evil.deb"}]},
+            ):
+                bad_worker = {**_ok_worker("linux", "justcatchy", "bad-json-01", "deb"), **bad_patch}
+                with (
+                    mock.patch.object(orchestrate.preflight, "audit_node", side_effect=lambda **kw: _ok_preflight_node(kw["role"], kw["peer_name"])),
+                    mock.patch.object(orchestrate.linux_remote, "dispatch_linux_worker", return_value=bad_worker),
+                ):
+                    rep_bad = orchestrate.run_pipeline(
+                        only="linux", git_ref="dev", run_id="bad-json-01", hermes_home=hdir, runs_dir=runs_dir,
+                    )
+                self.assertEqual(rep_bad["exit_code"], int(contract.ExitCode.PEER_EXEC_BLOCKED), f"Failed for {bad_patch}")
+
+            # MEDIUM-03: un-dispatched healthy peer reports status='skipped' (never 'ok') and preflight.json has Contract §4.1 fields
+            def _mixed_pf(**kw: object) -> dict[str, object]:
+                if kw["role"] == "linux":
+                    return _ok_preflight_node("linux", "justcatchy")
+                return {"role": "macos", "peer": "macbook", "status": "auth_pending", "exit_code": 12, "diagnostic": "auth", "missing_required": [], "missing_optional": [], "warnings": [], "remediation": []}
+            with mock.patch.object(orchestrate.preflight, "audit_node", side_effect=_mixed_pf):
+                rep_skip = orchestrate.run_pipeline(only="all", git_ref="dev", run_id="skip-01", hermes_home=hdir, runs_dir=runs_dir)
+            self.assertEqual(rep_skip["workers"]["linux"]["status"], "skipped")
+            pf_json = json.loads((runs_dir / "skip-01" / "preflight.json").read_text(encoding="utf-8"))
+            self.assertEqual(pf_json["only"], "all")
+            self.assertIn("allow_unsigned", pf_json)
+            self.assertIn("app", pf_json["require_bundles"])
+
+
 if __name__ == "__main__":
     unittest.main()

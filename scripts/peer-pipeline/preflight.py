@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import contract, peer_client
+    from . import contract, peer_client, worker_common
 except ImportError:  # pragma: no cover - direct CLI invocation
     _THIS_DIR = str(Path(__file__).resolve().parent)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
     import contract  # type: ignore[no-redef]
     import peer_client  # type: ignore[no-redef]
+    import worker_common  # type: ignore[no-redef]
 
 LINUX_REQUIRED_PKG_CONFIG = (
     "webkit2gtk-4.1", "javascriptcoregtk-4.1", "gtk+-3.0", "libsoup-3.0", "librsvg-2.0", "openssl", "dbus-1",
@@ -183,13 +184,13 @@ def build_linux_audit_prompt() -> str:
         "- Execute ONLY simple direct read-only shell commands (`command -v`, `pkg-config --exists`, `cargo fmt --version`, `cargo clippy --version`, `gh auth status`, and check repo `ui/package.json` or `ui/node_modules/.bin/tauri` for `@tauri-apps/cli`).\n"
         "- NEVER use `python3 -c`, `subprocess`, `sh -c`, inline scripts, package installs, or file writes.\n"
         "- NEVER output secrets, tokens, environment variable values, or full local home directory paths.\n"
-        "Return ONLY a JSON object wrapped between these exact markers:\n"
+        "Return ONLY a valid JSON object wrapped between these exact markers (replace every <bool> with true or false):\n"
         f"{contract.JSON_BEGIN_MARKER}\n"
-        '{"os":"linux","arch":"x86_64","git":true,"rustc":true,"cargo":true,"node":true,"npm":true,"pnpm":false,'
-        '"pkg_config":true,"webkit2gtk-4.1":true,"javascriptcoregtk-4.1":true,"gtk+-3.0":true,"libsoup-3.0":true,'
-        '"librsvg-2.0":true,"openssl":true,"dbus-1":true,"ayatana-appindicator3-0.1":true,"appindicator3-0.1":false,'
-        '"cargo_tauri":false,"tauri_cli":false,"ui_tauri_cli":true,"patchelf":true,"dpkg_deb":true,'
-        '"rustfmt":true,"clippy":true,"cargo_audit":false,"cargo_deny":false,"gitleaks":false,"gh_auth":false}\n'
+        '{"os":"linux","arch":"<str>","git":<bool>,"rustc":<bool>,"cargo":<bool>,"node":<bool>,"npm":<bool>,"pnpm":<bool>,'
+        '"pkg_config":<bool>,"webkit2gtk-4.1":<bool>,"javascriptcoregtk-4.1":<bool>,"gtk+-3.0":<bool>,"libsoup-3.0":<bool>,'
+        '"librsvg-2.0":<bool>,"openssl":<bool>,"dbus-1":<bool>,"ayatana-appindicator3-0.1":<bool>,"appindicator3-0.1":<bool>,'
+        '"cargo_tauri":<bool>,"tauri_cli":<bool>,"ui_tauri_cli":<bool>,"patchelf":<bool>,"dpkg_deb":<bool>,'
+        '"rustfmt":<bool>,"clippy":<bool>,"cargo_audit":<bool>,"cargo_deny":<bool>,"gitleaks":<bool>,"gh_auth":<bool>}\n'
         f"{contract.JSON_END_MARKER}"
     )
 
@@ -203,13 +204,13 @@ def build_macos_audit_prompt() -> str:
         "`rustup component list --installed`, `security show-keychain-info`, `security find-identity -v -p codesigning`, `gh auth status`).\n"
         "- NEVER use `python3 -c`, `subprocess`, `sh -c`, inline scripts, package installs, or file writes.\n"
         "- NEVER include certificate names, SHA hashes, private keys, tokens, or local home paths; report ONLY booleans and integer `codesign_identity_count`.\n"
-        "Return ONLY a JSON object wrapped between these exact markers:\n"
+        "Return ONLY a valid JSON object wrapped between these exact markers (replace every <bool>/<int> with measured values):\n"
         f"{contract.JSON_BEGIN_MARKER}\n"
-        '{"os":"macos","arch":"arm64","xcode_clt":true,"git":true,"rustc":true,"cargo":true,'
-        '"rust_target_aarch64_apple_darwin":true,"node":true,"npm":true,"pnpm":false,"cargo_tauri":false,'
-        '"tauri_cli":false,"ui_tauri_cli":true,"codesign":true,"security":true,"hdiutil":true,'
-        '"keychain_unlocked":true,"codesign_identity_count":1,"rustfmt":true,"clippy":true,'
-        '"cargo_audit":false,"cargo_deny":false,"gitleaks":false,"gh_auth":false}\n'
+        '{"os":"macos","arch":"<str>","xcode_clt":<bool>,"git":<bool>,"rustc":<bool>,"cargo":<bool>,'
+        '"rust_target_aarch64_apple_darwin":<bool>,"node":<bool>,"npm":<bool>,"pnpm":<bool>,"cargo_tauri":<bool>,'
+        '"tauri_cli":<bool>,"ui_tauri_cli":<bool>,"codesign":<bool>,"security":<bool>,"hdiutil":<bool>,'
+        '"keychain_unlocked":<bool>,"codesign_identity_count":<int>,"rustfmt":<bool>,"clippy":<bool>,'
+        '"cargo_audit":<bool>,"cargo_deny":<bool>,"gitleaks":<bool>,"gh_auth":<bool>}\n'
         f"{contract.JSON_END_MARKER}"
     )
 
@@ -230,6 +231,7 @@ def audit_node(
     *, role: str, peer_name: str, hermes_home: Path, peers: dict[str, dict[str, str]],
     timeout_s: float, exec_timeout_s: float, dry_run: bool, skip_remote_exec: bool,
     allow_unsigned: bool, require_bundles: list[str], env: dict[str, str] | None = None,
+    cancel_event: Any = None, on_run_started: Any = None,
 ) -> dict[str, Any]:
     """Run staged preflight checks for one peer node (config -> HTTP -> remote exec)."""
     entry = peers.get(peer_name) if isinstance(peers.get(peer_name), dict) else None
@@ -273,7 +275,8 @@ def audit_node(
 
     prompt = build_linux_audit_prompt() if role == "linux" else build_macos_audit_prompt()
     exec_res = peer_client.run_peer_prompt(
-        peer_name, prompt, hermes_home=hermes_home, idempotency_key=f"preflight-{role}-{uuid.uuid4().hex[:12]}", timeout_s=exec_timeout_s
+        peer_name, prompt, hermes_home=hermes_home, idempotency_key=f"preflight-{role}-{uuid.uuid4().hex[:12]}",
+        timeout_s=exec_timeout_s, cancel_event=cancel_event, on_run_started=on_run_started,
     )
     node["remote_exec"] = {k: v for k, v in exec_res.items() if k != "output"}
     if exec_res.get("auth_error"):
@@ -285,10 +288,14 @@ def audit_node(
             else f"Re-authenticate peer '{peer_name}' API key or remote LLM provider ({err_detail})."
         ]
         return _fail_node(node, "auth_pending", int(contract.ExitCode.PEER_AUTH_PENDING), err_detail, rem)
-    if not exec_res.get("ok"):
-        reason = "stalled awaiting interactive approval" if exec_res.get("approval_blocked") else (
-            "timed out (stop attempted)" if exec_res.get("timed_out") else str(exec_res.get("error") or "remote run failed")
+    if exec_res.get("timed_out"):
+        return _fail_node(
+            node, "timeout", int(contract.ExitCode.TIMEOUT),
+            f"Remote audit on '{peer_name}' timed out (stop attempted)",
+            [f"Increase --exec-timeout or check peer '{peer_name}' responsiveness."],
         )
+    if not exec_res.get("ok"):
+        reason = "stalled awaiting interactive approval" if exec_res.get("approval_blocked") else str(exec_res.get("error") or "remote run failed")
         return _fail_node(
             node, "exec_blocked", int(contract.ExitCode.PEER_EXEC_BLOCKED),
             f"Remote audit on '{peer_name}' {reason}",
@@ -320,26 +327,7 @@ def audit_node(
 
 
 def _write_report_0600(dest: Path, payload: dict[str, Any]) -> None:
-    if dest.is_symlink():
-        raise ValueError(f"Refusing to write output to symlink: {dest}")
-    parent_existed = dest.parent.exists()
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not parent_existed:
-        os.chmod(dest.parent, 0o700)
-    tmp_path = dest.parent / f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp_path, flags, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, dest)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    worker_common.write_json_0600_atomic(dest, payload)
 
 
 def format_human_summary(report: dict[str, Any]) -> str:
@@ -427,7 +415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     })
     if args.output:
         try:
-            _write_report_0600(Path(args.output).expanduser(), report)
+            _write_report_0600(worker_common.validate_safe_path(args.output, "output"), report)
         except (OSError, ValueError) as exc:
             print(f"Output write error: {contract.redact_text(str(exc))}", file=sys.stderr)
             return int(contract.ExitCode.USAGE_ERROR)

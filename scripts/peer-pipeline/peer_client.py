@@ -10,10 +10,12 @@ import os
 import re
 import ssl
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +161,7 @@ def probe_peer_http(peer_name: str, base_url: str, api_key: str, timeout_s: floa
     checks = d_body.get("readiness", {}).get("checks", {}) if isinstance(d_body.get("readiness"), dict) else {}
     model_status = checks.get("model", {}).get("status") if isinstance(checks.get("model"), dict) else None
     gw_status = checks.get("gateway", {}).get("status") if isinstance(checks.get("gateway"), dict) else None
+    gw_state = d_body.get("gateway_state")
     disk_chk = checks.get("disk") if isinstance(checks.get("disk"), dict) else {}
     features = c_body.get("features") if isinstance(c_body.get("features"), dict) else {}
     idemp = features.get("runs_idempotency") if isinstance(features.get("runs_idempotency"), dict) else {}
@@ -176,14 +179,28 @@ def probe_peer_http(peer_name: str, base_url: str, api_key: str, timeout_s: floa
             else "google-ai-ultra provider is not authenticated"
         )
 
-    is_auth_pending = bool(auth_reasons)
+    gw_reasons: list[str] = []
+    if gw_state is not None and gw_state != "running":
+        gw_reasons.append(f"gateway_state is {gw_state!r} (expected 'running')")
+    if gw_status is not None and gw_status != "ok":
+        gw_reasons.append(f"readiness.checks.gateway.status is {gw_status!r} (expected 'ok')")
+
+    run_submission_ok = features.get("run_submission") is True
+
+    if auth_reasons:
+        status_label, exit_code, diag = "auth_pending", contract.ExitCode.PEER_AUTH_PENDING, "; ".join(auth_reasons)
+    elif gw_reasons:
+        status_label, exit_code, diag = "unreachable", contract.ExitCode.PEER_UNREACHABLE, "; ".join(gw_reasons)
+    elif not run_submission_ok:
+        status_label, exit_code, diag = "exec_blocked", contract.ExitCode.PEER_EXEC_BLOCKED, f"Peer '{valid_peer}' does not advertise features.run_submission=true"
+    else:
+        status_label, exit_code, diag = "ok", contract.ExitCode.OK, "Peer HTTP health, capabilities, and provider auth OK"
+
     return contract.redact_value({
-        "peer": valid_peer, "reachable": True, "status": "auth_pending" if is_auth_pending else "ok",
-        "exit_code": int(contract.ExitCode.PEER_AUTH_PENDING if is_auth_pending else contract.ExitCode.OK),
-        "diagnostic": "; ".join(auth_reasons) if auth_reasons else "Peer HTTP health, capabilities, and provider auth OK",
-        "version": (d_body or h_body).get("version"), "gateway_state": d_body.get("gateway_state"),
+        "peer": valid_peer, "reachable": True, "status": status_label, "exit_code": int(exit_code), "diagnostic": diag,
+        "version": (d_body or h_body).get("version"), "gateway_state": gw_state,
         "readiness": {"model_status": model_status, "gateway_status": gw_status, "disk": disk_chk},
-        "capabilities": {"run_submission": bool(features.get("run_submission")), "runs_idempotency_durable": bool(idemp.get("durable")), "run_stop": bool(features.get("run_stop"))},
+        "capabilities": {"run_submission": run_submission_ok, "runs_idempotency_durable": bool(idemp.get("durable")), "run_stop": bool(features.get("run_stop"))},
         "model_options": {"provider": provider or None, "model": model or None, "google_ai_ultra_authenticated": google_ultra_auth, "active_provider_authenticated": active_auth},
         "endpoints": endpoints,
     })
@@ -201,6 +218,16 @@ def _is_approval_blocked(*texts: str | None) -> bool:
     return any(bool(t and _APPROVAL_BLOCKED_RE.search(t)) for t in texts)
 
 
+def _has_valid_framed_json(text: str) -> bool:
+    if not text or contract.JSON_BEGIN_MARKER not in text:
+        return False
+    try:
+        contract.extract_framed_json(text)
+        return True
+    except ValueError:
+        return False
+
+
 def _run_res(
     peer: str, key: str, started: float, *, ok: bool, status: str, run_id: str | None = None,
     output: str = "", error: str | None = None, approval_blocked: bool = False,
@@ -214,16 +241,40 @@ def _run_res(
     }
 
 
+def _build_cli_env(valid_peer: str, hermes_home: Path) -> dict[str, str]:
+    """Build child env for `hermes peer` CLI with resolved .env peer key precedence."""
+    child_env = {**os.environ, "HERMES_HOME": str(Path(hermes_home))}
+    resolved_key = contract.load_peer_key(valid_peer, Path(hermes_home))
+    if resolved_key:
+        child_env[contract.peer_key_env_name(valid_peer)] = resolved_key
+    return child_env
+
+
+def _stop_peer_run(valid_peer: str, run_id: str, child_env: dict[str, str], timeout_s: float = 10.0) -> bool:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(
+            ["hermes", "peer", "stop", valid_peer, run_id, "--json"],
+            text=True, capture_output=True, timeout=timeout_s, env=child_env, check=False,
+        ).returncode == 0
+    return False
+
+
 def run_peer_prompt(
     peer_name: str, prompt: str, *, hermes_home: Path, idempotency_key: str,
     timeout_s: float = 60.0, poll_interval_s: float = 2.0,
+    cancel_event: threading.Event | None = None,
+    on_run_started: Callable[[str, str], None] | None = None,
+    max_poll_errors: int = 5,
 ) -> dict[str, Any]:
-    """Execute a remote prompt via `hermes peer run`, poll status, and stop on timeout."""
+    """Execute a remote prompt via `hermes peer run`, poll status, and stop on timeout/cancel."""
     valid_peer, valid_key = contract.validate_peer_name(peer_name), contract.validate_run_id(idempotency_key)
     timeout_val, poll_val = _check_pos_finite(timeout_s, "timeout_s"), _check_pos_finite(poll_interval_s, "poll_interval_s")
-    child_env = {**os.environ, "HERMES_HOME": str(Path(hermes_home))}
+    child_env = _build_cli_env(valid_peer, Path(hermes_home))
     started = time.monotonic()
     deadline = started + timeout_val
+
+    if cancel_event is not None and cancel_event.is_set():
+        return _run_res(valid_peer, valid_key, started, ok=False, status="timeout", error="Cancelled before remote submission", timed_out=True)
 
     try:
         start_proc = subprocess.run(
@@ -245,26 +296,42 @@ def run_peer_prompt(
     except ValueError:
         return _run_res(valid_peer, valid_key, started, ok=False, status="failed", error="Peer returned invalid run_id")
 
+    if on_run_started is not None:
+        with contextlib.suppress(Exception):
+            on_run_started(valid_peer, run_id)
+
     status, output, error = str(start_obj.get("status") or "started").strip().lower(), str(start_obj.get("output") or ""), str(start_obj.get("error") or "")
+    consecutive_poll_errors = 0
 
     while status not in TERMINAL_RUN_STATUSES:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            stop_ok = False
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                stop_ok = subprocess.run(["hermes", "peer", "stop", valid_peer, run_id, "--json"], text=True, capture_output=True, timeout=10.0, env=child_env, check=False).returncode == 0
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if remaining <= 0 or cancelled:
+            stop_ok = _stop_peer_run(valid_peer, run_id, child_env)
+            reason = "cancelled (stop attempted)" if cancelled else f"timed out after {timeout_val:.1f}s (stop attempted)"
             return _run_res(
                 valid_peer, valid_key, started, ok=False, status="timeout", run_id=run_id, output=output,
-                error=f"Peer run {run_id} timed out after {timeout_val:.1f}s (stop attempted)",
+                error=f"Peer run {run_id} {reason}",
                 approval_blocked=_is_approval_blocked(output, error), timed_out=True, stop_attempted=True, stop_succeeded=stop_ok,
             )
 
-        time.sleep(min(poll_val, remaining))
+        sleep_s = min(poll_val, remaining)
+        if cancel_event is not None:
+            cancel_event.wait(timeout=sleep_s)
+            if cancel_event.is_set():
+                continue
+        else:
+            time.sleep(sleep_s)
+
         if (poll_left := deadline - time.monotonic()) <= 0:
             continue
         try:
             poll_proc = subprocess.run(["hermes", "peer", "status", valid_peer, run_id, "--json"], text=True, capture_output=True, timeout=min(15.0, poll_left), env=child_env, check=False)
         except subprocess.TimeoutExpired:
+            consecutive_poll_errors += 1
+            if consecutive_poll_errors >= max_poll_errors:
+                stop_ok = _stop_peer_run(valid_peer, run_id, child_env)
+                return _run_res(valid_peer, valid_key, started, ok=False, status="exec_blocked", run_id=run_id, error="Repeated timeouts polling peer run status", stop_attempted=True, stop_succeeded=stop_ok)
             continue
         except OSError as exc:
             error, status = str(exc), "failed"
@@ -275,14 +342,21 @@ def run_peer_prompt(
             err_msg = (poll_proc.stderr or poll_proc.stdout or "Failed to poll peer run status").strip()
             if _AUTH_ERROR_RE.search(err_msg):
                 return _run_res(valid_peer, valid_key, started, ok=False, status="failed", run_id=run_id, error=err_msg, auth_error=True)
+            consecutive_poll_errors += 1
             error = err_msg
+            if consecutive_poll_errors >= max_poll_errors:
+                stop_ok = _stop_peer_run(valid_peer, run_id, child_env)
+                return _run_res(valid_peer, valid_key, started, ok=False, status="exec_blocked", run_id=run_id, error=f"Aborted after {consecutive_poll_errors} consecutive status poll errors: {err_msg}", stop_attempted=True, stop_succeeded=stop_ok)
             continue
+        consecutive_poll_errors = 0
         status = str(poll_obj.get("status") or status).strip().lower()
         if poll_obj.get("output") is not None:
             output = str(poll_obj.get("output") or "")
         error = str(poll_obj.get("error") or "")
 
-    approval_blocked = _is_approval_blocked(output, error)
+    # Only flag approval_blocked if run did not complete with valid framed JSON.
+    has_framed = status == "completed" and _has_valid_framed_json(output)
+    approval_blocked = False if has_framed else _is_approval_blocked(output, error)
     auth_error = bool(_AUTH_ERROR_RE.search(error) or (status != "completed" and _AUTH_ERROR_RE.search(output)))
     return _run_res(
         valid_peer, valid_key, started, ok=(status == "completed" and not approval_blocked),

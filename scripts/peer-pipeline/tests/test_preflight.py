@@ -362,5 +362,71 @@ class TestPeerClientAndEvaluators(unittest.TestCase):
             self.assertEqual(subprocess.run([sys.executable, script, "--hermes-home", str(big_h), "--dry-run"], text=True, capture_output=True, check=False).returncode, 10)
 
 
+    def test_security_redaction_framing_and_probe_regressions(self) -> None:
+        # HIGH-03: expanded secret redaction + _SAFE_META_SUFFIXES hardening + ANSI stripping (HIGH-06)
+        sample = (
+            "\x1b]52;c;ZXZpbA==\x07\x1b[31mAPPLE_CERTIFICATE=BASE64P12DATA "
+            "CSC_LINK=file_secret_p12 API_SERVER_KEY=srvsecret123 GITHUB_TOKEN=mytok999 "
+            "AWS_SECRET_ACCESS_KEY=awssec42 ssh://git:sshpw99@host.example.test/r "
+            "socks5://u:sockpw@proxy.example.test:1080 "
+            '{\"password\": \"esc_pw_77\"} --key clisecret --password clipw unlock-keychain -p kcpw\r\n'
+        )
+        red = contract.redact_text(sample)
+        for leaked in ("BASE64P12DATA", "file_secret_p12", "srvsecret123", "mytok999", "awssec42", "sshpw99", "sockpw", "esc_pw_77", "clisecret", "clipw", "kcpw", "\x1b", "\r"):
+            self.assertNotIn(leaked, red)
+        meta_obj = contract.redact_value({
+            "token_env": "raw_secret_val", "password_hint": "raw_pw_val",
+            "key_env": "HERMES_PEER_MACBOOK_KEY", "key_present": True,
+        })
+        self.assertEqual(meta_obj["token_env"], "[REDACTED]")
+        self.assertEqual(meta_obj["password_hint"], "[REDACTED]")
+        self.assertEqual(meta_obj["key_env"], "HERMES_PEER_MACBOOK_KEY")
+        self.assertIs(meta_obj["key_present"], True)
+
+        # HIGH-06: echoed preflight prompt + truncated JSON block must fail closed (never parse prompt template)
+        echoed = preflight.build_macos_audit_prompt() + f"\n{contract.JSON_BEGIN_MARKER}\n{{\"os\": \"macos\""
+        with self.assertRaises(ValueError):
+            contract.extract_framed_json(echoed)
+
+        # MEDIUM-02: probe_peer_http fails closed on run_submission=False and gateway_state != running
+        bad_cap_routes = {
+            "/health": {"status": "ok"},
+            "/health/detailed": {"gateway_state": "running", "readiness": {"checks": {"model": {"status": "ok"}, "gateway": {"status": "ok"}}}},
+            "/v1/capabilities": {"features": {"run_submission": False, "run_stop": True}},
+            "/api/model/options": {"provider": "google-ai-ultra", "providers": [{"slug": "google-ai-ultra", "authenticated": True}]},
+        }
+        with mock.patch.object(peer_client, "_build_opener", return_value=_make_opener(bad_cap_routes)):
+            res_cap = peer_client.probe_peer_http("justcatchy", "http://peer.example.test:8642", "key")
+        self.assertEqual(res_cap["exit_code"], int(contract.ExitCode.PEER_EXEC_BLOCKED))
+
+        bad_gw_routes = {**bad_cap_routes, "/health/detailed": {"gateway_state": "stopped", "readiness": {"checks": {"model": {"status": "ok"}, "gateway": {"status": "degraded"}}}}, "/v1/capabilities": {"features": {"run_submission": True}}}
+        with mock.patch.object(peer_client, "_build_opener", return_value=_make_opener(bad_gw_routes)):
+            res_gw = peer_client.probe_peer_http("justcatchy", "http://peer.example.test:8642", "key")
+        self.assertEqual(res_gw["exit_code"], int(contract.ExitCode.PEER_UNREACHABLE))
+
+        # MEDIUM-02: completed run mentioning 'no exec_ask' + valid framed JSON -> ok=True; .env overrides os.environ
+        with tempfile.TemporaryDirectory() as tmp:
+            hhome = Path(tmp) / "hermes"
+            hhome.mkdir()
+            (hhome / ".env").write_text("HERMES_PEER_JUSTCATCHY_KEY=dotenv_key_999\n", encoding="utf-8")
+            seen_envs: list[dict[str, str]] = []
+            def _fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                seen_envs.append(dict(kwargs.get("env") or {}))
+                if argv[2] == "run":
+                    return subprocess.CompletedProcess(argv, 0, json.dumps({"run_id": "r_ok", "status": "completed", "output": "no exec_ask stalls\n" + contract.format_framed_json({"ok": True})}), "")
+                return subprocess.CompletedProcess(argv, 0, "{}", "")
+            with mock.patch.dict(peer_client.os.environ, {"HERMES_PEER_JUSTCATCHY_KEY": "stale_env_key"}), mock.patch.object(peer_client.subprocess, "run", side_effect=_fake_run):
+                r_ok = peer_client.run_peer_prompt("justcatchy", "audit", hermes_home=hhome, idempotency_key="k_ok", timeout_s=10.0)
+            self.assertTrue(r_ok["ok"])
+            self.assertFalse(r_ok["approval_blocked"])
+            self.assertEqual(seen_envs[0].get("HERMES_PEER_JUSTCATCHY_KEY"), "dotenv_key_999")
+
+        # MEDIUM-02: safe_idempotency_key avoids collisions on long run IDs
+        k1 = contract.safe_idempotency_key("linux", "a" * 124 + "1111")
+        k2 = contract.safe_idempotency_key("linux", "a" * 124 + "2222")
+        self.assertNotEqual(k1, k2)
+        self.assertLessEqual(len(k1), 128)
+
+
 if __name__ == "__main__":
     unittest.main()
