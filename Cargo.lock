@@ -4295,6 +4295,8 @@ dependencies = [
  "soclens-core",
  "soclens-secrets",
  "soclens-sigma",
+ "soclens-storage",
+ "tokio",
 ]
 
 [[package]]
