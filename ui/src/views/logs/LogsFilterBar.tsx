@@ -1,7 +1,8 @@
-import { Download, RefreshCw, RotateCcw, X } from "lucide-react";
+import { Download, Radio, RotateCcw, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { cn } from "../../lib/utils";
 
 export type LogStreamKind =
   | "ALL"
@@ -23,9 +24,7 @@ export const LOG_STREAMS: { id: LogStreamKind; label: string }[] = [
 interface LogsFilterBarProps {
   activeStream: LogStreamKind;
   streamCounts: Record<LogStreamKind, number>;
-  allExpanded: boolean;
   liveStream: boolean;
-  loading: boolean;
   searchText: string;
   levelFilter: string;
   eventFilter: string;
@@ -35,9 +34,7 @@ interface LogsFilterBarProps {
   modules: string[];
   runIdFilter?: string;
   onStreamChange: (s: LogStreamKind) => void;
-  onToggleExpandAll: () => void;
   onToggleLiveStream: () => void;
-  onRefresh: () => void;
   onExportJsonl: () => void;
   onExportOcsf: () => void;
   onSearchChange: (val: string) => void;
@@ -52,9 +49,7 @@ interface LogsFilterBarProps {
 export function LogsFilterBar({
   activeStream,
   streamCounts,
-  allExpanded,
   liveStream,
-  loading,
   searchText,
   levelFilter,
   eventFilter,
@@ -64,9 +59,7 @@ export function LogsFilterBar({
   modules,
   runIdFilter,
   onStreamChange,
-  onToggleExpandAll,
   onToggleLiveStream,
-  onRefresh,
   onExportJsonl,
   onExportOcsf,
   onSearchChange,
@@ -77,10 +70,23 @@ export function LogsFilterBar({
   onClearRunFilter,
   onReset,
 }: LogsFilterBarProps) {
+  const hasActiveFilters =
+    activeStream !== "ALL" ||
+    levelFilter !== "ALL" ||
+    eventFilter !== "ALL" ||
+    moduleFilter !== "ALL" ||
+    blockedOnly ||
+    Boolean(searchText.trim()) ||
+    Boolean(runIdFilter);
+
   return (
-    <div className="shrink-0 space-y-2 border-b border-border bg-bar px-3.5 py-2.5">
+    <div className="shrink-0 space-y-1.5 border-b border-border bg-bar px-3 py-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div
+          role="group"
+          aria-label="Log streams"
+          className="flex flex-wrap items-center gap-1"
+        >
           {LOG_STREAMS.map((st) => {
             const active = activeStream === st.id;
             const count = streamCounts[st.id] ?? 0;
@@ -89,10 +95,19 @@ export function LogsFilterBar({
                 key={st.id}
                 size="xs"
                 variant={active ? "default" : "outline"}
-                className="sl-win98-btn rounded-full"
+                aria-pressed={active}
+                className="sl-win98-btn h-6 gap-1 rounded-full px-2 text-[10.5px]"
                 onClick={() => onStreamChange(st.id)}
               >
-                {st.label} ({count})
+                <span>{st.label}</span>
+                <span
+                  className={cn(
+                    "font-mono text-[10px] tabular-nums",
+                    active ? "opacity-90" : "text-dim",
+                  )}
+                >
+                  ({count})
+                </span>
               </Button>
             );
           })}
@@ -101,48 +116,45 @@ export function LogsFilterBar({
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="xs"
-            variant={allExpanded ? "default" : "outline"}
-            className="sl-win98-btn"
-            onClick={onToggleExpandAll}
-          >
-            {allExpanded ? "Collapse Inline Rows" : "Expand All Rows Inline"}
-          </Button>
-          <Button
-            size="xs"
-            variant={liveStream ? "ok" : "ghost"}
-            className="sl-win98-btn"
+            variant={liveStream ? "ok" : "outline"}
+            aria-pressed={liveStream}
+            className="sl-win98-btn h-6 px-2 text-[10.5px]"
             onClick={onToggleLiveStream}
           >
+            <Radio
+              className={cn("h-3 w-3", liveStream && "animate-pulse")}
+              aria-hidden="true"
+            />
             Live Stream: {liveStream ? "ON" : "PAUSED"}
           </Button>
           <Button
             size="xs"
-            variant="secondary"
-            className="sl-win98-btn"
-            disabled={loading}
-            onClick={onRefresh}
+            variant="outline"
+            className="sl-win98-btn h-6 px-2 text-[10.5px]"
+            onClick={onExportJsonl}
           >
-            <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-            Refresh
-          </Button>
-          <Button size="xs" variant="outline" className="sl-win98-btn" onClick={onExportJsonl}>
-            <Download className="h-3 w-3" />
+            <Download className="h-3 w-3" aria-hidden="true" />
             Export .jsonl
           </Button>
-          <Button size="xs" variant="cyan" className="sl-win98-btn" onClick={onExportOcsf}>
-            <Download className="h-3 w-3" />
+          <Button
+            size="xs"
+            variant="cyan"
+            className="sl-win98-btn h-6 px-2 text-[10.5px]"
+            onClick={onExportOcsf}
+          >
+            <Download className="h-3 w-3" aria-hidden="true" />
             Export OCSF
           </Button>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Input
           type="search"
           value={searchText}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="Search run_id, actor, action, target, detail..."
-          className="h-7 min-w-[220px] flex-1 text-[11px]"
+          className="h-7 min-w-[200px] flex-1 text-[11px]"
         />
 
         <select
@@ -163,7 +175,7 @@ export function LogsFilterBar({
           aria-label="Event Type"
           value={eventFilter}
           onChange={(e) => onEventChange(e.target.value)}
-          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         >
           <option value="ALL">Event Type: All</option>
           {eventTypes.map((ev) => (
@@ -177,7 +189,7 @@ export function LogsFilterBar({
           aria-label="Service / Module"
           value={moduleFilter}
           onChange={(e) => onModuleChange(e.target.value)}
-          className="h-7 max-w-[180px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         >
           <option value="ALL">Service / Module: All</option>
           {modules.map((m) => (
@@ -187,7 +199,7 @@ export function LogsFilterBar({
           ))}
         </select>
 
-        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+        <label className="flex cursor-pointer select-none items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
           <input
             type="checkbox"
             checked={blockedOnly}
@@ -212,8 +224,14 @@ export function LogsFilterBar({
           </Badge>
         )}
 
-        <Button size="xs" variant="ghost" onClick={onReset}>
-          <RotateCcw className="h-3 w-3" />
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={!hasActiveFilters}
+          onClick={onReset}
+          className="h-7 px-2 text-[11px]"
+        >
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
           Reset
         </Button>
       </div>

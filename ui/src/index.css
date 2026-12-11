@@ -44,6 +44,12 @@
     --cyan: #39c5cf;
     --cyan-bright: #7ee7ef;
     --cyan-bg: rgba(57, 197, 207, 0.15);
+    --json-key: #7cc4fa;
+    --json-string: #7ee787;
+    --json-number: #f2cc60;
+    --json-boolean: #d2a8ff;
+    --json-null: #9fb2d6;
+    --json-punct: #8296ba;
     --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
     --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
     --radius: 6px;
@@ -412,6 +418,15 @@
 }
 
 /* Light-Mode Contrast & Surface Polish */
+[data-theme-mode="light"] {
+  --json-key: #0550ae;
+  --json-string: #116329;
+  --json-number: #953800;
+  --json-boolean: #6639ba;
+  --json-null: #57606a;
+  --json-punct: #6e7781;
+}
+
 [data-theme-mode="light"] input:not([type="checkbox"]),
 [data-theme-mode="light"] textarea,
 [data-theme-mode="light"] select,
