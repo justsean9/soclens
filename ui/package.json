@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e:typecheck": "npm --prefix ../e2e run typecheck",
+    "e2e:capture": "npm --prefix ../e2e run capture",
+    "e2e:walkthrough": "npm --prefix ../e2e run walkthrough"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.2",

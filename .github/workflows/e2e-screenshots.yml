@@ -1,0 +1,102 @@
+name: E2E Screenshots
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - "ui/**"
+      - "e2e/**"
+      - "scripts/e2e-demo/**"
+      - "scripts/regenerate-demo-assets.sh"
+      - ".github/workflows/e2e-screenshots.yml"
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths:
+      - "ui/**"
+      - "e2e/**"
+      - "scripts/e2e-demo/**"
+      - "scripts/regenerate-demo-assets.sh"
+      - ".github/workflows/e2e-screenshots.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  e2e-screenshots:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            ui/package-lock.json
+            e2e/package-lock.json
+
+      - name: Install UI & E2E dependencies
+        run: |
+          npm --prefix ui ci --ignore-scripts --no-audit --no-fund
+          npm --prefix e2e ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npm --prefix e2e exec playwright -- install chromium --with-deps
+
+      - name: Build UI & Typecheck E2E
+        run: |
+          npm --prefix ui run build
+          npm --prefix e2e run typecheck
+
+      - name: Capture E2E Screenshots
+        env:
+          E2E_OUT_DIR: ${{ runner.temp }}/e2e-screenshots
+          E2E_BASE_URL: http://127.0.0.1:1420/?preview=1
+        run: |
+          mkdir -p "${E2E_OUT_DIR}"
+          nohup npm --prefix ui run preview -- --host 127.0.0.1 --port 1420 --strictPort >"${RUNNER_TEMP}/vite-preview.log" 2>&1 &
+          UI_PID=$!
+          trap 'kill "${UI_PID}" 2>/dev/null || true' EXIT
+
+          READY=0
+          for _ in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:1420/" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [[ "${READY}" -ne 1 ]]; then
+            echo "Vite preview server failed to become ready" >&2
+            tail -n 30 "${RUNNER_TEMP}/vite-preview.log" >&2 || true
+            exit 1
+          fi
+
+          npm --prefix e2e run capture
+
+      - name: Upload E2E Screenshots Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: soclens-e2e-screenshots
+          path: ${{ runner.temp }}/e2e-screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14

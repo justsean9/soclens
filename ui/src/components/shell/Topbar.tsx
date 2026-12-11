@@ -192,6 +192,7 @@ export function Topbar({
         <button
           key={item.id}
           type="button"
+          data-testid={`nav-tab-${item.id}`}
           onClick={() => onSelectView(item.id)}
           title={`${item.label} (${item.shortcut})`}
           aria-current={active ? "page" : undefined}
@@ -219,6 +220,7 @@ export function Topbar({
 
   return (
     <header
+      data-testid="app-topbar"
       className={cn(
         "sl-topbar relative flex h-11 min-h-[40px] max-h-[44px] flex-nowrap items-center justify-between gap-2 border-b border-border bg-header px-3",
         anyMenuOpen ? "z-[45]" : "z-30",
@@ -266,6 +268,7 @@ export function Topbar({
 
         {navLayout === "horizontal" && (
           <nav
+            data-testid="primary-nav"
             aria-label="Primary Views"
             className="sl-scroll-thin flex min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto pl-1"
           >
@@ -362,6 +365,7 @@ export function Topbar({
               type="button"
               variant="destructive"
               size="xs"
+              data-testid="topbar-kill-switch"
               className="sl-btn-danger h-7 shrink-0"
               onClick={onToggleKillSwitch}
               title="AI Kill Switch: ON — click to release"
@@ -373,6 +377,7 @@ export function Topbar({
             <Badge
               variant="destructive"
               role="status"
+              data-testid="topbar-kill-switch"
               className="sl-kill-switch-badge sl-pill sl-btn-danger h-7 shrink-0 gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-semibold"
               title="AI Kill Switch is engaged by an administrator"
             >
@@ -385,6 +390,7 @@ export function Topbar({
             type="button"
             variant="secondary"
             size="xs"
+            data-testid="topbar-kill-switch"
             className="sl-win98-btn h-7 shrink-0 border-border bg-bar text-muted-foreground hover:bg-hover hover:text-bright"
             onClick={onToggleKillSwitch}
             title="AI Kill Switch: OFF — click to engage"

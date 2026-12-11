@@ -44,9 +44,27 @@ import { QueueCloseoutView } from "./views/QueueCloseoutView";
 import { SettingsView } from "./views/SettingsView";
 import { ToolsView } from "./views/ToolsView";
 
+const INITIAL_VIEW_IDS: readonly ViewId[] = [
+  "free-chat",
+  "queue-chat",
+  "settings",
+  "admin",
+  "logs",
+  "knowledge",
+  "tools",
+];
+
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
-  const [activeView, setActiveView] = useState<ViewId>("free-chat");
+  const [activeView, setActiveView] = useState<ViewId>(() => {
+    if (typeof window !== "undefined") {
+      const v = new URLSearchParams(window.location.search).get("view");
+      if (v && (INITIAL_VIEW_IDS as readonly string[]).includes(v)) {
+        return v as ViewId;
+      }
+    }
+    return "free-chat";
+  });
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
   const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
@@ -66,6 +84,22 @@ export function App() {
     handleChangeTextScale,
     handleResetDisplayScale,
   } = useDisplayPrefs();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const e2eParam = params.get("e2e");
+    const isE2e =
+      e2eParam === "1" ||
+      e2eParam === "true" ||
+      Boolean((window as unknown as { __SOCLENS_E2E_CAPTURE__?: boolean }).__SOCLENS_E2E_CAPTURE__);
+    if (isE2e) {
+      document.documentElement.dataset.e2eCapture = "true";
+    }
+    return () => {
+      if (isE2e) delete document.documentElement.dataset.e2eCapture;
+    };
+  }, []);
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
@@ -728,7 +762,12 @@ export function App() {
   const isAdmin = bootstrap.is_admin === true;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
+    <div
+      data-testid="app-shell"
+      data-active-view={activeView}
+      data-active-theme={activeThemeId}
+      className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
+    >
       <Topbar
         activeView={activeView}
         navLayout={navLayout}
@@ -757,7 +796,7 @@ export function App() {
       />
 
       {bootstrap.policy.kill_switch_engaged && (
-        <div id="killSwitchBanner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
+        <div id="killSwitchBanner" data-testid="kill-switch-banner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
           <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
           {isAdmin ? (
             <Button variant="outline" size="xs" onClick={() => killSwitchDialog.requestKillSwitch(false)}>
@@ -776,7 +815,7 @@ export function App() {
         </div>
       )}
 
-      <main className="min-h-0 flex-1 overflow-hidden">
+      <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
         {activeView === "free-chat" && (
           <FreeChatView
             channels={bootstrap.channels ?? []}

@@ -315,7 +315,7 @@ export function QueueTable({
   }
 
   return (
-    <div className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+    <div data-testid="queue-table" className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
       <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
         <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
         <TableHeader>
@@ -412,6 +412,7 @@ export function QueueTable({
               return (
                 <TableRow
                   key={item.id}
+                  data-testid={`queue-row-${item.id}`}
                   data-state={active ? "selected" : undefined}
                   className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
                   onClick={() => onSelectAlert(item)}

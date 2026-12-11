@@ -82,6 +82,7 @@ export function AppearanceSection({
               <button
                 key={t.id}
                 type="button"
+                data-testid={`theme-card-${t.id}`}
                 onClick={() => onSelectTheme(t.id)}
                 className={cn(
                   "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[11px] transition-colors",

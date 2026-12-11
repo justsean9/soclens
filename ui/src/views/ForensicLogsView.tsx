@@ -241,7 +241,7 @@ export function ForensicLogsView({
   const cellPad = density === "compact" ? "py-1.5" : "py-2";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div data-testid="forensic-logs-view" className="flex h-full min-h-0 flex-col bg-background">
       <LogsFilterBar
         activeStream={activeStream}
         streamCounts={streamCounts}

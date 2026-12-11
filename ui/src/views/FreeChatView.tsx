@@ -539,7 +539,7 @@ export function FreeChatView({
   );
 
   return (
-    <div className="relative flex h-full min-h-0 w-full overflow-hidden">
+    <div data-testid="free-chat-view" className="relative flex h-full min-h-0 w-full overflow-hidden">
       <HuntSidebar
         open={sidebarOpen}
         width={sidebarWidth}

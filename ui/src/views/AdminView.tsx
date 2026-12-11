@@ -73,11 +73,11 @@ export function AdminView({
                 </Button>
               )}
               <TabsList className="flex-wrap">
-                <TabsTrigger value="diagnostics">Diagnostics &amp; DB</TabsTrigger>
-                <TabsTrigger value="ai_policy">AI Policy &amp; Tools</TabsTrigger>
-                <TabsTrigger value="admin_locks">Admin Locks &amp; Sources</TabsTrigger>
-                <TabsTrigger value="branding">Interface Branding</TabsTrigger>
-                <TabsTrigger value="personas">Personas Studio</TabsTrigger>
+                <TabsTrigger value="diagnostics" data-testid="admin-tab-diagnostics">Diagnostics &amp; DB</TabsTrigger>
+                <TabsTrigger value="ai_policy" data-testid="admin-tab-ai_policy">AI Policy &amp; Tools</TabsTrigger>
+                <TabsTrigger value="admin_locks" data-testid="admin-tab-admin_locks">Admin Locks &amp; Sources</TabsTrigger>
+                <TabsTrigger value="branding" data-testid="admin-tab-branding">Interface Branding</TabsTrigger>
+                <TabsTrigger value="personas" data-testid="admin-tab-personas">Personas Studio</TabsTrigger>
               </TabsList>
             </div>
           </div>

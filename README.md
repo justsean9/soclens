@@ -48,7 +48,7 @@ Investigate alerts and IOCs across collaborative team channels, private hunt thr
 
 ![SOCLens AI Threat Hunt with Multi-Source Tool Traces](docs/screenshots/02_ai_threat_hunt_dark.png)
 
-### Native Rust Sigma Studio (`Admin -> 2. Detections & Sigma`)
+### Native Rust Sigma Studio (`Alt+7` — `Tools -> Sigma Studio`)
 Author, load, and compile **Sigma YAML** rules completely offline in pure Rust (`yaml-rust2`) into **Splunk SPL**, **Splunk CIM `tstats`**, **Splunk ES `savedsearches.conf`**, and **SentinelOne Deep Visibility S1QL** — inside the desktop UI, via `/sigma` in chat, or via the built-in `soclens sigma` CLI.
 
 ![SOCLens Native Rust Sigma Studio](docs/screenshots/04_sigma_studio_dark.png)
@@ -58,15 +58,15 @@ Turn completed investigations into durable, prompt-injection-guarded team memory
 
 ![SOCLens Per-Tenant SOC Institutional Knowledge Base](docs/screenshots/03_knowledge_base_dark.png)
 
-### Admin Workbench — AI Policy & 73 Read-Only Tools (`Alt+4`)
-Govern autonomous investigation depth, identical-call loop guards, background platform discovery toggles, individual read-only tool enablement across **14 tool groups**, database diagnostics, branding, and custom analyst personas from a 7-tab Admin Workbench.
+### Admin Workbench — AI Policy & Read-Only Tools (`Alt+4`)
+Govern autonomous investigation depth, identical-call loop guards, background platform discovery toggles, individual read-only tool enablement across **14 tool groups**, database diagnostics, branding, and custom analyst personas from a 5-tab Admin Workbench.
 
-![SOCLens Admin Workbench AI Policy and 73 Read-Only Tools](docs/screenshots/05_admin_workbench_dark.png)
+![SOCLens Admin Workbench AI Policy, Tool Accordions, and Kill Switch](docs/screenshots/05_admin_workbench_dark.png)
 
-### User Settings, Connector Health & PAM Vault (`Alt+3`)
-Monitor live readiness across connectors from the **Connector Health Strip**, protect personal credentials with OS keyring + **Argon2id / HKDF-SHA512 / AES-256-GCM-SIV** local encryption, or hydrate memory-only `pam://` references directly from **HashiCorp Vault / OpenBao**, **1Password Connect**, **Bitwarden**, **Delinea Secret Server**, or **Akeyless**.
+### User Settings, Integrations Hub & PAM Vault (`Alt+3`)
+Manage all connectors from the **Integrations Hub** with domain filter pills and live status cards, protect personal credentials with OS keyring + **Argon2id / HKDF-SHA512 / AES-256-GCM-SIV** local encryption, or hydrate memory-only `pam://` references directly from **HashiCorp Vault / OpenBao**, **1Password Connect**, **Bitwarden**, **Delinea Secret Server**, or **Akeyless**.
 
-![SOCLens User Settings Connector Health Strip and PAM Mapping](docs/screenshots/06_settings_connectors_pam_dark.png)
+![SOCLens User Settings Integrations Hub and Status Cards](docs/screenshots/06_settings_connectors_pam_dark.png)
 
 ### Expanded Forensic Logs & OCSF v1.3.0 Inspector (`Alt+5`)
 Audit every AI tool execution, blocked SPL/KQL query, HTTP wire trace, UI action, and runtime event across 5 streams with automatic secret redaction and canonical **OCSF v1.3.0** (`Application Activity` / `API Activity`) inspection.
@@ -87,7 +87,7 @@ SOCLens v4.0 compiles into a **single native desktop and CLI binary** (`soclens`
 ```mermaid
 flowchart LR
     subgraph DESKTOP["Analyst Workstation (Single Native Binary — 0 Listening Ports)"]
-        UI["`6-View Native Desktop UI
+        UI["`7-View Native Desktop UI
 React 19 + Tailwind + 32 Themes`"]
         CLI["`Built-in Clap v4 CLI
 sigma · leak-check · doctor`"]
@@ -429,7 +429,7 @@ SOCLens is designed, built, and maintained by a **solo developer (`justsean9`)**
 
 Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
-- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 6 native desktop views (`Alt+1`–`Alt+6`), Sigma Studio, Settings/PAM, keyboard shortcuts, and all 32 WCAG AA themes (including 6 retro themes)
+- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 7 native desktop views (`Alt+1`–`Alt+7`), Sigma Studio & OSINT Tools (`Alt+7`), Settings/PAM, keyboard shortcuts, and all 32 WCAG AA themes (including 6 retro themes)
 - **[Solo-Developer Free Accounts, Trials & Live E2E Guide](docs/SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)** — Verified setup, rate limits, and live smoke-test matrix across all 25 SOC platforms, 16 OSINT feeds, and 5 PAM backends
 - **[Free Self-Hosted Local Docker E2E SOC Labs](labs/e2e-free-soc/README.md)** — Loopback-only Compose profiles and live Cargo E2E commands
 - **[SECURITY.md](SECURITY.md)** — Coordinated Vulnerability Disclosure, v4.0 security architecture, and official release verification commands

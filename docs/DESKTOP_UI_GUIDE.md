@@ -22,7 +22,7 @@ SOCLens v4.0 is a **pure Rust + Tauri v2 + React 19 native desktop workbench** w
 
 Every view shares a persistent Topbar and workspace chrome designed for high-density SOC operations:
 
-- **6 Primary Views (`Alt+1`–`Alt+6`):** Switch between horizontal top navigation or a compact vertical navigation rail directly from the Topbar layout switcher.
+- **7 Primary Views (`Alt+1`–`Alt+7`):** Switch between horizontal top navigation or a compact vertical navigation rail directly from the Topbar layout switcher.
 - **Active AI Sessions Popover:** Monitor running hunt or triage sessions across channels and alerts, jump straight into an active session (`Open ->`), or stop an individual run.
 - **Keys Ready Badge & Analyst Identity Modal:** Verify credential/vault unlock status at a glance and manage your analyst attribution profile.
 - **Live Clock & Timezone Modal:** Switch display timestamps across UTC and analyst local timezones without mutating raw event evidence.
@@ -74,27 +74,30 @@ Key capabilities:
 
 ---
 
-## 4. Admin Workbench (`Alt+4`) & Native Rust Sigma Studio
+## 4. Admin Workbench (`Alt+4`)
 
-The **Admin Workbench** enforces fail-closed RBAC and forensic audit logging across **7 dedicated tabs**:
+The **Admin Workbench** enforces fail-closed RBAC and forensic audit logging across **5 dedicated tabs**:
 
-1. **`1. Diagnostics & DB`** — Database engine status (SQLite WAL vs. shared PostgreSQL `LISTEN/NOTIFY`), table health, migration status, and runtime diagnostics.
-2. **`2. Detections & Sigma`** — **Native Rust Sigma Studio** (details below).
-3. **`3. IOC & OSINT`** — IOC extraction, refanging, and passive enrichment across all 16 OSINT feeds (with automatic fail-closed blocking of RFC 1918, loopback, link-local, CGNAT, and RFC 5737 IPs).
-4. **`4. AI Policy & Tools (DB)`** — Centralized AI governance: autonomous step limits, identical-call loop guards, background learning toggles, Global AI Kill Switch controls, and granular checkboxes across all **73 allowlisted read-only tools** in 14 groups.
-5. **`5. Admin Settings & DB Sync`** — Manage team-wide database-synchronized settings pushed over PostgreSQL, including `pam://` secret references that lock read-only indicators in analyst settings.
-6. **`6. Interface Branding`** — Customize workspace title, header branding, and deployment banners.
-7. **`7. Personas Studio`** — View, customize, and manage built-in and team `@persona` prompts and default behaviors.
+1. **`Diagnostics & DB`** — Database engine status (SQLite WAL vs. shared PostgreSQL `LISTEN/NOTIFY`), table health, migration status, and runtime diagnostics.
+2. **`AI Policy & Tools`** — Centralized AI governance: autonomous step limits, identical-call loop guards, background learning toggles, Global AI Kill Switch controls, and granular checkboxes across all allowlisted read-only tools in 14 accordion groups.
+3. **`Admin Locks & Sources`** — Manage team-wide database-synchronized settings pushed over PostgreSQL, including `pam://` secret references that lock read-only indicators in analyst settings.
+4. **`Interface Branding`** — Customize workspace title, header branding, and deployment banners.
+5. **`Personas Studio`** — View, customize, and manage built-in and team `@persona` prompts and default behaviors.
 
-### Native Rust Sigma Studio (`Admin -> 2. Detections & Sigma`)
+### AI Policy & Read-Only Tools (`Admin -> AI Policy & Tools`)
 
-Compile **Sigma YAML** detection rules completely offline using pure Rust (`yaml-rust2`, zero external runtime dependencies) into four production detection targets simultaneously: **Splunk SPL**, **Splunk CIM `tstats`**, **Splunk ES `savedsearches.conf`**, and **SentinelOne Deep Visibility S1QL**. Includes UI presets (`splunk_es`, `splunk_cim`, `sentinelone`), 3 built-in starter rules (Encoded PowerShell, LSASS Comsvcs MiniDump, DNS Tunneling), recursive folder scanning (bounded depth `<= 16`, symlink-safe), and bulk index-split export.
+![SOCLens Admin Workbench AI Policy, Tool Accordions, and Kill Switch](screenshots/05_admin_workbench_dark.png)
 
-![SOCLens Native Rust Sigma Studio (Dark Theme)](screenshots/04_sigma_studio_dark.png)
+---
 
-### AI Policy & 73 Read-Only Tools (`Admin -> 4. AI Policy & Tools (DB)`)
+## 7. Analyst Tools: Native Rust Sigma Studio & OSINT Lookup (`Alt+7`)
 
-![SOCLens Admin Workbench AI Policy and 73 Read-Only Tools (Dark Theme)](screenshots/05_admin_workbench_dark.png)
+The **Tools** view (`Alt+7`) centralizes offline detection engineering and passive threat intelligence enrichment across two tabs:
+
+1. **Sigma Studio** — Compile **Sigma YAML** detection rules completely offline using pure Rust (`yaml-rust2`, zero external runtime dependencies) into four production detection targets simultaneously: **Splunk SPL**, **Splunk CIM `tstats`**, **Splunk ES `savedsearches.conf`**, and **SentinelOne Deep Visibility S1QL**. Includes UI presets (`splunk_es`, `splunk_cim`, `sentinelone`), 3 built-in starter rules (Encoded PowerShell, LSASS Comsvcs MiniDump, DNS Tunneling), recursive folder scanning (bounded depth `<= 16`, symlink-safe), and bulk index-split export.
+2. **IOC & OSINT Lookup** — IOC extraction, refanging, and passive enrichment across all 16 OSINT feeds (with automatic fail-closed blocking of RFC 1918, loopback, link-local, CGNAT, and RFC 5737 IPs).
+
+![SOCLens Native Rust Sigma Studio in Tools Hub](screenshots/04_sigma_studio_dark.png)
 
 ---
 
@@ -102,10 +105,10 @@ Compile **Sigma YAML** detection rules completely offline using pure Rust (`yaml
 
 **User Settings** centralizes personal encrypted credentials, multi-profile switching, PAM hydration, database backend selection, connector configuration, AI provider setup, and theme selection.
 
-![SOCLens User Settings Connector Health Strip and PAM Mapping (Dark Theme)](screenshots/06_settings_connectors_pam_dark.png)
+![SOCLens User Settings Integrations Hub and Status Cards (Dark Theme)](screenshots/06_settings_connectors_pam_dark.png)
 
 Key capabilities:
-- **Connector Health Strip:** Real-time readiness status across configured SIEM, EDR, TI, ITSM, AI, and database connections.
+- **Integrations Hub:** Domain filter pills and live readiness status cards across configured SIEM, EDR, TI, ITSM, AI, and database connections.
 - **OS Keyring & Encrypted Local Vault v4:** Stores personal credentials encrypted with **Argon2id** (`128 MiB`, `t=4`, `p=4`), **HKDF-SHA512**, and **AES-256-GCM-SIV** protected by macOS Keychain, Windows Credential Manager, Linux Secret Service, or an explicit Master Passphrase (fail-closed with zero hardcoded fallback passphrases).
 - **Memory-Only `pam://` Hydration:** Hydrate secrets directly into process memory from **HashiCorp Vault / OpenBao**, **1Password Connect**, **Bitwarden (`bw serve`)**, **Delinea Secret Server**, or **Akeyless** via `pam://<secret_path>[#<field_key>]` references — wiped on exit and never written plaintext to disk.
 - **31 Structured Settings Categories Across 5 Sidebar Groups** (plus `0. User Profile & API Keys` and `Appearance & Theme`):
@@ -138,7 +141,7 @@ Press `?` anywhere in the desktop app to open the live Keyboard Shortcut Cheat S
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl/Cmd + K` | Open Command Palette (quick view jump, channels, actions, Global AI Kill Switch) |
-| `Alt + 1` – `Alt + 6` | Switch directly between the 6 primary views |
+| `Alt + 1` – `Alt + 7` | Switch directly between the 7 primary views |
 | `?` | Open Keyboard Shortcut Cheat Sheet |
 | `Esc` | Close active modal, popover, or inspector drawer |
 | `Ctrl/Cmd + +` / `-` / `0` | Zoom UI in, out, or reset to `100%` |
