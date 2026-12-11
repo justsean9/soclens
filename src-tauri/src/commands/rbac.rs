@@ -349,6 +349,12 @@ fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> 
     }
 }
 
+pub(crate) fn is_dedicated_struct_or_pref_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "soclens_timezone" | "soclens_analyst_id")
+        || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
+}
+
 fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
     let lower = key.trim().to_ascii_lowercase();
     dedicated_struct_setting_value(settings, &lower)
@@ -412,17 +418,52 @@ pub(crate) fn parse_webhook_target_secret_key(key: &str) -> Option<(String, &'st
     None
 }
 
+/// Extract lowercase webhook target IDs referenced by valid notification rules in `rules_raw`.
+pub(crate) fn rule_referenced_webhook_target_ids(rules_raw: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let trimmed = rules_raw.trim();
+    if trimmed.is_empty() || trimmed == "********" {
+        return out;
+    }
+    if let Ok(rules) = soclens_connectors::webhooks::validate_notification_rules_json(trimmed) {
+        for r in rules {
+            for tid in r.target_ids {
+                let clean = tid.trim().to_ascii_lowercase();
+                if !clean.is_empty() {
+                    out.insert(clean);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extract webhook target IDs that have an analyst-locked `webhook_target_<id>_*` row in `db_rows`.
+pub(crate) fn locked_webhook_target_ids(db_rows: &[AdminControlledSettingRow]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
+        if let Some((id, _)) = parse_webhook_target_secret_key(&row.key) {
+            out.insert(id);
+        }
+    }
+    out
+}
+
 /// Returns `true` when modifying or clearing `webhook_target_<id>_*` requires administrator privilege
-/// (either the target uses `allow_private_network` / `allow_insecure_http`, or `_url` targets a
-/// non-`signed_url` or absent target).
+/// (either the target uses `allow_private_network` / `allow_insecure_http`, is referenced by
+/// notification rules / DB-locked webhook rows, or `_url` targets a non-`signed_url` or absent target).
 pub(crate) fn webhook_target_secret_requires_admin(
     baseline_wt: &str,
     incoming_wt: &str,
+    protected_target_ids: &HashSet<String>,
     key: &str,
 ) -> bool {
     let Some((id, suffix)) = parse_webhook_target_secret_key(key) else {
         return false;
     };
+    if protected_target_ids.contains(&id) {
+        return true;
+    }
     let baseline = if baseline_wt.trim().is_empty() {
         Vec::new()
     } else {
@@ -456,10 +497,12 @@ pub(crate) fn webhook_target_secret_requires_admin(
 }
 
 /// Returns `Ok(true)` if switching from `baseline_raw` to `incoming_raw` introduces, removes,
-/// or modifies any webhook target with `allow_private_network` or `allow_insecure_http` enabled.
+/// or modifies any privileged (`allow_private_network` / `allow_insecure_http`) or rule/lock-protected
+/// webhook target.
 pub(crate) fn webhook_targets_mutates_privileged_opt_in(
     baseline_raw: &str,
     incoming_raw: &str,
+    protected_target_ids: &HashSet<String>,
 ) -> Result<bool, String> {
     let baseline = if baseline_raw.trim().is_empty() {
         Vec::new()
@@ -471,14 +514,19 @@ pub(crate) fn webhook_targets_mutates_privileged_opt_in(
     } else {
         validate_webhook_targets_json(incoming_raw).map_err(|e| format!("Validation error: {e}"))?
     };
-    if incoming.iter().any(|t| {
-        (t.allow_private_network || t.allow_insecure_http) && !baseline.iter().any(|b| b == t)
-    }) {
+    let is_priv = |t: &soclens_connectors::webhooks::WebhookTargetMeta| {
+        t.allow_private_network || t.allow_insecure_http || protected_target_ids.contains(&t.id)
+    };
+    if incoming
+        .iter()
+        .any(|t| is_priv(t) && !baseline.iter().any(|b| b == t))
+    {
         return Ok(true);
     }
-    if baseline.iter().any(|b| {
-        (b.allow_private_network || b.allow_insecure_http) && !incoming.iter().any(|t| t == b)
-    }) {
+    if baseline
+        .iter()
+        .any(|b| is_priv(b) && !incoming.iter().any(|t| t == b))
+    {
         return Ok(true);
     }
     Ok(false)
@@ -613,6 +661,21 @@ pub async fn enforce_save_settings_rbac(
     let incoming_wt =
         custom_field_ci(&payload.settings.custom_fields, "webhook_targets_json").unwrap_or("");
     let baseline_wt = custom_field_ci(&baseline_cf, "webhook_targets_json").unwrap_or("");
+    let mut protected_target_ids = locked_webhook_target_ids(db_rows);
+    for rules_raw in [
+        custom_field_ci(&baseline_cf, "webhook_rules_json"),
+        custom_field_ci(&payload.settings.custom_fields, "webhook_rules_json"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        protected_target_ids.extend(rule_referenced_webhook_target_ids(rules_raw));
+    }
+    for row in db_rows {
+        if row.key.trim().eq_ignore_ascii_case("webhook_rules_json") {
+            protected_target_ids.extend(rule_referenced_webhook_target_ids(&row.value_text));
+        }
+    }
 
     for (k, v) in &payload.settings.custom_fields {
         let (key, v_trim) = (k.trim(), v.trim());
@@ -623,7 +686,12 @@ pub async fn enforce_save_settings_rbac(
             }
         } else if !v_trim.is_empty()
             && v_trim != "********"
-            && webhook_target_secret_requires_admin(baseline_wt, incoming_wt, key)
+            && webhook_target_secret_requires_admin(
+                baseline_wt,
+                incoming_wt,
+                &protected_target_ids,
+                key,
+            )
         {
             let d = format!("Non-admin attempted to modify privileged webhook target key `{key}`");
             return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
@@ -651,7 +719,11 @@ pub async fn enforce_save_settings_rbac(
     }
 
     if incoming_wt != baseline_wt || !incoming_wt.is_empty() {
-        match webhook_targets_mutates_privileged_opt_in(baseline_wt, incoming_wt) {
+        match webhook_targets_mutates_privileged_opt_in(
+            baseline_wt,
+            incoming_wt,
+            &protected_target_ids,
+        ) {
             Ok(true) => {
                 return deny_save_settings(
                     state,
@@ -683,7 +755,12 @@ pub async fn enforce_save_settings_rbac(
             if !v_trim.is_empty()
                 && v_trim != "********"
                 && (is_privileged_setting_key(key)
-                    || webhook_target_secret_requires_admin(baseline_wt, incoming_wt, key))
+                    || webhook_target_secret_requires_admin(
+                        baseline_wt,
+                        incoming_wt,
+                        &protected_target_ids,
+                        key,
+                    ))
             {
                 let d = format!("Non-admin attempted to modify privileged secret `{key}`");
                 return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
@@ -747,24 +824,30 @@ pub async fn enforce_save_settings_rbac(
                     let d = format!("Non-admin attempted to overwrite locked sensitive `{key}`");
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
-            } else {
-                let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
-                let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
-                let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
-                    // Reject omission, empty string, or changed unmasked value (zero oracle).
-                    match new_cf_opt {
-                        None => true,
-                        Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
-                    }
-                } else {
-                    new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
-                };
-                if is_violation {
+                if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
                     let d = format!(
-                        "Non-admin attempted to modify or clear locked sensitive `{key}` via custom_fields"
+                        "Non-admin attempted to shadow locked sensitive `{key}` via custom_fields"
                     );
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
+                continue;
+            }
+            let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
+            let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
+            let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
+                // Reject omission, empty string, or changed unmasked value (zero oracle).
+                match new_cf_opt {
+                    None => true,
+                    Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
+                }
+            } else {
+                new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
+            };
+            if is_violation {
+                let d = format!(
+                        "Non-admin attempted to modify or clear locked sensitive `{key}` via custom_fields"
+                    );
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
             continue;
         }

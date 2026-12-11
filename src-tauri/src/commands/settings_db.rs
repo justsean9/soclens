@@ -2,7 +2,8 @@
 
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    enforce_save_settings_rbac, is_secret_store_key, redacted_audit_log, require_admin,
+    enforce_save_settings_rbac, is_dedicated_struct_or_pref_key, is_secret_store_key,
+    redacted_audit_log, require_admin,
 };
 use crate::commands::settings_store_guard::{
     canonicalize_profile_map, sync_runtime_settings_into_profile_map,
@@ -273,7 +274,7 @@ pub async fn save_settings_inner(
 
     clean_settings
         .custom_fields
-        .retain(|k, _| !is_secret_store_key(k));
+        .retain(|k, _| !is_secret_store_key(k) && !is_dedicated_struct_or_pref_key(k));
     let sensitive_db_keys: std::collections::HashSet<String> = db_rows
         .iter()
         .filter(|r| r.is_sensitive)
@@ -316,7 +317,7 @@ pub async fn save_settings_inner(
         });
         let mut updated_keys = Vec::new();
         for (k, v) in &new_secrets.0 {
-            let key = k.trim().to_string();
+            let key = k.trim().to_ascii_lowercase();
             let val = Zeroizing::new(v.trim().to_string());
             if !key.is_empty()
                 && !val.is_empty()

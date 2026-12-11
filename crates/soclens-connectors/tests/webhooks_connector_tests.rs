@@ -8,11 +8,11 @@ use soclens_connectors::transport::{
 use soclens_connectors::webhooks::{
     build_webhook_pinned_client, build_xmatters_flow_notification_payload,
     canonicalize_webhook_targets_json, compute_hmac_sha256_signature, render_webhook_template,
-    resolve_webhook_targets, validate_notification_rules_json, validate_webhook_resolved_addrs,
-    validate_webhook_targets_json, validate_webhook_url, verify_hmac_sha256_signature,
-    NotificationContext, NotificationCooldownTracker, NotificationRule, WebhookAuthMode,
-    WebhookDispatcher, WebhookMethod, WebhookTargetConfig, WebhookTargetKind,
-    DEFAULT_SIGNATURE_HEADER,
+    resolve_webhook_host_pins_with, resolve_webhook_targets, validate_notification_rules_json,
+    validate_webhook_resolved_addrs, validate_webhook_targets_json, validate_webhook_url,
+    verify_hmac_sha256_signature, NotificationContext, NotificationCooldownTracker,
+    NotificationRule, WebhookAuthMode, WebhookDispatcher, WebhookMethod, WebhookTargetConfig,
+    WebhookTargetKind, DEFAULT_SIGNATURE_HEADER,
 };
 use soclens_connectors::ConnectorError;
 use soclens_core::tools::{
@@ -264,6 +264,62 @@ async fn ssrf_dns_pinning_blocks_rebound_imds_and_non_loopback_http() {
             "expected GuardBlocked from build_webhook_pinned_client for proxy {bad_proxy}, got {err}"
         );
     }
+
+    // [HIGH-1] Domain-based proxy DNS resolution MUST be both validated and pinned in pins list,
+    // and proxy/target hostname collision must fail closed.
+    let (_url, pins) = resolve_webhook_host_pins_with(
+        "https://hooks.example.com/ingest",
+        true,
+        false,
+        Some("http://corp-proxy.example.com:8080"),
+        |host, port| async move {
+            match host.as_str() {
+                "corp-proxy.example.com" => {
+                    Ok(vec![SocketAddr::new("10.0.0.10".parse().unwrap(), port)])
+                }
+                "hooks.example.com" => Ok(vec![SocketAddr::new("1.1.1.1".parse().unwrap(), port)]),
+                _ => Ok(vec![]),
+            }
+        },
+    )
+    .await
+    .expect("valid proxy and target DNS pins");
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins[0].0, "corp-proxy.example.com");
+    assert_eq!(pins[0].1, vec!["10.0.0.10:8080".parse().unwrap()]);
+    assert_eq!(pins[1].0, "hooks.example.com");
+    assert_eq!(pins[1].1, vec!["1.1.1.1:443".parse().unwrap()]);
+
+    let rebind_proxy_err = resolve_webhook_host_pins_with(
+        "https://hooks.example.com/ingest",
+        true,
+        false,
+        Some("http://rebind-proxy.example.com:8080"),
+        |host, port| async move {
+            if host == "rebind-proxy.example.com" {
+                Ok(vec![SocketAddr::new(
+                    "169.254.169.254".parse().unwrap(),
+                    port,
+                )])
+            } else {
+                Ok(vec![SocketAddr::new("1.1.1.1".parse().unwrap(), port)])
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(rebind_proxy_err, ConnectorError::GuardBlocked(_)));
+
+    let collision_err = resolve_webhook_host_pins_with(
+        "https://shared.example.com/ingest",
+        true,
+        false,
+        Some("http://shared.example.com:8080"),
+        |_host, port| async move { Ok(vec![SocketAddr::new("1.1.1.1".parse().unwrap(), port)]) },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(collision_err, ConnectorError::GuardBlocked(_)));
 }
 
 #[test]
@@ -392,6 +448,24 @@ async fn signed_url_error_scrubbing_redacts_normalized_url_and_query() {
         .to_string();
     assert!(!err.contains("SuperSecretSignedToken99"));
     assert!(!err.contains("hooks.example.com/trigger"));
+
+    // [MEDIUM-1] Upstream 404/401 echoing only the signed URL path or partial query token is also scrubbed
+    let mock_path = MockJsonTransport::new();
+    mock_path.set_handler(|_req: &TransportRequest| {
+        Ok(TransportResponse::new(
+            404,
+            "Path /api/integration/1/functions/xmatters-secret-uuid-99/triggers not found for sig=AltSecretSigToken88",
+        ))
+    });
+    let mut xm_target = target.clone();
+    xm_target.url = "https://acme.xmatters.example.com/api/integration/1/functions/xmatters-secret-uuid-99/triggers?apiKey=SuperSecretKey77&sig=AltSecretSigToken88".into();
+    let err_path = dispatcher
+        .send_with(&mock_path, &xm_target, &sample_ctx())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!err_path.contains("xmatters-secret-uuid-99"));
+    assert!(!err_path.contains("AltSecretSigToken88"));
 }
 
 #[tokio::test]
@@ -626,6 +700,27 @@ fn policy_rules_respect_kill_switch_filters_and_cooldowns() {
     assert!(tracker
         .evaluate_at(&rules, &other_tenant, false, t0 + Duration::seconds(400))
         .is_empty());
+
+    // [LOW-2] Unrecognized min_severity fails closed in validation AND evaluation
+    let bad_sev =
+        r#"[{"id":"bad-sev","enabled":true,"target_ids":["soc-hook"],"min_severity":"critcal"}]"#;
+    assert!(validate_notification_rules_json(bad_sev).is_err());
+    let mut unvalidated_rule = NotificationRule {
+        id: "unval-bad-sev".into(),
+        enabled: true,
+        target_ids: vec!["soc-hook".into()],
+        min_severity: "critcal".into(),
+        ..NotificationRule::default()
+    };
+    let mut t2 = NotificationCooldownTracker::new();
+    assert!(t2
+        .evaluate_at(&[unvalidated_rule.clone()], &ctx, false, t0)
+        .is_empty());
+    unvalidated_rule.min_severity = String::new();
+    assert_eq!(
+        t2.evaluate_at(&[unvalidated_rule], &ctx, false, t0).len(),
+        1
+    );
 }
 
 #[test]

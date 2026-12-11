@@ -198,10 +198,26 @@ pub(crate) fn map_privileged_differs(
         .get("webhook_targets_json")
         .map(|v| v.trim())
         .unwrap_or("");
+    let mut protected_target_ids = crate::commands::rbac::rule_referenced_webhook_target_ids(
+        cur_canon
+            .get("webhook_rules_json")
+            .map(String::as_str)
+            .unwrap_or(""),
+    );
+    protected_target_ids.extend(crate::commands::rbac::rule_referenced_webhook_target_ids(
+        inc_canon
+            .get("webhook_rules_json")
+            .map(String::as_str)
+            .unwrap_or(""),
+    ));
     if inc_wt != "********"
         && cur_wt != inc_wt
-        && crate::commands::rbac::webhook_targets_mutates_privileged_opt_in(cur_wt, inc_wt)
-            .unwrap_or(true)
+        && crate::commands::rbac::webhook_targets_mutates_privileged_opt_in(
+            cur_wt,
+            inc_wt,
+            &protected_target_ids,
+        )
+        .unwrap_or(true)
     {
         return true;
     }
@@ -213,12 +229,62 @@ pub(crate) fn map_privileged_differs(
         let inc = inc_canon.get(k).map(|v| v.trim()).unwrap_or("");
         if inc != "********"
             && cur != inc
-            && crate::commands::rbac::webhook_target_secret_requires_admin(cur_wt, inc_wt, k)
+            && crate::commands::rbac::webhook_target_secret_requires_admin(
+                cur_wt,
+                inc_wt,
+                &protected_target_ids,
+                k,
+            )
         {
             return true;
         }
     }
     false
+}
+
+/// Returns `true` when changing `current` to `incoming` alters any webhook target whose
+/// secrets are locked in `db_rows_a` or `db_rows_b` (preventing non-admins from switching
+/// `auth_mode` or re-pointing/deleting targets with locked DB secrets).
+pub(crate) fn webhook_mutates_db_locked_targets(
+    current: &HashMap<String, String>,
+    incoming: &HashMap<String, String>,
+    db_rows_a: &[AdminControlledSettingRow],
+    db_rows_b: &[AdminControlledSettingRow],
+) -> bool {
+    let mut protected_ids = crate::commands::rbac::locked_webhook_target_ids(db_rows_a);
+    protected_ids.extend(crate::commands::rbac::locked_webhook_target_ids(db_rows_b));
+    if protected_ids.is_empty() {
+        return false;
+    }
+    let cur_canon = canonicalize_profile_map(current);
+    let inc_canon = canonicalize_profile_map(incoming);
+    let cur_wt = cur_canon
+        .get("webhook_targets_json")
+        .map(String::as_str)
+        .unwrap_or("");
+    let inc_wt = inc_canon
+        .get("webhook_targets_json")
+        .map(String::as_str)
+        .unwrap_or("");
+    if inc_wt != "********"
+        && cur_wt != inc_wt
+        && crate::commands::rbac::webhook_targets_mutates_privileged_opt_in(
+            cur_wt,
+            inc_wt,
+            &protected_ids,
+        )
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    cur_canon.keys().chain(inc_canon.keys()).any(|k| {
+        crate::commands::rbac::parse_webhook_target_secret_key(k).is_some_and(|(id, _)| {
+            protected_ids.contains(&id)
+                && inc_canon.get(k).map(|v| v.trim()).unwrap_or("") != "********"
+                && cur_canon.get(k).map(|v| v.trim()).unwrap_or("")
+                    != inc_canon.get(k).map(|v| v.trim()).unwrap_or("")
+        })
+    })
 }
 
 pub(crate) fn map_db_config_changed(

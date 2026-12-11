@@ -15,6 +15,7 @@ use crate::ConnectorError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Client;
 use soclens_core::redaction::redact_secrets;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use url::{Host, Url};
 
@@ -310,20 +311,28 @@ pub fn validate_webhook_resolved_addrs(
     Ok(addrs.to_vec())
 }
 
-/// Validate a webhook URL, resolve DNS upfront, fail closed on disallowed/IMDS/rebound IPs,
-/// and return a TLS 1.2+ `reqwest::Client` pinned to the verified socket addresses.
-pub async fn build_webhook_pinned_client(
+/// Validate a webhook URL and optional `https_proxy`, resolve any domain hostnames via
+/// `lookup_fn`, fail closed on disallowed/IMDS/rebound IPs or proxy==target host collision,
+/// and return the parsed `Url` alongside `(hostname, verified_addrs)` pairs for DNS pinning.
+///
+/// Note: when an `http://` or `socks5h://` proxy is configured, DNS resolution for the
+/// destination hostname happens at the proxy server by HTTP proxy semantics, while any
+/// domain-based proxy hostname is resolved and pinned locally here.
+pub async fn resolve_webhook_host_pins_with<F, Fut>(
     raw_url: &str,
     allow_private_network: bool,
     allow_insecure_http: bool,
-    opts: &HttpClientOptions<'_>,
-) -> Result<(Client, Url), ConnectorError> {
+    https_proxy: Option<&str>,
+    mut lookup_fn: F,
+) -> Result<(Url, Vec<(String, Vec<SocketAddr>)>), ConnectorError>
+where
+    F: FnMut(String, u16) -> Fut,
+    Fut: Future<Output = Result<Vec<SocketAddr>, std::io::Error>>,
+{
     let parsed = validate_webhook_url(raw_url, allow_private_network, allow_insecure_http)?;
-    let has_proxy = opts
-        .https_proxy
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    if let Some(proxy_raw) = opts.https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+    let mut pins: Vec<(String, Vec<SocketAddr>)> = Vec::new();
+
+    if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         if proxy_raw
             .chars()
             .any(|c| c.is_control() || c.is_ascii_whitespace())
@@ -338,6 +347,11 @@ pub async fn build_webhook_pinned_client(
         let proxy_url = Url::parse(proxy_raw).map_err(|_| {
             ConnectorError::GuardBlocked("Webhook HTTPS proxy URL is invalid.".into())
         })?;
+        if !matches!(proxy_url.scheme(), "http" | "https" | "socks5" | "socks5h") {
+            return Err(ConnectorError::GuardBlocked(
+                "Webhook HTTPS proxy URL scheme must be http, https, socks5, or socks5h.".into(),
+            ));
+        }
         let proxy_host = proxy_url.host_str().ok_or_else(|| {
             ConnectorError::GuardBlocked("Webhook HTTPS proxy URL is missing a host.".into())
         })?;
@@ -366,15 +380,23 @@ pub async fn build_webhook_pinned_client(
                 }
             }
             Some(Host::Domain(proxy_dom)) => {
-                let resolved: Vec<SocketAddr> = tokio::net::lookup_host((proxy_dom, proxy_port))
+                if let Some(Host::Domain(target_dom)) = parsed.host() {
+                    if proxy_dom.eq_ignore_ascii_case(target_dom) {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Proxy hostname cannot match webhook target hostname.".into(),
+                        ));
+                    }
+                }
+                let resolved = lookup_fn(proxy_dom.to_string(), proxy_port)
                     .await
                     .map_err(|e| {
                         ConnectorError::Http(redact_secrets(&format!(
                             "Proxy DNS resolution failed for '{proxy_dom}': {e}"
                         )))
-                    })?
-                    .collect();
-                let _ = validate_webhook_resolved_addrs(proxy_dom, &resolved, true, false)?;
+                    })?;
+                let verified_proxy =
+                    validate_webhook_resolved_addrs(proxy_dom, &resolved, true, false)?;
+                pins.push((proxy_dom.to_string(), verified_proxy));
             }
             None => {
                 return Err(ConnectorError::GuardBlocked(
@@ -382,18 +404,6 @@ pub async fn build_webhook_pinned_client(
                 ));
             }
         }
-    }
-
-    if !allow_private_network && !allow_insecure_http && !has_proxy {
-        return build_ssrf_pinned_client(
-            parsed.as_str(),
-            &HttpClientConfig {
-                verify_ssl: opts.verify_ssl,
-                ca_bundle: opts.ca_bundle_path.map(str::to_string),
-                timeout_secs: opts.timeout_secs.max(1),
-            },
-        )
-        .await;
     }
 
     let port = parsed.port_or_known_default().unwrap_or_else(|| {
@@ -404,27 +414,17 @@ pub async fn build_webhook_pinned_client(
         }
     });
     let is_http = parsed.scheme() == "http";
-    let mut builder = configure_client_builder(
-        opts.verify_ssl,
-        opts.ca_bundle_path,
-        opts.https_proxy,
-        opts.timeout_secs.max(1),
-        opts.connect_timeout_secs.max(1),
-    )?;
 
     match parsed.host() {
         Some(Host::Domain(dom)) => {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((dom, port))
-                .await
-                .map_err(|e| {
-                    ConnectorError::Http(redact_secrets(&format!(
-                        "DNS resolution failed for '{dom}': {e}"
-                    )))
-                })?
-                .collect();
+            let resolved = lookup_fn(dom.to_string(), port).await.map_err(|e| {
+                ConnectorError::Http(redact_secrets(&format!(
+                    "DNS resolution failed for '{dom}': {e}"
+                )))
+            })?;
             let verified =
                 validate_webhook_resolved_addrs(dom, &resolved, allow_private_network, is_http)?;
-            builder = builder.resolve_to_addrs(dom, &verified);
+            pins.push((dom.to_string(), verified));
         }
         Some(Host::Ipv4(v4)) => {
             let host = parsed.host_str().unwrap_or("");
@@ -449,6 +449,58 @@ pub async fn build_webhook_pinned_client(
                 "Webhook URL is missing a host.".into(),
             ));
         }
+    }
+
+    Ok((parsed, pins))
+}
+
+/// Validate a webhook URL, resolve DNS upfront, fail closed on disallowed/IMDS/rebound IPs,
+/// and return a TLS 1.2+ `reqwest::Client` pinned to the verified socket addresses.
+pub async fn build_webhook_pinned_client(
+    raw_url: &str,
+    allow_private_network: bool,
+    allow_insecure_http: bool,
+    opts: &HttpClientOptions<'_>,
+) -> Result<(Client, Url), ConnectorError> {
+    let has_proxy = opts
+        .https_proxy
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+
+    if !allow_private_network && !allow_insecure_http && !has_proxy {
+        return build_ssrf_pinned_client(
+            raw_url.trim(),
+            &HttpClientConfig {
+                verify_ssl: opts.verify_ssl,
+                ca_bundle: opts.ca_bundle_path.map(str::to_string),
+                timeout_secs: opts.timeout_secs.max(1),
+            },
+        )
+        .await;
+    }
+
+    let (parsed, pins) = resolve_webhook_host_pins_with(
+        raw_url,
+        allow_private_network,
+        allow_insecure_http,
+        opts.https_proxy,
+        |host, port| async move {
+            tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map(|iter| iter.collect())
+        },
+    )
+    .await?;
+
+    let mut builder = configure_client_builder(
+        opts.verify_ssl,
+        opts.ca_bundle_path,
+        opts.https_proxy,
+        opts.timeout_secs.max(1),
+        opts.connect_timeout_secs.max(1),
+    )?;
+    for (dom, verified) in pins {
+        builder = builder.resolve_to_addrs(&dom, &verified);
     }
 
     let client = builder

@@ -3,14 +3,15 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
+    is_caller_admin, is_secret_store_key, locked_webhook_target_ids, redacted_audit_log,
+    require_admin, resolve_verified_identity, rule_referenced_webhook_target_ids,
     webhook_target_secret_requires_admin,
 };
 use crate::commands::settings_store_guard::{
     apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_profile_map,
     effective_values_for_diff, ensure_not_system_identity, load_profile_pair_db_rows,
     map_db_config_changed, map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
-    validate_profile_security_constraints,
+    validate_profile_security_constraints, webhook_mutates_db_locked_targets,
 };
 use crate::commands::webhooks::{
     WebhookTargetInput, WebhookTargetSecretInput, WebhookTargetSummary,
@@ -26,8 +27,53 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
 use soclens_secrets::legacy_settings::save_original_settings_store;
+use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
+use zeroize::Zeroize;
+
+struct ZeroizeWebhookTargets(Vec<WebhookTargetInput>);
+
+impl Drop for ZeroizeWebhookTargets {
+    fn drop(&mut self) {
+        for t in &mut self.0 {
+            t.url.zeroize();
+        }
+    }
+}
+
+struct ZeroizeWebhookSecretMap(Option<HashMap<String, WebhookTargetSecretInput>>);
+
+impl Drop for ZeroizeWebhookSecretMap {
+    fn drop(&mut self) {
+        if let Some(ref mut map) = self.0 {
+            for sec in map.values_mut() {
+                if let Some(ref mut v) = sec.auth_token {
+                    v.zeroize();
+                }
+                if let Some(ref mut v) = sec.password {
+                    v.zeroize();
+                }
+                if let Some(ref mut v) = sec.signing_secret {
+                    v.zeroize();
+                }
+                if let Some(ref mut v) = sec.signed_url {
+                    v.zeroize();
+                }
+            }
+        }
+    }
+}
+
+struct ZeroizeVaultSecretsMap(HashMap<String, String>);
+
+impl Drop for ZeroizeVaultSecretsMap {
+    fn drop(&mut self) {
+        for v in self.0.values_mut() {
+            v.zeroize();
+        }
+    }
+}
 
 fn cf(settings: &ConnectorSettings, key: &str) -> String {
     settings
@@ -125,6 +171,8 @@ pub async fn save_webhook_targets_inner(
     target_secrets: Option<HashMap<String, WebhookTargetSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    let targets = ZeroizeWebhookTargets(targets);
+    let target_secrets = ZeroizeWebhookSecretMap(target_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
@@ -163,10 +211,34 @@ pub async fn save_webhook_targets_inner(
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
+    let mut protected_ids = locked_webhook_target_ids(&current_db_rows);
+    protected_ids.extend(locked_webhook_target_ids(&db_rows));
+    for rules_raw in [
+        existing_profile
+            .get("webhook_rules_json")
+            .map(String::as_str),
+        active_profile_map
+            .get("webhook_rules_json")
+            .map(String::as_str),
+        runtime_settings
+            .custom_fields
+            .get("webhook_rules_json")
+            .map(String::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        protected_ids.extend(rule_referenced_webhook_target_ids(rules_raw));
+    }
+    for row in current_db_rows.iter().chain(db_rows.iter()) {
+        if row.key.trim().eq_ignore_ascii_case("webhook_rules_json") {
+            protected_ids.extend(rule_referenced_webhook_target_ids(&row.value_text));
+        }
+    }
 
-    let mut metas = Vec::with_capacity(targets.len());
+    let mut metas = Vec::with_capacity(targets.0.len());
     let mut secret_url_updates: HashMap<String, String> = HashMap::new();
-    for t in &targets {
+    for t in &targets.0 {
         let id_clean =
             validate_webhook_target_slug(&t.id).map_err(|e| format!("Validation error: {e}"))?;
         let kind = WebhookTargetKind::from_str_strict(&t.kind)
@@ -232,26 +304,34 @@ pub async fn save_webhook_targets_inner(
         validate_webhook_targets_json(&serialized).map_err(|e| format!("Validation error: {e}"))?;
     let valid_ids: HashSet<String> = validated.iter().map(|m| m.id.clone()).collect();
     if !is_admin {
-        if let Some(prev_raw) = existing_profile.get("webhook_targets_json") {
-            let prev_targets = validate_webhook_targets_json(prev_raw).unwrap_or_default();
-            if prev_targets.iter().any(|b| {
-                (b.allow_private_network || b.allow_insecure_http)
-                    && !validated.iter().any(|t| t == b)
-            }) {
-                let msg = "Permission denied: administrator role is required to modify or delete webhook targets with allow_private_network or allow_insecure_http.".to_string();
-                let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
-                    &redacted_audit_log(
-                        &actor,
-                        "save_webhook_targets",
-                        "webhook_targets_json",
-                        "denied",
-                        &msg,
-                    ),
-                )
-                .await;
-                return Err(msg);
-            }
+        let baseline_raw = existing_profile
+            .get("webhook_targets_json")
+            .map(String::as_str)
+            .unwrap_or("");
+        let prev_targets = validate_webhook_targets_json(baseline_raw).unwrap_or_default();
+        let is_prot = |m: &WebhookTargetMeta| {
+            m.allow_private_network || m.allow_insecure_http || protected_ids.contains(&m.id)
+        };
+        if prev_targets
+            .iter()
+            .any(|b| is_prot(b) && !validated.iter().any(|t| t == b))
+            || validated
+                .iter()
+                .any(|t| is_prot(t) && !prev_targets.iter().any(|b| b == t))
+        {
+            let msg = "Permission denied: administrator role is required to modify or delete privileged or rule-referenced webhook targets.".to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "save_webhook_targets",
+                    "webhook_targets_json",
+                    "denied",
+                    &msg,
+                ),
+            )
+            .await;
+            return Err(msg);
         }
     }
     let canonical_json = if validated.is_empty() {
@@ -288,9 +368,9 @@ pub async fn save_webhook_targets_inner(
         }
     }
 
-    if let Some(sec_map) = target_secrets {
+    if let Some(ref sec_map) = target_secrets.0 {
         for (raw_id, sec_in) in sec_map {
-            let id = validate_webhook_target_slug(&raw_id)
+            let id = validate_webhook_target_slug(raw_id)
                 .map_err(|e| format!("Validation error: {e}"))?;
             if !valid_ids.contains(&id) {
                 return Err(format!(
@@ -299,8 +379,11 @@ pub async fn save_webhook_targets_inner(
                 ));
             }
             let meta = validated.iter().find(|m| m.id == id);
-            if meta.is_some_and(|m| m.allow_private_network || m.allow_insecure_http) && !is_admin {
-                let msg = "Permission denied: administrator role is required to modify secrets of privileged webhook targets.".to_string();
+            if !is_admin
+                && (meta.is_some_and(|m| m.allow_private_network || m.allow_insecure_http)
+                    || protected_ids.contains(&id))
+            {
+                let msg = "Permission denied: administrator role is required to modify secrets of privileged or rule-referenced webhook targets.".to_string();
                 let _ = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(&actor, "save_webhook_targets", &id, "denied", &msg),
@@ -395,10 +478,22 @@ pub async fn save_webhook_targets_inner(
         .map(String::as_str)
         .unwrap_or("");
     let clears_privileged_target_secret = !is_admin
-        && effective_cleared
-            .iter()
-            .any(|k| webhook_target_secret_requires_admin(baseline_wt, incoming_wt, k));
+        && effective_cleared.iter().any(|k| {
+            webhook_target_secret_requires_admin(baseline_wt, incoming_wt, &protected_ids, k)
+        });
     if clears_privileged_target_secret
+        || webhook_mutates_db_locked_targets(
+            &existing_profile,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+        )
+        || webhook_mutates_db_locked_targets(
+            &active_profile_map,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+        )
         || map_privileged_differs(&existing_profile, &candidate)
         || map_privileged_differs(&active_profile_map, &candidate)
         || map_privileged_differs(&before_effective, &after_effective)
@@ -414,6 +509,7 @@ pub async fn save_webhook_targets_inner(
         &db_rows,
         &effective_cleared,
         db_changed,
+        target_profile != active_profile_name,
         persist_settings_file,
     )
     .await?;
@@ -538,6 +634,7 @@ pub async fn save_notification_rules_inner(
         &db_rows,
         &effective_cleared,
         db_changed,
+        target_profile != active_profile_name,
         persist_settings_file,
     )
     .await?;
@@ -589,6 +686,7 @@ fn build_candidate_profile(
     (candidate, effective_cleared)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn commit_profile_candidate(
     state: &AppState,
     target_profile: &str,
@@ -596,6 +694,7 @@ async fn commit_profile_candidate(
     db_rows: &[soclens_storage::admin_settings_repo::AdminControlledSettingRow],
     effective_cleared: &[String],
     db_changed: bool,
+    clear_pam_first: bool,
     persist_settings_file: bool,
 ) -> Result<(), String> {
     let (active_map, new_summary) = {
@@ -621,13 +720,42 @@ async fn commit_profile_candidate(
     for cleared in effective_cleared {
         state.remove_pam_secret_key(cleared);
     }
+    let has_cleared_secrets = effective_cleared.iter().any(|k| is_secret_store_key(k));
+    let vault_path = state.workspace_dir.join("vault.enc.json");
+    if has_cleared_secrets && vault_path.is_file() {
+        if let Some(pass) = state.vault_master_key_for_read() {
+            if let Ok(raw_vault) = load_encrypted_secrets(&vault_path, &pass, "ws_default") {
+                let mut vault_map = ZeroizeVaultSecretsMap(raw_vault);
+                let cleared_lc: HashSet<String> = effective_cleared
+                    .iter()
+                    .map(|k| k.trim().to_ascii_lowercase())
+                    .collect();
+                let before_len = vault_map.0.len();
+                let mut removed_vals = Vec::new();
+                vault_map.0.retain(|k, v| {
+                    if cleared_lc.contains(&k.trim().to_ascii_lowercase()) {
+                        removed_vals.push(std::mem::take(v));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for mut rv in removed_vals {
+                    rv.zeroize();
+                }
+                if vault_map.0.len() != before_len {
+                    let _ = save_encrypted_secrets(&vault_path, &pass, "ws_default", &vault_map.0);
+                }
+            }
+        }
+    }
     apply_profile_runtime_and_sync(
         state,
         &active_map,
         db_rows,
         effective_cleared,
         db_changed,
-        false,
+        clear_pam_first,
     )
     .await
 }

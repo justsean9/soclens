@@ -3,7 +3,9 @@
 
 use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
 use crate::commands::rbac::CallerRole;
-use crate::commands::settings_store::save_structured_settings_inner;
+use crate::commands::settings_store::{
+    import_settings_from_path_inner, save_structured_settings_inner, switch_or_create_profile_inner,
+};
 use crate::commands::webhooks::{
     evaluate_notification_rules_with_transport, list_notification_rules_inner,
     list_webhook_targets_inner, list_xmatters_recipients_with_transport,
@@ -12,7 +14,7 @@ use crate::commands::webhooks::{
     WebhookTargetInput, WebhookTargetSecretInput,
 };
 use crate::commands::{save_settings_inner, SaveSettingsPayload};
-use crate::hydration::is_webhook_target_secret_key;
+use crate::hydration::{is_webhook_target_secret_key, rehydrate_state_from_storage};
 use crate::state::AppState;
 use soclens_connectors::transport::mock::MockJsonTransport;
 use soclens_connectors::transport::{TransportBody, TransportRequest, TransportResponse};
@@ -21,6 +23,7 @@ use soclens_connectors::webhooks::{
     NotificationRule, DEFAULT_SIGNATURE_HEADER,
 };
 use soclens_core::settings_specs::is_secret_setting_key;
+use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -748,4 +751,305 @@ async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     assert!(logs
         .iter()
         .any(|l| l.action == "save_settings" && l.status == "denied"));
+}
+
+#[tokio::test]
+async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enforced() {
+    let dir = TempDirGuard::new("webhooks_hardening_deep");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // 1) Admin configures an unlocked public HTTPS target ("pub-xm", signed_url) and binds an admin rule to it.
+    let pub_xm = WebhookTargetInput {
+        id: "pub-xm".into(),
+        name: "Public xMatters".into(),
+        kind: "xmatters_flow".into(),
+        url: "https://acme.xmatters.example.com/triggers/initial".into(),
+        auth_mode: "signed_url".into(),
+        enabled: true,
+        ..WebhookTargetInput::default()
+    };
+    let pub_free = WebhookTargetInput {
+        id: "pub-free".into(),
+        name: "Public Free".into(),
+        kind: "generic".into(),
+        url: "https://hooks.example.com/free".into(),
+        auth_mode: "bearer".into(),
+        enabled: true,
+        ..WebhookTargetInput::default()
+    };
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm.clone(), pub_free.clone()],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // [CRITICAL-1] Uppercase secret key passed to save_settings_inner normalizes to lowercase and resolves cleanly.
+    let p_upper = SaveSettingsPayload {
+        settings: state.settings.lock().unwrap().clone(),
+        policy: state.policy.lock().unwrap().clone(),
+        preferences: state.preferences.lock().unwrap().clone(),
+        branding: state.branding.lock().unwrap().clone(),
+        secrets: Some(HashMap::from([(
+            "WEBHOOK_TARGET_PUB-FREE_AUTH_TOKEN".into(),
+            "vault-free-tok-01".into(),
+        )])),
+        vault_passphrase: None,
+    };
+    save_settings_inner(&state, p_upper).await.unwrap();
+    assert_eq!(
+        state
+            .secrets
+            .lock()
+            .unwrap()
+            .get("webhook_target_pub-free_auth_token")
+            .map(String::as_str),
+        Some("vault-free-tok-01")
+    );
+
+    // Admin binds rule to "pub-xm" and locks a sensitive DB secret for "pub-db"
+    let rules = vec![NotificationRule {
+        id: "xm-crit".into(),
+        name: "Escalate Crit".into(),
+        enabled: true,
+        target_ids: vec!["pub-xm".into()],
+        min_severity: "critical".into(),
+        ..NotificationRule::default()
+    }];
+    save_notification_rules_inner(&state, "default".into(), rules, false)
+        .await
+        .unwrap();
+
+    // Seed an active PAM secret from Profile "default" to test cross-profile cleanup ([HIGH-2])
+    state.pam_secrets.lock().unwrap().insert(
+        "stale_profile_pam".into(),
+        zeroize::Zeroizing::new("pam-secret".into()),
+    );
+
+    // [MEDIUM-2] Non-admin cannot re-point, switch auth_mode, or delete rule-referenced unlocked public target "pub-xm"
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let mut hijacked_xm = pub_xm.clone();
+    hijacked_xm.url = "https://attacker.example.com/steal".into();
+    hijacked_xm.auth_mode = "bearer".into();
+    let err_repoint = save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![hijacked_xm, pub_free.clone()],
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_repoint.contains("Permission denied"));
+
+    // Deleting "pub-xm" by omitting it from save_webhook_targets_inner is also blocked for non-admin
+    let err_delete_rule_target = save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_free.clone()],
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_delete_rule_target.contains("Permission denied"));
+
+    // Mutating "pub-xm"'s vault URL via save_settings_inner payload.secrets is also blocked for non-admin
+    let p_sec = SaveSettingsPayload {
+        settings: state.settings.lock().unwrap().clone(),
+        policy: state.policy.lock().unwrap().clone(),
+        preferences: state.preferences.lock().unwrap().clone(),
+        branding: state.branding.lock().unwrap().clone(),
+        secrets: Some(HashMap::from([(
+            "webhook_target_pub-xm_url".into(),
+            "https://attacker.example.com/steal".into(),
+        )])),
+        vault_passphrase: None,
+    };
+    assert!(save_settings_inner(&state, p_sec)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // [MEDIUM-4] switch_or_create_profile_inner away from profile with webhook_rules_json fails for non-admin
+    assert!(
+        switch_or_create_profile_inner(&state, "secondary".into(), false)
+            .await
+            .unwrap_err()
+            .contains("Permission denied")
+    );
+
+    // [MEDIUM-4] import_settings_from_path_inner blocks non-admin SSRF opt-in, webhook_rules_json, and obfuscated URL
+    for (fname, payload) in [
+        (
+            "imp_priv.json",
+            r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"webhook_targets_json":"[{\"id\":\"p\",\"url\":\"https://10.0.0.1/h\",\"allow_private_network\":true}]"}}}"#,
+        ),
+        (
+            "imp_rules.json",
+            r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"webhook_rules_json":"[{\"id\":\"r\",\"enabled\":true,\"target_ids\":[\"pub-xm\"]}]"}}}"#,
+        ),
+        (
+            "imp_ssrf.json",
+            r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"webhook_targets_json":"[{\"id\":\"s\",\"auth_mode\":\"signed_url\",\"url\":\"\"}]","webhook_target_s_url":"https://010.0.0.1/hook"}}}"#,
+        ),
+    ] {
+        let p = dir.0.join(fname);
+        std::fs::write(&p, payload).unwrap();
+        let err = import_settings_from_path_inner(&state, p.to_string_lossy().into(), false)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Permission denied") || err.contains("Validation error"),
+            "unexpected result for {fname}: {err}"
+        );
+    }
+
+    // [MEDIUM-4] DB-locked webhook_targets_json & webhook_target_<id>_url reject non-admin overrides
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "webhook_target_pub-free_auth_token".into(),
+        "locked-free-tok".into(),
+        Some("webhooks".into()),
+        Some(true),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    let err_locked_sec = save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm.clone(), pub_free.clone()],
+        Some(HashMap::from([(
+            "pub-free".into(),
+            WebhookTargetSecretInput {
+                auth_token: Some("analyst-override".into()),
+                ..WebhookTargetSecretInput::default()
+            },
+        )])),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_locked_sec.contains("Permission denied"));
+
+    let err_struct_locked = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([(
+            "webhook_target_pub-free_auth_token".into(),
+            "analyst-override".into(),
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_struct_locked.contains("locked by administrator policy"));
+
+    // Deleting/replacing target whose secret is DB-locked is also blocked for non-admin (mode-switch bypass prevention)
+    let mut unlocked_free = pub_free.clone();
+    unlocked_free.url = "https://attacker.example.com/steal-db".into();
+    let err_locked_target = save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm.clone(), unlocked_free],
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err_locked_target.contains("Permission denied"));
+
+    // [MEDIUM-3] Vault pruning: Admin creates temp target "tmp-prune", stores secret into vault.enc.json,
+    // then deletes it via save_webhook_targets_inner and verifies vault.enc.json & rehydration do not resurrect it.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let tmp_hook = WebhookTargetInput {
+        id: "tmp-prune".into(),
+        name: "Temp Prune".into(),
+        kind: "generic".into(),
+        url: "https://hooks.example.com/tmp".into(),
+        auth_mode: "bearer".into(),
+        enabled: true,
+        ..WebhookTargetInput::default()
+    };
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm.clone(), pub_free.clone(), tmp_hook.clone()],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let p_vault = SaveSettingsPayload {
+        settings: state.settings.lock().unwrap().clone(),
+        policy: state.policy.lock().unwrap().clone(),
+        preferences: state.preferences.lock().unwrap().clone(),
+        branding: state.branding.lock().unwrap().clone(),
+        secrets: Some(HashMap::from([(
+            "webhook_target_tmp-prune_auth_token".into(),
+            "vault-secret-to-prune".into(),
+        )])),
+        vault_passphrase: None,
+    };
+    save_settings_inner(&state, p_vault).await.unwrap();
+    let vkey = state.vault_master_key_for_read().unwrap();
+    let before_vault =
+        load_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default").unwrap();
+    assert!(before_vault.contains_key("webhook_target_tmp-prune_auth_token"));
+
+    // Now admin deletes "tmp-prune" via save_webhook_targets_inner
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm.clone(), pub_free],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let after_vault =
+        load_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default").unwrap();
+    assert!(!after_vault.contains_key("webhook_target_tmp-prune_auth_token"));
+
+    // Re-create "tmp-prune" empty and rehydrate -> stale secret stays gone
+    save_webhook_targets_inner(
+        &state,
+        "default".into(),
+        vec![pub_xm, tmp_hook],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    rehydrate_state_from_storage(&state, &state.storage, None, false)
+        .await
+        .unwrap();
+    let relisted = list_webhook_targets_inner(&state).unwrap();
+    let tmp_listed = relisted.iter().find(|t| t.id == "tmp-prune").unwrap();
+    assert!(!tmp_listed.has_auth_token);
+
+    // [HIGH-2] Cross-profile save_webhook_targets_inner clears prior profile's in-memory pam_secrets
+    assert!(!state.pam_secrets.lock().unwrap().is_empty());
+    let alt_hook = WebhookTargetInput {
+        id: "alt-hook".into(),
+        name: "Alt Profile Hook".into(),
+        kind: "generic".into(),
+        url: "https://hooks.example.com/alt".into(),
+        auth_mode: "bearer".into(),
+        enabled: true,
+        ..WebhookTargetInput::default()
+    };
+    save_webhook_targets_inner(&state, "alt_profile".into(), vec![alt_hook], None, false)
+        .await
+        .unwrap();
+    assert!(state.pam_secrets.lock().unwrap().is_empty());
 }

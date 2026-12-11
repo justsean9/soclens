@@ -77,6 +77,9 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "evaluate_notification_rules",
     "save_webhook_targets",
     "save_notification_rules",
+    "page_on_call_xmatters",
+    "xmatters_add_timeline_entry",
+    "xmatters_writeback_closeout",
 ];
 
 const GRAFANA_MUTATING_VERB_TOKENS: &[&str] = &[
@@ -470,6 +473,9 @@ mod tests {
             "webhook_forward",
             "webhooks_broadcast",
             "xm_fire",
+            "page_on_call_xmatters",
+            "xmatters_add_timeline_entry",
+            "xmatters_writeback_closeout",
         ] {
             assert!(
                 is_forbidden_mutating_method(mutating),

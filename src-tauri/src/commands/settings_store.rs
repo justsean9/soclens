@@ -15,7 +15,7 @@ pub(crate) use crate::commands::settings_store_guard::{
     canonicalize_incoming_updates, canonicalize_profile_map, effective_values_for_diff,
     ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
     map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
-    validate_profile_security_constraints,
+    validate_profile_security_constraints, webhook_mutates_db_locked_targets,
 };
 use crate::hydration::build_sanitized_settings;
 use crate::state::AppState;
@@ -259,9 +259,36 @@ pub async fn save_structured_settings_inner(
     } else {
         canonical_webhook_targets.as_deref().unwrap_or(baseline_wt)
     };
+    let mut protected_target_ids =
+        crate::commands::rbac::locked_webhook_target_ids(&current_db_rows);
+    protected_target_ids.extend(crate::commands::rbac::locked_webhook_target_ids(&db_rows));
+    for rules_raw in [
+        runtime_baseline
+            .get("webhook_rules_json")
+            .map(String::as_str),
+        canonical_webhook_rules.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        protected_target_ids.extend(crate::commands::rbac::rule_referenced_webhook_target_ids(
+            rules_raw,
+        ));
+    }
+    for row in current_db_rows.iter().chain(db_rows.iter()) {
+        if row.key.trim().eq_ignore_ascii_case("webhook_rules_json") {
+            protected_target_ids.extend(crate::commands::rbac::rule_referenced_webhook_target_ids(
+                &row.value_text,
+            ));
+        }
+    }
     for k in &canon_clear {
-        if crate::commands::rbac::webhook_target_secret_requires_admin(baseline_wt, incoming_wt, k)
-        {
+        if crate::commands::rbac::webhook_target_secret_requires_admin(
+            baseline_wt,
+            incoming_wt,
+            &protected_target_ids,
+            k,
+        ) {
             direct_priv_mutation = true;
         }
     }
@@ -335,6 +362,18 @@ pub async fn save_structured_settings_inner(
     let after_effective = effective_values_for_diff(&candidate, &db_rows);
 
     let mutates_privileged = direct_priv_mutation
+        || webhook_mutates_db_locked_targets(
+            &existing_profile,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+        )
+        || webhook_mutates_db_locked_targets(
+            &active_profile_map,
+            &candidate,
+            &current_db_rows,
+            &db_rows,
+        )
         || map_privileged_differs(&existing_profile, &candidate)
         || map_privileged_differs(&active_profile_map, &candidate)
         || map_privileged_differs(&before_effective, &after_effective);
@@ -373,7 +412,7 @@ pub async fn save_structured_settings_inner(
         &db_rows,
         &effective_cleared,
         db_keys_changed,
-        false,
+        target_profile != active_profile_name,
     )
     .await?;
 
@@ -442,7 +481,8 @@ pub async fn switch_or_create_profile_inner(
     let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
     let after_effective = effective_values_for_diff(&target_map, &db_rows);
 
-    if map_privileged_differs(&current_map, &target_map)
+    if webhook_mutates_db_locked_targets(&current_map, &target_map, &current_db_rows, &db_rows)
+        || map_privileged_differs(&current_map, &target_map)
         || map_privileged_differs(&before_effective, &after_effective)
     {
         let _ = require_admin(state, "switch_or_create_profile").await?;
@@ -567,7 +607,8 @@ pub async fn import_settings_from_path_inner(
         .await
         .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
         let prof_effective = effective_values_for_diff(prof_map, &prof_rows);
-        if map_privileged_differs(&current_map, prof_map)
+        if webhook_mutates_db_locked_targets(&current_map, prof_map, &current_db_rows, &prof_rows)
+            || map_privileged_differs(&current_map, prof_map)
             || map_privileged_differs(&before_effective, &prof_effective)
         {
             import_mutates_privileged = true;
@@ -617,7 +658,7 @@ pub async fn import_settings_from_path_inner(
         &db_rows,
         &[],
         map_db_config_changed(&current_map, &active_map),
-        false,
+        active_profile != current_profile_name,
     )
     .await?;
 

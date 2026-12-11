@@ -108,6 +108,13 @@ pub fn validate_notification_rules_json(
         } else {
             r.name = r.name.trim().chars().take(120).collect();
         }
+        if !r.min_severity.trim().is_empty() && severity_rank(&r.min_severity) == 0 {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Unsupported notification rule min_severity '{}' in rule '{}'.",
+                redact_secrets(r.min_severity.trim()),
+                r.id
+            )));
+        }
         let mut clean_targets = Vec::new();
         for tid in &r.target_ids {
             let slug = validate_webhook_target_slug(tid)?;
@@ -221,7 +228,7 @@ fn rule_matches_context(rule: &NotificationRule, ctx: &NotificationContext) -> b
     }
     if !rule.min_severity.trim().is_empty() {
         let required = severity_rank(&rule.min_severity);
-        if required > 0 && severity_rank(&ctx.severity) < required {
+        if required == 0 || severity_rank(&ctx.severity) < required {
             return false;
         }
     }

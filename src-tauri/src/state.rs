@@ -368,6 +368,16 @@ pub fn apply_profile_to_runtime(
         if spec.secret || DEDICATED_RUNTIME_KEYS.contains(&spec.key) {
             continue;
         }
+        if spec.key == "db_backend" {
+            if let Some(val) = get(spec.key) {
+                settings
+                    .custom_fields
+                    .insert(spec.key.to_string(), val.to_string());
+            } else if cleared_set.contains(spec.key) {
+                settings.custom_fields.remove(spec.key);
+            }
+            continue;
+        }
         if let Some(val) = get(spec.key) {
             settings
                 .custom_fields
@@ -395,10 +405,11 @@ pub fn apply_profile_to_runtime(
             settings.custom_fields.remove(extra_key);
         }
     }
-    // Never retain credential-bearing DSN or secret-store keys in custom_fields.
-    settings
-        .custom_fields
-        .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
+    // Never retain credential-bearing DSN, secret-store, or dedicated struct/pref shadow keys in custom_fields.
+    settings.custom_fields.retain(|k, _| {
+        !crate::commands::rbac::is_secret_store_key(k)
+            && !crate::commands::rbac::is_dedicated_struct_or_pref_key(k)
+    });
 
     prefs.timezone = get("soclens_timezone")
         .unwrap_or("America/New_York")

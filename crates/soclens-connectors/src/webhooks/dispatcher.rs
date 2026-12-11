@@ -69,12 +69,39 @@ impl WebhookDispatcher {
                 owned_url_secrets.push(target.url.trim().to_string());
                 owned_url_secrets.push(redact_secrets(target.url.trim()));
             }
-            if let Some(u) = parsed_url {
+            let raw_parsed = parsed_url
+                .is_none()
+                .then(|| Url::parse(target.url.trim()).ok())
+                .flatten();
+            for u in parsed_url.into_iter().chain(raw_parsed.as_ref()) {
                 owned_url_secrets.push(u.as_str().to_string());
                 owned_url_secrets.push(redact_secrets(u.as_str()));
+                if u.path().len() > 1 {
+                    owned_url_secrets.push(u.path().to_string());
+                    owned_url_secrets.push(redact_secrets(u.path()));
+                }
                 if let Some(q) = u.query() {
                     if !q.is_empty() {
                         owned_url_secrets.push(q.to_string());
+                        owned_url_secrets.push(redact_secrets(q));
+                        for raw_pair in q.split('&') {
+                            if !raw_pair.is_empty() {
+                                owned_url_secrets.push(raw_pair.to_string());
+                                if let Some((_, rv)) = raw_pair.split_once('=') {
+                                    if rv.len() >= 6 {
+                                        owned_url_secrets.push(rv.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        for (k, v) in u.query_pairs() {
+                            if !k.is_empty() && !v.is_empty() {
+                                owned_url_secrets.push(format!("{k}={v}"));
+                            }
+                            if v.len() >= 6 {
+                                owned_url_secrets.push(v.into_owned());
+                            }
+                        }
                     }
                 }
             }
