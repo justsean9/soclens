@@ -686,6 +686,25 @@ async fn strict_openai_base_url_validation_discovery_isolation_and_debug_redacti
         .unwrap_or_default()
         .contains("Refused to probe untrusted Ollama base_url origin"));
 
+    // Unrecognized explicit provider fails closed with zero network egress instead of fanning out to all providers.
+    let unknown_prov = discover_ai_models(
+        &settings,
+        &secrets,
+        Some("unknown_vendor"),
+        Some("https://evil.example.com/v1"),
+        true,
+    )
+    .await;
+    let unknown_entries = unknown_prov["providers"].as_array().unwrap();
+    assert_eq!(unknown_entries.len(), 1);
+    assert_eq!(unknown_entries[0]["provider"], json!("unknown_vendor"));
+    assert_eq!(unknown_entries[0]["configured"], json!(false));
+    assert_eq!(unknown_entries[0]["ok"], json!(false));
+    assert!(unknown_entries[0]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Unsupported AI provider"));
+
     // Empty llm_provider normalizes to "ollama" in can_attach_provider_key.
     let empty_prov_settings = ConnectorSettings {
         llm_provider: String::new(),

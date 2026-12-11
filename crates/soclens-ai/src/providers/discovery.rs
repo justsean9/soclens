@@ -162,18 +162,25 @@ pub async fn discover_ai_models(
         provider_defaults.insert((*prov).to_string(), serde_json::Value::String(def_m));
     }
 
-    let targets: Vec<&str> = match selected.as_deref() {
-        Some(sel) if ALL_PROVIDERS.contains(&sel) => vec![ALL_PROVIDERS
-            .iter()
-            .copied()
-            .find(|p| *p == sel)
-            .unwrap_or("ollama")],
-        None if custom_base.is_some() => vec![ALL_PROVIDERS
-            .iter()
-            .copied()
-            .find(|p| *p == default_provider.as_str())
-            .unwrap_or("ollama")],
-        _ => ALL_PROVIDERS.to_vec(),
+    let (targets, unknown_provider): (Vec<&str>, Option<&str>) = match selected.as_deref() {
+        Some(sel) if ALL_PROVIDERS.contains(&sel) => (
+            vec![ALL_PROVIDERS
+                .iter()
+                .copied()
+                .find(|p| *p == sel)
+                .unwrap_or("ollama")],
+            None,
+        ),
+        Some(unknown) => (Vec::new(), Some(unknown)),
+        None if custom_base.is_some() => (
+            vec![ALL_PROVIDERS
+                .iter()
+                .copied()
+                .find(|p| *p == default_provider.as_str())
+                .unwrap_or("ollama")],
+            None,
+        ),
+        None => (ALL_PROVIDERS.to_vec(), None),
     };
 
     let verify_ssl = settings
@@ -197,7 +204,7 @@ pub async fn discover_ai_models(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
 
-    let client = if probe {
+    let client = if probe && !targets.is_empty() {
         build_http_client_with_options(&HttpClientOptions {
             verify_ssl,
             ca_bundle_path: ca_bundle,
@@ -211,6 +218,17 @@ pub async fn discover_ai_models(
     };
 
     let mut providers_out = Vec::new();
+    if let Some(unknown) = unknown_provider {
+        let safe_unknown = redact_secrets(unknown);
+        providers_out.push(serde_json::json!({
+            "provider": safe_unknown,
+            "configured": false,
+            "ok": false,
+            "models": Vec::<String>::new(),
+            "base_url": "",
+            "error": format!("Unsupported AI provider: {safe_unknown}"),
+        }));
+    }
     for prov in targets {
         let curated: Vec<String> = curated_models_for_provider(prov)
             .into_iter()

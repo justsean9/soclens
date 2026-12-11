@@ -74,12 +74,16 @@ fn is_sensitive_json_key(key: &str) -> bool {
             | "xrftoken"
             | "xgoogapikey"
             | "xapikey"
+            | "xapikeys"
             | "xvaulttoken"
             | "authkey"
             | "xauthtoken"
             | "secret"
             | "token"
     ) || norm.ends_with("apikey")
+        || norm.ends_with("accesskey")
+        || norm.ends_with("authkey")
+        || norm.ends_with("passphrase")
         || norm.ends_with("secret")
         || norm.ends_with("password")
         || norm.ends_with("passwd")

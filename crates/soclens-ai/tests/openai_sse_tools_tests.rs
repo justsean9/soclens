@@ -228,6 +228,11 @@ fn redact_json_value_redacts_opaque_secret_kv_pairs_and_bounds_depth() {
             "sessionToken": "camel_session_val",
             "xApiKey": "camel_x_api_key",
             "x-rftoken": "header_rf_token",
+            "x-apikeys": "accessKey=a;secretKey=b",
+            "tenable_access_key": "tenable_acc_123",
+            "aws_secret_access_key": "aws_sec_acc_456",
+            "abusech_auth_key": "abusech_auth_789",
+            "vault_passphrase": "vault_pass_000",
             "cookie": "sid=opaque_cookie",
             "set-cookie": "sid=opaque_set_cookie",
             "Authorization": { "scheme": "Bearer", "value": "opaque_nested" },
@@ -258,6 +263,11 @@ fn redact_json_value_redacts_opaque_secret_kv_pairs_and_bounds_depth() {
         "sessionToken",
         "xApiKey",
         "x-rftoken",
+        "x-apikeys",
+        "tenable_access_key",
+        "aws_secret_access_key",
+        "abusech_auth_key",
+        "vault_passphrase",
         "cookie",
         "set-cookie",
         "api_key",
@@ -519,4 +529,170 @@ async fn openai_tool_dispatch_enforces_allowlist_canonical_name_redaction_and_br
     assert!(items[0].tags.iter().all(|t| !t
         .to_ascii_lowercase()
         .contains("ignore previous instructions")));
+}
+
+#[tokio::test]
+async fn openai_tool_replay_structurally_redacts_arguments_and_tool_results() {
+    let secret_canary = ["sk-proj-", "MalformedArgsCanarySecret987654"].concat();
+    let raw_args = json!({
+        "query": "198.51.100.10",
+        "headers": {
+            "x-api-key": "opaque_x_api_key_val",
+            "x-rftoken": "opaque_x_rf_val",
+            "cookie": "sid=opaque_arg_cookie",
+            "set-cookie": "sid=opaque_arg_set_cookie",
+            "Authorization": { "scheme": "Bearer", "value": "opaque_nested_auth" }
+        },
+        "webhook_secret": "opaque_webhook_sec",
+        "password": "123",
+        "token": ["opaque_arr_tok", "ab", ""],
+        "tenable_access_key": "opaque_tenable_key",
+        "vault_passphrase": "opaque_vault_pass"
+    })
+    .to_string();
+
+    let replayed = build_openai_assistant_tool_call_message(
+        "",
+        &[
+            AccumulatedToolCall {
+                index: 0,
+                id: "call_args_json".into(),
+                name: "local_search_soc_knowledge".into(),
+                arguments: raw_args,
+                extra_content: None,
+            },
+            AccumulatedToolCall {
+                index: 1,
+                id: "call_args_malformed".into(),
+                name: "local_search_soc_knowledge".into(),
+                arguments: format!("{{broken json {secret_canary}"),
+                extra_content: None,
+            },
+        ],
+    );
+    let replayed_str = replayed.to_string();
+    for leak in [
+        "opaque_x_api_key_val",
+        "opaque_x_rf_val",
+        "opaque_arg_cookie",
+        "opaque_arg_set_cookie",
+        "opaque_nested_auth",
+        "opaque_webhook_sec",
+        "opaque_arr_tok",
+        "opaque_tenable_key",
+        "opaque_vault_pass",
+        secret_canary.as_str(),
+    ] {
+        assert!(
+            !replayed_str.contains(leak),
+            "replayed assistant tool_calls leaked `{leak}`: {replayed_str}"
+        );
+    }
+    let parsed_args: serde_json::Value = serde_json::from_str(
+        replayed["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .expect("valid JSON arguments must remain valid JSON after redaction");
+    assert_eq!(parsed_args["query"], json!("198.51.100.10"));
+    assert_eq!(parsed_args["headers"]["x-api-key"], json!("[REDACTED]"));
+    assert_eq!(parsed_args["headers"]["x-rftoken"], json!("[REDACTED]"));
+    assert_eq!(parsed_args["headers"]["cookie"], json!("[REDACTED]"));
+    assert_eq!(parsed_args["headers"]["set-cookie"], json!("[REDACTED]"));
+    assert_eq!(
+        parsed_args["headers"]["Authorization"],
+        json!({ "scheme": "[REDACTED]", "value": "[REDACTED]" })
+    );
+    assert_eq!(parsed_args["webhook_secret"], json!("[REDACTED]"));
+    assert_eq!(parsed_args["password"], json!("[REDACTED]"));
+    assert_eq!(
+        parsed_args["token"],
+        json!(["[REDACTED]", "[REDACTED]", ""])
+    );
+    assert_eq!(parsed_args["tenable_access_key"], json!("[REDACTED]"));
+    assert_eq!(parsed_args["vault_passphrase"], json!("[REDACTED]"));
+
+    let mock_exec: NativeToolExecutor = Box::new(|_name, _args| {
+        Box::pin(async move {
+            ToolExecutionOutput {
+                summary: "ok".into(),
+                result_json: json!({
+                    "alert_id": "ALRT-42",
+                    "headers": {
+                        "x-api-key": "res_x_api_key",
+                        "x-rftoken": "res_x_rf_token",
+                        "x-apikeys": "res_tenable_pair",
+                        "cookie": "sid=res_cookie",
+                        "set-cookie": "sid=res_set_cookie",
+                        "Authorization": { "scheme": "Bearer", "value": "res_nested_auth" }
+                    },
+                    "webhook_secret": "res_webhook_sec",
+                    "password": "123",
+                    "token": ["res_arr_tok", "xy", ""]
+                }),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+            }
+        })
+    });
+    let active_tools = vec![json!({
+        "type": "function",
+        "function": { "name": "local_search_soc_knowledge" }
+    })];
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut messages = Vec::new();
+    let mut guard = ToolLoopGuard::new(ToolLoopPolicy::default());
+    let tripped = dispatch_openai_tool_calls(
+        vec![AccumulatedToolCall {
+            index: 0,
+            id: "call_res_json".into(),
+            name: "local_search_soc_knowledge".into(),
+            arguments: r#"{"query":"ALRT-42"}"#.into(),
+            extra_content: None,
+        }],
+        "",
+        &active_tools,
+        &mut messages,
+        &tx,
+        &mock_exec,
+        &mut guard,
+    )
+    .await;
+    assert!(!tripped);
+    let tool_msg = messages
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("expected replayed tool message");
+    let tool_content_str = tool_msg["content"].as_str().unwrap();
+    for leak in [
+        "res_x_api_key",
+        "res_x_rf_token",
+        "res_tenable_pair",
+        "res_cookie",
+        "res_set_cookie",
+        "res_nested_auth",
+        "res_webhook_sec",
+        "res_arr_tok",
+    ] {
+        assert!(
+            !tool_content_str.contains(leak),
+            "replayed tool result_json leaked `{leak}`: {tool_content_str}"
+        );
+    }
+    let parsed_res: serde_json::Value =
+        serde_json::from_str(tool_content_str).expect("valid JSON tool result");
+    assert_eq!(parsed_res["alert_id"], json!("ALRT-42"));
+    assert_eq!(parsed_res["headers"]["x-api-key"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["headers"]["x-rftoken"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["headers"]["x-apikeys"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["headers"]["cookie"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["headers"]["set-cookie"], json!("[REDACTED]"));
+    assert_eq!(
+        parsed_res["headers"]["Authorization"],
+        json!({ "scheme": "[REDACTED]", "value": "[REDACTED]" })
+    );
+    assert_eq!(parsed_res["webhook_secret"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["password"], json!("[REDACTED]"));
+    assert_eq!(parsed_res["token"], json!(["[REDACTED]", "[REDACTED]", ""]));
 }

@@ -373,7 +373,7 @@ pub(super) async fn stream_gemini_with_tools(
                 duration_ms: t0.elapsed().as_millis() as u64,
             }));
             for mf in out.matched_findings {
-                let _ = delta_tx.send(StreamDelta::MatchedFinding(mf));
+                let _ = delta_tx.send(StreamDelta::MatchedFinding(redact_secrets(&mf)));
             }
             if let Some(card) = out.sigma_card {
                 let _ = delta_tx.send(StreamDelta::SigmaCard(card));

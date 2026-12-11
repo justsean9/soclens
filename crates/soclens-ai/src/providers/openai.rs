@@ -152,6 +152,13 @@ pub fn parse_tool_call_arguments(
     }
 }
 
+fn redact_json_string(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(val) => redact_json_value(&val).to_string(),
+        Err(_) => redact_secrets(raw),
+    }
+}
+
 /// Build the replayed assistant `tool_calls` message with full secret redaction across
 /// `content`, `id`, `function.name`, `function.arguments`, and nested `extra_content`.
 pub fn build_openai_assistant_tool_call_message(
@@ -166,7 +173,7 @@ pub fn build_openai_assistant_tool_call_message(
                 "type": "function",
                 "function": {
                     "name": redact_secrets(&tc.name),
-                    "arguments": redact_secrets(&tc.arguments),
+                    "arguments": redact_json_string(&tc.arguments),
                 }
             });
             if let Some(ref extra) = tc.extra_content {
@@ -369,7 +376,7 @@ pub async fn dispatch_openai_tool_calls(
         messages.push(serde_json::json!({
             "role": "tool",
             "tool_call_id": redact_secrets(&tc.id),
-            "content": redact_secrets(&out.result_json.to_string()),
+            "content": redact_json_value(&out.result_json).to_string(),
         }));
     }
     breaker_tripped
