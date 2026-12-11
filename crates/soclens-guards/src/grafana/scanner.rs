@@ -38,6 +38,13 @@ pub(super) struct SelectorSpan {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct ScanResult {
+    pub has_code: bool,
+    pub selectors: Vec<SelectorSpan>,
+    pub pipeline_regexes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct LabelMatcher {
     pub name: String,
     pub op: String,
@@ -117,16 +124,15 @@ fn consume_backtick_string(
 /// Scan a LogQL/PromQL query while respecting comments (`# ...`) and string literals,
 /// checking balanced `{}`, `()`, `[]`, and extracting `{ ... }` selector spans with
 /// accurate metric-identifier lookbehind.
-pub(super) fn scan_query_structure(
-    input: &str,
-    kind: &str,
-) -> Result<(bool, Vec<SelectorSpan>), GuardError> {
+pub(super) fn scan_query_structure(input: &str, kind: &str) -> Result<ScanResult, GuardError> {
     let b = input.as_bytes();
     let mut i = 0usize;
     let mut stack: Vec<(u8, usize, bool)> = Vec::new();
     let mut selectors: Vec<SelectorSpan> = Vec::new();
+    let mut pipeline_regexes: Vec<String> = Vec::new();
     let mut has_code_token = false;
     let mut prev_tok: Option<PrevTok> = None;
+    let mut expect_pipeline_regex = false;
 
     while i < b.len() {
         let ch = input[i..].chars().next().unwrap_or(' ');
@@ -142,17 +148,36 @@ pub(super) fn scan_query_structure(
         }
         has_code_token = true;
         if b[i] == b'"' || b[i] == b'\'' {
-            let (_, next) = consume_quoted_string(input, i + 1, b[i], kind)?;
+            let (val, next) = consume_quoted_string(input, i + 1, b[i], kind)?;
+            if expect_pipeline_regex {
+                pipeline_regexes.push(val);
+                expect_pipeline_regex = false;
+            }
             prev_tok = Some(PrevTok::Other);
             i = next;
             continue;
         }
         if b[i] == b'`' {
-            let (_, next) = consume_backtick_string(input, i + 1, kind)?;
+            let (val, next) = consume_backtick_string(input, i + 1, kind)?;
+            if expect_pipeline_regex {
+                pipeline_regexes.push(val);
+                expect_pipeline_regex = false;
+            }
             prev_tok = Some(PrevTok::Other);
             i = next;
             continue;
         }
+        if kind == "LogQL"
+            && !stack.iter().any(|(open, _, _)| *open == b'{')
+            && i + 1 < b.len()
+            && matches!((b[i], b[i + 1]), (b'|', b'~') | (b'!', b'~'))
+        {
+            expect_pipeline_regex = true;
+            prev_tok = Some(PrevTok::Other);
+            i += 2;
+            continue;
+        }
+        expect_pipeline_regex = false;
         if b[i].is_ascii_alphabetic() || b[i] == b'_' || b[i] == b':' {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b':') {
@@ -208,7 +233,11 @@ pub(super) fn scan_query_structure(
             *open as char
         )));
     }
-    Ok((has_code_token, selectors))
+    Ok(ScanResult {
+        has_code: has_code_token,
+        selectors,
+        pipeline_regexes,
+    })
 }
 
 pub(super) fn parse_selector_matchers(

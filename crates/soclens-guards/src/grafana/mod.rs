@@ -7,6 +7,7 @@ mod scanner;
 pub use regex_guard::is_wildcard_regex;
 
 use crate::GuardError;
+use regex_guard::validate_regex_matcher;
 use scanner::{parse_selector_matchers, scan_query_structure, LabelMatcher};
 
 pub const MAX_LOGQL_LEN: usize = 4096;
@@ -124,25 +125,33 @@ fn is_concrete_positive_matcher(m: &LabelMatcher) -> bool {
 pub fn validate_readonly_logql(expr: &str) -> Result<String, GuardError> {
     let trimmed = expr.trim();
     check_query_chars(trimmed, MAX_LOGQL_LEN, "LogQL")?;
-    let (has_code, selectors) = scan_query_structure(trimmed, "LogQL")?;
-    if !has_code {
+    let scan = scan_query_structure(trimmed, "LogQL")?;
+    if !scan.has_code {
         return Err(guard("LogQL query contains no executable expression."));
     }
-    if selectors.is_empty() {
+    if scan.selectors.is_empty() {
         return Err(guard(
             "LogQL query must contain a '{...}' stream selector with at least one concrete label matcher.",
         ));
     }
-    for span in &selectors {
+    for span in &scan.selectors {
         let matchers = parse_selector_matchers(&span.body, "LogQL")?;
         if matchers.is_empty() {
             return Err(guard("LogQL empty stream selector '{}' is blocked."));
+        }
+        for m in &matchers {
+            if matches!(m.op.as_str(), "=~" | "!~") {
+                validate_regex_matcher(&m.value, "LogQL")?;
+            }
         }
         if !matchers.iter().any(is_concrete_positive_matcher) {
             return Err(guard(
                 "LogQL stream selector requires at least one concrete positive non-wildcard label matcher.",
             ));
         }
+    }
+    for pat in &scan.pipeline_regexes {
+        validate_regex_matcher(pat, "LogQL")?;
     }
     Ok(trimmed.to_string())
 }
@@ -153,14 +162,19 @@ pub fn validate_readonly_logql(expr: &str) -> Result<String, GuardError> {
 pub fn validate_readonly_promql(expr: &str) -> Result<String, GuardError> {
     let trimmed = expr.trim();
     check_query_chars(trimmed, MAX_PROMQL_LEN, "PromQL")?;
-    let (has_code, selectors) = scan_query_structure(trimmed, "PromQL")?;
-    if !has_code {
+    let scan = scan_query_structure(trimmed, "PromQL")?;
+    if !scan.has_code {
         return Err(guard("PromQL query contains no executable expression."));
     }
-    for span in &selectors {
+    for span in &scan.selectors {
         let matchers = parse_selector_matchers(&span.body, "PromQL")?;
         if matchers.is_empty() {
             return Err(guard("PromQL empty selector '{}' is blocked."));
+        }
+        for m in &matchers {
+            if matches!(m.op.as_str(), "=~" | "!~") {
+                validate_regex_matcher(&m.value, "PromQL")?;
+            }
         }
         let has_concrete_positive = matchers.iter().any(is_concrete_positive_matcher);
         for m in &matchers {

@@ -253,7 +253,7 @@ impl ReadOnlyToolRegistry {
 
     /// Fail-closed authorization check for a tool invocation by exact name.
     pub fn authorize_tool(&self, name: &str) -> Result<&'static ToolDefinition, GuardError> {
-        if is_forbidden_mutating_method(name) {
+        if is_forbidden_mutating_method(name) || contains_mutating_verb_token(name) {
             return Err(GuardError::ForbiddenMutatingTool(name.trim().to_string()));
         }
         if name.is_empty() || name.trim() != name {
