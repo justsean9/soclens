@@ -143,7 +143,7 @@ export function AiTriageCloseoutCard({
       </Card>
 
       {(similarAlerts.length > 0 || matchedMemoryCount > 0) && (
-        <Card className="sl-card border-cyan/35 bg-cyan-bg/15 p-2.5">
+        <Card className="sl-card border-cyan/30 bg-cyan-bg/15 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
@@ -179,7 +179,7 @@ export function AiTriageCloseoutCard({
       )}
 
       {/* Synced Upstream Notes & Comments History */}
-      <Card data-testid="synced-notes-section" className="sl-card space-y-1.5 border-border/80 bg-deep/55 p-2.5">
+      <div data-testid="synced-notes-section" className="sl-card space-y-1.5 rounded-lg bg-surface/85 p-2.5 shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
             <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
@@ -209,7 +209,7 @@ export function AiTriageCloseoutCard({
             ))}
           </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

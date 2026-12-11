@@ -290,7 +290,7 @@ export function AiSettingsSection({
 
   return (
     <div className="space-y-3">
-      <Card className="sl-card space-y-3 p-4">
+      <Card className="sl-card space-y-3 border-border/60 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">AI Provider, Model &amp; Reasoning Defaults</strong>
@@ -461,14 +461,14 @@ export function AiSettingsSection({
           <Card
             key={grp.id}
             className={cn(
-              "sl-card overflow-hidden",
-              isActive && "border-accent-brand",
+              "sl-card overflow-hidden border-border/60",
+              isActive && "border-accent-brand/70",
             )}
           >
             <button
               type="button"
               onClick={() => setOpenGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))}
-              className="flex w-full items-center justify-between gap-2 bg-header px-3.5 py-2.5 text-left hover:bg-hover"
+              className="flex w-full items-center justify-between gap-2 bg-header/75 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -487,9 +487,9 @@ export function AiSettingsSection({
             </button>
 
             {isOpen && (
-              <div className="space-y-3 border-t border-border p-3.5">
+              <div className="space-y-3 border-t border-border/45 p-3.5">
                 {grp.isCopilot && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-bar px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface px-3 py-2">
                     <div className="text-[11px] text-muted-foreground">
                       Authenticate interactively via Microsoft Entra ID Device Code Flow.
                     </div>

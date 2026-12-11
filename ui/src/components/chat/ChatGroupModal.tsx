@@ -4,6 +4,7 @@ import { soclensApi } from "../../ipc/client";
 import type { Channel, ChatGroup } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -137,7 +138,7 @@ export function ChatGroupModal({
                 aria-label="Assign Channel Group"
                 value={selectedGroupId}
                 onChange={(e) => setSelectedGroupId(e.target.value)}
-                className="h-8 flex-1 rounded border border-input bg-card px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="h-8 flex-1 rounded border border-input bg-card px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
               >
                 <option value="">Ungrouped</option>
                 {groups.map((g) => (
@@ -185,8 +186,7 @@ export function ChatGroupModal({
             </Button>
           </div>
           <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={isShared}
               onChange={(e) => setIsShared(e.target.checked)}
             />

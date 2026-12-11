@@ -380,7 +380,7 @@ export function KnowledgeView({
                 "sl-card rounded border p-2 text-left transition-colors",
                 tenantFilter === "__all__"
                   ? "border-accent-brand bg-accent-active"
-                  : "border-border bg-card hover:border-border-strong",
+                  : "border-border/60 bg-card hover:border-border-strong/70",
               )}
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
@@ -404,7 +404,7 @@ export function KnowledgeView({
                 "sl-card rounded border p-2 text-left transition-colors",
                 tenantFilter === "__global__"
                   ? "border-accent-brand bg-accent-active"
-                  : "border-border bg-card hover:border-border-strong",
+                  : "border-border/60 bg-card hover:border-border-strong/70",
               )}
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
@@ -425,7 +425,7 @@ export function KnowledgeView({
                   "sl-card rounded border p-2 text-left transition-colors",
                   tenantFilter === tc.tenantId
                     ? "border-accent-brand bg-accent-active"
-                    : "border-border bg-card hover:border-border-strong",
+                    : "border-border/60 bg-card hover:border-border-strong/70",
                 )}
               >
                 <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-bright">
@@ -551,7 +551,7 @@ export function KnowledgeView({
             <span className="text-[11px] text-dim">Select an entry to inspect, edit, or simulate</span>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-deep p-2.5">
+          <div className="sl-scroll-thin min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-background p-2.5">
             {loadError && (
               <div
                 role="alert"
@@ -580,7 +580,7 @@ export function KnowledgeView({
                       "sl-card cursor-pointer space-y-1 px-3 py-2 transition-colors",
                       active
                         ? "border-accent-brand bg-accent-active"
-                        : "border-border bg-card hover:border-border-strong",
+                        : "border-border/60 bg-card hover:border-border-strong/70",
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">

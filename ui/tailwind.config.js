@@ -1,5 +1,19 @@
 import tailwindcssAnimate from "tailwindcss-animate";
 
+function withCssAlpha(varName) {
+  return ({ opacityValue }) => {
+    if (opacityValue === undefined) {
+      return `var(${varName})`;
+    }
+    const numeric = Number(opacityValue);
+    if (Number.isFinite(numeric)) {
+      const pct = Number((numeric * 100).toFixed(2));
+      return `color-mix(in srgb, var(${varName}) ${pct}%, transparent)`;
+    }
+    return `color-mix(in srgb, var(${varName}) calc(${opacityValue} * 100%), transparent)`;
+  };
+}
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
@@ -14,59 +28,66 @@ export default {
         "prose-soc": "74ch",
       },
       colors: {
-        background: "var(--bg-canvas)",
-        deep: "var(--bg-deep)",
-        header: "var(--bg-header)",
-        bar: "var(--bg-bar)",
-        hover: "var(--bg-hover)",
-        foreground: "var(--text)",
-        bright: "var(--text-bright)",
-        dim: "var(--text-dim)",
+        background: withCssAlpha("--bg-canvas"),
+        deep: withCssAlpha("--bg-deep"),
+        header: withCssAlpha("--bg-header"),
+        bar: withCssAlpha("--bg-bar"),
+        surface: withCssAlpha("--bg-surface-subtle"),
+        panel: withCssAlpha("--bg-panel"),
+        hover: withCssAlpha("--bg-hover"),
+        table: {
+          DEFAULT: withCssAlpha("--bg-table"),
+          head: withCssAlpha("--bg-table-head"),
+          "head-hover": withCssAlpha("--bg-table-head-hover"),
+        },
+        foreground: withCssAlpha("--text"),
+        bright: withCssAlpha("--text-bright"),
+        dim: withCssAlpha("--text-dim"),
         card: {
-          DEFAULT: "var(--bg-surface)",
-          foreground: "var(--text)",
+          DEFAULT: withCssAlpha("--bg-surface"),
+          foreground: withCssAlpha("--text"),
         },
         popover: {
-          DEFAULT: "var(--bg-panel)",
-          foreground: "var(--text)",
+          DEFAULT: withCssAlpha("--bg-panel"),
+          foreground: withCssAlpha("--text"),
         },
         primary: {
-          DEFAULT: "var(--btn-primary-bg)",
-          hover: "var(--btn-primary-hover)",
-          border: "var(--btn-primary-border)",
-          foreground: "var(--btn-primary-fg)",
+          DEFAULT: withCssAlpha("--btn-primary-bg"),
+          hover: withCssAlpha("--btn-primary-hover"),
+          border: withCssAlpha("--btn-primary-border"),
+          foreground: withCssAlpha("--btn-primary-fg"),
         },
         secondary: {
-          DEFAULT: "var(--bg-btn)",
-          foreground: "var(--text)",
+          DEFAULT: withCssAlpha("--bg-btn"),
+          foreground: withCssAlpha("--text"),
         },
         muted: {
-          DEFAULT: "var(--bg-bar)",
-          foreground: "var(--text-muted)",
+          DEFAULT: withCssAlpha("--bg-bar"),
+          foreground: withCssAlpha("--text-muted"),
         },
         accent: {
-          DEFAULT: "var(--bg-hover)",
-          active: "var(--bg-active)",
-          brand: "var(--accent)",
-          bright: "var(--accent-bright)",
-          soft: "var(--accent-soft)",
-          foreground: "var(--text-bright)",
+          DEFAULT: withCssAlpha("--bg-hover"),
+          active: withCssAlpha("--bg-active"),
+          brand: withCssAlpha("--accent"),
+          bright: withCssAlpha("--accent-bright"),
+          soft: withCssAlpha("--accent-soft"),
+          foreground: withCssAlpha("--text-bright"),
         },
         destructive: {
-          DEFAULT: "var(--danger)",
-          bright: "var(--danger-bright)",
-          bg: "var(--danger-bg)",
-          foreground: "var(--text-bright)",
+          DEFAULT: withCssAlpha("--danger"),
+          bright: withCssAlpha("--danger-bright"),
+          bg: withCssAlpha("--danger-bg"),
+          foreground: withCssAlpha("--text-bright"),
         },
         ok: {
-          DEFAULT: "var(--ok)",
-          bright: "var(--ok-bright)",
-          bg: "var(--ok-bg)",
+          DEFAULT: withCssAlpha("--ok"),
+          bright: withCssAlpha("--ok-bright"),
+          bg: withCssAlpha("--ok-bg"),
         },
         warn: {
-          DEFAULT: "var(--warn)",
-          bright: "var(--warn-bright)",
-          bg: "var(--warn-bg)",
+          DEFAULT: withCssAlpha("--warn"),
+          bright: withCssAlpha("--warn-bright"),
+          bg: withCssAlpha("--warn-bg"),
         },
         benign: {
           DEFAULT: "var(--benign)",
@@ -81,18 +102,18 @@ export default {
           border: "var(--sev-high-border)",
         },
         cyan: {
-          DEFAULT: "var(--cyan)",
-          bright: "var(--cyan-bright)",
-          bg: "var(--cyan-bg)",
+          DEFAULT: withCssAlpha("--cyan"),
+          bright: withCssAlpha("--cyan-bright"),
+          bg: withCssAlpha("--cyan-bg"),
         },
         purple: {
-          DEFAULT: "var(--purple)",
-          bg: "var(--purple-bg)",
+          DEFAULT: withCssAlpha("--purple"),
+          bg: withCssAlpha("--purple-bg"),
         },
-        border: "var(--border)",
-        "border-strong": "var(--border-strong)",
-        input: "var(--border)",
-        ring: "var(--accent)",
+        border: withCssAlpha("--border"),
+        "border-strong": withCssAlpha("--border-strong"),
+        input: withCssAlpha("--border"),
+        ring: withCssAlpha("--accent"),
       },
       fontFamily: {
         sans: ["var(--font-ui)"],

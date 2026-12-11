@@ -409,11 +409,11 @@ export function ForensicLogsView({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-auto bg-deep">
+          <div className="sl-scroll-thin min-h-0 flex-1 overflow-auto bg-background p-2.5">
             {loadError && (
               <div
                 role="alert"
-                className="m-3 flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright"
+                className="mb-2.5 flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright"
               >
                 <span>Failed to load audit logs: {loadError}</span>
                 <button
@@ -425,7 +425,8 @@ export function ForensicLogsView({
                 </button>
               </div>
             )}
-            <Table>
+            <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
+              <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-9 px-2" />
@@ -467,7 +468,7 @@ export function ForensicLogsView({
                       <Fragment key={n.id}>
                         <TableRow
                           data-state={isSelected ? "selected" : undefined}
-                          className={cn("cursor-pointer", isSelected && "bg-accent-active")}
+                          className={cn("cursor-pointer", isSelected && "bg-accent-active hover:bg-accent-active")}
                           onClick={() => setSelectedId(n.id)}
                         >
                           <TableCell
@@ -578,7 +579,8 @@ export function ForensicLogsView({
                   })
                 )}
               </TableBody>
-            </Table>
+              </Table>
+            </div>
           </div>
         </div>
 

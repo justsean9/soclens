@@ -139,7 +139,7 @@ export function QueueInspectorSheet({
   return (
     <div className="sl-inspector-shell flex h-full min-h-0 flex-col bg-background">
       {/* Row 1: Provider Badge + 2-line Wrapping Title + Calm Utility Controls */}
-      <div className="shrink-0 border-b border-border bg-header px-3.5 py-2.5">
+      <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[10px]">
@@ -228,7 +228,7 @@ export function QueueInspectorSheet({
 
       {/* Row 2: Metadata Strip + Clean Tabs + Copilot Pill */}
       <Tabs value={dockTab} onValueChange={(v) => onDockTabChange(v as InspectorTab)} className="flex min-h-0 flex-1 flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-bar px-3.5 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
             <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
             <Badge variant="meta">{resolveStatusDisplayLabel(alert, provider)}</Badge>

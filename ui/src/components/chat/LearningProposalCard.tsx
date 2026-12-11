@@ -5,6 +5,7 @@ import type { LearningProposalCard, ProposedLearningItem } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 
@@ -222,15 +223,14 @@ export function LearningProposalCardView({
               <div className="flex items-start justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-start gap-2">
                   {isProposed && (
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label={`Select learning: ${item.title}`}
                       checked={item.selected}
                       disabled={busy}
                       onChange={(e) =>
                         updateItem(item.proposal_id, { selected: e.target.checked })
                       }
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent-brand"
+                      className="mt-0.5"
                     />
                   )}
                   <div className="min-w-0 flex-1">

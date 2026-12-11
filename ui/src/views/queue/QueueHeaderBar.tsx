@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import {
   DEFAULT_QUEUE_COLUMN_ORDER, DEFAULT_VISIBLE_QUEUE_COLS, normalizeQueueColumnOrder,
@@ -91,7 +92,7 @@ const PRESET_SHORT: Record<string, string> = {
   email_security: "Email Security", my_queue: "My Queue", closed_reviewed: "Closed",
 };
 const DENSITIES: QueueDensity[] = ["compact", "comfortable", "spacious"];
-const SELECT_CLS = "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+const SELECT_CLS = "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 const VERDICT_LABELS: Record<string, string> = {
   true_positive: "True Positive",
@@ -267,7 +268,7 @@ export function QueueHeaderBar({
                   {orderedCols.map((col, idx) => (
                     <div key={col.key} className="flex items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-hover/60">
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                        <input type="checkbox" checked={Boolean(visibleCols[col.key])} onChange={() => onToggleColumn(col.key)} />
+                        <Checkbox checked={Boolean(visibleCols[col.key])} onChange={() => onToggleColumn(col.key)} />
                         <span className="truncate text-foreground">{col.label}</span>
                       </label>
                       {onMoveColumn && (

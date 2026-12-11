@@ -9,15 +9,16 @@
     --bg-header: #0f1523;
     --bg-bar: #121a2b;
     --bg-surface: #151e31;
+    --bg-surface-subtle: color-mix(in srgb, var(--bg-canvas) 45%, var(--bg-surface));
     --bg-panel: #19243a;
     --bg-hover: #1f2d48;
     --bg-active: #1c3159;
     --bg-btn: #202e49;
-    --bg-table: #121a2b;
-    --bg-table-head: #151e31;
-    --bg-table-head-hover: #1f2d48;
+    --bg-table: var(--bg-surface);
+    --bg-table-head: var(--bg-bar);
+    --bg-table-head-hover: var(--bg-hover);
     --border: #273655;
-    --border-strong: #3b527f;
+    --border-strong: #5772a3;
     --accent: #549cff;
     --accent-bright: #6eb0ff;
     --accent-soft: #8ac4ff;
@@ -103,6 +104,91 @@
   body,
   #root {
     font-size: 12.5px;
+  }
+
+  :is(
+      a,
+      button,
+      input,
+      select,
+      textarea,
+      summary,
+      [role="button"],
+      [role="tab"],
+      [tabindex]:not([tabindex="-1"])
+    ):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 14px;
+    height: 14px;
+    min-width: 14px;
+    flex-shrink: 0;
+    margin: 0;
+    vertical-align: middle;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    border: 1.5px solid var(--border-strong);
+    background-color: var(--bg-deep);
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+
+  input[type="checkbox"]::after {
+    content: "";
+    width: 8px;
+    height: 5px;
+    border-left: 2px solid var(--btn-primary-fg);
+    border-bottom: 2px solid var(--btn-primary-fg);
+    transform: rotate(-45deg) scale(0);
+    transform-origin: center;
+    margin-top: -1.5px;
+    transition: transform 100ms ease;
+  }
+
+  input[type="checkbox"]:hover:not(:disabled):not(:checked) {
+    border-color: var(--accent);
+    background-color: var(--bg-surface);
+  }
+
+  input[type="checkbox"]:checked,
+  input[type="checkbox"]:indeterminate {
+    border-color: var(--accent);
+    background-color: var(--btn-primary-bg);
+  }
+
+  input[type="checkbox"]:checked::after {
+    transform: rotate(-45deg) scale(1);
+  }
+
+  input[type="checkbox"]:indeterminate::after {
+    width: 8px;
+    height: 2px;
+    border: 0;
+    background-color: var(--btn-primary-fg);
+    margin-top: 0;
+    transform: scale(1);
+  }
+
+  input[type="checkbox"]:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 2px var(--bg-canvas),
+      0 0 0 4px var(--accent);
+  }
+
+  input[type="checkbox"]:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
   }
 }
 
@@ -600,7 +686,6 @@
 [data-theme-mode="light"] .sl-popover {
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
 }
-
 /* Multi-Chat Tile Containment & Clean Scrollbars */
 [data-testid="chat-tile-pane"] {
   contain: layout style;
@@ -709,19 +794,6 @@
 .sl-scroll-thin::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 999px;
-}
-
-[data-theme-mode="light"] .sl-floating-copilot,
-[data-theme-mode="light"] .sl-floating-pill {
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
-}
-
-[data-theme="retro-win98"] .sl-floating-copilot,
-[data-theme="retro-win98"] .sl-floating-pill {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-radius: 0;
-  box-shadow: 2px 2px 0 #000000;
 }
 
 /* Multi-Instance Connector Grid (Settings -> Grafana) */
