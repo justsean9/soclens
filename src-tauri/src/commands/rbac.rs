@@ -1,14 +1,15 @@
 //! Centralized fail-closed RBAC verification, verified analyst identity resolution,
 //! locked-setting protection, and redacted forensic audit log helpers.
 
-use crate::commands::settings_db::SaveSettingsPayload;
 use crate::hydration::SECRET_KEY_PAIRS;
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_core::identity::{resolve_analyst_identity, AnalystIdentity};
 use soclens_core::redaction::redact_secrets;
-use soclens_core::{ConnectorSettings, ForensicAuditLog};
-use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
+use soclens_core::ForensicAuditLog;
+use soclens_storage::admin_settings_repo::{
+    load_effective_admin_rows_for_policy, AdminControlledSettingRow,
+};
 use soclens_storage::{audit_repo, DbPool};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -16,33 +17,8 @@ use uuid::Uuid;
 pub const ADMIN_ANALYSTS_ENV: &str = "SOCLENS_ADMIN_ANALYSTS";
 pub const ADMIN_ANALYSTS_SETTING_KEY: &str = "soclens_admin_analysts";
 
-/// Return `true` when `key` governs database connectivity, RBAC allowlists,
-/// tenant scoping, or AI learning policy and therefore requires administrator privilege.
-pub fn is_privileged_setting_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    if lower.starts_with("auto_") && lower.ends_with("_learning_enabled") {
-        return true;
-    }
-    matches!(
-        lower.as_str(),
-        "db_backend"
-            | "db_dsn"
-            | "db_host"
-            | "db_port"
-            | "db_name"
-            | "db_user"
-            | "db_password"
-            | "splunk_es_tenant_field"
-            | "splunk_es_tenant_aliases"
-            | "soclens_tenant_field"
-            | "soclens_admin_analysts"
-            | "learning_mode"
-            | "max_tool_steps"
-            | "kill_switch_engaged"
-            | "ai_kill_switch_active"
-            | "disabled_tools"
-    )
-}
+pub use crate::commands::rbac_settings::enforce_save_settings_rbac;
+pub use soclens_core::settings_specs::is_privileged_setting_key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerRole {
@@ -62,7 +38,8 @@ pub struct RbacContext {
     pub admin_analysts: HashSet<String>,
     /// True in shared multi-user database mode (always true for PostgreSQL pools).
     pub shared_db_mode: bool,
-    /// Backend-only role override (never exposed via IPC).
+    /// Test-only role override (compiled only under `#[cfg(test)]`, never exposed via IPC).
+    #[cfg(test)]
     pub role_override: Option<CallerRole>,
 }
 
@@ -84,6 +61,7 @@ impl RbacContext {
             db_role_is_admin,
             admin_analysts,
             shared_db_mode,
+            #[cfg(test)]
             role_override: None,
         }
     }
@@ -164,6 +142,7 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
         .map_err(|_| "Permission denied: RBAC state unavailable.".to_string())?
         .clone();
 
+    #[cfg(test)]
     if let Some(override_role) = rbac.role_override {
         return Ok(override_role == CallerRole::Admin);
     }
@@ -180,7 +159,11 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     }
 
     let mut allowlist = rbac.admin_analysts;
-    if let Ok(rows) = state.db_admin_rows.lock() {
+    {
+        let rows = state
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
         for row in rows.iter() {
             if row.locked_for_analysts
                 && row
@@ -217,6 +200,53 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     Ok(true)
 }
 
+pub fn caller_role_label(is_admin: bool) -> &'static str {
+    if is_admin {
+        "admin"
+    } else {
+        "analyst"
+    }
+}
+
+pub fn resolve_caller_rbac_role(state: &AppState) -> Result<(bool, String), String> {
+    let is_admin = is_caller_admin(state)?;
+    Ok((is_admin, caller_role_label(is_admin).to_string()))
+}
+
+/// Reload active-profile admin policy rows fail-closed from storage and synchronize
+/// `state.db_admin_rows` so RBAC checks never rely on stale or error-wiped rows.
+pub async fn refresh_active_db_admin_rows(
+    state: &AppState,
+) -> Result<Vec<AdminControlledSettingRow>, String> {
+    let active_profile = state
+        .settings_store
+        .lock()
+        .map_err(|_| "Permission denied: settings store unavailable.".to_string())?
+        .active_profile
+        .clone();
+    let admin_key = state.admin_key_clone();
+    let db_rows = load_effective_admin_rows_for_policy(
+        &state.storage.pool,
+        Some(&active_profile),
+        admin_key.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Permission denied: unable to verify admin policy settings ({e})."))?;
+    {
+        let mut guard = state
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
+        *guard = db_rows.clone();
+    }
+    Ok(db_rows)
+}
+
+pub async fn refresh_and_is_caller_admin(state: &AppState) -> Result<bool, String> {
+    let _ = refresh_active_db_admin_rows(state).await?;
+    is_caller_admin(state)
+}
+
 /// Build a redacted `ForensicAuditLog` entry with all sensitive fields scrubbed.
 pub fn redacted_audit_log(
     actor: &str,
@@ -240,6 +270,7 @@ pub fn redacted_audit_log(
 /// Records a redacted forensic denial entry before returning an error on unauthorized callers.
 pub async fn require_admin(state: &AppState, action: &str) -> Result<String, String> {
     let identity = resolve_verified_identity(state)?;
+    let _ = refresh_active_db_admin_rows(state).await?;
     let allowed = is_caller_admin(state)?;
     if !allowed {
         let _ = audit_repo::append_audit_log(
@@ -260,205 +291,21 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
     Ok(identity.analyst_id)
 }
 
-fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
-    match key {
-        "splunk_host" => Some(settings.splunk_base_url.trim().to_string()),
-        "splunk_verify_ssl" => Some(settings.splunk_verify_ssl.to_string()),
-        "ca_bundle" => Some(settings.splunk_ca_bundle.trim().to_string()),
-        "s1_console_url" => Some(settings.s1_base_url.trim().to_string()),
-        "s1_verify_ssl" => Some(settings.s1_verify_ssl.to_string()),
-        "rf_base_url" => Some(settings.rf_base_url.trim().to_string()),
-        "rf_llm_provider" => Some(settings.llm_provider.trim().to_string()),
-        "rf_llm_model" => Some(settings.llm_model.trim().to_string()),
-        "rf_llm_base_url" => Some(settings.llm_base_url.trim().to_string()),
-        "ms_copilot_auth_mode" => Some(settings.copilot_transport.trim().to_string()),
-        "ms_copilot_tenant_id" => Some(settings.copilot_tenant_id.trim().to_string()),
-        "ms_copilot_client_id" => Some(settings.copilot_client_id.trim().to_string()),
-        "secret_provider" => Some(settings.pam_provider.trim().to_string()),
-        "vault_url" | "onepassword_url" | "bitwarden_url" | "tss_url" | "akeyless_url" => {
-            Some(settings.pam_url.trim().to_string())
-        }
-        other => settings
-            .custom_fields
-            .get(other)
-            .map(|v| v.trim().to_string()),
-    }
-}
-
-fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
+pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
     for &(src, dst) in SECRET_KEY_PAIRS {
-        if src == spec_key || dst == spec_key {
+        if src.eq_ignore_ascii_case(spec_key) || dst.eq_ignore_ascii_case(spec_key) {
             out.push(src);
             if dst != src {
                 out.push(dst);
             }
         }
     }
-    if spec_key == "rf_llm_api_key" || spec_key == "llm_api_key" {
+    if spec_key.eq_ignore_ascii_case("rf_llm_api_key")
+        || spec_key.eq_ignore_ascii_case("llm_api_key")
+    {
         out.push("rf_llm_api_key");
         out.push("llm_api_key");
     }
     out
-}
-
-/// Verify authorization for `save_settings`:
-/// - Non-admins may never modify `policy` (including kill switch), `branding`, or any
-///   key governed by a locked `admin_controlled_settings` row.
-///
-/// Returns `(actor, is_admin)`.
-pub async fn enforce_save_settings_rbac(
-    state: &AppState,
-    payload: &SaveSettingsPayload,
-    db_rows: &[AdminControlledSettingRow],
-) -> Result<(String, bool), String> {
-    let identity = resolve_verified_identity(state)?;
-    let is_admin = is_caller_admin(state)?;
-    if is_admin {
-        return Ok((identity.analyst_id, true));
-    }
-
-    let current_policy = state
-        .policy
-        .lock()
-        .map_err(|_| "Policy state unavailable".to_string())?
-        .clone();
-    let cur_pol_val = serde_json::to_value(&current_policy).map_err(|e| e.to_string())?;
-    let new_pol_val = serde_json::to_value(&payload.policy).map_err(|e| e.to_string())?;
-    if cur_pol_val != new_pol_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ai_policy",
-                "denied",
-                "Non-admin attempted to modify AI policy via save_settings",
-            ),
-        )
-        .await;
-        return Err(
-            "Permission denied: administrator role is required to modify AI policy settings."
-                .into(),
-        );
-    }
-
-    let current_branding = state
-        .branding
-        .lock()
-        .map_err(|_| "Branding state unavailable".to_string())?
-        .clone();
-    let cur_brand_val = serde_json::to_value(&current_branding).map_err(|e| e.to_string())?;
-    let new_brand_val = serde_json::to_value(&payload.branding).map_err(|e| e.to_string())?;
-    if cur_brand_val != new_brand_val {
-        let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
-            &redacted_audit_log(
-                &identity.analyst_id,
-                "save_settings",
-                "ui_branding",
-                "denied",
-                "Non-admin attempted to modify workspace branding via save_settings",
-            ),
-        )
-        .await;
-        return Err(
-            "Permission denied: administrator role is required to modify workspace branding."
-                .into(),
-        );
-    }
-
-    let current_settings = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings state unavailable".to_string())?
-        .clone();
-    let current_prefs = state
-        .preferences
-        .lock()
-        .map_err(|_| "Preferences state unavailable".to_string())?
-        .clone();
-
-    for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
-        let key = row.key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let locked_val = row.value_text.trim();
-
-        // Reject attempts to overwrite locked secrets via `payload.secrets`.
-        if let Some(ref incoming_secrets) = payload.secrets {
-            let aliases = secret_key_aliases(key);
-            for (k, v) in incoming_secrets {
-                let k_trim = k.trim();
-                let v_trim = v.trim();
-                if v_trim.is_empty() || v_trim == "********" {
-                    continue;
-                }
-                if k_trim.eq_ignore_ascii_case(key)
-                    || aliases.iter().any(|a| k_trim.eq_ignore_ascii_case(a))
-                {
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &identity.analyst_id,
-                            "save_settings",
-                            key,
-                            "denied",
-                            &format!("Non-admin attempted to overwrite locked secret `{key}`"),
-                        ),
-                    )
-                    .await;
-                    return Err(format!(
-                        "Permission denied: setting `{key}` is locked by administrator policy."
-                    ));
-                }
-            }
-        }
-
-        if key == "soclens_timezone"
-            && payload.preferences.timezone.trim() != locked_val
-            && payload.preferences.timezone.trim() != current_prefs.timezone.trim()
-        {
-            let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
-                &redacted_audit_log(
-                    &identity.analyst_id,
-                    "save_settings",
-                    key,
-                    "denied",
-                    &format!("Non-admin attempted to overwrite locked setting `{key}`"),
-                ),
-            )
-            .await;
-            return Err(format!(
-                "Permission denied: setting `{key}` is locked by administrator policy."
-            ));
-        }
-
-        if !row.is_sensitive {
-            let cur_val = setting_value_in_connector_settings(&current_settings, key);
-            let new_val = setting_value_in_connector_settings(&payload.settings, key);
-            let cur_str = cur_val.as_deref().unwrap_or("");
-            let new_str = new_val.as_deref().unwrap_or("");
-            if new_str != cur_str && new_str != locked_val {
-                let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
-                    &redacted_audit_log(
-                        &identity.analyst_id,
-                        "save_settings",
-                        key,
-                        "denied",
-                        &format!("Non-admin attempted to overwrite locked setting `{key}`"),
-                    ),
-                )
-                .await;
-                return Err(format!(
-                    "Permission denied: setting `{key}` is locked by administrator policy."
-                ));
-            }
-        }
-    }
-
-    Ok((identity.analyst_id, false))
 }

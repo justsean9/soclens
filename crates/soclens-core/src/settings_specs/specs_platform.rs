@@ -1,4 +1,4 @@
-use super::{choice, flag, secret, text, url, SettingSpec};
+use super::{choice, flag, secret, text, url, SettingSpec, SETTING_SCOPE_WORKSPACE};
 
 const MS_COPILOT_D2E_URL_SETTING: &str = "ms_copilot_d2e_url";
 
@@ -22,14 +22,16 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
             "copilot_directline",
             "security_copilot",
         ],
-    ),
+    )
+    .with_scope(SETTING_SCOPE_WORKSPACE),
     text(
         "rf_llm_model",
         "ai",
         "Default AI / LLM Model",
         "",
         "Default model (e.g. gemini-2.5-flash, gpt-4o-mini, claude-sonnet-4-20250514, llama3.1).",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_WORKSPACE),
     choice(
         "rf_llm_reasoning_effort",
         "ai",
@@ -37,7 +39,8 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "",
         "Reasoning effort for supported OpenAI/reasoning models.",
         &["", "low", "medium", "high"],
-    ),
+    )
+    .with_scope(SETTING_SCOPE_WORKSPACE),
     url(
         "rf_llm_base_url",
         "ai",

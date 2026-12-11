@@ -2,7 +2,9 @@
 //! envelope encryption (`AdminSettingsKey`), and forensic audit logging.
 
 use crate::commands::get_bootstrap_state_inner;
-use crate::commands::rbac::{redacted_audit_log, require_admin};
+use crate::commands::rbac::{
+    redacted_audit_log, refresh_and_is_caller_admin, require_admin, resolve_verified_identity,
+};
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::validate_verify_ssl_setting_value;
@@ -175,7 +177,36 @@ pub async fn rehydrate_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<BootstrapState, String> {
-    rehydrate_state_from_storage(state, &state.storage, profile.as_deref(), true).await?;
+    let active_profile = state
+        .settings_store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .active_profile
+        .clone();
+    let requested = profile.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(req) = requested {
+        if req != active_profile {
+            let actor = resolve_verified_identity(state)?.analyst_id;
+            if !refresh_and_is_caller_admin(state).await? {
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "rehydrate_settings",
+                        req,
+                        "denied",
+                        &format!("Non-admin attempted cross-profile rehydrate to `{req}`"),
+                    ),
+                )
+                .await;
+                return Err(
+                    "Permission denied: administrator role is required to rehydrate another profile."
+                        .into(),
+                );
+            }
+        }
+    }
+    rehydrate_state_from_storage(state, &state.storage, requested, true).await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     let _ = persist_runtime_settings_kv(state).await;
     get_bootstrap_state_inner(state).await

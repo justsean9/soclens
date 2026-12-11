@@ -4,7 +4,7 @@ use crate::commands::connectors::{
     get_or_fetch_es_closing_schema, resolve_connector_http_options,
 };
 use crate::commands::queue_v2_validate::{has_destructive_confirmation, is_destructive_action};
-use crate::commands::rbac::{is_caller_admin, resolve_verified_identity};
+use crate::commands::rbac::{refresh_and_is_caller_admin, resolve_verified_identity};
 use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
@@ -56,7 +56,10 @@ pub(crate) async fn ensure_custom_providers_unlocked(state: &AppState) -> Result
                 )
             })?;
     for item in default_items {
-        locked_by_key.insert(item.key.trim().to_string(), item.locked_for_analysts);
+        locked_by_key.insert(
+            item.key.trim().to_ascii_lowercase(),
+            item.locked_for_analysts,
+        );
     }
     if active_profile != "default" {
         let prof_items = admin_settings_repo::list_admin_controlled_items(
@@ -71,7 +74,10 @@ pub(crate) async fn ensure_custom_providers_unlocked(state: &AppState) -> Result
             )
         })?;
         for item in prof_items {
-            locked_by_key.insert(item.key.trim().to_string(), item.locked_for_analysts);
+            locked_by_key.insert(
+                item.key.trim().to_ascii_lowercase(),
+                item.locked_for_analysts,
+            );
         }
     }
     if locked_by_key
@@ -153,7 +159,7 @@ pub(crate) async fn maybe_record_closeout_learning(
         return Ok(false);
     }
 
-    let is_admin = is_caller_admin(state)?;
+    let is_admin = refresh_and_is_caller_admin(state).await?;
     let learning_mode = state
         .policy
         .lock()

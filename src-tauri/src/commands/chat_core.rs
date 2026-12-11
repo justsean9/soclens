@@ -1,7 +1,10 @@
 //! Core workspace bootstrap, dual-chat execution, presence, and queue triage commands.
 
 use crate::commands::queue_v2;
-use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::{
+    redacted_audit_log, refresh_active_db_admin_rows, resolve_caller_rbac_role,
+    resolve_verified_identity,
+};
 use crate::hydration::summarize_configured_secrets;
 use crate::state::AppState;
 use chrono::Utc;
@@ -57,6 +60,8 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
 
     let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
     let identity = resolve_verified_identity(state)?;
+    let db_rows = refresh_active_db_admin_rows(state).await?;
+    let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
     let channels = channels_repo::list_channels(
         &state.storage.pool,
         &active_workspace.id,
@@ -86,7 +91,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         let src = state.effective_secret_sources_snapshot()?;
         summarize_configured_secrets(&sec, &src)
     };
-    let db_controlled_count = state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0);
+    let db_controlled_count = db_rows.len();
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
@@ -110,6 +115,8 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         secret_sources,
         db_controlled_count,
         discovered_tenants,
+        is_admin,
+        caller_role,
     })
 }
 

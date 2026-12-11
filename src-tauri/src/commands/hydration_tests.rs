@@ -42,6 +42,11 @@ impl Drop for TempTestDir {
 async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     let dir = TempTestDir::new("hydration");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.admin_analysts.clear();
+        rbac.role_override = None;
+    }
 
     // 1. Seed DB-controlled settings (locked URL + locked sensitive token + unlocked URL)
     let items = upsert_admin_controlled_setting_inner(
@@ -112,6 +117,8 @@ async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
 
     // 2. Verify BootstrapState reflects hydrated settings, policy tenant field, and secret names (never values!)
     let bs = get_bootstrap_state_inner(&state).await.unwrap();
+    assert!(bs.is_admin);
+    assert_eq!(bs.caller_role, "admin");
     assert_eq!(
         bs.settings.splunk_base_url,
         "https://splunk.example.test:8089"
@@ -135,6 +142,33 @@ async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     let structured = get_structured_settings_inner(&state, Some("default".into()))
         .await
         .unwrap();
+    assert!(structured.is_admin);
+    assert_eq!(structured.caller_role, "admin");
+    assert_eq!(
+        structured.settings.len(),
+        soclens_core::settings_specs::SETTING_SPECS.len()
+    );
+    for item in &structured.settings {
+        assert!(
+            matches!(item.scope.as_str(), "personal" | "workspace" | "admin"),
+            "Unexpected scope `{}` for `{}`",
+            item.scope,
+            item.key
+        );
+        assert_eq!(
+            item.privileged,
+            crate::commands::rbac::is_privileged_setting_key(&item.key),
+            "Privileged flag drift on `{}`",
+            item.key
+        );
+        if item.privileged {
+            assert_eq!(
+                item.scope, "admin",
+                "Privileged `{}` must be admin-scoped",
+                item.key
+            );
+        }
+    }
     assert_eq!(structured.db_controlled_count, 5);
     let sp_host = structured
         .settings

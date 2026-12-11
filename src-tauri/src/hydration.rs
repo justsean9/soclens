@@ -1,3 +1,4 @@
+use crate::commands::rbac::secret_key_aliases;
 use crate::state::{apply_profile_to_runtime, load_local_preferences, AppState};
 use soclens_core::settings_specs::{
     sanitize_effective_settings, SanitizedSettingItem, SETTING_SPECS,
@@ -7,76 +8,13 @@ use soclens_secrets::legacy_settings::load_original_settings_store;
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_with_key, AdminControlledSettingRow,
+    load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
 use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
 
 /// Canonical mapping between internal `secrets` runtime keys and `SETTING_SPECS` keys.
-pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
-    ("splunk_token", "splunk_token"),
-    ("splunk_password", "splunk_password"),
-    ("s1_api_token", "s1_token"),
-    ("rf_api_token", "rf_token"),
-    ("rf_sandbox_token", "rf_sandbox_token"),
-    ("rf_llm_api_key", "rf_llm_api_key"),
-    ("gemini_api_key", "gemini_api_key"),
-    ("anthropic_api_key", "anthropic_api_key"),
-    ("ms_copilot_client_secret", "ms_copilot_client_secret"),
-    ("ms_copilot_bearer_token", "ms_copilot_bearer_token"),
-    (
-        "ms_copilot_directline_secret",
-        "ms_copilot_directline_secret",
-    ),
-    ("ms_copilot_token_endpoint", "ms_copilot_token_endpoint"),
-    ("virustotal_api_key", "virustotal_api_key"),
-    ("abuseipdb_api_key", "abuseipdb_api_key"),
-    ("greynoise_api_key", "greynoise_api_key"),
-    ("urlscan_api_key", "urlscan_api_key"),
-    ("alienvault_otx_api_key", "alienvault_otx_api_key"),
-    ("pulsedive_api_key", "pulsedive_api_key"),
-    ("vault_token", "vault_token"),
-    ("onepassword_token", "onepassword_token"),
-    ("bitwarden_token", "bitwarden_token"),
-    ("tss_access_token", "tss_access_token"),
-    ("akeyless_token", "akeyless_token"),
-    (
-        "checkpoint_email_client_secret",
-        "checkpoint_email_client_secret",
-    ),
-    ("knowbe4_phisher_api_token", "knowbe4_phisher_api_token"),
-    ("knowbe4_kmsat_api_token", "knowbe4_kmsat_api_token"),
-    ("abusech_auth_key", "abusech_auth_key"),
-    ("servicenow_password", "servicenow_password"),
-    ("servicenow_client_secret", "servicenow_client_secret"),
-    ("xmatters_api_key", "xmatters_api_key"),
-    ("xmatters_api_secret", "xmatters_api_secret"),
-    ("xmatters_password", "xmatters_password"),
-    ("xmatters_flow_trigger_url", "xmatters_flow_trigger_url"),
-    ("slack_bot_token", "slack_bot_token"),
-    ("slack_webhook_url", "slack_webhook_url"),
-    ("wazuh_manager_password", "wazuh_manager_password"),
-    ("wazuh_indexer_password", "wazuh_indexer_password"),
-    ("elastic_api_key", "elastic_api_key"),
-    ("elastic_password", "elastic_password"),
-    ("opensearch_password", "opensearch_password"),
-    ("opensearch_api_token", "opensearch_api_token"),
-    ("misp_api_key", "misp_api_key"),
-    ("opencti_api_token", "opencti_api_token"),
-    ("dfir_iris_api_key", "dfir_iris_api_key"),
-    ("jira_api_token", "jira_api_token"),
-    ("okta_api_token", "okta_api_token"),
-    ("cloudflare_api_token", "cloudflare_api_token"),
-    ("github_token", "github_token"),
-    ("crowdstrike_client_secret", "crowdstrike_client_secret"),
-    ("ms_defender_client_secret", "ms_defender_client_secret"),
-    ("ms_sentinel_client_secret", "ms_sentinel_client_secret"),
-    ("cortex_xdr_api_key", "cortex_xdr_api_key"),
-    ("wiz_client_secret", "wiz_client_secret"),
-    ("tenable_access_key", "tenable_access_key"),
-    ("tenable_secret_key", "tenable_secret_key"),
-    ("proofpoint_tap_secret", "proofpoint_tap_secret"),
-];
+pub use crate::secret_keys::SECRET_KEY_PAIRS;
 
 #[derive(Debug, Clone, Default)]
 pub struct EffectiveProfileView {
@@ -131,13 +69,23 @@ pub fn build_effective_profile(
 
     // 2. Overlay local profile values for keys that are NOT locked by db_admin
     // (including locked rows whose administrator-enforced value is intentionally empty).
+    let locked_lc: HashSet<String> = view
+        .locked_keys
+        .iter()
+        .flat_map(|k| {
+            let mut ks = vec![k.to_ascii_lowercase()];
+            ks.extend(
+                secret_key_aliases(k)
+                    .into_iter()
+                    .map(str::to_ascii_lowercase),
+            );
+            ks
+        })
+        .collect();
     for (k, v) in local_profile {
         let key = k.trim();
         let val = v.trim();
-        if key.is_empty() || val.is_empty() {
-            continue;
-        }
-        if view.locked_keys.contains(key) {
+        if key.is_empty() || val.is_empty() || locked_lc.contains(&key.to_ascii_lowercase()) {
             continue;
         }
         view.values.insert(key.to_string(), val.to_string());
@@ -177,7 +125,10 @@ pub fn build_effective_profile(
     // 4. Fill any secret keys present only in local encrypted vault / PAM,
     // respecting administrator-locked keys (even when locked empty).
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {
-        if view.locked_keys.contains(*spec_key) || view.values.contains_key(*spec_key) {
+        if locked_lc.contains(&spec_key.to_ascii_lowercase())
+            || locked_lc.contains(&runtime_key.to_ascii_lowercase())
+            || view.values.contains_key(*spec_key)
+        {
             continue;
         }
         let maybe_val = vault_secrets
@@ -349,18 +300,46 @@ pub fn apply_effective_to_runtime(
     let empty_vault = HashMap::new();
     let eff = build_effective_profile(local_profile, db_admin_rows, &empty_vault, secret_sources);
 
-    // Never allow local clear_keys to clear keys currently supplied/locked by db_admin!
+    // Never allow local clear_keys to clear keys (or aliases) currently supplied/locked by db_admin!
     let safe_cleared: Vec<String> = cleared_keys
         .iter()
         .filter(|k| {
             let clean = k.trim();
-            !eff.values.contains_key(clean) && !eff.locked_keys.contains(clean)
+            let aliases = secret_key_aliases(clean);
+            let is_locked_or_present = |candidate: &str| {
+                eff.values
+                    .keys()
+                    .any(|vk| vk.eq_ignore_ascii_case(candidate))
+                    || eff
+                        .locked_keys
+                        .iter()
+                        .any(|lk| lk.eq_ignore_ascii_case(candidate))
+            };
+            !is_locked_or_present(clean) && !aliases.iter().any(|a| is_locked_or_present(a))
         })
         .cloned()
         .collect();
 
     if !eff.values.is_empty() || !safe_cleared.is_empty() {
         apply_profile_to_runtime(&eff.values, &safe_cleared, settings, secrets, prefs);
+    }
+
+    // Scrub local vault secrets and stale runtime settings/preferences when an admin-locked
+    // key is intentionally empty or undecryptable.
+    for locked_key in &eff.locked_keys {
+        if !eff
+            .values
+            .keys()
+            .any(|vk| vk.eq_ignore_ascii_case(locked_key))
+        {
+            secrets.remove(locked_key);
+            secret_sources.remove(locked_key);
+            for alias in secret_key_aliases(locked_key) {
+                secrets.remove(alias);
+                secret_sources.remove(alias);
+            }
+            crate::secret_keys::clear_locked_empty_runtime_field(locked_key, settings, prefs);
+        }
     }
 
     // Update secret_sources for all secrets currently active in runtime.
@@ -381,6 +360,22 @@ async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &
         .await
         .ok()??;
     serde_json::from_str(&raw).ok()
+}
+
+pub(crate) fn scrub_pam_secrets_for_effective(state: &AppState, eff: &EffectiveProfileView) {
+    for lk in &eff.locked_keys {
+        let is_pam_ref = eff
+            .values
+            .iter()
+            .find(|(vk, _)| vk.eq_ignore_ascii_case(lk))
+            .is_some_and(|(_, v)| is_pam_reference(v));
+        if !is_pam_ref {
+            state.remove_pam_secret_key(lk);
+            for alias in secret_key_aliases(lk) {
+                state.remove_pam_secret_key(alias);
+            }
+        }
+    }
 }
 
 /// Re-hydrate all settings, secrets, policies, branding, and v3 data from storage + local store.
@@ -429,13 +424,13 @@ pub async fn rehydrate_state_from_storage(
     };
 
     let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
+    let db_rows = load_effective_admin_rows_for_policy(
         &storage.pool,
         Some(&active_profile),
         admin_key.as_ref(),
     )
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Failed to load admin policy settings: {e}"))?;
 
     let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
     let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;
@@ -463,18 +458,22 @@ pub async fn rehydrate_state_from_storage(
         }
     }
 
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
+    {
+        let mut guard = state
+            .db_admin_rows
+            .lock()
+            .map_err(|_| "Admin settings state unavailable.".to_string())?;
         *guard = db_rows.clone();
     }
 
-    if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
+    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut pr), Ok(mut pol)) = (
         state.settings.lock(),
         state.secrets.lock(),
         state.secret_sources.lock(),
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        apply_effective_to_runtime(
+        Some(apply_effective_to_runtime(
             &local_profile,
             &db_rows,
             &[],
@@ -483,7 +482,12 @@ pub async fn rehydrate_state_from_storage(
             &mut src,
             &mut pr,
             &mut pol,
-        );
+        ))
+    } else {
+        None
+    };
+    if let Some(eff) = eff_opt {
+        scrub_pam_secrets_for_effective(state, &eff);
     }
 
     state.invalidate_es_schema_cache();

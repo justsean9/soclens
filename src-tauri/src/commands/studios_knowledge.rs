@@ -3,7 +3,7 @@
 
 use crate::commands::ensure_scope_access;
 use crate::commands::rbac::{
-    is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
+    redacted_audit_log, refresh_and_is_caller_admin, require_admin, resolve_verified_identity,
 };
 use crate::state::AppState;
 use chrono::Utc;
@@ -151,7 +151,7 @@ pub async fn add_knowledge_entry_inner(
     status: Option<String>,
 ) -> Result<SocLearningEntry, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
+    let is_admin = refresh_and_is_caller_admin(state).await?;
     let clean_title = redact_secrets(title.trim());
     let clean_lesson = redact_secrets(lesson.trim());
     if clean_title.is_empty() || clean_lesson.is_empty() {
@@ -286,7 +286,7 @@ pub async fn commit_learning_proposals_inner(
     target_status: Option<String>,
 ) -> Result<CommitLearningProposalsResult, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let is_admin = is_caller_admin(state)?;
+    let is_admin = refresh_and_is_caller_admin(state).await?;
     let (scope_type, scope_id, sub_id, card_opt) =
         knowledge_repo::get_chat_message_learning_proposal(&state.storage.pool, &message_id)
             .await

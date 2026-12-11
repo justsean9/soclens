@@ -1,7 +1,9 @@
 //! Privileged kill-switch, workspace settings persistence, and database backend commands.
 
 use crate::commands::chat_core::get_bootstrap_state_inner;
-use crate::commands::rbac::{enforce_save_settings_rbac, redacted_audit_log, require_admin};
+use crate::commands::rbac::{
+    enforce_save_settings_rbac, redacted_audit_log, refresh_active_db_admin_rows, require_admin,
+};
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
@@ -16,7 +18,6 @@ use soclens_core::settings_specs::{
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
 use soclens_secrets::legacy_settings::save_original_settings_store;
 use soclens_secrets::local_vault::save_encrypted_secrets;
-use soclens_storage::admin_settings_repo::load_effective_admin_rows_with_key;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 use tauri::State;
@@ -82,21 +83,7 @@ pub async fn save_settings_inner(
     state: &AppState,
     payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, String> {
-    let active_profile = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        store.active_profile.clone()
-    };
-    let admin_key = state.admin_key_clone();
-    let db_rows = load_effective_admin_rows_with_key(
-        &state.storage.pool,
-        Some(&active_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .unwrap_or_default();
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.clone();
-    }
+    let db_rows = refresh_active_db_admin_rows(state).await?;
 
     let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
 

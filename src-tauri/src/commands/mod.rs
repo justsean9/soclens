@@ -14,6 +14,7 @@ pub mod queue_v2;
 pub(crate) mod queue_v2_ops;
 pub(crate) mod queue_v2_validate;
 pub mod rbac;
+pub(crate) mod rbac_settings;
 pub mod settings_db;
 pub mod settings_store;
 pub mod splunk_owner;
@@ -37,6 +38,10 @@ mod contract_tests;
 mod hydration_tests;
 #[cfg(test)]
 mod queue_v2_tests;
+#[cfg(test)]
+mod rbac_policy_hardening_tests;
+#[cfg(test)]
+mod rbac_policy_tests;
 #[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]

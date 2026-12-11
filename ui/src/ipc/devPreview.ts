@@ -567,7 +567,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: {},
     },
-    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants,
+    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, is_admin: true, caller_role: "admin",
   };
 
   let nextCbId = 1;
@@ -1019,7 +1019,7 @@ function installDevPreviewIpc(): void {
     get_structured_settings: (): StructuredSettingsPayload => ({
       categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
       settings: [], active_profile: "default", target_profile: "default", profiles: ["default"],
-      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite",
+      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite", is_admin: true, caller_role: "admin",
     }),
     ...buildTrioDevPreviewHandlers({
       getAlertSource: (alertId) => queueItems.find((q) => q.id === alertId)?.source,

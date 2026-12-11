@@ -15,6 +15,10 @@ fn default_max_same_tool_failures() -> u32 {
     3
 }
 
+fn default_caller_role() -> String {
+    "analyst".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AIPolicyConfig {
     pub kill_switch_engaged: bool,
@@ -289,4 +293,8 @@ pub struct BootstrapState {
     pub db_controlled_count: usize,
     #[serde(default)]
     pub discovered_tenants: Vec<DiscoveredTenant>,
+    #[serde(default)]
+    pub is_admin: bool,
+    #[serde(default = "default_caller_role")]
+    pub caller_role: String,
 }

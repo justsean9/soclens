@@ -1,10 +1,52 @@
-//! PostgreSQL v3/v4 read-only metadata lookups (user credential summaries & S1 site mappings).
+//! Admin controlled-settings schema helper and PostgreSQL v3/v4 read-only metadata lookups.
 
 use crate::admin_settings_repo::normalize_profile;
 use crate::{DbPool, StorageError};
 use soclens_core::UserCredentialSummary;
 use sqlx::Row;
 use std::collections::HashMap;
+
+pub async fn ensure_admin_settings_table(pool: &DbPool) -> Result<(), StorageError> {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS admin_controlled_settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_name TEXT NOT NULL,
+                    setting_key TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'workspace',
+                    value_text TEXT NOT NULL DEFAULT '',
+                    is_sensitive INTEGER NOT NULL DEFAULT 0,
+                    locked_for_analysts INTEGER NOT NULL DEFAULT 1,
+                    updated_by TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    UNIQUE (profile_name, setting_key)
+                )",
+            )
+            .execute(sq)
+            .await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS public.admin_controlled_settings (
+                    id SERIAL PRIMARY KEY,
+                    profile_name VARCHAR(128) NOT NULL,
+                    setting_key VARCHAR(128) NOT NULL,
+                    category VARCHAR(64) NOT NULL DEFAULT 'workspace',
+                    value_text TEXT NOT NULL DEFAULT '',
+                    is_sensitive BOOLEAN NOT NULL DEFAULT FALSE,
+                    locked_for_analysts BOOLEAN NOT NULL DEFAULT TRUE,
+                    updated_by VARCHAR(128) NOT NULL DEFAULT '',
+                    updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    CONSTRAINT uq_admin_ctrl_setting_prof_key UNIQUE (profile_name, setting_key)
+                )",
+            )
+            .execute(pg)
+            .await?;
+        }
+    }
+    Ok(())
+}
 
 /// Load non-secret metadata for an analyst's rows in `public.user_credentials` (Postgres v3/v4).
 pub async fn list_user_credential_summaries(

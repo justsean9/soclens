@@ -12,7 +12,9 @@ use soclens_core::AdminControlledSettingItem;
 use sqlx::Row;
 use std::collections::HashMap;
 
-pub use crate::admin_pg_meta::{list_user_credential_summaries, load_s1_site_tenant_map};
+pub use crate::admin_pg_meta::{
+    ensure_admin_settings_table, list_user_credential_summaries, load_s1_site_tenant_map,
+};
 
 pub const FORBIDDEN_DB_CONTROLLED_KEYS: &[&str] = &[
     "db_backend",
@@ -88,55 +90,13 @@ pub fn normalize_profile(profile: Option<&str>) -> String {
         .to_string()
 }
 
-pub async fn ensure_admin_settings_table(pool: &DbPool) -> Result<(), StorageError> {
-    match pool {
-        DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "CREATE TABLE IF NOT EXISTS admin_controlled_settings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    profile_name TEXT NOT NULL,
-                    setting_key TEXT NOT NULL,
-                    category TEXT NOT NULL DEFAULT 'workspace',
-                    value_text TEXT NOT NULL DEFAULT '',
-                    is_sensitive INTEGER NOT NULL DEFAULT 0,
-                    locked_for_analysts INTEGER NOT NULL DEFAULT 1,
-                    updated_by TEXT NOT NULL DEFAULT '',
-                    updated_at REAL NOT NULL DEFAULT 0,
-                    UNIQUE (profile_name, setting_key)
-                )",
-            )
-            .execute(sq)
-            .await?;
-        }
-        DbPool::Postgres(pg) => {
-            sqlx::query(
-                "CREATE TABLE IF NOT EXISTS public.admin_controlled_settings (
-                    id SERIAL PRIMARY KEY,
-                    profile_name VARCHAR(128) NOT NULL,
-                    setting_key VARCHAR(128) NOT NULL,
-                    category VARCHAR(64) NOT NULL DEFAULT 'workspace',
-                    value_text TEXT NOT NULL DEFAULT '',
-                    is_sensitive BOOLEAN NOT NULL DEFAULT FALSE,
-                    locked_for_analysts BOOLEAN NOT NULL DEFAULT TRUE,
-                    updated_by VARCHAR(128) NOT NULL DEFAULT '',
-                    updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
-                    CONSTRAINT uq_admin_ctrl_setting_prof_key UNIQUE (profile_name, setting_key)
-                )",
-            )
-            .execute(pg)
-            .await?;
-        }
-    }
-    Ok(())
-}
-
 async fn fetch_raw_admin_rows(
     pool: &DbPool,
     prof: &str,
 ) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
-    ensure_admin_settings_table(pool).await?;
     match pool {
         DbPool::Sqlite(sq) => {
+            ensure_admin_settings_table(pool).await?;
             let rows = sqlx::query(
                 "SELECT profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at
                  FROM admin_controlled_settings
@@ -164,6 +124,13 @@ async fn fetch_raw_admin_rows(
                 .collect()
         }
         DbPool::Postgres(pg) => {
+            let exists: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass('public.admin_controlled_settings')::text")
+                    .fetch_one(pg)
+                    .await?;
+            if exists.is_none() {
+                return Ok(Vec::new());
+            }
             let rows = sqlx::query(
                 "SELECT profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at
                  FROM public.admin_controlled_settings
@@ -191,25 +158,67 @@ async fn fetch_raw_admin_rows(
     }
 }
 
+async fn list_admin_rows_inner(
+    pool: &DbPool,
+    prof: &str,
+    encryption_key: Option<&AdminSettingsKey>,
+    strict_decrypt: bool,
+) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
+    let raw_rows = fetch_raw_admin_rows(pool, prof).await?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for mut row in raw_rows {
+        let is_rbac_key = row
+            .key
+            .trim()
+            .eq_ignore_ascii_case("soclens_admin_analysts");
+        match unseal_admin_setting_value(
+            &row.profile_name,
+            &row.key,
+            &row.value_text,
+            row.is_sensitive,
+            encryption_key,
+        ) {
+            Ok(plain) => row.value_text = plain,
+            Err(err) if strict_decrypt || is_rbac_key || !row.is_sensitive => return Err(err),
+            Err(_) => row.value_text = String::new(),
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+async fn load_effective_admin_rows_inner(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    encryption_key: Option<&AdminSettingsKey>,
+    strict_decrypt: bool,
+) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
+    let prof = normalize_profile(profile_name);
+    let mut by_key: HashMap<String, AdminControlledSettingRow> = HashMap::new();
+    if prof != "default" {
+        for row in list_admin_rows_inner(pool, "default", encryption_key, strict_decrypt).await? {
+            by_key.insert(row.key.trim().to_ascii_lowercase(), row);
+        }
+    }
+    for row in list_admin_rows_inner(pool, &prof, encryption_key, strict_decrypt).await? {
+        let key_lc = row.key.trim().to_ascii_lowercase();
+        if prof != "default" && key_lc == "soclens_admin_analysts" {
+            continue;
+        }
+        by_key.insert(key_lc, row);
+    }
+    let mut out: Vec<AdminControlledSettingRow> = by_key.into_values().collect();
+    out.sort_by(|a, b| a.category.cmp(&b.category).then(a.key.cmp(&b.key)));
+    Ok(out)
+}
+
 pub async fn list_admin_controlled_rows_with_key(
     pool: &DbPool,
     profile_name: Option<&str>,
     encryption_key: Option<&AdminSettingsKey>,
 ) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
     let prof = normalize_profile(profile_name);
-    let raw_rows = fetch_raw_admin_rows(pool, &prof).await?;
-    let mut out = Vec::with_capacity(raw_rows.len());
-    for mut row in raw_rows {
-        row.value_text = unseal_admin_setting_value(
-            &row.profile_name,
-            &row.key,
-            &row.value_text,
-            row.is_sensitive,
-            encryption_key,
-        )?;
-        out.push(row);
-    }
-    Ok(out)
+    list_admin_rows_inner(pool, &prof, encryption_key, true).await
 }
 
 pub async fn list_admin_controlled_rows(
@@ -228,21 +237,18 @@ pub async fn load_effective_admin_rows_with_key(
     profile_name: Option<&str>,
     encryption_key: Option<&AdminSettingsKey>,
 ) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
-    let prof = normalize_profile(profile_name);
-    let mut by_key: HashMap<String, AdminControlledSettingRow> = HashMap::new();
-    if prof != "default" {
-        for row in
-            list_admin_controlled_rows_with_key(pool, Some("default"), encryption_key).await?
-        {
-            by_key.insert(row.key.clone(), row);
-        }
-    }
-    for row in list_admin_controlled_rows_with_key(pool, Some(&prof), encryption_key).await? {
-        by_key.insert(row.key.clone(), row);
-    }
-    let mut out: Vec<AdminControlledSettingRow> = by_key.into_values().collect();
-    out.sort_by(|a, b| a.category.cmp(&b.category).then(a.key.cmp(&b.key)));
-    Ok(out)
+    load_effective_admin_rows_inner(pool, profile_name, encryption_key, true).await
+}
+
+/// Load effective admin-controlled rows for RBAC/lock enforcement and sanitized display.
+/// Propagates DB/storage errors and RBAC-key crypto errors fail-closed while preserving locked
+/// metadata (with empty value, never ciphertext) on undecryptable sensitive rows.
+pub async fn load_effective_admin_rows_for_policy(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
+    load_effective_admin_rows_inner(pool, profile_name, encryption_key, false).await
 }
 
 /// Load effective admin-controlled rows using `SOCLENS_ADMIN_SETTINGS_KEY` if set.
@@ -292,6 +298,12 @@ pub async fn upsert_admin_controlled_setting_with_key(
         )));
     }
     let prof = normalize_profile(profile_name);
+    if clean_key_lower == "soclens_admin_analysts" && prof != "default" {
+        return Err(StorageError::Validation(
+            "Setting 'soclens_admin_analysts' may only be configured in the 'default' profile."
+                .into(),
+        ));
+    }
     let eff_cat = category
         .map(str::trim)
         .filter(|s| !s.is_empty())

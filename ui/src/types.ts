@@ -535,6 +535,9 @@ export interface SlackEscalateResult {
   message: string;
 }
 
+export type CallerRole = "admin" | "analyst";
+export type SettingScope = "personal" | "workspace" | "admin";
+
 export interface BootstrapState {
   workspaces: WorkspaceProfile[];
   active_workspace: WorkspaceProfile;
@@ -551,6 +554,8 @@ export interface BootstrapState {
   secret_sources?: Record<string, string>;
   db_controlled_count?: number;
   discovered_tenants?: DiscoveredTenant[];
+  is_admin?: boolean;
+  caller_role?: CallerRole;
 }
 
 export type ViewId = "free-chat" | "queue-chat" | "settings" | "admin" | "logs" | "knowledge";
@@ -576,6 +581,8 @@ export interface SanitizedSettingItem {
   db_controlled?: boolean;
   updated_by?: string | null;
   updated_at?: string | null;
+  scope?: SettingScope;
+  privileged?: boolean;
 }
 
 export interface StructuredSettingsPayload {
@@ -592,6 +599,8 @@ export interface StructuredSettingsPayload {
   db_controlled_count?: number;
   hydrated_secrets_count?: number;
   user_credentials?: UserCredentialSummary[];
+  is_admin?: boolean;
+  caller_role?: CallerRole;
 }
 
 export interface PendingTileTarget {
