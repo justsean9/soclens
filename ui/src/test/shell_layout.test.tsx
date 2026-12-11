@@ -535,6 +535,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
       identity: SAMPLE_IDENTITY,
       queueCount: 0,
       pendingKnowledgeCount: 0,
+      isAdmin: true,
       activeRuns: [],
       onSelectView: vi.fn(),
       onToggleNavOrientation: vi.fn(),

@@ -8,6 +8,7 @@ cd "${REPO_ROOT}"
 SKIP_DB=0
 E2E_UI_PORT="${E2E_UI_PORT:-1420}"
 LOCAL_UI_PID=""
+LOCAL_UI_LOG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,6 +31,9 @@ cleanup() {
   if [[ -n "${LOCAL_UI_PID}" ]] && kill -0 "${LOCAL_UI_PID}" 2>/dev/null; then
     kill "${LOCAL_UI_PID}" 2>/dev/null || true
   fi
+  if [[ -n "${LOCAL_UI_LOG}" ]] && [[ -f "${LOCAL_UI_LOG}" ]]; then
+    rm -f "${LOCAL_UI_LOG}"
+  fi
   if [[ "${SKIP_DB}" -eq 0 ]]; then
     "${REPO_ROOT}/scripts/e2e-demo/down.sh"
   else
@@ -47,7 +51,8 @@ else
     npm --prefix "${REPO_ROOT}/ui" ci --ignore-scripts --no-audit --no-fund
   fi
   npm --prefix "${REPO_ROOT}/ui" run build
-  nohup npm --prefix "${REPO_ROOT}/ui" run dev -- --host 127.0.0.1 --port "${E2E_UI_PORT}" --strictPort >/tmp/soclens-e2e-ui.log 2>&1 &
+  LOCAL_UI_LOG="$(mktemp -t soclens-e2e-ui.XXXXXX.log)"
+  nohup npm --prefix "${REPO_ROOT}/ui" run dev -- --host 127.0.0.1 --port "${E2E_UI_PORT}" --strictPort >"${LOCAL_UI_LOG}" 2>&1 &
   LOCAL_UI_PID=$!
 
   READY=0
@@ -60,7 +65,7 @@ else
   done
   if [[ "${READY}" -ne 1 ]]; then
     echo "[-] Local UI preview server failed to become ready on port ${E2E_UI_PORT}" >&2
-    tail -n 30 /tmp/soclens-e2e-ui.log >&2 || true
+    tail -n 30 "${LOCAL_UI_LOG}" >&2 || true
     exit 1
   fi
 fi

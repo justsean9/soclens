@@ -55,7 +55,7 @@ export function Topbar({
   roleLabel,
   queueCount,
   pendingKnowledgeCount,
-  isAdmin = true,
+  isAdmin = false,
   killSwitchEngaged,
   canToggleKillSwitch = true,
   activeRuns,
