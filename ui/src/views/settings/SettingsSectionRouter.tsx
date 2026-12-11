@@ -9,6 +9,7 @@ import type {
   ConnectorHealthCard,
   ConnectorSettings,
   CustomProviderConfig,
+  CustomThemeControls,
   Persona,
   ProviderDescriptor,
   StructuredSettingsPayload,
@@ -49,6 +50,7 @@ interface SettingsSectionRouterProps {
   healthCards: ConnectorHealthCard[];
   healthLoading: boolean;
   activeThemeId: string;
+  themeControls?: CustomThemeControls;
   preferences: AppPreferences;
   policy: AIPolicyConfig;
   branding: UiBranding;
@@ -98,6 +100,7 @@ export function SettingsSectionRouter({
   healthCards,
   healthLoading,
   activeThemeId,
+  themeControls,
   preferences,
   policy,
   branding,
@@ -210,6 +213,8 @@ export function SettingsSectionRouter({
       return (
         <AppearanceSection
           activeThemeId={activeThemeId}
+          isAdmin={isAdmin}
+          themeControls={themeControls}
           preferences={preferences}
           uiZoom={uiZoom}
           textScale={textScale}

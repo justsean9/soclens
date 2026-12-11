@@ -249,6 +249,8 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "sigma_transpile",
         "sigma_validate_live",
         "sigma_validation_targets",
+        "save_org_custom_theme",
+        "delete_org_custom_theme",
     ] {
         assert!(
             fn_map.contains_key(cmd),

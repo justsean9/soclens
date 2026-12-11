@@ -74,6 +74,7 @@ export function App() {
     verticalNavOpen,
     setVerticalNavOpen,
     activeThemeId,
+    themeControls,
     uiZoom,
     uiZoomRef,
     textScale,
@@ -932,6 +933,11 @@ export function App() {
           <SettingsView
             bootstrap={bootstrap}
             activeThemeId={activeThemeId}
+            themeControls={{
+              ...themeControls,
+              onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined,
+              onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined,
+            }}
             preferences={bootstrap.preferences}
             policy={bootstrap.policy}
             branding={bootstrap.branding}

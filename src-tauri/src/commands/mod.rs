@@ -11,6 +11,7 @@ pub mod connectors_top25;
 pub(crate) mod connectors_top25_health;
 pub(crate) mod connectors_top25_sync;
 pub mod containment_blocks;
+pub mod custom_themes;
 pub mod fs_guard;
 pub mod grafana;
 pub(crate) mod grafana_ops;
@@ -59,6 +60,8 @@ mod containment_snow_tests;
 mod contract_runtime_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod custom_themes_tests;
 #[cfg(test)]
 mod grafana_tests;
 #[cfg(test)]

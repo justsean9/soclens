@@ -303,3 +303,31 @@
   border-radius: 0;
   box-shadow: 2px 2px 0 #000000;
 }
+
+/* Custom Theme Engine Structural Modifiers */
+[data-theme-hc="true"] .sl-card,
+[data-theme-hc="true"] .sl-table-surface,
+[data-theme-hc="true"] input,
+[data-theme-hc="true"] select,
+[data-theme-hc="true"] textarea {
+  border-color: var(--border-strong) !important;
+}
+
+[data-theme-effect="crt"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.08) 0px,
+    rgba(0, 0, 0, 0.08) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.sl-card {
+  box-shadow: var(--sl-card-shadow, none);
+}

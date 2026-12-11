@@ -19,11 +19,14 @@ import {
   UI_ZOOM_STEPS,
 } from "../../lib/uiZoom";
 import { cn } from "../../lib/utils";
-import { getThemeById, SOCLENS_THEMES } from "../../themes";
-import type { AppPreferences } from "../../types";
+import { getAllThemeDefinitions, getThemeById } from "../../themes";
+import type { AppPreferences, CustomThemeControls } from "../../types";
+import { CustomThemeBuilder } from "./CustomThemeBuilder";
 
 interface AppearanceSectionProps {
   activeThemeId: string;
+  isAdmin?: boolean;
+  themeControls?: CustomThemeControls;
   preferences: AppPreferences;
   uiZoom?: number;
   textScale?: number;
@@ -36,6 +39,8 @@ interface AppearanceSectionProps {
 
 export function AppearanceSection({
   activeThemeId,
+  isAdmin = false,
+  themeControls,
   preferences,
   uiZoom = DEFAULT_UI_ZOOM,
   textScale = DEFAULT_TEXT_SCALE,
@@ -46,6 +51,9 @@ export function AppearanceSection({
   onSaveDesktopPrefs,
 }: AppearanceSectionProps) {
   const activeTheme = getThemeById(activeThemeId);
+  const themes = themeControls?.allThemes ?? getAllThemeDefinitions();
+  const darkThemes = themes.filter((t) => t.mode === "dark");
+  const lightThemes = themes.filter((t) => t.mode === "light");
 
   return (
     <div className="space-y-3">
@@ -53,7 +61,7 @@ export function AppearanceSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">
-              UI Color Theme ({SOCLENS_THEMES.length} Built-in Themes)
+              UI Color Theme ({themes.length} Themes)
             </strong>
             <div className="text-[11px] text-muted-foreground">
               Dark, High-Contrast, Light, CRT, Pip-Boy, and Windows 98 Classic themes apply live across all 6 views.
@@ -67,16 +75,17 @@ export function AppearanceSection({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {SOCLENS_THEMES.map((t) => (
+            {themes.map((t) => (
               <SelectItem key={t.id} value={t.id}>
-                {t.name} ({t.mode}) — {t.description}
+                {t.name} ({t.scope !== "builtin" ? `${t.scope} · ` : ""}
+                {t.mode}) — {t.description}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
 
         <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-3 lg:grid-cols-4">
-          {SOCLENS_THEMES.map((t) => {
+          {themes.map((t) => {
             const selected = t.id === activeThemeId;
             return (
               <button
@@ -93,7 +102,7 @@ export function AppearanceSection({
               >
                 <span className="truncate">{t.name}</span>
                 <span className="shrink-0 font-mono text-[9.5px] uppercase opacity-75">
-                  {t.mode}
+                  {t.scope === "builtin" ? t.mode : t.scope}
                 </span>
               </button>
             );
@@ -315,6 +324,96 @@ export function AppearanceSection({
           />
         </label>
       </Card>
+
+      {themeControls && (
+        <>
+          <Card className="sl-card space-y-3 p-4" data-testid="os-appearance-sync-card">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <strong className="text-xs text-bright">Follow OS Appearance</strong>
+                <div className="text-[11px] text-muted-foreground">
+                  Automatically switch between your preferred Dark and Light themes when OS mode
+                  changes.
+                </div>
+              </div>
+              <Switch
+                checked={themeControls.followOsAppearance}
+                onCheckedChange={(checked) =>
+                  void themeControls.onUpdateOsSync(
+                    checked,
+                    themeControls.preferredDarkTheme,
+                    themeControls.preferredLightTheme,
+                  )
+                }
+                aria-label="Follow OS Appearance"
+                data-testid="follow-os-appearance-switch"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">Preferred Dark Theme</span>
+                <Select
+                  value={themeControls.preferredDarkTheme}
+                  onValueChange={(v) =>
+                    void themeControls.onUpdateOsSync(
+                      themeControls.followOsAppearance,
+                      v,
+                      themeControls.preferredLightTheme,
+                    )
+                  }
+                >
+                  <SelectTrigger className="text-xs" aria-label="Preferred Dark Theme">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {darkThemes.map((t) => (
+                      <SelectItem key={t.id} value={t.id}>
+                        {t.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="text-muted-foreground">Preferred Light Theme</span>
+                <Select
+                  value={themeControls.preferredLightTheme}
+                  onValueChange={(v) =>
+                    void themeControls.onUpdateOsSync(
+                      themeControls.followOsAppearance,
+                      themeControls.preferredDarkTheme,
+                      v,
+                    )
+                  }
+                >
+                  <SelectTrigger className="text-xs" aria-label="Preferred Light Theme">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {lightThemes.map((t) => (
+                      <SelectItem key={t.id} value={t.id}>
+                        {t.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            </div>
+          </Card>
+
+          <CustomThemeBuilder
+            allThemes={themes}
+            activeThemeId={activeThemeId}
+            isAdmin={isAdmin}
+            onSavePersonal={themeControls.onSavePersonal}
+            onDeletePersonal={themeControls.onDeletePersonal}
+            onSaveOrg={themeControls.onSaveOrg}
+            onDeleteOrg={themeControls.onDeleteOrg}
+            onPreview={themeControls.onPreview}
+            onRevertPreview={themeControls.onRevertPreview}
+          />
+        </>
+      )}
     </div>
   );
 }

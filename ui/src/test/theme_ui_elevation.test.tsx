@@ -9,6 +9,7 @@ import { Textarea } from "../components/ui/textarea";
 import { DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_VISIBLE_QUEUE_COLS } from "../lib/alertProviders";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates } from "../lib/settingsUtils";
 import { applyTheme, getThemeById, SOCLENS_THEMES } from "../themes";
+import { composite, contrastRatio, parseColor } from "../themes/contrast";
 import type { AlertQueueItem, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
 import { QueueTable } from "../views/queue/QueueTable";
@@ -22,8 +23,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
-
-type Rgba = [number, number, number, number];
 
 function readUiSrcFile(relFromSrc: string): string {
   const proc = (
@@ -45,32 +44,6 @@ function readUiSrcFile(relFromSrc: string): string {
   const direct = pathMod.join(base, "src", relFromSrc);
   const target = fsMod.existsSync(direct) ? direct : pathMod.join(base, "ui", "src", relFromSrc);
   return fsMod.readFileSync(target, "utf8");
-}
-
-function parseColor(raw: string): Rgba | null {
-  const s = raw.trim();
-  if (s.startsWith("#")) {
-    const h = s.slice(1);
-    if (h.length === 3) return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16), 1];
-    if (h.length === 6) return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
-  }
-  const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1] : null;
-}
-
-function composite(fg: Rgba, bg: Rgba): Rgba {
-  const a = fg[3];
-  return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
-}
-
-function relativeLuminance([r, g, b]: Rgba): number {
-  const [rs, gs, bs] = [r, g, b].map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : Math.pow((v / 255 + 0.055) / 1.055, 2.4)));
-  return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
-}
-
-function contrastRatio(fg: Rgba, bg: Rgba): number {
-  const [l1, l2] = [relativeLuminance(fg), relativeLuminance(bg)];
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
 function loadRootVars(): Record<string, string> {

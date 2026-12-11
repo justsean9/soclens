@@ -10,7 +10,7 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { soclensApi } from "../../ipc/client";
-import { SOCLENS_THEMES } from "../../themes";
+import { getAllThemeDefinitions } from "../../themes";
 import type { BootstrapState } from "../../types";
 
 interface AdminBrandingPanelProps {
@@ -128,7 +128,7 @@ export function AdminBrandingPanel({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {SOCLENS_THEMES.map((t) => (
+            {getAllThemeDefinitions().map((t) => (
               <SelectItem key={t.id} value={t.id}>
                 {t.name} ({t.mode})
               </SelectItem>

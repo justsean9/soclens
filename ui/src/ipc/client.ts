@@ -485,10 +485,21 @@ export const soclensApi = {
     ipcInvoke<BootstrapState>("switch_or_create_profile", { profile }),
   importSettingsFromPath: (path: string) =>
     ipcInvoke<BootstrapState>("import_settings_from_path", { path }),
-  saveUiPrefs: (themeId: string, navLayout: string, uiZoom?: number, textScale?: number) => {
+  saveUiPrefs: (
+    themeId: string,
+    navLayout: string,
+    uiZoom?: number,
+    textScale?: number,
+    followOsAppearance?: boolean,
+    preferredDarkTheme?: string,
+    preferredLightTheme?: string,
+  ) => {
     const payload: Record<string, unknown> = { themeId, navLayout };
     if (uiZoom !== undefined) payload.uiZoom = uiZoom;
     if (textScale !== undefined) payload.textScale = textScale;
+    if (followOsAppearance !== undefined) payload.followOsAppearance = followOsAppearance;
+    if (preferredDarkTheme !== undefined) payload.preferredDarkTheme = preferredDarkTheme;
+    if (preferredLightTheme !== undefined) payload.preferredLightTheme = preferredLightTheme;
     return ipcInvoke<void>("save_ui_prefs", payload);
   },
   getUiPrefs: () =>
@@ -497,6 +508,9 @@ export const soclensApi = {
       nav_layout: string;
       ui_zoom?: number;
       text_scale?: number;
+      follow_os_appearance?: boolean;
+      preferred_dark_theme?: string;
+      preferred_light_theme?: string;
       queue_prefs?: Partial<QueueUiPrefs>;
     }>("get_ui_prefs"),
   saveQueueUiPrefs: (prefs: Partial<QueueUiPrefs>) =>

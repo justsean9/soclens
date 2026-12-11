@@ -1,5 +1,5 @@
 import type { NavigationTarget } from "../../lib/navigation";
-import { SOCLENS_THEMES } from "../../themes";
+import { getAllThemeDefinitions } from "../../themes";
 import type { ActiveRunInfo } from "../../types";
 import { domainLabel, INTEGRATION_CATALOG } from "../../views/settings/integrationCatalog";
 
@@ -323,11 +323,11 @@ export function buildCommandPaletteGroups(opts: {
     });
   }
 
-  const themeItems: PaletteCommand[] = SOCLENS_THEMES.map((t) => ({
+  const themeItems: PaletteCommand[] = getAllThemeDefinitions().map((t) => ({
     id: `theme-${t.id}`,
     label: `Theme: ${t.name}`,
-    keywords: `theme color ${t.id} ${t.name} ${t.mode} ${t.description}`,
-    hint: t.mode,
+    keywords: `theme color ${t.id} ${t.name} ${t.mode} ${t.scope} ${t.description}`,
+    hint: t.scope === "builtin" ? t.mode : `${t.scope} · ${t.mode}`,
     action: { kind: "theme", themeId: t.id },
   }));
 
@@ -340,7 +340,7 @@ export function buildCommandPaletteGroups(opts: {
   }
   groups.push(
     { id: "actions", heading: "Quick Actions", items: quickActions },
-    { id: "themes", heading: `Themes (${SOCLENS_THEMES.length})`, items: themeItems },
+    { id: "themes", heading: `Themes (${themeItems.length})`, items: themeItems },
   );
   return groups;
 }

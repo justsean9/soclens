@@ -194,6 +194,11 @@ pub fn run() {
             commands::webhooks::list_xmatters_recipients,
             commands::containment_blocks::list_containment_blocks,
             commands::containment_blocks::expire_containment_blocks,
+            commands::custom_themes::list_custom_themes,
+            commands::custom_themes::save_custom_theme,
+            commands::custom_themes::delete_custom_theme,
+            commands::custom_themes::save_org_custom_theme,
+            commands::custom_themes::delete_org_custom_theme,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

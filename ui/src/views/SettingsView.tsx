@@ -19,6 +19,7 @@ const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "
 export function SettingsView({
   bootstrap,
   activeThemeId,
+  themeControls,
   preferences,
   policy,
   branding,
@@ -398,6 +399,7 @@ export function SettingsView({
               healthCards={healthCards}
               healthLoading={healthLoading}
               activeThemeId={activeThemeId}
+              themeControls={themeControls}
               preferences={preferences}
               policy={policy}
               branding={branding}
