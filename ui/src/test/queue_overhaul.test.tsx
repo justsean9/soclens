@@ -738,4 +738,70 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const closeErrToast = await screen.findByRole("alert");
     expect(closeErrToast).toHaveTextContent(/Splunk ES writeback failed/i);
   });
+
+  it("scopes QueueHeaderBar to the left pane, provides compact Filters popover with removable chips, sticky Closeout footer, hotkeys, and unassigned pill", async () => {
+    const user = userEvent.setup();
+    queueItems = [
+      ...queueItems,
+      makeAlert({
+        id: "alert_unassigned_1",
+        source: "splunk_es",
+        source_label: "Splunk ES",
+        source_category: "siem",
+        external_id: "ES-NOTABLE-5001",
+        title: "Unassigned Credential Spray",
+        severity: "critical",
+        assignee: "",
+        tenant_id: "contoso-prod",
+        summary: "Multiple failed logins from external IP.",
+      }),
+    ];
+    await openQueueView(user);
+
+    // 1. QueueHeaderBar is scoped inside queue-left-pane, NOT spanning above Alert Details dialog
+    const leftPane = screen.getByTestId("queue-left-pane");
+    expect(within(leftPane).getByTestId("queue-header-bar")).toBeInTheDocument();
+
+    // 2. Unassigned alert renders distinct muted italic pill
+    const unassignedRow = screen.getByText("Unassigned Credential Spray").closest("tr")!;
+    const unassignedPill = within(unassignedRow).getByTestId("unassigned-pill");
+    expect(unassignedPill).toHaveTextContent("unassigned");
+    expect(unassignedPill.className).toContain("italic");
+
+    // 3. Compact Filters popover opens, applies severity + tenant filters, shows count + removable chips
+    await user.click(within(leftPane).getByRole("button", { name: /^Filters$/i }));
+    const popover = screen.getByTestId("queue-filters-popover");
+    await user.selectOptions(within(popover).getByLabelText("Severity"), "Critical");
+    await user.selectOptions(within(popover).getByLabelText("Tenant / FI"), "contoso-prod");
+    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("2");
+    const chips = within(leftPane).getByTestId("active-filter-chips");
+    expect(chips).toHaveTextContent("Severity: Critical");
+    expect(chips).toHaveTextContent("Tenant: contoso-prod");
+    expect(within(leftPane).getByText("Unassigned Credential Spray")).toBeInTheDocument();
+    expect(within(leftPane).queryByText("Encoded PowerShell Staging")).toBeNull();
+
+    // Remove Severity chip -> Encoded PowerShell Staging reappears
+    await user.click(within(chips).getByRole("button", { name: "Remove Severity filter" }));
+    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("1");
+    expect(within(leftPane).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
+
+    // 4. Opening alert shows sticky Closeout footer alongside full-height inspector; hotkeys (/, 2, e) stay intact
+    await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
+    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    expect(leftPane.contains(dialog)).toBe(false);
+    const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
+    expect(within(stickyFooter).getByLabelText(/Pre-Drafted Closeout Note/i)).toBeInTheDocument();
+    expect(within(stickyFooter).getByRole("button", { name: /Approve & Close in Splunk ES/i })).toBeInTheDocument();
+
+    // Hotkey '/' focuses search input
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Search queue alerts"));
+    (document.activeElement as HTMLElement).blur();
+
+    // Hotkey 'e' focuses closeout note textarea
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(stickyFooter).getByLabelText(/Pre-Drafted Closeout Note/i));
+    });
+  });
 });

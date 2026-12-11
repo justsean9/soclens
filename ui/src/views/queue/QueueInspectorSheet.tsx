@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
-  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, Loader2, Maximize2, MessageSquare,
+  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, Loader2, Maximize2,
   Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/ta
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
 import type { AlertQueueItem, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId } from "../../types";
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
+import { QueueCloseoutFooter } from "./QueueCloseoutFooter";
 import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
 import { SourceEvidenceCard } from "./SourceEvidenceCard";
 import { TrioEscalationBar } from "./TrioEscalationBar";
@@ -250,10 +251,12 @@ export function QueueInspectorSheet({
               <TabsTrigger value="raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
             </TabsList>
 
+            <div className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
+
             <Button
               type="button"
               size="xs"
-              variant={dockTab !== "chat" && copilotOpen ? "cyan" : "outline"}
+              variant={dockTab !== "chat" && copilotOpen ? "cyan" : "ghost"}
               onClick={() => {
                 if (dockTab === "chat") {
                   onDockTabChange("details");
@@ -267,66 +270,79 @@ export function QueueInspectorSheet({
               title={
                 dockTab === "chat"
                   ? "Pop AI Chat out into hovering or docked Copilot (i)"
-                  : "Open or hide floating/docked AI Copilot (i)"
+                  : copilotOpen
+                    ? "Hide floating/docked AI Copilot (i)"
+                    : "Pop out AI Copilot into floating/docked window (i)"
               }
-              className="hidden h-7 min-w-[84px] shrink-0 justify-center sm:inline-flex"
+              className="hidden h-7 shrink-0 justify-center px-2 sm:inline-flex"
             >
-              {dockTab === "chat" ? (
-                <>
-                  <ArrowUpRight className="h-3 w-3" />
-                  <span>Pop Out</span>
-                </>
-              ) : (
-                <>
-                  <MessageSquare className="h-3 w-3" />
-                  <span>{copilotOpen ? "AI Active" : "Copilot"}</span>
-                </>
-              )}
+              <ArrowUpRight className="h-3 w-3" />
+              <span>{dockTab === "chat" ? "Pop Out" : copilotOpen ? "AI Active" : "Copilot"}</span>
             </Button>
           </div>
         </div>
 
-        {/* Details: @container 2-Column Bento >= 960px, 1-Col on 1080p */}
-        <TabsContent ref={detailsScrollRef} value="details" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
-          <div className="sl-inspector-bento">
-            <div className="space-y-2.5">
-              <AiTriageCloseoutCard
-                alert={alert} provider={provider} similarAlerts={similarAlerts} triaging={triaging}
-                closeoutNote={closeoutNote} onCloseoutNoteChange={onCloseoutNoteChange}
-                selectedActionId={selectedActionId} onSelectActionId={onSelectActionId}
-                selectedDisposition={selectedDisposition} onSelectDisposition={onSelectDisposition}
-                selectedStatus={selectedStatus} onSelectStatus={onSelectStatus}
-                teachKnowledge={teachKnowledge} onToggleTeachKnowledge={onToggleTeachKnowledge}
-                safetyConfirmed={safetyConfirmed} onSafetyConfirmedChange={onSafetyConfirmedChange}
-                noteTextareaRef={noteTextareaRef} submitting={submittingCloseout}
-                notesLoading={notesLoading} addingNote={addingNote}
-                customCloseButtons={customCloseButtons}
-                onAddCustomCloseButton={onAddCustomCloseButton}
-                onDeleteCustomCloseButton={onDeleteCustomCloseButton}
-                onRefreshNotes={onRefreshNotes} onAddNoteOnly={onAddNoteOnly}
-                onRunAiTriage={onRunAiTriage} onRefineNote={onRefineNote} onApproveAndClose={onApproveAndClose}
-                onEscalateToCopilot={() => {
-                  if (onEscalateOpenCopilot) onEscalateOpenCopilot();
-                  else onOpenCopilot();
-                }}
-                onSelectSimilarAlert={onSelectSimilarAlert}
-              />
-              <TrioEscalationBar
-                alert={alert}
-                provider={provider}
-                closeoutNote={closeoutNote}
-                onAppendNote={(line) =>
-                  onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
-                }
-                onQueueMutated={onQueueMutated}
+        {/* Details: Scrollable Upper Analysis + Sticky Bottom Closeout Footer */}
+        <TabsContent value="details" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
+          <div ref={detailsScrollRef} className="sl-scroll-thin min-h-0 flex-1 overflow-y-auto p-3.5">
+            <div className="sl-inspector-bento">
+              <div className="space-y-2.5">
+                <AiTriageCloseoutCard
+                  alert={alert}
+                  similarAlerts={similarAlerts}
+                  triaging={triaging}
+                  notesLoading={notesLoading}
+                  onRefreshNotes={onRefreshNotes}
+                  onRunAiTriage={onRunAiTriage}
+                  onSelectSimilarAlert={onSelectSimilarAlert}
+                />
+                <TrioEscalationBar
+                  alert={alert}
+                  provider={provider}
+                  closeoutNote={closeoutNote}
+                  onAppendNote={(line) =>
+                    onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
+                  }
+                  onQueueMutated={onQueueMutated}
+                />
+              </div>
+              <SourceEvidenceCard
+                alert={alert} provider={provider} mode="summary"
+                onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
+                onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
               />
             </div>
-            <SourceEvidenceCard
-              alert={alert} provider={provider} mode="summary"
-              onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
-              onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
-            />
           </div>
+
+          <QueueCloseoutFooter
+            alert={alert}
+            provider={provider}
+            closeoutNote={closeoutNote}
+            onCloseoutNoteChange={onCloseoutNoteChange}
+            selectedActionId={selectedActionId}
+            onSelectActionId={onSelectActionId}
+            selectedDisposition={selectedDisposition}
+            onSelectDisposition={onSelectDisposition}
+            selectedStatus={selectedStatus}
+            onSelectStatus={onSelectStatus}
+            teachKnowledge={teachKnowledge}
+            onToggleTeachKnowledge={onToggleTeachKnowledge}
+            safetyConfirmed={safetyConfirmed}
+            onSafetyConfirmedChange={onSafetyConfirmedChange}
+            noteTextareaRef={noteTextareaRef}
+            submitting={submittingCloseout}
+            addingNote={addingNote}
+            customCloseButtons={customCloseButtons}
+            onAddCustomCloseButton={onAddCustomCloseButton}
+            onDeleteCustomCloseButton={onDeleteCustomCloseButton}
+            onAddNoteOnly={onAddNoteOnly}
+            onRefineNote={onRefineNote}
+            onApproveAndClose={onApproveAndClose}
+            onEscalateToCopilot={() => {
+              if (onEscalateOpenCopilot) onEscalateOpenCopilot();
+              else onOpenCopilot();
+            }}
+          />
         </TabsContent>
 
         <TabsContent ref={evidenceScrollRef} value="evidence" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
