@@ -310,13 +310,19 @@ pub fn resolve_grafana_instances(
         .unwrap_or(true);
     let ca_bundle = settings
         .custom_fields
-        .get("grafana_ca_bundle")
-        .or_else(|| settings.custom_fields.get("ca_bundle"))
+        .get("ca_bundle")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
             (!settings.splunk_ca_bundle.trim().is_empty())
                 .then(|| settings.splunk_ca_bundle.trim().to_string())
+        })
+        .or_else(|| {
+            settings
+                .custom_fields
+                .get("grafana_ca_bundle")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
         });
     let https_proxy = settings
         .custom_fields

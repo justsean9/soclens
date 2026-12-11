@@ -568,6 +568,39 @@ fn lookup_saved_pam_token(
         .map(|s| Zeroizing::new(s.to_string())))
 }
 
+fn is_pam_token_admin_controlled(state: &AppState, secret_key: &str) -> Result<bool, String> {
+    let key_lc = secret_key.trim().to_ascii_lowercase();
+    let aliases: Vec<String> = std::iter::once(key_lc.clone())
+        .chain(
+            secret_key_aliases(&key_lc)
+                .into_iter()
+                .map(|a| a.to_ascii_lowercase()),
+        )
+        .collect();
+    let db_controlled = state
+        .db_admin_rows
+        .lock()
+        .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
+        .iter()
+        .any(|r| {
+            let rk = r.key.trim().to_ascii_lowercase();
+            aliases.contains(&rk) && (r.locked_for_analysts || !r.value_text.trim().is_empty())
+        });
+    if db_controlled {
+        return Ok(true);
+    }
+    let src_controlled = state
+        .secret_sources
+        .lock()
+        .map_err(|_| "Permission denied: secret source state unavailable.".to_string())?
+        .iter()
+        .any(|(k, v)| {
+            aliases.contains(&k.trim().to_ascii_lowercase())
+                && matches!(v.as_str(), "db_admin" | "pam_ref")
+        });
+    Ok(src_controlled)
+}
+
 /// Fetch PAM credentials via the hardened PAM HTTP client and overlay them strictly
 /// into process memory (`AppState::pam_secrets`). Never writes PAM secrets to disk.
 pub async fn hydrate_pam_secrets_inner(
@@ -636,6 +669,23 @@ pub async fn hydrate_pam_secrets_inner(
                     &actor,
                     "pam_secrets_hydrate_denied",
                     &format!("{provider:?}"),
+                    "denied",
+                    &err,
+                ),
+            )
+            .await;
+            return Err(err);
+        }
+        if !is_admin && is_pam_token_admin_controlled(state, secret_key)? {
+            let err = format!(
+                "Permission denied: administrator-controlled PAM token `{secret_key}` cannot be used directly."
+            );
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "pam_secrets_hydrate_denied",
+                    secret_key,
                     "denied",
                     &err,
                 ),
