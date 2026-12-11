@@ -110,8 +110,35 @@ pub async fn save_settings_inner(
         validate_verify_ssl_setting_value(k, v)?;
     }
 
+    let grafana_entries: Vec<(&String, &String)> = payload
+        .settings
+        .custom_fields
+        .iter()
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("grafana_instances_json"))
+        .collect();
+    if grafana_entries.len() > 1 {
+        return Err(
+            "Validation error: duplicate grafana_instances_json keys are not permitted.".into(),
+        );
+    }
+    let canonical_grafana_instances = match grafana_entries.first() {
+        Some((_, raw)) if !raw.trim().is_empty() => Some(
+            soclens_connectors::grafana::canonicalize_grafana_instances_json(raw.trim())
+                .map_err(|e| format!("Validation error: {e}"))?,
+        ),
+        _ => None,
+    };
+
     let mut clean_settings = payload.settings.clone();
     clean_settings.custom_fields = canonicalize_profile_map(&clean_settings.custom_fields);
+    clean_settings
+        .custom_fields
+        .remove("grafana_instances_json");
+    if let Some(canonical) = canonical_grafana_instances.filter(|s| !s.is_empty()) {
+        clean_settings
+            .custom_fields
+            .insert("grafana_instances_json".to_string(), canonical);
+    }
     clean_settings.custom_fields.remove("db_dsn");
     clean_settings.custom_fields.remove("postgres_url");
 
@@ -317,6 +344,7 @@ pub async fn test_database_connection_with_state(
     postgres_url: Option<String>,
     db_backend: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let actor = require_admin(state, "test_database_connection").await?;
     let active_map = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         store
@@ -357,7 +385,25 @@ pub async fn test_database_connection_with_state(
         None
     };
 
-    Ok(test_database_connection_impl(eff_url, Some(eff_backend)).await)
+    let result = test_database_connection_impl(eff_url, Some(eff_backend)).await;
+    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dialect = result
+        .get("dialect")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "database_connection_tested",
+            dialect,
+            if ok { "ok" } else { "error" },
+            detail,
+        ),
+    )
+    .await;
+    Ok(result)
 }
 
 #[tauri::command]
