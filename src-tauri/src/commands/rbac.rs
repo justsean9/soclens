@@ -62,6 +62,7 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "max_ip_block_duration_days"
             | "wazuh_allowed_active_response_commands"
             | "notification_routing_rules_json"
+            | "loki_allow_loopback_http"
     )
 }
 

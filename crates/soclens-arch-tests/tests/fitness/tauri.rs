@@ -245,6 +245,9 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "delete_alert_thread",
         "upsert_persona",
         "review_knowledge_item",
+        "sigma_transpile",
+        "sigma_validate_live",
+        "sigma_validation_targets",
     ] {
         assert!(
             fn_map.contains_key(cmd),

@@ -390,22 +390,18 @@ pub fn apply_profile_to_runtime(
         }
     }
     // Non-spec user-profile, containment, and portal-URL override keys also carried in custom_fields.
-    for extra_key in [
-        "splunk_es_default_owner",
-        "display_name",
-        "rf_user_account",
-        "token_expiry_warning_days",
-        "rf_portal_url",
-        "checkpoint_email_portal_url",
-        "knowbe4_phisher_portal_url",
-        "wazuh_allowed_active_response_commands",
-    ] {
+    for &extra_key in crate::commands::settings_store_guard::EXTRA_RUNTIME_KEYS {
         if let Some(val) = get(extra_key) {
             settings
                 .custom_fields
                 .insert(extra_key.to_string(), val.to_string());
         } else {
             settings.custom_fields.remove(extra_key);
+        }
+    }
+    for cleared in &cleared_set {
+        if get(cleared).is_none() {
+            settings.custom_fields.remove(cleared);
         }
     }
     // Never retain credential-bearing DSN, secret-store, dynamic secret, or dedicated struct/pref shadow keys in custom_fields.

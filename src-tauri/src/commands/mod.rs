@@ -25,6 +25,8 @@ pub mod rbac;
 pub mod settings_db;
 pub mod settings_store;
 pub(crate) mod settings_store_guard;
+pub mod sigma_studio;
+mod sigma_studio_config;
 pub mod splunk_owner;
 pub mod studios;
 pub mod studios_knowledge;
@@ -70,6 +72,8 @@ mod rbac_store_hardening_tests;
 mod security_hardening_tests;
 #[cfg(test)]
 mod security_hardening_tests_extra;
+#[cfg(test)]
+mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
 #[cfg(test)]

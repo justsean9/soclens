@@ -3,7 +3,7 @@ mod time_bounds;
 pub use time_bounds::validate_spl_time_bound;
 
 use crate::GuardError;
-use time_bounds::validate_inline_time_modifiers;
+use time_bounds::{has_trailing_time_key, validate_inline_time_modifiers};
 
 pub const MAX_SPL_QUERY_BYTES: usize = 8_192;
 const MAX_SUBSEARCH_DEPTH: usize = 8;
@@ -298,72 +298,135 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
     let mut cur = String::new();
     let mut bracket_depth = 0usize;
     let mut sub_buf = String::new();
-    let mut in_double = false;
+    let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut outside_bs_run = 0usize;
+    let mut single_bs_run = 0usize;
+
+    let push_ch = |bd: usize, sb: &mut String, c: &mut String, ch: char| {
+        if bd > 0 {
+            sb.push(ch);
+        } else {
+            c.push(ch);
+        }
+    };
+    let in_search_ctx = |bd: usize, c: &str, sb: &str, st_empty: bool| -> bool {
+        let seg = if bd > 0 {
+            sb.rsplit('|').next().unwrap_or("")
+        } else {
+            c
+        };
+        let head = seg
+            .trim_start()
+            .split(|x: char| x.is_whitespace() || x == '(')
+            .next()
+            .unwrap_or("");
+        if head.eq_ignore_ascii_case("search") {
+            return true;
+        }
+        if bd == 0 {
+            return st_empty && !leading_pipe;
+        }
+        !sb.contains('|')
+            && !READONLY_SPL_ALLOWLIST
+                .iter()
+                .any(|&cmd| cmd != "search" && head.eq_ignore_ascii_case(cmd))
+    };
 
     for ch in body.chars() {
-        if in_double {
-            if bracket_depth > 0 {
-                sub_buf.push(ch);
-            } else {
-                cur.push(ch);
-            }
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => {
-                in_double = true;
-                if bracket_depth > 0 {
-                    sub_buf.push(ch);
-                } else {
-                    cur.push(ch);
+        match quote {
+            Some('"') => {
+                push_ch(bracket_depth, &mut sub_buf, &mut cur, ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quote = None;
                 }
             }
-            '[' => {
-                if bracket_depth == 0 {
-                    sub_buf.clear();
-                } else {
-                    sub_buf.push(ch);
-                }
-                bracket_depth += 1;
-            }
-            ']' => {
-                if bracket_depth == 0 {
+            Some('\'') => {
+                if matches!(ch, '"' | '|' | '[' | ']' | '`' | '\r' | '\n') {
                     return Err(GuardError::QueryBlocked(
-                        "Unmatched ']' in SPL query.".into(),
+                        "Quotes, pipes, subsearches, backticks, and newlines inside single-quoted SPL tokens are blocked.".into(),
                     ));
                 }
-                bracket_depth -= 1;
-                if bracket_depth == 0 {
-                    subsearches.push(std::mem::take(&mut sub_buf));
-                    cur.push(' ');
-                } else {
-                    sub_buf.push(ch);
+                if single_bs_run > 0 && ch == '\'' {
+                    return Err(GuardError::QueryBlocked(
+                        "Escaped single quotes inside single-quoted SPL tokens are blocked.".into(),
+                    ));
+                }
+                single_bs_run = if ch == '\\' { single_bs_run + 1 } else { 0 };
+                push_ch(bracket_depth, &mut sub_buf, &mut cur, ch);
+                if ch == '\'' {
+                    quote = None;
                 }
             }
-            '|' if bracket_depth == 0 => {
-                stages.push(std::mem::take(&mut cur));
-            }
             _ => {
-                if bracket_depth > 0 {
-                    sub_buf.push(ch);
-                } else {
-                    cur.push(ch);
+                if outside_bs_run > 0 && matches!(ch, '"' | '\'' | '[' | ']' | '|') {
+                    return Err(GuardError::QueryBlocked(
+                        "Escaped quote or delimiter outside string literal is blocked in read-only SPL.".into(),
+                    ));
+                }
+                if ch == '\\' {
+                    outside_bs_run += 1;
+                    push_ch(bracket_depth, &mut sub_buf, &mut cur, ch);
+                    continue;
+                }
+                outside_bs_run = 0;
+                match ch {
+                    '"' => {
+                        quote = Some('"');
+                        push_ch(bracket_depth, &mut sub_buf, &mut cur, ch);
+                    }
+                    '\'' if !in_search_ctx(bracket_depth, &cur, &sub_buf, stages.is_empty()) => {
+                        quote = Some('\'');
+                        push_ch(bracket_depth, &mut sub_buf, &mut cur, ch);
+                    }
+                    '[' => {
+                        if bracket_depth == 0 {
+                            if has_trailing_time_key(&cur) {
+                                return Err(GuardError::QueryBlocked(
+                                    "Subsearch expressions are not permitted for earliest=/latest= time modifiers.".into(),
+                                ));
+                            }
+                            sub_buf.clear();
+                        } else {
+                            sub_buf.push(ch);
+                        }
+                        bracket_depth += 1;
+                    }
+                    ']' => {
+                        if bracket_depth == 0 {
+                            return Err(GuardError::QueryBlocked(
+                                "Unmatched ']' in SPL query.".into(),
+                            ));
+                        }
+                        bracket_depth -= 1;
+                        if bracket_depth == 0 {
+                            subsearches.push(std::mem::take(&mut sub_buf));
+                            cur.push(' ');
+                        } else {
+                            sub_buf.push(ch);
+                        }
+                    }
+                    '|' if bracket_depth == 0 => {
+                        stages.push(std::mem::take(&mut cur));
+                    }
+                    _ => push_ch(bracket_depth, &mut sub_buf, &mut cur, ch),
                 }
             }
         }
     }
 
-    if in_double {
+    if quote.is_some() {
         return Err(GuardError::QueryBlocked(
-            "Unclosed double-quoted string in SPL query.".into(),
+            "Unclosed quoted string in SPL query.".into(),
+        ));
+    }
+    if escaped || outside_bs_run > 0 {
+        return Err(GuardError::QueryBlocked(
+            "Trailing escape character in SPL query.".into(),
         ));
     }
     if bracket_depth != 0 {
@@ -394,6 +457,19 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
             if !READONLY_SPL_ALLOWLIST.contains(&first_lower.as_str()) {
                 return Err(GuardError::QueryBlocked(format!(
                     "SPL command '{first_tok}' is not in the read-only allowlist."
+                )));
+            }
+        } else if depth > 0 {
+            let safe_subsearch_head = first_tok.contains('=')
+                || s.starts_with('(')
+                || s.starts_with('"')
+                || s.starts_with('\'')
+                || s.starts_with('`')
+                || s.starts_with('*')
+                || READONLY_SPL_ALLOWLIST.contains(&first_lower.as_str());
+            if !safe_subsearch_head || EXPLICIT_BLOCKED_COMMANDS.contains(&first_lower.as_str()) {
+                return Err(GuardError::QueryBlocked(format!(
+                    "Subsearch command '{first_tok}' is not permitted in read-only SPL."
                 )));
             }
         } else if !first_tok.contains('=')

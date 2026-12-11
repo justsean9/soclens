@@ -809,6 +809,25 @@ pub async fn rehydrate_state_from_storage(
     profile_override: Option<&str>,
     reload_local_file: bool,
 ) -> Result<(), String> {
+    rehydrate_state_from_storage_with_cleared(
+        state,
+        storage,
+        profile_override,
+        reload_local_file,
+        &[],
+    )
+    .await
+}
+
+/// Re-hydrate runtime state while passing explicit `cleared_keys` (for admin setting deletion)
+/// so removing the last DB-controlled setting still clears stale in-memory values.
+pub async fn rehydrate_state_from_storage_with_cleared(
+    state: &AppState,
+    storage: &StorageEngine,
+    profile_override: Option<&str>,
+    reload_local_file: bool,
+    cleared_keys: &[String],
+) -> Result<(), String> {
     v3_migration::sync_v3_public_tables_into_v4(&storage.pool).await;
 
     if reload_local_file {
@@ -896,7 +915,7 @@ pub async fn rehydrate_state_from_storage(
         Some(apply_effective_to_runtime(
             &local_profile,
             &db_rows,
-            &[],
+            cleared_keys,
             &mut s,
             &mut sec,
             &mut src,

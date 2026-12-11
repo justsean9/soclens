@@ -4267,6 +4267,7 @@ dependencies = [
  "dirs 6.0.0",
  "serde",
  "serde_json",
+ "sigma-studio",
  "soclens-ai",
  "soclens-cli",
  "soclens-connectors",

@@ -44,7 +44,7 @@ pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
     "postgres_url",
 ];
 
-const EXTRA_RUNTIME_KEYS: &[&str] = &[
+pub(crate) const EXTRA_RUNTIME_KEYS: &[&str] = &[
     "splunk_es_default_owner",
     "display_name",
     "rf_user_account",
@@ -53,6 +53,7 @@ const EXTRA_RUNTIME_KEYS: &[&str] = &[
     "checkpoint_email_portal_url",
     "knowbe4_phisher_portal_url",
     "wazuh_allowed_active_response_commands",
+    "loki_allow_loopback_http",
 ];
 
 /// Canonicalize all keys of a stored profile map to trimmed ASCII lowercase.
@@ -548,44 +549,209 @@ fn set_or_remove(map: &mut HashMap<String, String>, key: &str, val: &str) {
     }
 }
 
+struct DbSyncOverlay {
+    locked_keys: HashSet<String>,
+    non_empty_values: HashMap<String, String>,
+}
+
+impl DbSyncOverlay {
+    fn from_rows(db_rows: &[AdminControlledSettingRow]) -> Self {
+        let direct_db_non_empty: HashSet<String> = db_rows
+            .iter()
+            .filter(|r| !r.value_text.trim().is_empty())
+            .map(|r| r.key.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let mut locked_keys = HashSet::new();
+        let mut non_empty_values = HashMap::new();
+        for row in db_rows {
+            let key = row.key.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let aliases = policy_key_aliases(&key);
+            if row.locked_for_analysts {
+                locked_keys.insert(key.clone());
+                for alias in &aliases {
+                    locked_keys.insert(alias.to_ascii_lowercase());
+                }
+            }
+            let val = row.value_text.trim();
+            if !val.is_empty() {
+                non_empty_values.insert(key.clone(), val.to_string());
+                for alias in aliases {
+                    let alias_lc = alias.to_ascii_lowercase();
+                    if alias_lc != key && !direct_db_non_empty.contains(&alias_lc) {
+                        non_empty_values
+                            .entry(alias_lc)
+                            .or_insert_with(|| val.to_string());
+                    }
+                }
+            }
+        }
+        Self {
+            locked_keys,
+            non_empty_values,
+        }
+    }
+
+    fn preserves_prior(
+        &self,
+        key: &str,
+        trimmed_val: &str,
+        prior: &HashMap<String, String>,
+        is_admin: bool,
+    ) -> bool {
+        if self.locked_keys.contains(key) {
+            return true;
+        }
+        if !is_admin && is_privileged_setting_key(key) {
+            return true;
+        }
+        !prior.contains_key(key)
+            && self
+                .non_empty_values
+                .get(key)
+                .is_some_and(|db_v| db_v == trimmed_val)
+    }
+}
+
+fn set_or_remove_guarded(
+    map: &mut HashMap<String, String>,
+    prior: &HashMap<String, String>,
+    overlay: &DbSyncOverlay,
+    is_admin: bool,
+    key: &str,
+    val: &str,
+) {
+    let trimmed = val.trim();
+    if overlay.preserves_prior(key, trimmed, prior, is_admin) {
+        return;
+    }
+    set_or_remove(map, key, trimmed);
+}
+
 /// Synchronize runtime `ConnectorSettings` and `AppPreferences` updates (from `save_settings`)
 /// into the active `settings_store` profile map using canonical lowercase keys without touching
-/// secret entries or DB connection metadata.
+/// secret entries or DB connection metadata, and without leaking DB-controlled policy values or
+/// unauthorized privileged keys into `profile_map`.
 pub(crate) fn sync_runtime_settings_into_profile_map(
     profile_map: &mut HashMap<String, String>,
     settings: &ConnectorSettings,
     prefs: &AppPreferences,
+    db_rows: &[AdminControlledSettingRow],
+    is_admin: bool,
 ) {
-    *profile_map = canonicalize_profile_map(profile_map);
+    let prior = canonicalize_profile_map(profile_map);
+    let overlay = DbSyncOverlay::from_rows(db_rows);
+    *profile_map = prior.clone();
 
-    set_or_remove(profile_map, "splunk_host", &settings.splunk_base_url);
-    profile_map.insert(
-        "splunk_verify_ssl".into(),
-        settings.splunk_verify_ssl.to_string(),
-    );
-    set_or_remove(profile_map, "ca_bundle", &settings.splunk_ca_bundle);
-    set_or_remove(profile_map, "s1_console_url", &settings.s1_base_url);
-    profile_map.insert("s1_verify_ssl".into(), settings.s1_verify_ssl.to_string());
-    set_or_remove(profile_map, "rf_base_url", &settings.rf_base_url);
-    set_or_remove(profile_map, "rf_llm_provider", &settings.llm_provider);
-    set_or_remove(profile_map, "rf_llm_model", &settings.llm_model);
-    set_or_remove(profile_map, "rf_llm_base_url", &settings.llm_base_url);
-    set_or_remove(
+    set_or_remove_guarded(
         profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "splunk_host",
+        &settings.splunk_base_url,
+    );
+    let sp_ssl = settings.splunk_verify_ssl.to_string();
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "splunk_verify_ssl",
+        &sp_ssl,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "ca_bundle",
+        &settings.splunk_ca_bundle,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "s1_console_url",
+        &settings.s1_base_url,
+    );
+    let s1_ssl = settings.s1_verify_ssl.to_string();
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "s1_verify_ssl",
+        &s1_ssl,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "rf_base_url",
+        &settings.rf_base_url,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "rf_llm_provider",
+        &settings.llm_provider,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "rf_llm_model",
+        &settings.llm_model,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "rf_llm_base_url",
+        &settings.llm_base_url,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
         "ms_copilot_auth_mode",
         &settings.copilot_transport,
     );
-    set_or_remove(
+    set_or_remove_guarded(
         profile_map,
+        &prior,
+        &overlay,
+        is_admin,
         "ms_copilot_tenant_id",
         &settings.copilot_tenant_id,
     );
-    set_or_remove(
+    set_or_remove_guarded(
         profile_map,
+        &prior,
+        &overlay,
+        is_admin,
         "ms_copilot_client_id",
         &settings.copilot_client_id,
     );
-    set_or_remove(profile_map, "secret_provider", &settings.pam_provider);
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "secret_provider",
+        &settings.pam_provider,
+    );
     let pam_url_key = match settings.pam_provider.trim() {
         "hashicorp_vault" => Some("vault_url"),
         "onepassword_connect" | "one_password_connect" => Some("onepassword_url"),
@@ -595,11 +761,28 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
         _ => None,
     };
     if let Some(uk) = pam_url_key {
-        set_or_remove(profile_map, uk, &settings.pam_url);
+        set_or_remove_guarded(
+            profile_map,
+            &prior,
+            &overlay,
+            is_admin,
+            uk,
+            &settings.pam_url,
+        );
     }
-    set_or_remove(profile_map, "soclens_timezone", &prefs.timezone);
-    set_or_remove(
+    set_or_remove_guarded(
         profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "soclens_timezone",
+        &prefs.timezone,
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
         "soclens_analyst_id",
         prefs.manual_analyst_id.as_deref().unwrap_or(""),
     );
@@ -616,11 +799,11 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
             continue;
         }
         let val = cf_canon.get(spec.key).map(String::as_str).unwrap_or("");
-        set_or_remove(profile_map, spec.key, val);
+        set_or_remove_guarded(profile_map, &prior, &overlay, is_admin, spec.key, val);
     }
     for extra_key in EXTRA_RUNTIME_KEYS {
         let val = cf_canon.get(*extra_key).map(String::as_str).unwrap_or("");
-        set_or_remove(profile_map, extra_key, val);
+        set_or_remove_guarded(profile_map, &prior, &overlay, is_admin, extra_key, val);
     }
     for (k, v) in cf_canon {
         if DEDICATED_RUNTIME_KEYS.contains(&k.as_str())
@@ -629,7 +812,7 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
         {
             continue;
         }
-        set_or_remove(profile_map, &k, &v);
+        set_or_remove_guarded(profile_map, &prior, &overlay, is_admin, &k, &v);
     }
 }
 

@@ -194,5 +194,5 @@ pub fn is_wildcard_regex(pattern: &str) -> bool {
     else {
         return true;
     };
-    WILDCARD_PROBE_SENTINELS.iter().all(|s| re.is_match(s))
+    re.is_match("") || WILDCARD_PROBE_SENTINELS.iter().all(|s| re.is_match(s))
 }

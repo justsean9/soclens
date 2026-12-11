@@ -476,7 +476,13 @@ pub async fn save_settings_inner(
             store.active_profile.clone()
         };
         let entry = store.profiles.entry(active).or_default();
-        sync_runtime_settings_into_profile_map(entry, &clean_settings, &clean_prefs);
+        sync_runtime_settings_into_profile_map(
+            entry,
+            &clean_settings,
+            &clean_prefs,
+            &db_rows,
+            is_admin,
+        );
         entry.clone()
     } else {
         HashMap::new()

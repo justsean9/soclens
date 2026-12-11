@@ -3,14 +3,15 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, redacted_audit_log, require_admin, resolve_verified_identity,
+    is_caller_admin, policy_key_aliases, redacted_audit_log, require_admin,
+    resolve_verified_identity,
 };
 use crate::commands::settings_store_guard::{
     build_locked_value_map, canonicalize_profile_map, effective_values_for_diff,
     ensure_not_system_identity, load_profile_pair_db_rows, map_privileged_differs,
     merge_runtime_baseline, reject_locked_overrides, validate_profile_security_constraints,
 };
-use crate::hydration::rehydrate_state_from_storage;
+use crate::hydration::{rehydrate_state_from_storage, rehydrate_state_from_storage_with_cleared};
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::validate_verify_ssl_setting_value;
 use soclens_core::{AdminControlledSettingItem, BootstrapState};
@@ -164,7 +165,21 @@ pub async fn delete_admin_controlled_setting_inner(
         .map_err(|e| e.to_string())?;
 
     if active == current_active {
-        rehydrate_state_from_storage(state, &state.storage, Some(&current_active), false).await?;
+        let mut cleared_keys = vec![key.trim().to_ascii_lowercase()];
+        for alias in policy_key_aliases(&key) {
+            let alias_lc = alias.to_ascii_lowercase();
+            if !cleared_keys.contains(&alias_lc) {
+                cleared_keys.push(alias_lc);
+            }
+        }
+        rehydrate_state_from_storage_with_cleared(
+            state,
+            &state.storage,
+            Some(&current_active),
+            false,
+            &cleared_keys,
+        )
+        .await?;
     }
     state.remove_pam_secret_key(&key);
     if active == current_active {
