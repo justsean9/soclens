@@ -771,18 +771,17 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
 
     // Finding #2 regression: `db_admin` secret ignores local `settings_store` URL,
     // and locked empty `akeyless_url` denies ALL origins including `https://api.akeyless.io`.
-    state.db_admin_rows.lock().unwrap().push(
-        soclens_storage::admin_settings_repo::AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "akeyless_token".into(),
-            category: "secret_manager".into(),
-            value_text: "p-admin-acc:".into(),
-            is_sensitive: true,
-            locked_for_analysts: true,
-            updated_by: "soc-admin".into(),
-            updated_at: 1_700_000_000.0,
-        },
-    );
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "akeyless_token".into(),
+        "p-admin-acc:".into(),
+        Some("secret_manager".into()),
+        Some(true),
+        Some(true),
+    )
+    .await
+    .unwrap();
     assert!(hydrate_pam_secrets_inner(
         &state,
         PamProviderKind::Akeyless,
@@ -795,18 +794,17 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
     .unwrap_err()
     .contains("unconfigured origin"));
 
-    state.db_admin_rows.lock().unwrap().push(
-        soclens_storage::admin_settings_repo::AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "akeyless_url".into(),
-            category: "secret_manager".into(),
-            value_text: String::new(),
-            is_sensitive: false,
-            locked_for_analysts: true,
-            updated_by: "soc-admin".into(),
-            updated_at: 1_700_000_000.0,
-        },
-    );
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "akeyless_url".into(),
+        String::new(),
+        Some("secret_manager".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
     assert!(hydrate_pam_secrets_inner(
         &state,
         PamProviderKind::Akeyless,

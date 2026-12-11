@@ -28,6 +28,24 @@ use soclens_core::{BootstrapState, ConnectorSettings};
 use soclens_secrets::legacy_settings::save_original_settings_store;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
+use zeroize::Zeroize;
+
+struct ZeroizeGrafanaSecretMap(Option<HashMap<String, GrafanaInstanceSecretInput>>);
+
+impl Drop for ZeroizeGrafanaSecretMap {
+    fn drop(&mut self) {
+        if let Some(ref mut map) = self.0 {
+            for sec in map.values_mut() {
+                if let Some(ref mut tok) = sec.api_token {
+                    tok.zeroize();
+                }
+                if let Some(ref mut pwd) = sec.password {
+                    pwd.zeroize();
+                }
+            }
+        }
+    }
+}
 
 fn cf(settings: &ConnectorSettings, key: &str) -> String {
     settings
@@ -194,6 +212,7 @@ pub async fn save_grafana_instances_inner(
     instance_secrets: Option<HashMap<String, GrafanaInstanceSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    let instance_secrets = ZeroizeGrafanaSecretMap(instance_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
@@ -341,7 +360,7 @@ pub async fn save_grafana_instances_inner(
         }
     }
 
-    if let Some(sec_map) = instance_secrets {
+    if let Some(ref sec_map) = instance_secrets.0 {
         for (raw_id, sec_in) in sec_map {
             let id = raw_id.trim().to_ascii_lowercase();
             let allowed = if id == DEFAULT_INSTANCE_ID {
@@ -476,7 +495,7 @@ pub async fn save_grafana_instances_inner(
         &db_rows,
         &effective_cleared,
         db_changed,
-        false,
+        target_profile != active_profile_name,
     )
     .await?;
 

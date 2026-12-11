@@ -585,6 +585,42 @@ pub fn apply_effective_to_runtime(
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);
+    for (key, target) in [
+        (
+            "auto_checkpoint_email_learning_enabled",
+            &mut policy.auto_checkpoint_email_learning_enabled,
+        ),
+        (
+            "auto_knowbe4_learning_enabled",
+            &mut policy.auto_knowbe4_learning_enabled,
+        ),
+        (
+            "auto_servicenow_learning_enabled",
+            &mut policy.auto_servicenow_learning_enabled,
+        ),
+        (
+            "auto_xmatters_learning_enabled",
+            &mut policy.auto_xmatters_learning_enabled,
+        ),
+        (
+            "auto_slack_learning_enabled",
+            &mut policy.auto_slack_learning_enabled,
+        ),
+        (
+            "auto_grafana_learning_enabled",
+            &mut policy.auto_grafana_learning_enabled,
+        ),
+    ] {
+        if eff.locked_keys.contains(key)
+            && eff
+                .values
+                .get(key)
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+        {
+            *target = false;
+        }
+    }
     eff
 }
 

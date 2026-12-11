@@ -595,6 +595,8 @@ pub async fn hydrate_pam_secrets_inner(
         .await;
         return Err(err);
     }
+    refresh_active_db_admin_rows(state).await?;
+    let is_admin = is_caller_admin(state)?;
     let resolved_token = if !input_token.trim().is_empty() {
         input_token
     } else {
@@ -666,9 +668,6 @@ pub async fn hydrate_pam_secrets_inner(
     let fetched = fetch_pam_secrets_with_options(&req, &http_opts)
         .await
         .map_err(|e| scrub_pam_credential_error(&e.to_string(), resolved_token.as_str()))?;
-
-    refresh_active_db_admin_rows(state).await?;
-    let is_admin = is_caller_admin(state)?;
 
     if !is_admin {
         let locked_keys: std::collections::HashSet<String> = state

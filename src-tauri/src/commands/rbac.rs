@@ -347,6 +347,12 @@ fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> 
     }
 }
 
+pub(crate) fn is_dedicated_struct_or_pref_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "soclens_timezone" | "soclens_analyst_id")
+        || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
+}
+
 fn setting_value_in_connector_settings(settings: &ConnectorSettings, key: &str) -> Option<String> {
     let lower = key.trim().to_ascii_lowercase();
     dedicated_struct_setting_value(settings, &lower)
@@ -619,24 +625,30 @@ pub async fn enforce_save_settings_rbac(
                     let d = format!("Non-admin attempted to overwrite locked sensitive `{key}`");
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
-            } else {
-                let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
-                let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
-                let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
-                    // Reject omission, empty string, or changed unmasked value (zero oracle).
-                    match new_cf_opt {
-                        None => true,
-                        Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
-                    }
-                } else {
-                    new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
-                };
-                if is_violation {
+                if has_non_masked_key_override(&payload.settings.custom_fields, key, &aliases) {
                     let d = format!(
-                        "Non-admin attempted to modify or clear locked sensitive `{key}` via custom_fields"
+                        "Non-admin attempted to shadow locked sensitive `{key}` via custom_fields"
                     );
                     return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
                 }
+                continue;
+            }
+            let cur_cf_opt = custom_field_ci(&current_settings.custom_fields, key);
+            let new_cf_opt = custom_field_ci(&payload.settings.custom_fields, key);
+            let is_violation = if cur_cf_opt.is_some_and(|s| !s.is_empty()) {
+                // Reject omission, empty string, or changed unmasked value (zero oracle).
+                match new_cf_opt {
+                    None => true,
+                    Some(v) => v.is_empty() || (v != "********" && Some(v) != cur_cf_opt),
+                }
+            } else {
+                new_cf_opt.is_some_and(|v| !v.is_empty() && v != "********")
+            };
+            if is_violation {
+                let d = format!(
+                        "Non-admin attempted to modify or clear locked sensitive `{key}` via custom_fields"
+                    );
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
             continue;
         }
