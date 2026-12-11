@@ -205,13 +205,16 @@ export function ChatTimeline({
         ref={scrollRef}
         onScroll={handleScroll}
         data-testid={testId}
-        className={cn("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", compact ? "p-3" : "px-5 py-6")}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overflow-x-hidden",
+          compact ? "px-3 pb-5 pt-3" : "px-6 pb-10 pt-6",
+        )}
       >
         <div
           className={cn(
             "flex flex-col break-words",
             compact ? "gap-3" : "gap-5",
-            centered && "mx-auto w-full max-w-3xl",
+            centered && "mx-auto w-full max-w-4xl",
           )}
         >
           {messages.length === 0 && streams.length === 0 && (
@@ -470,6 +473,12 @@ export function ChatTimeline({
         </div>
       </div>
 
+      <div
+        aria-hidden="true"
+        data-testid="timeline-bottom-fade"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t from-deep via-deep/65 to-transparent"
+      />
+
       {!nearBottom && messages.length > 0 && (
         <button
           type="button"
@@ -630,8 +639,14 @@ export function ChatComposer({
   };
 
   return (
-    <div data-testid={testId} className={cn("shrink-0 bg-deep", compact ? "px-2.5 pb-2.5 pt-1" : "px-5 pb-4 pt-1.5")}>
-      <div className={cn("relative", centered && "mx-auto w-full max-w-3xl")}>
+    <div
+      data-testid={testId}
+      className={cn(
+        "shrink-0 border-t border-border/50 bg-deep",
+        compact ? "px-2.5 pb-2.5 pt-1.5" : "px-6 pb-4 pt-2.5",
+      )}
+    >
+      <div className={cn("relative", centered && "mx-auto w-full max-w-4xl")}>
         <ComposerCommandMenu
           open={menuOpen}
           kind={trigger?.kind ?? "/"}

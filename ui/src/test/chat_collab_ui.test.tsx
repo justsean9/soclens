@@ -483,7 +483,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     });
 
     // Non-admin analyst ("bob") opens per-chat tool picker on Chat A (ch_alpha)
-    expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("Tools (83/83)");
+    expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("15 Suites · 83 Tools");
     await user.click(screen.getByRole("button", { name: "Chat Tools" }));
 
     const toolDialog = await screen.findByRole("dialog");
@@ -518,12 +518,12 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
       expect(sentCfg.enabled_tools).toHaveLength(82);
     });
 
-    expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("Tools (82/83)");
+    expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("14 Suites · 82/83 Tools");
 
     // Switch to Chat B (ch_beta) -> remains completely isolated at 83/83 with sigma_convert_rule enabled
     await user.click(screen.getByText("Beta Team Hunt"));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("Tools (83/83)");
+      expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("15 Suites · 83 Tools");
     });
 
     await user.click(screen.getByRole("button", { name: "Chat Tools" }));
