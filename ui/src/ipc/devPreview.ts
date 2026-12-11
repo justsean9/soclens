@@ -884,6 +884,16 @@ function installDevPreviewIpc(): void {
       knowledge.unshift(entry);
       return entry;
     },
+    update_knowledge_entry: (a) => {
+      const item = knowledge.find((k) => k.id === a.id);
+      if (!item) throw new Error(`Not found: knowledge entry ${String(a.id ?? "")} does not exist.`);
+      item.category = String(a.category ?? item.category).trim() || item.category;
+      item.title = String(a.title ?? item.title).trim();
+      item.lesson = String(a.lesson ?? item.lesson).trim();
+      item.tags = Array.isArray(a.tags) ? a.tags.map((t) => String(t).trim()).filter(Boolean) : item.tags;
+      emitSyncEvent("knowledge_updated");
+      return { ...item };
+    },
     review_knowledge_item: (a) => { const item = knowledge.find((k) => k.id === a.id); if (item) item.status = String(a.status ?? "approved"); return null; },
     commit_learning_proposals: (a): CommitLearningProposalsResult => {
       const messageId = String(a.messageId ?? "");

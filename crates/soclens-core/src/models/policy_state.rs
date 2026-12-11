@@ -295,4 +295,6 @@ pub struct BootstrapState {
     pub db_controlled_count: usize,
     #[serde(default)]
     pub discovered_tenants: Vec<DiscoveredTenant>,
+    #[serde(default)]
+    pub is_admin: Option<bool>,
 }

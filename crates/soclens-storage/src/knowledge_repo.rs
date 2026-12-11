@@ -112,6 +112,32 @@ where
     })
 }
 
+pub async fn get_learning_by_id(
+    pool: &DbPool,
+    id: &str,
+) -> Result<Option<SocLearningEntry>, StorageError> {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let row = sqlx::query(
+                "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at FROM soc_learnings WHERE id = ?1",
+            )
+            .bind(id)
+            .fetch_optional(sq)
+            .await?;
+            row.as_ref().map(map_learning_row).transpose()
+        }
+        DbPool::Postgres(pg) => {
+            let row = sqlx::query(
+                "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at FROM soc_learnings WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(pg)
+            .await?;
+            row.as_ref().map(map_learning_row).transpose()
+        }
+    }
+}
+
 pub async fn list_all_learnings(pool: &DbPool) -> Result<Vec<SocLearningEntry>, StorageError> {
     let sql = "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at FROM soc_learnings ORDER BY created_at DESC";
     match pool {

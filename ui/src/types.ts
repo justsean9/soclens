@@ -606,6 +606,7 @@ export interface BootstrapState {
   secret_sources?: Record<string, string>;
   db_controlled_count?: number;
   discovered_tenants?: DiscoveredTenant[];
+  is_admin?: boolean;
 }
 
 export type ViewId = "free-chat" | "queue-chat" | "settings" | "admin" | "logs" | "knowledge";
@@ -836,6 +837,8 @@ export interface ForensicLogsViewProps {
 export interface KnowledgeViewProps {
   policy: AIPolicyConfig;
   discoveredTenants?: DiscoveredTenant[];
+  isAdmin?: boolean;
+  timezone?: string;
   onUpdatePolicy: (next: AIPolicyConfig) => Promise<void>;
   onRefreshBootstrap: () => Promise<void>;
   onStatus: (msg: string) => void;

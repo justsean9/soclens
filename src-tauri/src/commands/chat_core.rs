@@ -1,7 +1,7 @@
 //! Core workspace bootstrap, dual-chat execution, presence, and queue triage commands.
 
 use crate::commands::queue_v2;
-use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::{is_caller_admin, redacted_audit_log, resolve_verified_identity};
 use crate::hydration::summarize_configured_secrets;
 use crate::state::AppState;
 use chrono::Utc;
@@ -90,6 +90,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .unwrap_or_default();
+    let is_admin = Some(is_caller_admin(state).unwrap_or(false));
 
     Ok(BootstrapState {
         workspaces,
@@ -110,6 +111,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         secret_sources,
         db_controlled_count,
         discovered_tenants,
+        is_admin,
     })
 }
 

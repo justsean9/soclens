@@ -157,6 +157,7 @@ mod tests {
             secret_sources: HashMap::new(),
             db_controlled_count: 0,
             discovered_tenants: Vec::new(),
+            is_admin: Some(true),
         }
     }
 
