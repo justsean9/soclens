@@ -9,7 +9,9 @@ use crate::commands::notifications::{
 use crate::commands::queue_v2_validate::validate_custom_auth_secret_key;
 use crate::commands::rbac::{is_privileged_setting_key, is_secret_store_key, CallerRole};
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
-use crate::commands::settings_store::save_structured_settings_inner;
+use crate::commands::settings_store::{
+    import_settings_from_path_inner, save_structured_settings_inner,
+};
 use crate::commands::top25_contract_tests::{synthetic_openai_key, TempDirGuard};
 use crate::hydration::{
     apply_effective_to_runtime, is_dynamic_secret_key, is_notification_target_secret_key,
@@ -556,4 +558,175 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
             && l.target == "alert-ntb3-nomatch"
             && l.status == "no_match"
     }));
+}
+
+#[tokio::test]
+async fn adversarial_persistence_proxy_audit_and_import_hardening() {
+    let (dir, st) = setup_notif_state("notif_adv").await;
+    st.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+
+    // 1. Canonicalized slack_targets_json / teams_targets_json persist cleanly on both save paths;
+    //    Unicode-escaped secrets, unknown fields, and SSRF https_proxy are rejected on save.
+    let mut base_settings = st.settings.lock().unwrap().clone();
+    base_settings.custom_fields.insert(
+        "slack_targets_json".into(),
+        r#" [ { "id" : "OPS-Sec" , "name" : " Ops Sec " , "delivery_mode" : "webhook" , "enabled" : true } ] "#.into(),
+    );
+    let policy = st.policy.lock().unwrap().clone();
+    let prefs = st.preferences.lock().unwrap().clone();
+    let branding = st.branding.lock().unwrap().clone();
+    let ok = save_settings_inner(
+        &st,
+        SaveSettingsPayload {
+            settings: base_settings.clone(),
+            policy: policy.clone(),
+            preferences: prefs.clone(),
+            branding: branding.clone(),
+            secrets: Some(HashMap::from([(
+                "SLACK_TARGET_OPS-SEC_WEBHOOK_URL".into(),
+                format!(
+                    "https://hooks.slack.example.com/{}/T1/B2/UpperKey1234",
+                    "services"
+                ),
+            )])),
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+    let saved_sl = ok
+        .settings
+        .custom_fields
+        .get("slack_targets_json")
+        .expect("canonicalized slack_targets_json persisted");
+    assert!(saved_sl.contains("\"id\":\"ops-sec\""));
+    assert!(saved_sl.contains("\"delivery_mode\":\"incoming_webhook\""));
+    // Uppercase secret key normalized to lowercase in vault/state.
+    assert!(st
+        .secrets
+        .lock()
+        .unwrap()
+        .contains_key("slack_target_ops-sec_webhook_url"));
+
+    // Poisoned target JSON and SSRF https_proxy rejected via save_settings_inner & save_structured_settings_inner.
+    let mut bad_proxy_settings = base_settings.clone();
+    bad_proxy_settings
+        .custom_fields
+        .insert("https_proxy".into(), "http://169.254.169.254:80".into());
+    assert!(save_settings_inner(
+        &st,
+        SaveSettingsPayload {
+            settings: bad_proxy_settings,
+            policy,
+            preferences: prefs,
+            branding,
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .is_err());
+    assert!(save_structured_settings_inner(
+        &st,
+        "default".into(),
+        HashMap::from([(
+            "teams_targets_json".into(),
+            r#"[{"id":"t1","\u0077ebhook_url":"https://evil.example.com/hook"}]"#.into(),
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .is_err());
+
+    // 2. Non-admin cannot import notification_routing_rules_json, and poisoned import targets fail closed.
+    st.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    let priv_import = dir.0.join("import_routing_rules.json");
+    std::fs::write(
+        &priv_import,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"notification_routing_rules_json":"[{\"id\":\"r-rogue\",\"platform\":\"teams\",\"target_id\":\"default\",\"enabled\":true}]"}}}"#,
+    )
+    .unwrap();
+    let priv_err =
+        import_settings_from_path_inner(&st, priv_import.to_string_lossy().into(), false)
+            .await
+            .unwrap_err();
+    assert!(priv_err.contains("Permission denied"), "got: {priv_err}");
+
+    st.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let bad_import = dir.0.join("import_poison_proxy.json");
+    std::fs::write(
+        &bad_import,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"https_proxy":"http://[fd00:ec2::254]:80"}}}"#,
+    )
+    .unwrap();
+    assert!(
+        import_settings_from_path_inner(&st, bad_import.to_string_lossy().into(), false)
+            .await
+            .is_err()
+    );
+
+    // 3. LOW-2: Unknown target failures write error audit records; CRLF control chars are stripped in routing audit.
+    let mock = MockJsonTransport::new();
+    let unknown_sl = SlackNotificationRequest {
+        target_id: Some("nonexistent-sl".into()),
+        title: "Test".into(),
+        ..Default::default()
+    };
+    assert!(
+        send_slack_notification_with_transport(&st, unknown_sl, Some(true), Some(&mock))
+            .await
+            .is_err()
+    );
+    let unknown_tm = TeamsNotificationRequest {
+        target_id: Some("nonexistent-tm".into()),
+        title: "Test".into(),
+        ..Default::default()
+    };
+    assert!(
+        send_teams_notification_with_transport(&st, unknown_tm, Some(true), Some(&mock))
+            .await
+            .is_err()
+    );
+    assert!(send_test_notification_with_transport(
+        &st,
+        "teams".into(),
+        Some("nonexistent-test".into()),
+        None,
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .is_err());
+
+    let crlf_ctx = RoutingAlertContext {
+        alert_id: "alert-1\r\nforged=1".into(),
+        fingerprint: "fp-crlf-1".into(),
+        source: "splunk\r\nFAKE_LOG".into(),
+        tenant: "acme".into(),
+        severity: "low\nCRITICAL".into(),
+        verdict: "benign".into(),
+    };
+    evaluate_notification_routing_inner(&st, crlf_ctx)
+        .await
+        .unwrap();
+
+    let logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "slack_notification_sent" && l.status == "error"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "teams_notification_sent" && l.status == "error"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "notification_test_sent" && l.status == "error"));
+    let crlf_log = logs
+        .iter()
+        .find(|l| l.action == "notification_routing_evaluated" && l.target.starts_with("alert-1"))
+        .expect("crlf routing audit log present");
+    assert!(!crlf_log.target.contains('\n') && !crlf_log.target.contains('\r'));
+    assert!(!crlf_log.detail.contains('\n') && !crlf_log.detail.contains('\r'));
 }

@@ -1,8 +1,13 @@
 use crate::http_client::{validate_and_encode_path_segment, validate_public_https_url};
 use crate::slack::validate_target_slug;
+use crate::target_json_guard::{
+    de_null_string, looks_like_inline_notification_secret, parse_notification_json_array,
+    MAX_NOTIFICATION_TARGETS,
+};
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
+use std::collections::HashSet;
 use std::fmt;
 use zeroize::Zeroize;
 
@@ -201,7 +206,7 @@ impl TeamsConfig {
                 "Microsoft Teams webhook_url must not contain a URL fragment.".into(),
             ));
         }
-        Ok(raw.to_string())
+        Ok(parsed.into())
     }
 
     pub fn validated_graph_base_url(&self) -> Result<String, ConnectorError> {
@@ -268,48 +273,89 @@ pub struct TeamsNotificationResult {
 
 /// Named Microsoft Teams target metadata stored in `teams_targets_json` (non-secret fields only).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct TeamsTargetMetadata {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub name: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub delivery_mode: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub team_id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub channel_id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub graph_base_url: String,
+    #[serde(default)]
     pub enabled: bool,
 }
 
-/// Parse `teams_targets_json` while rejecting any raw secrets embedded in metadata.
+/// Parse `teams_targets_json` while rejecting unknown fields, reserved/duplicate IDs,
+/// raw secrets (including JSON Unicode escapes), and poisoned origins/identifiers.
 pub fn parse_teams_targets_json(raw: &str) -> Result<Vec<TeamsTargetMetadata>, ConnectorError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let Some(items) =
+        parse_notification_json_array(raw, "teams_targets_json", MAX_NOTIFICATION_TARGETS)?
+    else {
         return Ok(Vec::new());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for forbidden in [
-        "\"webhook_url\"",
-        "\"graph_access_token\"",
-        "\"access_token\"",
-        "webhook.office.com/webhookb2/",
-        "logic.azure.com",
-        "api.powerplatform.com",
-        "&sig=",
-        "?sig=",
-    ] {
-        if lower.contains(forbidden) {
+    };
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for val in items {
+        let mut item: TeamsTargetMetadata = serde_json::from_value(val).map_err(|e| {
+            ConnectorError::GuardBlocked(redact_secrets(&format!(
+                "Invalid teams_targets_json entry: {e}"
+            )))
+        })?;
+        item.id = validate_target_slug(&item.id)?;
+        if item.id == "default" {
             return Err(ConnectorError::GuardBlocked(
-                "teams_targets_json must not embed raw webhook URLs or Graph tokens; store secrets in encrypted vault/PAM keys.".into(),
+                "Teams target id 'default' is reserved for the primary Teams settings.".into(),
             ));
         }
-    }
-    let parsed: Vec<TeamsTargetMetadata> = serde_json::from_str(trimmed).map_err(|e| {
-        ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid teams_targets_json: {e}")))
-    })?;
-    let mut out = Vec::with_capacity(parsed.len());
-    for mut item in parsed {
-        item.id = validate_target_slug(&item.id)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Duplicate Teams target id '{}'.",
+                item.id
+            )));
+        }
+        item.delivery_mode = match item.delivery_mode.trim().to_ascii_lowercase().as_str() {
+            "" => String::new(),
+            "workflow_webhook" | "workflows" | "workflow" => "workflow_webhook".to_string(),
+            "legacy" | "legacy_connector" | "o365_connector" => "legacy_connector".to_string(),
+            "graph" | "graph_api" | "ms_graph" => "graph_api".to_string(),
+            _ => {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Unsupported Teams delivery_mode '{}'.",
+                    redact_secrets(item.delivery_mode.trim())
+                )));
+            }
+        };
+        let raw_team = item.team_id.trim().to_string();
+        if !raw_team.is_empty() {
+            validate_teams_graph_id(&raw_team, "team_id")?;
+            item.team_id = raw_team;
+        } else {
+            item.team_id.clear();
+        }
+        let raw_channel = item.channel_id.trim().to_string();
+        if !raw_channel.is_empty() {
+            validate_teams_graph_id(&raw_channel, "channel_id")?;
+            item.channel_id = raw_channel;
+        } else {
+            item.channel_id.clear();
+        }
         if !item.graph_base_url.trim().is_empty() {
             item.graph_base_url = validate_teams_graph_base_url(&item.graph_base_url)?;
+        } else {
+            item.graph_base_url.clear();
+        }
+        if item.name.chars().any(char::is_control)
+            || looks_like_inline_notification_secret(&item.name)
+        {
+            return Err(ConnectorError::GuardBlocked(
+                "Teams target name contains forbidden control or secret data.".into(),
+            ));
         }
         item.name = redact_secrets(item.name.trim());
         if item.name.is_empty() {
@@ -318,4 +364,17 @@ pub fn parse_teams_targets_json(raw: &str) -> Result<Vec<TeamsTargetMetadata>, C
         out.push(item);
     }
     Ok(out)
+}
+
+/// Validate and canonically re-serialize `teams_targets_json` (empty string for blank/empty array).
+pub fn canonicalize_teams_targets_json(raw: &str) -> Result<String, ConnectorError> {
+    let validated = parse_teams_targets_json(raw)?;
+    if validated.is_empty() {
+        return Ok(String::new());
+    }
+    serde_json::to_string(&validated).map_err(|e| {
+        ConnectorError::GuardBlocked(redact_secrets(&format!(
+            "Failed to canonicalize teams_targets_json: {e}"
+        )))
+    })
 }

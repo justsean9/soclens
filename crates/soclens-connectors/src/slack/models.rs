@@ -166,7 +166,7 @@ impl SlackConfig {
                 "Slack webhook_url must not contain a URL fragment.".into(),
             ));
         }
-        Ok(raw.to_string())
+        Ok(parsed.into())
     }
 }
 

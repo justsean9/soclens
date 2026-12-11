@@ -5,8 +5,8 @@ use crate::commands::rbac::{
     enforce_save_settings_rbac, is_secret_store_key, redacted_audit_log, require_admin,
 };
 use crate::commands::settings_store_guard::{
-    canonicalize_profile_map, sync_runtime_settings_into_profile_map,
-    validate_notification_setting_value,
+    canonicalize_profile_map, canonicalize_structured_json_setting,
+    sync_runtime_settings_into_profile_map, validate_notification_setting_value,
 };
 use crate::hydration::{apply_effective_to_runtime, scrub_stale_pam_secrets_from_effective};
 use crate::pam_auto::has_pam_ref_prefix;
@@ -153,34 +153,41 @@ pub async fn save_settings_inner(
         }
     }
 
-    let grafana_entries: Vec<(&String, &String)> = payload
-        .settings
-        .custom_fields
-        .iter()
-        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("grafana_instances_json"))
-        .collect();
-    if grafana_entries.len() > 1 {
-        return Err(
-            "Validation error: duplicate grafana_instances_json keys are not permitted.".into(),
-        );
+    for special_key in [
+        "grafana_instances_json",
+        "slack_targets_json",
+        "teams_targets_json",
+    ] {
+        let count = payload
+            .settings
+            .custom_fields
+            .keys()
+            .filter(|k| k.trim().eq_ignore_ascii_case(special_key))
+            .count();
+        if count > 1 {
+            return Err(format!(
+                "Validation error: duplicate {special_key} keys are not permitted."
+            ));
+        }
     }
-    let canonical_grafana_instances = match grafana_entries.first() {
-        Some((_, raw)) if !raw.trim().is_empty() => Some(
-            soclens_connectors::grafana::canonicalize_grafana_instances_json(raw.trim())
-                .map_err(|e| format!("Validation error: {e}"))?,
-        ),
-        _ => None,
-    };
 
     let mut clean_settings = payload.settings.clone();
     clean_settings.custom_fields = canonicalize_profile_map(&clean_settings.custom_fields);
-    clean_settings
-        .custom_fields
-        .remove("grafana_instances_json");
-    if let Some(canonical) = canonical_grafana_instances.filter(|s| !s.is_empty()) {
-        clean_settings
-            .custom_fields
-            .insert("grafana_instances_json".to_string(), canonical);
+    for special_key in [
+        "grafana_instances_json",
+        "slack_targets_json",
+        "teams_targets_json",
+    ] {
+        if let Some(raw) = clean_settings.custom_fields.remove(special_key) {
+            if let Some(canonical) = canonicalize_structured_json_setting(special_key, raw.trim())?
+            {
+                if !canonical.is_empty() {
+                    clean_settings
+                        .custom_fields
+                        .insert(special_key.to_string(), canonical);
+                }
+            }
+        }
     }
     clean_settings
         .custom_fields
@@ -226,8 +233,10 @@ pub async fn save_settings_inner(
                 .collect::<HashMap<String, String>>()
         });
         let mut updated_keys = Vec::new();
-        for (k, v) in &new_secrets.0 {
-            let key = k.trim().to_string();
+        let mut entries: Vec<(&String, &String)> = new_secrets.0.iter().collect();
+        entries.sort_by_key(|(k, _)| *k);
+        for (k, v) in entries {
+            let key = k.trim().to_ascii_lowercase();
             let val = Zeroizing::new(v.trim().to_string());
             if !key.is_empty()
                 && !val.is_empty()

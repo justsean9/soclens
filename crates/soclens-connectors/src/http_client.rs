@@ -96,18 +96,8 @@ fn configure_client_builder(
     }
 
     if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        let parsed = Url::parse(proxy_raw).map_err(|e| {
-            ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid proxy URL: {e}")))
-        })?;
-        match parsed.scheme() {
-            "https" | "http" | "socks5" | "socks5h" => {}
-            other => {
-                return Err(ConnectorError::GuardBlocked(format!(
-                    "Unsupported proxy scheme '{other}'."
-                )));
-            }
-        }
-        let proxy = reqwest::Proxy::all(proxy_raw).map_err(|e| {
+        let parsed = validate_https_proxy_url(proxy_raw)?;
+        let proxy = reqwest::Proxy::all(parsed.as_str()).map_err(|e| {
             ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}")))
         })?;
         builder = builder.proxy(proxy);
@@ -158,6 +148,136 @@ pub fn validate_outbound_url(raw: &str) -> Result<Url, ConnectorError> {
     validate_outbound_url_with_loopback(raw, true)
 }
 
+fn reject_control_or_whitespace(raw: &str, label: &str) -> Result<(), ConnectorError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "{label} cannot contain control or whitespace characters."
+        )));
+    }
+    Ok(())
+}
+
+fn is_disallowed_proxy_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.octets()[0] == 0
+                || v4.octets() == [100, 100, 100, 200]
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_disallowed_proxy_ip(IpAddr::V4(v4));
+            }
+            if v6.to_ipv4().is_some() {
+                return true;
+            }
+            let seg = v6.segments();
+            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds_v6 = seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_link_local
+                || is_aws_imds_v6
+        }
+    }
+}
+
+/// Validate `https_proxy` URL against SSRF targets (loopback, link-local, cloud IMDS,
+/// unspecified/multicast IPs, metadata hosts, and obfuscated numeric IPs).
+pub fn validate_https_proxy_url(raw: &str) -> Result<Url, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConnectorError::NotConfigured(
+            "Proxy URL cannot be empty.".into(),
+        ));
+    }
+    if trimmed.len() > MAX_URL_LEN {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Proxy URL exceeds {MAX_URL_LEN} characters."
+        )));
+    }
+    reject_control_or_whitespace(trimmed, "Proxy URL")?;
+    if extract_raw_url_authority_host(trimmed).is_some_and(has_leading_zero_numeric_label) {
+        return Err(ConnectorError::GuardBlocked(
+            "Proxy URL cannot use obfuscated or non-canonical numeric IP addresses.".into(),
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| {
+        ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid proxy URL: {e}")))
+    })?;
+    match parsed.scheme() {
+        "https" | "http" | "socks5" | "socks5h" => {}
+        other => {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Unsupported proxy scheme '{other}'."
+            )));
+        }
+    }
+    if parsed.fragment().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Proxy URL must not contain a URL fragment.".into(),
+        ));
+    }
+    if parsed.port() == Some(0) {
+        return Err(ConnectorError::GuardBlocked(
+            "Proxy URL cannot specify port 0.".into(),
+        ));
+    }
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => {
+            if is_disallowed_proxy_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Proxy URL cannot target loopback, link-local, metadata, or unspecified IP addresses.".into(),
+                ));
+            }
+        }
+        Some(Host::Ipv6(v6)) => {
+            if is_disallowed_proxy_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Proxy URL cannot target loopback, link-local, metadata, or unspecified IPv6 addresses.".into(),
+                ));
+            }
+        }
+        Some(Host::Domain(dom)) => {
+            let lower = dom.trim().to_ascii_lowercase();
+            let bare = lower.trim_end_matches('.');
+            if bare.is_empty()
+                || bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare == "metadata"
+                || bare == "metadata.google.internal"
+                || bare == "instance-data"
+                || bare.ends_with(".internal")
+            {
+                return Err(ConnectorError::GuardBlocked(
+                    "Proxy URL targets a disallowed local or metadata host.".into(),
+                ));
+            }
+            if let Ok(ip) = bare.parse::<IpAddr>() {
+                if is_disallowed_proxy_ip(ip) {
+                    return Err(ConnectorError::GuardBlocked(
+                        "Proxy URL targets a disallowed local or metadata IP address.".into(),
+                    ));
+                }
+            }
+        }
+        None => {
+            return Err(ConnectorError::GuardBlocked(
+                "Proxy URL must include a valid host.".into(),
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
 pub fn validate_outbound_url_with_loopback(
     raw: &str,
     allow_loopback_http: bool,
@@ -166,6 +286,12 @@ pub fn validate_outbound_url_with_loopback(
     if trimmed.is_empty() {
         return Err(ConnectorError::NotConfigured(
             "Outbound connector URL cannot be empty.".into(),
+        ));
+    }
+    reject_control_or_whitespace(trimmed, "Outbound URL")?;
+    if extract_raw_url_authority_host(trimmed).is_some_and(has_leading_zero_numeric_label) {
+        return Err(ConnectorError::GuardBlocked(
+            "Outbound URL cannot use obfuscated or non-canonical numeric IP addresses.".into(),
         ));
     }
     let parsed = Url::parse(trimmed).map_err(|e| {
@@ -258,7 +384,11 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 }
 
 fn has_leading_zero_numeric_label(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
+    let bare = host.trim_end_matches('.');
+    if bare.is_empty() {
+        return false;
+    }
+    let labels: Vec<&str> = bare.split('.').collect();
     if labels.is_empty() || labels.len() > 4 {
         return false;
     }
@@ -455,6 +585,7 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
             "Public HTTPS URL exceeds {MAX_URL_LEN} characters."
         )));
     }
+    reject_control_or_whitespace(trimmed, "Public HTTPS URL")?;
     if extract_raw_url_authority_host(trimmed).is_some_and(has_leading_zero_numeric_label) {
         return Err(ConnectorError::GuardBlocked(
             "URL cannot use obfuscated or non-canonical numeric IP addresses.".into(),

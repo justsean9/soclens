@@ -95,6 +95,27 @@ pub fn build_teams_connector(s: &ConnectorSettings, sec: &Secrets) -> TeamsConne
     })
 }
 
+async fn audit_resolve_err<T>(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    target: &str,
+    err: String,
+) -> Result<T, String> {
+    let clean = redact_secrets(&err);
+    log_trio_audit(state, actor, action, target, "error", &clean).await;
+    Err(clean)
+}
+
+fn sanitize_audit_token(raw: &str) -> String {
+    redact_secrets(raw.trim())
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 fn resolve_slack_connector(
     s: &ConnectorSettings,
     sec: &Secrets,
@@ -277,7 +298,19 @@ pub async fn send_slack_notification_with_transport(
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let (slug, conn, enabled) =
-        resolve_slack_connector(&settings, &secrets, req.target_id.as_deref())?;
+        match resolve_slack_connector(&settings, &secrets, req.target_id.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                return audit_resolve_err(
+                    state,
+                    &actor,
+                    "slack_notification_sent",
+                    &target_label,
+                    e,
+                )
+                .await;
+            }
+        };
     if !enabled || (!conn.config.has_bot_token() && !conn.config.has_webhook()) {
         let msg = format!("Slack target '{slug}' is not configured or disabled in Settings.");
         log_trio_audit(
@@ -387,7 +420,19 @@ pub async fn send_teams_notification_with_transport(
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let (slug, conn, enabled) =
-        resolve_teams_connector(&settings, &secrets, req.target_id.as_deref())?;
+        match resolve_teams_connector(&settings, &secrets, req.target_id.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                return audit_resolve_err(
+                    state,
+                    &actor,
+                    "teams_notification_sent",
+                    &target_label,
+                    e,
+                )
+                .await;
+            }
+        };
     if !enabled || !conn.config.is_configured() {
         let msg =
             format!("Microsoft Teams target '{slug}' is not configured or disabled in Settings.");
@@ -504,7 +549,19 @@ pub async fn send_test_notification_with_transport(
     match norm.as_str() {
         "slack" => {
             let (slug, conn, enabled) =
-                resolve_slack_connector(&settings, &secrets, target_id.as_deref())?;
+                match resolve_slack_connector(&settings, &secrets, target_id.as_deref()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return audit_resolve_err(
+                            state,
+                            &actor,
+                            "notification_test_sent",
+                            &audit_target,
+                            e,
+                        )
+                        .await;
+                    }
+                };
             if !enabled || (!conn.config.has_bot_token() && !conn.config.has_webhook()) {
                 let msg =
                     format!("Slack target '{slug}' is not configured or disabled in Settings.");
@@ -593,7 +650,19 @@ pub async fn send_test_notification_with_transport(
         }
         "teams" => {
             let (slug, conn, enabled) =
-                resolve_teams_connector(&settings, &secrets, target_id.as_deref())?;
+                match resolve_teams_connector(&settings, &secrets, target_id.as_deref()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return audit_resolve_err(
+                            state,
+                            &actor,
+                            "notification_test_sent",
+                            &audit_target,
+                            e,
+                        )
+                        .await;
+                    }
+                };
             if !enabled || !conn.config.is_configured() {
                 let msg = format!(
                     "Microsoft Teams target '{slug}' is not configured or disabled in Settings."
@@ -761,24 +830,22 @@ pub async fn evaluate_notification_routing_inner(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let clean_source = sanitize_audit_token(&ctx.source);
+    let clean_severity = sanitize_audit_token(&ctx.severity);
+    let clean_alert_id = sanitize_audit_token(&ctx.alert_id);
     let detail = if route_summary.is_empty() {
-        format!(
-            "source={} severity={} matched=0 suppressed=0",
-            ctx.source.trim(),
-            ctx.severity.trim()
-        )
+        format!("source={clean_source} severity={clean_severity} matched=0 suppressed=0")
     } else {
         format!(
-            "source={} severity={} active={active_count} suppressed={suppressed_count} routes=[{route_summary}]",
-            ctx.source.trim(),
-            ctx.severity.trim()
+            "source={clean_source} severity={clean_severity} active={active_count} suppressed={suppressed_count} routes=[{}]",
+            sanitize_audit_token(&route_summary)
         )
     };
     log_trio_audit(
         state,
         &actor,
         "notification_routing_evaluated",
-        &ctx.alert_id,
+        &clean_alert_id,
         status,
         &detail,
     )

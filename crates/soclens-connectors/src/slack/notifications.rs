@@ -2,13 +2,20 @@
 //! Strictly one-way outbound HTTPS delivery (Incoming Webhooks or chat.postMessage).
 
 use super::client::SlackConnector;
-use super::models::{validate_slack_api_base_url, SlackField, SlackPostedMessage};
+use super::models::{
+    validate_slack_api_base_url, validate_slack_id, SlackField, SlackPostedMessage,
+};
 use crate::http_client::validate_public_https_url;
+use crate::target_json_guard::{
+    de_null_string, looks_like_inline_notification_secret, parse_notification_json_array,
+    MAX_NOTIFICATION_TARGETS,
+};
 use crate::transport::HttpJsonTransport;
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use soclens_core::redaction::redact_secrets;
+use std::collections::HashSet;
 
 const MAX_HEADER_CHARS: usize = 150;
 const MAX_SUMMARY_CHARS: usize = 2800;
@@ -79,13 +86,19 @@ pub struct SlackNotificationRequest {
 
 /// Named Slack target metadata stored in `slack_targets_json` (non-secret fields only).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct SlackTargetMetadata {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub name: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub delivery_mode: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub channel_id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub api_base_url: String,
+    #[serde(default)]
     pub enabled: bool,
 }
 
@@ -110,35 +123,61 @@ pub fn validate_target_slug(raw: &str) -> Result<String, ConnectorError> {
     Ok(slug)
 }
 
-/// Parse `slack_targets_json` while rejecting any raw secrets embedded in metadata.
+/// Parse `slack_targets_json` while rejecting unknown fields, reserved/duplicate IDs,
+/// raw secrets (including JSON Unicode escapes), and poisoned origins/identifiers.
 pub fn parse_slack_targets_json(raw: &str) -> Result<Vec<SlackTargetMetadata>, ConnectorError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let Some(items) =
+        parse_notification_json_array(raw, "slack_targets_json", MAX_NOTIFICATION_TARGETS)?
+    else {
         return Ok(Vec::new());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for forbidden in [
-        "\"webhook_url\"",
-        "\"bot_token\"",
-        "hooks.slack.com/services/",
-        "hooks.slack-gov.com/services/",
-        "xoxb-",
-        "xoxp-",
-    ] {
-        if lower.contains(forbidden) {
+    };
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for val in items {
+        let mut item: SlackTargetMetadata = serde_json::from_value(val).map_err(|e| {
+            ConnectorError::GuardBlocked(redact_secrets(&format!(
+                "Invalid slack_targets_json entry: {e}"
+            )))
+        })?;
+        item.id = validate_target_slug(&item.id)?;
+        if item.id == "default" {
             return Err(ConnectorError::GuardBlocked(
-                "slack_targets_json must not embed raw webhook URLs or bot tokens; store secrets in encrypted vault/PAM keys.".into(),
+                "Slack target id 'default' is reserved for the primary Slack settings.".into(),
             ));
         }
-    }
-    let parsed: Vec<SlackTargetMetadata> = serde_json::from_str(trimmed).map_err(|e| {
-        ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid slack_targets_json: {e}")))
-    })?;
-    let mut out = Vec::with_capacity(parsed.len());
-    for mut item in parsed {
-        item.id = validate_target_slug(&item.id)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Duplicate Slack target id '{}'.",
+                item.id
+            )));
+        }
+        item.delivery_mode = match item.delivery_mode.trim().to_ascii_lowercase().as_str() {
+            "" => String::new(),
+            "incoming_webhook" | "webhook" => "incoming_webhook".to_string(),
+            "bot_api" | "bot" => "bot_api".to_string(),
+            _ => {
+                return Err(ConnectorError::GuardBlocked(format!(
+                    "Unsupported Slack delivery_mode '{}'; expected 'incoming_webhook' or 'bot_api'.",
+                    redact_secrets(item.delivery_mode.trim())
+                )));
+            }
+        };
+        if !item.channel_id.trim().is_empty() {
+            item.channel_id = validate_slack_id(&item.channel_id, "channel_id")?;
+        } else {
+            item.channel_id.clear();
+        }
         if !item.api_base_url.trim().is_empty() {
             item.api_base_url = validate_slack_api_base_url(&item.api_base_url)?;
+        } else {
+            item.api_base_url.clear();
+        }
+        if item.name.chars().any(char::is_control)
+            || looks_like_inline_notification_secret(&item.name)
+        {
+            return Err(ConnectorError::GuardBlocked(
+                "Slack target name contains forbidden control or secret data.".into(),
+            ));
         }
         item.name = redact_secrets(item.name.trim());
         if item.name.is_empty() {
@@ -147,6 +186,19 @@ pub fn parse_slack_targets_json(raw: &str) -> Result<Vec<SlackTargetMetadata>, C
         out.push(item);
     }
     Ok(out)
+}
+
+/// Validate and canonically re-serialize `slack_targets_json` (empty string for blank/empty array).
+pub fn canonicalize_slack_targets_json(raw: &str) -> Result<String, ConnectorError> {
+    let validated = parse_slack_targets_json(raw)?;
+    if validated.is_empty() {
+        return Ok(String::new());
+    }
+    serde_json::to_string(&validated).map_err(|e| {
+        ConnectorError::GuardBlocked(redact_secrets(&format!(
+            "Failed to canonicalize slack_targets_json: {e}"
+        )))
+    })
 }
 
 fn severity_badge(raw: &str) -> (String, &'static str) {

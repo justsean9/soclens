@@ -1,28 +1,43 @@
 //! Opt-in, off-by-default policy-gated alert notification routing rules with cooldown/dedup.
 
+use crate::slack::validate_target_slug;
+use crate::target_json_guard::{
+    de_null_string, looks_like_inline_notification_secret, parse_notification_json_array,
+    MAX_ROUTING_RULES,
+};
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// An opt-in alert routing rule targeting a configured Slack or Microsoft Teams target.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationRoutingRule {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub name: String,
     /// Rules are strictly opt-in and off by default.
+    #[serde(default)]
     pub enabled: bool,
     /// Platform: "slack" or "teams".
+    #[serde(default, deserialize_with = "de_null_string")]
     pub platform: String,
     /// Target slug ("default" or named target id).
+    #[serde(default, deserialize_with = "de_null_string")]
     pub target_id: String,
     /// Optional allowlists (empty = match any).
+    #[serde(default)]
     pub sources: Vec<String>,
+    #[serde(default)]
     pub tenants: Vec<String>,
+    #[serde(default)]
     pub severities: Vec<String>,
+    #[serde(default)]
     pub verdicts: Vec<String>,
     /// Cooldown / dedup window in seconds (default 300s when 0).
+    #[serde(default)]
     pub cooldown_secs: u64,
 }
 
@@ -49,25 +64,74 @@ pub struct MatchedNotificationRoute {
     pub suppressed_by_cooldown: bool,
 }
 
-/// Parse `notification_routing_rules_json` safely.
-pub fn parse_routing_rules_json(raw: &str) -> Result<Vec<NotificationRoutingRule>, ConnectorError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
+fn sanitize_routing_filters(values: &[String], label: &str) -> Result<Vec<String>, ConnectorError> {
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        if v.chars().any(char::is_control) || looks_like_inline_notification_secret(v) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Routing rule {label} filter contains forbidden control or secret data."
+            )));
+        }
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
     }
-    let parsed: Vec<NotificationRoutingRule> = serde_json::from_str(trimmed).map_err(|e| {
-        ConnectorError::GuardBlocked(redact_secrets(&format!(
-            "Invalid notification_routing_rules_json: {e}"
-        )))
-    })?;
-    for rule in &parsed {
+    Ok(out)
+}
+
+/// Parse `notification_routing_rules_json` safely with strict schema, slug, secret, and bound checks.
+pub fn parse_routing_rules_json(raw: &str) -> Result<Vec<NotificationRoutingRule>, ConnectorError> {
+    let Some(items) =
+        parse_notification_json_array(raw, "notification_routing_rules_json", MAX_ROUTING_RULES)?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut parsed = Vec::with_capacity(items.len());
+    for val in items {
+        let mut rule: NotificationRoutingRule = serde_json::from_value(val).map_err(|e| {
+            ConnectorError::GuardBlocked(redact_secrets(&format!(
+                "Invalid notification_routing_rules_json rule: {e}"
+            )))
+        })?;
+        rule.id = validate_target_slug(&rule.id)?;
+        if !seen.insert(rule.id.clone()) {
+            return Err(ConnectorError::GuardBlocked(format!(
+                "Duplicate notification routing rule id '{}'.",
+                rule.id
+            )));
+        }
+        if rule.name.chars().any(char::is_control)
+            || looks_like_inline_notification_secret(&rule.name)
+        {
+            return Err(ConnectorError::GuardBlocked(
+                "Notification routing rule name contains forbidden control or secret data.".into(),
+            ));
+        }
+        rule.name = redact_secrets(rule.name.trim());
+        if rule.name.is_empty() {
+            rule.name = rule.id.clone();
+        }
         let plat = rule.platform.trim().to_ascii_lowercase();
         if !matches!(plat.as_str(), "slack" | "teams") {
             return Err(ConnectorError::GuardBlocked(format!(
                 "Unsupported notification routing platform '{}'; expected 'slack' or 'teams'.",
-                rule.platform
+                redact_secrets(rule.platform.trim())
             )));
         }
+        rule.platform = plat;
+        let tid = rule.target_id.trim();
+        rule.target_id = if tid.is_empty() || tid.eq_ignore_ascii_case("default") {
+            "default".to_string()
+        } else {
+            validate_target_slug(tid)?
+        };
+        rule.sources = sanitize_routing_filters(&rule.sources, "sources")?;
+        rule.tenants = sanitize_routing_filters(&rule.tenants, "tenants")?;
+        rule.severities = sanitize_routing_filters(&rule.severities, "severities")?;
+        rule.verdicts = sanitize_routing_filters(&rule.verdicts, "verdicts")?;
+        parsed.push(rule);
     }
     Ok(parsed)
 }

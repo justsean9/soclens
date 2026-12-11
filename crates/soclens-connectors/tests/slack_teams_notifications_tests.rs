@@ -1,15 +1,18 @@
 use serde_json::Value;
-use soclens_connectors::http_client::validate_resolved_addrs;
+use soclens_connectors::http_client::{
+    build_http_client_with_options, validate_https_proxy_url, validate_outbound_url,
+    validate_public_https_url, validate_resolved_addrs, HttpClientOptions,
+};
 use soclens_connectors::slack::{
-    build_rich_slack_notification_blocks, escape_slack_mrkdwn, parse_slack_targets_json,
-    validate_slack_api_base_url, SlackConfig, SlackConnector, SlackField, SlackNotificationLink,
-    SlackNotificationRequest,
+    build_rich_slack_notification_blocks, canonicalize_slack_targets_json, escape_slack_mrkdwn,
+    parse_slack_targets_json, validate_slack_api_base_url, SlackConfig, SlackConnector, SlackField,
+    SlackNotificationLink, SlackNotificationRequest,
 };
 use soclens_connectors::teams::{
-    build_teams_adaptive_card, escape_html, escape_teams_text, evaluate_routing_rules,
-    parse_routing_rules_json, parse_teams_targets_json, validate_teams_graph_base_url,
-    NotificationCooldownTracker, RoutingAlertContext, TeamsConfig, TeamsConnector,
-    TeamsDeliveryMode, TeamsFact, TeamsNotificationLink, TeamsNotificationRequest,
+    build_teams_adaptive_card, canonicalize_teams_targets_json, escape_html, escape_teams_text,
+    evaluate_routing_rules, parse_routing_rules_json, parse_teams_targets_json,
+    validate_teams_graph_base_url, NotificationCooldownTracker, RoutingAlertContext, TeamsConfig,
+    TeamsConnector, TeamsDeliveryMode, TeamsFact, TeamsNotificationLink, TeamsNotificationRequest,
 };
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::{HttpMethod, TransportBody, TransportResponse};
@@ -667,5 +670,151 @@ async fn nt_b2_origin_allowlists_and_ssrf_pinned_webhook_transport_reject_exfil_
         let addr: SocketAddr = bad_ip.parse().unwrap();
         assert!(validate_resolved_addrs("hooks.slack.example.com", &[addr]).is_err());
         assert!(validate_resolved_addrs("hooks.slack.example.com", &[pub_ip, addr]).is_err());
+    }
+}
+
+#[test]
+fn adversarial_target_url_proxy_and_routing_hardening() {
+    let sl_tok = synth_slack_bot_token();
+
+    // 1. MEDIUM-1: Reject Unicode-escaped keys/values, unknown fields, Slack workflows, reserved/duplicate IDs, bad IDs/modes.
+    let unicode_escaped_key = r#"[{"id":"soc","name":"ops","\u0077ebhook_url":"https://hooks.slack.example.com/services/T1/B1/tok"}]"#;
+    assert!(parse_slack_targets_json(unicode_escaped_key).is_err());
+
+    let unicode_escaped_tok = format!(
+        r#"[{{"id":"soc","name":"\u0078oxb-{}"}}]"#,
+        "111111111111-222222222222-testtok9999"
+    );
+    assert!(parse_slack_targets_json(&unicode_escaped_tok).is_err());
+
+    let wf_smuggled_sl = format!(
+        r#"[{{"id":"soc","name":"https://hooks.slack.example.com/{}/T1/W1/secret1234"}}]"#,
+        "workflows"
+    );
+    assert!(parse_slack_targets_json(&wf_smuggled_sl).is_err());
+
+    for bad_slack in [
+        r#"[{"id":"soc","channel_id":"C01","unknown_extra":1}]"#,
+        r#"[{"id":"default","channel_id":"C01"}]"#,
+        r#"[{"id":"soc","channel_id":"C01"},{"id":"soc","channel_id":"C02"}]"#,
+        r#"[{"id":"soc","delivery_mode":"evil_mode","channel_id":"C01"}]"#,
+        r#"[{"id":"soc","channel_id":"../admin"}]"#,
+    ] {
+        assert!(
+            parse_slack_targets_json(bad_slack).is_err(),
+            "Expected Slack targets guard to reject: {bad_slack}"
+        );
+    }
+
+    for bad_teams in [
+        r#"[{"id":"soc","\u0067raph_access_token":"secret"}]"#,
+        r#"[{"id":"soc","extra_field":"x"}]"#,
+        r#"[{"id":"default","delivery_mode":"workflow_webhook"}]"#,
+        r#"[{"id":"soc"},{"id":"soc"}]"#,
+        r#"[{"id":"soc","delivery_mode":"bogus"}]"#,
+        r#"[{"id":"soc","delivery_mode":"graph_api","team_id":"../bad"}]"#,
+        r#"[{"id":"soc","delivery_mode":"graph_api","channel_id":"ch?q=1"}]"#,
+    ] {
+        assert!(
+            parse_teams_targets_json(bad_teams).is_err(),
+            "Expected Teams targets guard to reject: {bad_teams}"
+        );
+    }
+
+    // Legitimate Slack/Teams targets canonicalize cleanly and preserve unencoded Teams channel_id.
+    let sl_canon = canonicalize_slack_targets_json(
+        r#" [ { "id" : "SOC-Tier2" , "name" : " SOC Tier 2 " , "delivery_mode" : "webhook" , "channel_id" : "C0123" , "enabled" : true } ] "#,
+    )
+    .expect("canonical slack targets");
+    assert!(sl_canon.contains("\"id\":\"soc-tier2\""));
+    assert!(sl_canon.contains("\"delivery_mode\":\"incoming_webhook\""));
+
+    let tm_canon = canonicalize_teams_targets_json(
+        r#"[{"id":"soc-ir","name":"SOC IR","delivery_mode":"graph","team_id":"team-guid-1","channel_id":"19:chan@thread.tacv2","enabled":true}]"#,
+    )
+    .expect("canonical teams targets");
+    let parsed_tm = parse_teams_targets_json(&tm_canon).unwrap();
+    assert_eq!(parsed_tm[0].channel_id, "19:chan@thread.tacv2");
+    assert_eq!(parsed_tm[0].delivery_mode, "graph_api");
+    assert!(canonicalize_slack_targets_json("   ").unwrap().is_empty());
+    assert!(canonicalize_teams_targets_json("[]").unwrap().is_empty());
+
+    // 2. MEDIUM-2: Trailing-dot numeric IPs and control/whitespace URL smuggling rejected; canonical URL returned.
+    for smuggled in [
+        "https://010.1.1.1./hook",
+        "https://2852039166./hook",
+        "https://010\t.1.1.1/hook",
+        "https://hooks.slack.example.com/services\n/evil",
+    ] {
+        assert!(
+            validate_public_https_url(smuggled).is_err(),
+            "Expected validate_public_https_url to reject '{smuggled}'"
+        );
+        assert!(
+            validate_outbound_url(smuggled).is_err(),
+            "Expected validate_outbound_url to reject '{smuggled}'"
+        );
+    }
+    let sl_wh = format!(
+        "https://hooks.slack.example.com:443/{}/T1/B1/tok",
+        "services"
+    );
+    let canon_wh = mk_slack_cfg("", &sl_tok, &sl_wh, "C01")
+        .validated_webhook_url()
+        .unwrap();
+    assert!(!canon_wh.contains(":443/"));
+    let tm_wh = synth_teams_workflow_webhook();
+    let tm_canon_wh = mk_teams_webhook_cfg(TeamsDeliveryMode::WorkflowWebhook, &tm_wh)
+        .validated_webhook_url()
+        .unwrap();
+    assert!(!tm_canon_wh.contains(":443/"));
+
+    // 3. MEDIUM-3: Proxy SSRF validation blocks metadata, link-local, loopback, unspecified, obfuscated IPs.
+    for bad_proxy in [
+        "http://169.254.169.254:80",
+        "http://[fd00:ec2::254]:80",
+        "http://100.100.100.200:80",
+        "http://[fe80::1]:8080",
+        "http://[::ffff:169.254.169.254]:80",
+        "http://metadata.google.internal:80",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+        "http://0.0.0.0:8080",
+        "http://010.1.1.1.:8080",
+        "https://proxy.example.com\t:8080",
+        "https://proxy.example.com:8080#frag",
+    ] {
+        assert!(
+            validate_https_proxy_url(bad_proxy).is_err(),
+            "Expected validate_https_proxy_url to reject '{bad_proxy}'"
+        );
+        let opts = HttpClientOptions {
+            https_proxy: Some(bad_proxy),
+            ..Default::default()
+        };
+        assert!(
+            build_http_client_with_options(&opts).is_err(),
+            "Expected client builder to reject proxy '{bad_proxy}'"
+        );
+    }
+    assert!(build_http_client_with_options(&HttpClientOptions {
+        https_proxy: Some("https://proxy.example:8443"),
+        ..Default::default()
+    })
+    .is_ok());
+
+    // 4. LOW-1: Routing rule schema, slug, duplicate, target_id, and secret guards.
+    for bad_rule in [
+        r#"[{"id":"../bad","platform":"teams","target_id":"default"}]"#,
+        r#"[{"id":"r1","platform":"teams","target_id":"default"},{"id":"r1","platform":"slack","target_id":"default"}]"#,
+        r#"[{"id":"r1","platform":"teams","target_id":"../evil"}]"#,
+        r#"[{"id":"r1","platform":"teams","target_id":"default","unknown":1}]"#,
+        r#"[{"id":"r1","name":"rule\nforged","platform":"teams","target_id":"default"}]"#,
+    ] {
+        assert!(
+            parse_routing_rules_json(bad_rule).is_err(),
+            "Expected parse_routing_rules_json to reject: {bad_rule}"
+        );
     }
 }
