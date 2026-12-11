@@ -794,11 +794,17 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await user.click(screen.getByTitle("Knowledge (Alt+6)"));
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Self-Learning Mode")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
-    expect(screen.getByText(/Frozen Prefix:/i)).toBeTruthy();
     expect(screen.getByText("Per-Tenant Knowledge Overview")).toBeTruthy();
     expect(screen.getByText(/Knowledge Inspector —/i)).toBeTruthy();
+
+    // Open compact Learning Policy drawer to verify Self-Learning Mode & Frozen Prefix
+    await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
+    const policyDrawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
+    expect(within(policyDrawer).getByLabelText("Self-Learning Mode")).toBeTruthy();
+    expect(within(policyDrawer).getByText(/Frozen Prefix Budget/i)).toBeTruthy();
+    await user.click(within(policyDrawer).getByRole("button", { name: /Close drawer/i }));
 
     // Open + Teach / New Lesson modal & submit
     await user.click(screen.getByRole("button", { name: /Teach \/ New Lesson/i }));

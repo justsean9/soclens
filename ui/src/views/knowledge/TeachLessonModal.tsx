@@ -12,17 +12,7 @@ import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { soclensApi } from "../../ipc/client";
 import type { SocLearningEntry } from "../../types";
-
-const CATEGORIES = [
-  "environment_fact",
-  "false_positive_baseline",
-  "triage_runbook",
-  "playbook",
-  "escalation_rule",
-  "benign_tool",
-  "watchlist",
-  "takeaway",
-];
+import { KNOWLEDGE_CATEGORIES, evaluateLessonGuard } from "./knowledgeUtils";
 
 interface TeachLessonModalProps {
   open: boolean;
@@ -48,10 +38,15 @@ export function TeachLessonModal({
   const [tagsRaw, setTagsRaw] = useState("");
   const [lesson, setLesson] = useState("");
   const [saving, setSaving] = useState(false);
+  const guard = evaluateLessonGuard(title, lesson);
 
   async function handleSubmit() {
     if (!title.trim() || !lesson.trim()) {
       onError("Lesson title and factual lesson content are required.");
+      return;
+    }
+    if (guard.hasSecret) {
+      onError("Redact potential secret or token strings before saving a lesson.");
       return;
     }
     const resolvedTenant = scope === "global" ? "global" : tenantId.trim() || "global";
@@ -138,7 +133,7 @@ export function TeachLessonModal({
                 onChange={(e) => setCategory(e.target.value)}
                 className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
               >
-                {CATEGORIES.map((c) => (
+                {KNOWLEDGE_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -186,6 +181,14 @@ export function TeachLessonModal({
               placeholder="Describe exact host/IP/account/index behavior without speculative recommendations..."
             />
           </div>
+          {guard.hasSecret && (
+            <div
+              role="alert"
+              className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+            >
+              Potential secret/token detected — redact sensitive credentials before saving.
+            </div>
+          )}
         </div>
 
         <DialogFooter>
@@ -195,7 +198,7 @@ export function TeachLessonModal({
           <Button
             variant="ok"
             size="sm"
-            disabled={saving}
+            disabled={saving || guard.hasSecret}
             onClick={() => void handleSubmit()}
           >
             {saving ? "Saving..." : "Save Knowledge Lesson"}

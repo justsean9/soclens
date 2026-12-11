@@ -324,7 +324,8 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
       />,
     );
 
-    const checkbox = screen.getByRole("checkbox", { name: /Auto-Learn Grafana/i });
+    await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
+    const checkbox = await screen.findByRole("checkbox", { name: /Auto-Learn Grafana/i });
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
     expect(onUpdatePolicy).toHaveBeenCalledWith(

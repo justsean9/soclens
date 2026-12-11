@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Plus, Radar, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Plus,
+  Radar,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -8,11 +17,15 @@ import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
 import type { DiscoveredTenant, KnowledgeViewProps, SocLearningEntry } from "../types";
 import { KnowledgeInspector } from "./knowledge/KnowledgeInspector";
+import { LearningPolicyDrawer } from "./knowledge/LearningPolicyDrawer";
 import { TeachLessonModal } from "./knowledge/TeachLessonModal";
+import { formatEntryCount } from "./knowledge/knowledgeUtils";
 
 export function KnowledgeView({
   policy,
   discoveredTenants: initialDiscoveredTenants = [],
+  isAdmin = true,
+  timezone,
   onUpdatePolicy,
   onRefreshBootstrap,
   onStatus,
@@ -31,14 +44,10 @@ export function KnowledgeView({
   const [sourceFilter, setSourceFilter] = useState("__all__");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [overviewCollapsed, setOverviewCollapsed] = useState(false);
+  const [overviewExpanded, setOverviewExpanded] = useState(false);
+  const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
   const [teachOpen, setTeachOpen] = useState(false);
-  const [tenantFieldsDraft, setTenantFieldsDraft] = useState(policy.env_tenant_fields.join(", "));
   const [batchApproving, setBatchApproving] = useState(false);
-
-  useEffect(() => {
-    setTenantFieldsDraft(policy.env_tenant_fields.join(", "));
-  }, [policy.env_tenant_fields]);
 
   useEffect(() => {
     if (initialDiscoveredTenants.length > 0) {
@@ -101,6 +110,25 @@ export function KnowledgeView({
       onStatus(`Knowledge item ${status}.`);
     } catch (err) {
       onStatus(`Failed to review knowledge item: ${String(err)}`);
+    }
+  }
+
+  async function handleUpdateLesson(args: {
+    id: string;
+    category: string;
+    title: string;
+    lesson: string;
+    tags: string[];
+  }) {
+    const prev = entries.find((e) => e.id === args.id);
+    const updated = await soclensApi.updateKnowledgeEntry(args);
+    setEntries((cur) => cur.map((item) => (item.id === updated.id ? updated : item)));
+    await refresh();
+    await onRefreshBootstrap();
+    if (prev?.status === "approved" && updated.status === "pending") {
+      onStatus(`Updated lesson (re-staged for admin review): ${updated.title}`);
+    } else {
+      onStatus(`Updated knowledge lesson: ${updated.title}`);
     }
   }
 
@@ -221,6 +249,8 @@ export function KnowledgeView({
   }, [entries, statusChip, tenantFilter, categoryFilter, sourceFilter, searchQuery]);
 
   const selectedEntry = filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null;
+  const prefixPct = Math.min(100, Math.round((stats.prefixChars / 2500) * 100));
+  const modeLabel = (policy.learning_mode || "manual") === "auto" ? "Auto" : "Manual";
 
   function handleExportJson() {
     const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
@@ -234,168 +264,76 @@ export function KnowledgeView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Governance Header Bar */}
-      <div className="shrink-0 space-y-2 border-b border-border bg-bar px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-xs text-bright">
-              SOC Institutional Knowledge &amp; Self-Learning
-            </strong>
-            <Badge variant="ok" className="font-mono text-[10px]">
-              {stats.approved} Active
-            </Badge>
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <span className="text-muted-foreground">Self-Learning Mode:</span>
-              <select
-                aria-label="Self-Learning Mode"
-                value={policy.learning_mode || "manual"}
-                onChange={(e) =>
-                  void onUpdatePolicy({ ...policy, learning_mode: e.target.value })
-                }
-                className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground"
-              >
-                <option value="manual">manual (Stage Pending Review)</option>
-                <option value="auto">auto (Auto-Approve High-Confidence)</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <span className="text-muted-foreground">Frozen Prefix:</span>
-              <div className="h-2 w-24 overflow-hidden rounded-full border border-border bg-deep">
-                <div
-                  className="h-full bg-ok"
-                  style={{ width: `${Math.min(100, Math.round((stats.prefixChars / 2500) * 100))}%` }}
-                />
-              </div>
-              <span className="font-mono text-[10.5px] text-bright">
-                {stats.prefixChars} / 2,500 chars
-              </span>
-            </div>
-            <Button
-              size="xs"
-              variant="default"
-              className="sl-btn-primary sl-win98-btn"
-              onClick={() => setTeachOpen(true)}
-            >
-              <Plus className="h-3 w-3" />
-              Teach / New Lesson
-            </Button>
-            <Button
-              size="xs"
-              variant="ok"
-              className="sl-win98-btn"
-              disabled={stats.pending === 0 || batchApproving}
-              onClick={() => void handleApproveAllPending()}
-            >
-              Approve Pending ({stats.pending})
-            </Button>
-            <Button
-              size="xs"
-              variant="cyan"
-              className="sl-win98-btn"
-              disabled={scanning}
-              onClick={() => void handleRunDiscovery()}
-              title="Discover tenants and stage baselines from configured Splunk, SentinelOne, RF, and Grafana connectors"
-            >
-              <Radar className={scanning ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-              {scanning ? "Scanning..." : "Scan Platforms"}
-            </Button>
-            <Button size="xs" variant="outline" className="sl-win98-btn" onClick={handleExportJson}>
-              <Download className="h-3 w-3" />
-              Export JSON
-            </Button>
-            <Button size="xs" variant="secondary" className="sl-win98-btn" onClick={() => void refresh()}>
-              <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-              Refresh
-            </Button>
-          </div>
+      {/* Compact Single-Row Governance Header */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <strong className="text-xs text-bright">SOC Institutional Knowledge</strong>
+          <Badge
+            variant={stats.approved > 0 ? "ok" : "secondary"}
+            className="font-mono text-[10px]"
+          >
+            {stats.approved} active
+          </Badge>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => setPolicyDrawerOpen(true)}
+            aria-label="Learning Policy"
+            title={
+              isAdmin
+                ? "Configure self-learning mode, auto-learn connectors, tenant fields, and prefix budget"
+                : "View self-learning policy and prefix budget (read-only)"
+            }
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            Policy: {modeLabel} · {prefixPct}% prefix
+          </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-[11px]">
-          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
-              checked={policy.auto_splunk_learning_enabled}
-              onChange={(e) =>
-                void onUpdatePolicy({
-                  ...policy,
-                  auto_splunk_learning_enabled: e.target.checked,
-                })
-              }
-            />
-            <span>Auto-Learn Splunk</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
-              checked={policy.auto_s1_learning_enabled}
-              onChange={(e) =>
-                void onUpdatePolicy({
-                  ...policy,
-                  auto_s1_learning_enabled: e.target.checked,
-                })
-              }
-            />
-            <span>Auto-Learn S1</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
-              checked={policy.auto_rf_learning_enabled}
-              onChange={(e) =>
-                void onUpdatePolicy({
-                  ...policy,
-                  auto_rf_learning_enabled: e.target.checked,
-                })
-              }
-            />
-            <span>Auto-Learn RF</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
-              checked={Boolean(policy.auto_grafana_learning_enabled)}
-              onChange={(e) =>
-                void onUpdatePolicy({
-                  ...policy,
-                  auto_grafana_learning_enabled: e.target.checked,
-                })
-              }
-            />
-            <span>Auto-Learn Grafana</span>
-          </label>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">Tenant Fields:</span>
-            <Input
-              value={tenantFieldsDraft}
-              onChange={(e) => setTenantFieldsDraft(e.target.value)}
-              className="h-6 w-56 text-[11px]"
-            />
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => {
-                const parsed = tenantFieldsDraft
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                if (parsed.length > 0) {
-                  void onUpdatePolicy({ ...policy, env_tenant_fields: parsed });
-                  onStatus(`Saved tenant fields: ${parsed.join(", ")}`);
-                }
-              }}
-            >
-              Set
-            </Button>
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="xs"
+            variant="default"
+            className="sl-btn-primary sl-win98-btn"
+            onClick={() => setTeachOpen(true)}
+          >
+            <Plus className="h-3 w-3" />
+            Teach / New Lesson
+          </Button>
+          <Button
+            size="xs"
+            variant="ok"
+            className="sl-win98-btn"
+            disabled={stats.pending === 0 || batchApproving || !isAdmin}
+            title={isAdmin ? undefined : "Administrator role required to approve pending lessons"}
+            onClick={() => void handleApproveAllPending()}
+          >
+            Approve Pending ({stats.pending})
+          </Button>
+          <Button
+            size="xs"
+            variant="cyan"
+            className="sl-win98-btn"
+            disabled={scanning}
+            onClick={() => void handleRunDiscovery()}
+            title="Discover tenants and stage baselines from configured Splunk, SentinelOne, RF, and Grafana connectors"
+          >
+            <Radar className={scanning ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+            {scanning ? "Scanning..." : "Scan Platforms"}
+          </Button>
+          <Button size="xs" variant="outline" className="sl-win98-btn" onClick={handleExportJson}>
+            <Download className="h-3 w-3" />
+            Export JSON
+          </Button>
+          <Button size="xs" variant="secondary" className="sl-win98-btn" onClick={() => void refresh()}>
+            <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+            Refresh
+          </Button>
         </div>
       </div>
 
-      {/* Collapsible Per-Tenant Knowledge Overview */}
-      <div className="shrink-0 border-b border-border bg-header px-3.5 py-2">
+      {/* Compact Single-Row Per-Tenant Summary Strip (collapsed by default) */}
+      <div className="shrink-0 border-b border-border bg-header px-3.5 py-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
             <strong className="text-xs text-bright">Per-Tenant Knowledge Overview</strong>
@@ -403,18 +341,31 @@ export function KnowledgeView({
             <Badge variant="secondary">Total: {entries.length}</Badge>
             <Badge variant="ok">Mapped: {stats.mappedPct}%</Badge>
             <Badge variant="secondary">Global: {stats.globalCount}</Badge>
-            <Badge variant="warn">Pending: {stats.pending}</Badge>
+            <Badge variant={stats.pending > 0 ? "warn" : "secondary"}>
+              Pending: {stats.pending}
+            </Badge>
           </div>
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => setOverviewCollapsed((v) => !v)}
+            aria-expanded={overviewExpanded}
+            onClick={() => setOverviewExpanded((v) => !v)}
           >
-            {overviewCollapsed ? "Expand" : "Collapse"}
+            {overviewExpanded ? (
+              <>
+                <ChevronDown className="h-3 w-3" />
+                Collapse
+              </>
+            ) : (
+              <>
+                <ChevronRight className="h-3 w-3" />
+                Expand
+              </>
+            )}
           </Button>
         </div>
 
-        {!overviewCollapsed && (
+        {overviewExpanded && (
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
             <button
               type="button"
@@ -428,7 +379,14 @@ export function KnowledgeView({
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
                 <span>All Knowledge</span>
-                <span className="font-mono text-[10px] text-ok-bright">{stats.approved} act</span>
+                <span
+                  className={cn(
+                    "font-mono text-[10px]",
+                    stats.approved > 0 ? "text-ok-bright" : "text-muted-foreground",
+                  )}
+                >
+                  {stats.approved} active
+                </span>
               </div>
               <div className="mt-0.5 text-[10px] text-dim">All tenants + global</div>
             </button>
@@ -445,7 +403,9 @@ export function KnowledgeView({
             >
               <div className="flex items-center justify-between text-[11px] font-bold text-bright">
                 <span>Global / Shared</span>
-                <span className="font-mono text-[10px] text-cyan-bright">{stats.globalCount}</span>
+                <span className="font-mono text-[10px] text-cyan-bright">
+                  {formatEntryCount(stats.globalCount)}
+                </span>
               </div>
               <div className="mt-0.5 text-[10px] text-dim">Cross-tenant playbooks</div>
             </button>
@@ -464,13 +424,18 @@ export function KnowledgeView({
               >
                 <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-bright">
                   <span className="truncate">{tc.tenantId}</span>
-                  <span className="shrink-0 font-mono text-[10px] text-ok-bright">
-                    {tc.approved} act
+                  <span
+                    className={cn(
+                      "shrink-0 font-mono text-[10px]",
+                      tc.approved > 0 ? "text-ok-bright" : "text-muted-foreground",
+                    )}
+                  >
+                    {tc.approved} active
                   </span>
                 </div>
-                <div className="mt-0.5 text-[10px] text-dim">
-                  {tc.total} entries
-                  {tc.pending > 0 ? ` • ${tc.pending} pend` : ""}
+                <div className="mt-0.5 truncate text-[10px] text-dim">
+                  {formatEntryCount(tc.total)}
+                  {tc.pending > 0 ? ` • ${tc.pending} pending` : ""}
                   {tc.source ? ` • ${tc.source}` : ""}
                 </div>
               </button>
@@ -479,9 +444,9 @@ export function KnowledgeView({
         )}
       </div>
 
-      {/* Filter Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Compact Filter Bar */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           {(
             [
               ["all", `All (${entries.length})`],
@@ -570,17 +535,17 @@ export function KnowledgeView({
       {/* Split Pane */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-border">
-          <div className="flex items-center justify-between border-b border-border bg-header px-3.5 py-2">
+          <div className="flex items-center justify-between border-b border-border bg-header px-3.5 py-1.5">
             <div className="flex items-center gap-2">
               <strong className="text-xs text-bright">Knowledge Entries</strong>
               <Badge variant="default" className="font-mono text-[10px]">
-                {filtered.length} Visible
+                {filtered.length} visible
               </Badge>
             </div>
-            <span className="text-[11px] text-dim">Click row to inspect &amp; simulate retrieval</span>
+            <span className="text-[11px] text-dim">Select an entry to inspect, edit, or simulate</span>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-deep p-3">
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-deep p-2.5">
             {loadError && (
               <div
                 role="alert"
@@ -606,14 +571,14 @@ export function KnowledgeView({
                     key={item.id}
                     onClick={() => setSelectedId(item.id)}
                     className={cn(
-                      "sl-card cursor-pointer space-y-1.5 p-3 transition-colors",
+                      "sl-card cursor-pointer space-y-1 px-3 py-2 transition-colors",
                       active
                         ? "border-accent-brand bg-accent-active"
                         : "border-border bg-card hover:border-border-strong",
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
+                      <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="outline" className="font-mono text-[10px]">
                             {item.category}
@@ -621,9 +586,9 @@ export function KnowledgeView({
                           <Badge variant="cyan" className="font-mono text-[10px]">
                             {item.tenant_id || "global"}
                           </Badge>
-                          <strong className="text-xs text-bright">{item.title}</strong>
+                          <strong className="truncate text-xs text-bright">{item.title}</strong>
                         </div>
-                        <p className="line-clamp-2 text-xs text-foreground">{item.lesson}</p>
+                        <p className="line-clamp-1 text-xs text-foreground">{item.lesson}</p>
                       </div>
                       <Badge
                         variant={
@@ -638,7 +603,7 @@ export function KnowledgeView({
                       </Badge>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="text-[10.5px] text-dim">{item.source}</span>
                         {item.tags.map((tag) => (
@@ -652,6 +617,8 @@ export function KnowledgeView({
                           <Button
                             variant="ok"
                             size="xs"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required to approve"}
                             onClick={() => void handleReview(item.id, "approved")}
                           >
                             Approve
@@ -659,6 +626,8 @@ export function KnowledgeView({
                           <Button
                             variant="destructive"
                             size="xs"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required to reject"}
                             onClick={() => void handleReview(item.id, "rejected")}
                           >
                             Reject
@@ -679,12 +648,25 @@ export function KnowledgeView({
             allEntries={entries}
             discoveredTenants={discoveredTenants}
             policy={policy}
+            isAdmin={isAdmin}
+            timezone={timezone}
             onReview={handleReview}
+            onUpdateLesson={handleUpdateLesson}
             onFilterTenant={(tid) => setTenantFilter(tid)}
             onUseInThreatHunt={onUseInThreatHunt}
           />
         </div>
       </div>
+
+      <LearningPolicyDrawer
+        open={policyDrawerOpen}
+        onOpenChange={setPolicyDrawerOpen}
+        policy={policy}
+        prefixChars={stats.prefixChars}
+        isAdmin={isAdmin}
+        onUpdatePolicy={onUpdatePolicy}
+        onStatus={onStatus}
+      />
 
       <TeachLessonModal
         open={teachOpen}
