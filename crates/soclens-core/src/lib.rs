@@ -2,6 +2,7 @@
 //! and anti-leak guardrails for SOCLens.
 
 pub mod alert_schema;
+pub mod case_export;
 pub mod identity;
 pub mod ioc;
 pub mod leak_scanner;

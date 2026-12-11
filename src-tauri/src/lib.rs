@@ -199,6 +199,7 @@ pub fn run() {
             commands::custom_themes::delete_custom_theme,
             commands::custom_themes::save_org_custom_theme,
             commands::custom_themes::delete_org_custom_theme,
+            commands::case_export::export_investigation_bundle,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

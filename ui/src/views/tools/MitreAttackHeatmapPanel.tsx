@@ -1,0 +1,232 @@
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Grid3X3, Search, ShieldCheck, Sparkles } from "lucide-react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card } from "../../components/ui/card";
+import { Input } from "../../components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { soclensApi } from "../../ipc/client";
+import {
+  buildMitreHeatmap,
+  MITRE_ENTERPRISE_MATRIX,
+  type TechniqueHeatmapCell,
+} from "../../lib/mitreMatrixData";
+import type { AlertQueueItem, SigmaLibraryEntry } from "../../types";
+
+export interface MitreAttackHeatmapPanelProps {
+  queueItems: AlertQueueItem[];
+  onOpenAlert?: (alertId: string) => void;
+  onPivotToHunt?: (prompt: string) => void;
+}
+
+export function MitreAttackHeatmapPanel({
+  queueItems,
+  onOpenAlert,
+  onPivotToHunt,
+}: MitreAttackHeatmapPanelProps) {
+  const [mode, setMode] = useState<"combined" | "activity" | "sigma">("combined");
+  const [query, setQuery] = useState("");
+  const [sigmaLibrary, setSigmaLibrary] = useState<SigmaLibraryEntry[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("T1059.001");
+
+  useEffect(() => {
+    void soclensApi
+      .listSigmaLibrary()
+      .then((list) => setSigmaLibrary(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, []);
+
+  const heatmap = useMemo(
+    () => buildMitreHeatmap(queueItems, sigmaLibrary),
+    [queueItems, sigmaLibrary],
+  );
+
+  const selectedCell: TechniqueHeatmapCell | null = heatmap.cellsById[selectedId] ?? null;
+  const q = query.trim().toLowerCase();
+
+  function cellToneClass(cell: TechniqueHeatmapCell): string {
+    const hasAlerts = cell.alertHits.length > 0;
+    const hasSigma = cell.sigmaRules.length > 0;
+    if (mode === "activity") {
+      if (!hasAlerts) return "border-border/40 bg-deep text-muted-foreground";
+      return cell.peakSeverity === "critical"
+        ? "border-destructive bg-destructive/20 text-bright"
+        : "border-warn bg-warn/20 text-bright";
+    }
+    if (mode === "sigma") {
+      return hasSigma
+        ? "border-ok bg-ok/20 text-bright"
+        : "border-border/40 bg-deep text-muted-foreground";
+    }
+    if (hasAlerts && !hasSigma) return "border-destructive bg-destructive/20 text-bright";
+    if (hasAlerts && hasSigma) return "border-cyan bg-cyan/20 text-bright";
+    if (hasSigma) return "border-ok/60 bg-ok/10 text-bright";
+    return "border-border/40 bg-deep text-muted-foreground";
+  }
+
+  return (
+    <div className="space-y-4" data-testid="mitre-attack-heatmap-panel">
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Grid3X3 className="h-4 w-4 text-cyan-bright" />
+            <span className="text-xs font-semibold text-bright">
+              MITRE ATT&amp;CK® Enterprise Coverage &amp; Activity Heatmap
+            </span>
+            <Badge variant="cyan" className="text-[10px]">
+              Observed: {heatmap.observedCount}
+            </Badge>
+            <Badge variant="ok" className="text-[10px]">
+              Sigma Covered: {heatmap.sigmaCoveredCount}
+            </Badge>
+            <Badge variant={heatmap.activeGapCount > 0 ? "destructive" : "meta"} className="text-[10px]">
+              Active Gaps: {heatmap.activeGapCount}
+            </Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Tabs value={mode} onValueChange={(v) => setMode(v as typeof mode)}>
+              <TabsList>
+                <TabsTrigger value="combined">Combined &amp; Gaps</TabsTrigger>
+                <TabsTrigger value="activity">Queue Activity</TabsTrigger>
+                <TabsTrigger value="sigma">Sigma Coverage</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-dim" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter T-ID or technique..."
+                className="h-8 w-48 pl-8 text-xs"
+              />
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      <div className="overflow-x-auto rounded-lg border border-border/50 bg-surface p-3">
+        <div className="grid min-w-[1260px] grid-cols-[repeat(14,minmax(0,1fr))] gap-2">
+          {MITRE_ENTERPRISE_MATRIX.map((col) => (
+            <div key={col.id} className="space-y-1.5">
+              <div className="rounded bg-bar px-1.5 py-1 text-center text-[10px] font-bold uppercase tracking-wider text-bright">
+                {col.name}
+              </div>
+              <div className="space-y-1">
+                {col.techniques
+                  .filter(
+                    (t) =>
+                      !q ||
+                      t.id.toLowerCase().includes(q) ||
+                      t.name.toLowerCase().includes(q),
+                  )
+                  .map((t) => {
+                    const cell = heatmap.cellsById[t.id];
+                    const isSelected = selectedId === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setSelectedId(t.id)}
+                        data-testid={`mitre-cell-${t.id}`}
+                        className={`w-full rounded border px-1.5 py-1 text-left transition-colors ${cellToneClass(cell)} ${
+                          isSelected ? "ring-2 ring-accent-brand" : ""
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-mono text-[9.5px]">
+                          <span>{t.id}</span>
+                          <span>
+                            {cell.alertHits.length > 0 ? `${cell.alertHits.length}A` : ""}
+                            {cell.sigmaRules.length > 0 ? ` ${cell.sigmaRules.length}S` : ""}
+                          </span>
+                        </div>
+                        <div className="truncate text-[10px]">{t.name}</div>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {selectedCell && (
+        <Card className="space-y-2 p-3.5" data-testid="mitre-technique-inspector">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Badge variant="cyan" className="font-mono text-[10px]">
+                {selectedCell.technique.id}
+              </Badge>
+              <strong className="text-xs text-bright">{selectedCell.technique.name}</strong>
+              {selectedCell.isGap ? (
+                <Badge variant="destructive" className="text-[10px]">
+                  <AlertTriangle className="mr-1 h-3 w-3" />
+                  Active Detection Gap (No Sigma Rule)
+                </Badge>
+              ) : selectedCell.sigmaRules.length > 0 ? (
+                <Badge variant="ok" className="text-[10px]">
+                  <ShieldCheck className="mr-1 h-3 w-3" />
+                  Covered by {selectedCell.sigmaRules.length} Sigma Rule(s)
+                </Badge>
+              ) : null}
+            </div>
+            {onPivotToHunt && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  onPivotToHunt(
+                    `Hunt for MITRE ATT&CK ${selectedCell.technique.id} (${selectedCell.technique.name}) across recent telemetry`,
+                  )
+                }
+              >
+                <Sparkles className="mr-1 h-3 w-3 text-accent-bright" />
+                Hunt in AI Chat
+              </Button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold text-muted-foreground">
+                Matching Queue Alerts ({selectedCell.alertHits.length})
+              </div>
+              {selectedCell.alertHits.length === 0 ? (
+                <div className="text-[11px] text-dim">No active alerts observed.</div>
+              ) : (
+                selectedCell.alertHits.slice(0, 6).map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => onOpenAlert?.(a.id)}
+                    className="block w-full truncate rounded border border-border/40 bg-deep px-2 py-1 text-left text-[11px] hover:bg-hover"
+                  >
+                    [{a.severity}] {a.title}
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="font-semibold text-muted-foreground">
+                Matching Sigma Rules ({selectedCell.sigmaRules.length})
+              </div>
+              {selectedCell.sigmaRules.length === 0 ? (
+                <div className="text-[11px] text-dim">No local Sigma rules mapped.</div>
+              ) : (
+                selectedCell.sigmaRules.slice(0, 6).map((r) => (
+                  <div
+                    key={r.id}
+                    className="truncate rounded border border-border/40 bg-deep px-2 py-1 text-[11px]"
+                  >
+                    {r.title}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

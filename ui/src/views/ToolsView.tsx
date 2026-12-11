@@ -1,20 +1,28 @@
 import { useEffect, useState } from "react";
-import { FileCode2, Radar, Ticket } from "lucide-react";
+import { FileCode2, Grid3X3, Radar, Ticket } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import type { ToolsTabId } from "../lib/navigation";
+import type { AlertQueueItem } from "../types";
 import { CasesTicketsPanel } from "./tools/CasesTicketsPanel";
+import { MitreAttackHeatmapPanel } from "./tools/MitreAttackHeatmapPanel";
 import { OsintLookupPanel } from "./tools/OsintLookupPanel";
 import { SigmaStudioWorkbench } from "./tools/SigmaStudioWorkbench";
 
 export interface ToolsViewProps {
   initialTab?: ToolsTabId;
   navigationRevision?: number;
+  queueItems?: AlertQueueItem[];
+  onOpenAlert?: (alertId: string) => void;
+  onPivotToHunt?: (prompt: string) => void;
   onStatus: (msg: string) => void;
 }
 
 export function ToolsView({
   initialTab = "sigma",
   navigationRevision = 0,
+  queueItems = [],
+  onOpenAlert,
+  onPivotToHunt,
   onStatus,
 }: ToolsViewProps) {
   const [tab, setTab] = useState<ToolsTabId>(initialTab);
@@ -48,6 +56,10 @@ export function ToolsView({
                 <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
                 Cases &amp; Tickets
               </TabsTrigger>
+              <TabsTrigger value="attack" data-testid="tools-tab-attack" className="gap-1.5">
+                <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
+                ATT&amp;CK Matrix
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -61,6 +73,14 @@ export function ToolsView({
 
           <TabsContent value="cases">
             <CasesTicketsPanel onStatus={onStatus} />
+          </TabsContent>
+
+          <TabsContent value="attack">
+            <MitreAttackHeatmapPanel
+              queueItems={queueItems}
+              onOpenAlert={onOpenAlert}
+              onPivotToHunt={onPivotToHunt}
+            />
           </TabsContent>
         </Tabs>
       </div>

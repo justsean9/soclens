@@ -8,6 +8,7 @@ import {
   matchProviderStatusValue, normalizeQueueColumnOrder, resolveProviderDescriptor,
 } from "../lib/alertProviders";
 import { formatSyncReportSummary } from "../lib/settingsUtils";
+import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../lib/queueSla";
 import { cn } from "../lib/utils";
 import type {
   AlertQueueItem, AlertTriageThread, ChatMessage, ChatSendOptions, CustomCloseButton,
@@ -20,6 +21,7 @@ import { QueueCopilotShell } from "./queue/QueueCopilotShell";
 import { DEFAULT_VISIBLE_COLS, QueueHeaderBar, type DynamicSourcePill } from "./queue/QueueHeaderBar";
 import { QueueInspectorSheet, type CopilotBaseProps, type InspectorTab } from "./queue/QueueInspectorSheet";
 import { QueueTable, type QueueSortKey } from "./queue/QueueTable";
+import { ShiftHandoffModal } from "./queue/ShiftHandoffModal";
 
 const TIMEFRAME_MS: Record<string, number> = {
   last_15m: 900_000, last_1h: 3_600_000, last_4h: 14_400_000,
@@ -147,6 +149,15 @@ export function QueueCloseoutView(
   const [pinnedThreadId, setPinnedThreadId] = useState("default");
   const [pinnedMessages, setPinnedMessages] = useState<ChatMessage[]>([]);
   const [pinnedLiveStates, setPinnedLiveStates] = useState<LiveChatState[]>([]);
+  const [shiftHandoffOpen, setShiftHandoffOpen] = useState(false);
+  const [slaConfig, setSlaConfig] = useState<QueueSlaConfig>(() => {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem("soclens.queue.slaConfig") : null;
+      return raw ? { ...DEFAULT_QUEUE_SLA_CONFIG, ...JSON.parse(raw) } : DEFAULT_QUEUE_SLA_CONFIG;
+    } catch {
+      return DEFAULT_QUEUE_SLA_CONFIG;
+    }
+  });
 
   useEffect(() => {
     const el = workbenchRef.current;
@@ -789,6 +800,7 @@ export function QueueCloseoutView(
               onToggleCopilot={handleToggleCopilot}
               onRefreshQueue={() => void handleRefreshQueue()}
               onResetFilters={() => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); }}
+              onOpenShiftHandoff={() => setShiftHandoffOpen(true)}
             />
 
             {syncFeedback && (
@@ -804,6 +816,7 @@ export function QueueCloseoutView(
               checkedIds={checkedIds} checkedAlerts={checkedAlerts} providers={providers}
               visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density}
               sortKey={sortKey} sortDir={sortDir} syncing={syncing} triagingAlertIds={activeTriagingIds} paneWidth={queuePaneWidth}
+              slaConfig={slaConfig}
               onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
               onToggleAllVisible={() => setCheckedIds(filtered.every((f) => checkedIds.has(f.id)) ? new Set() : new Set(filtered.map((f) => f.id)))}
               onClearChecked={() => setCheckedIds(new Set())}
@@ -904,6 +917,17 @@ export function QueueCloseoutView(
           if (alertIds.length > 1 && onBulkCloseout) await onBulkCloseout({ alertIds, status, disposition, comment, useAiDrafts });
           else for (const id of alertIds) await onCloseout(id, status, disposition, comment);
           setCheckedIds(new Set()); showToast(`Closed ${alertIds.length} alert(s).`);
+        }}
+      />
+      <ShiftHandoffModal
+        open={shiftHandoffOpen}
+        onOpenChange={setShiftHandoffOpen}
+        alerts={items}
+        slaConfig={slaConfig}
+        analystId={currentAnalystId}
+        onSaveSlaConfig={(next) => {
+          setSlaConfig(next);
+          try { localStorage.setItem("soclens.queue.slaConfig", JSON.stringify(next)); } catch { /* ignore */ }
         }}
       />
     </div>

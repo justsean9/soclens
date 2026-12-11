@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUp, BookmarkPlus, Columns3, FastForward, Loader2, MessageSquare, PanelRight,
+  ArrowDown, ArrowUp, BookmarkPlus, ClipboardList, Columns3, FastForward, Loader2, MessageSquare, PanelRight,
   RefreshCw, RotateCcw, Rows3, SlidersHorizontal, Sparkles, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
@@ -85,6 +85,7 @@ export interface QueueHeaderBarProps {
   onToggleCopilot: () => void;
   onRefreshQueue: () => void;
   onResetFilters: () => void;
+  onOpenShiftHandoff?: () => void;
 }
 
 const PRESET_SHORT: Record<string, string> = {
@@ -122,7 +123,7 @@ export function QueueHeaderBar({
   onCustomFromChange, onCustomToChange, onSearchChange, onTenantFilterChange,
   onSeverityChange, onLifecycleChange, onVerdictFilterChange, onToggleColumn,
   onMoveColumn, onResetColumns, onDensityChange, onToggleAutoAdvance, onToggleCopilot,
-  onRefreshQueue, onResetFilters,
+  onRefreshQueue, onResetFilters, onOpenShiftHandoff,
 }: QueueHeaderBarProps) {
   const [colsOpen, setColsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -252,6 +253,11 @@ export function QueueHeaderBar({
           <Button type="button" variant={autoAdvance ? "ok" : "outline"} size="xs" className="sl-win98-btn" onClick={onToggleAutoAdvance} aria-pressed={autoAdvance} title="Auto-advance to next open alert on closeout">
             <FastForward className="h-3 w-3" /><span className="hidden md:inline">Auto-Advance</span>
           </Button>
+          {onOpenShiftHandoff && (
+            <Button type="button" variant="outline" size="xs" className="sl-win98-btn" onClick={onOpenShiftHandoff} title="Open SLA settings and Shift Handoff digest">
+              <ClipboardList className="h-3 w-3" /><span className="hidden md:inline">Shift Handoff</span>
+            </Button>
+          )}
 
           <div className="relative" ref={colsPopoverRef}>
             <Button type="button" variant="outline" size="xs" className="sl-win98-btn" aria-expanded={colsOpen} onClick={() => { setColsOpen((v) => !v); setFiltersOpen(false); }}>

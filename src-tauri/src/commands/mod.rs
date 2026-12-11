@@ -1,4 +1,5 @@
 pub mod admin_settings;
+pub mod case_export;
 pub mod chat_collab;
 pub mod chat_core;
 pub(crate) mod closeout_containment;

@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
-  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, Loader2, Maximize2,
+  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, FileText, Loader2, Maximize2,
   Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
 } from "lucide-react";
+import { EvidenceExportModal } from "../../components/dispatch/EvidenceExportModal";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
 import type { AlertQueueItem, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId } from "../../types";
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
+import { AttackGraphTimelineTab } from "./AttackGraphTimelineTab";
 import { QueueCloseoutFooter } from "./QueueCloseoutFooter";
 import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
 import { SourceEvidenceCard } from "./SourceEvidenceCard";
 import { TrioEscalationBar } from "./TrioEscalationBar";
 
-export type InspectorTab = "details" | "evidence" | "chat" | "raw";
+export type InspectorTab = "details" | "evidence" | "graph" | "chat" | "raw";
 export type CopilotBaseProps = Omit<QueueCopilotShellProps, "mode" | "open" | "onChangeMode" | "onClose">;
 
 export interface QueueInspectorSheetProps {
@@ -102,6 +104,7 @@ export function QueueInspectorSheet({
   onQueueMutated,
 }: QueueInspectorSheetProps) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -202,6 +205,11 @@ export function QueueInspectorSheet({
                   }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     <BookOpen className="h-3.5 w-3.5 text-ok-bright" />Teach SOC Knowledge
                   </button>
+                  <button type="button" onClick={() => { setMoreOpen(false); setExportOpen(true); }}
+                    data-testid="queue-export-brief"
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
+                    <FileText className="h-3.5 w-3.5 text-cyan-bright" />Export Evidence Brief
+                  </button>
                   <button type="button" onClick={() => { setMoreOpen(false); copyWithState(alert.external_id, "id"); }}
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     {copiedId ? <Check className="h-3.5 w-3.5 text-ok-bright" /> : <Copy className="h-3.5 w-3.5" />}
@@ -247,6 +255,7 @@ export function QueueInspectorSheet({
             <TabsList className="h-7 p-0.5">
               <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
               <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="graph" data-testid="inspector-tab-graph" className="h-6 px-2.5 py-0 text-[11.5px]">Graph</TabsTrigger>
               <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
               <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
             </TabsList>
@@ -353,6 +362,16 @@ export function QueueInspectorSheet({
           />
         </TabsContent>
 
+        <TabsContent value="graph" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
+          <AttackGraphTimelineTab
+            alert={alert}
+            similarAlerts={similarAlerts}
+            onPivotToHunt={onPivotToHunt}
+            onPivotToOsint={() => onOpenView("tools")}
+            onSelectSimilarAlert={onSelectSimilarAlert}
+          />
+        </TabsContent>
+
         <TabsContent value="chat" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
           <QueueCopilotShell
             {...(embeddedCopilotProps ?? copilotBaseProps)}
@@ -382,6 +401,14 @@ export function QueueInspectorSheet({
           </pre>
         </TabsContent>
       </Tabs>
+      <EvidenceExportModal
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        scopeType="queue"
+        scopeId={alert.id}
+        fallbackTitle={alert.title}
+        fallbackSummary={closeoutNote || alert.summary}
+      />
     </div>
   );
 }

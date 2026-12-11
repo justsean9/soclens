@@ -19,6 +19,7 @@ import {
   resolveStatusDisplayLabel,
 } from "../../lib/alertProviders";
 import { cn } from "../../lib/utils";
+import { computeAlertSla, DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../../lib/queueSla";
 import type { AlertQueueItem, ProviderDescriptor, QueueColKey, QueueDensity, ViewId } from "../../types";
 
 export type QueueSortKey = "time" | "source" | "severity" | "tenant" | "rule";
@@ -49,6 +50,7 @@ export interface QueueTableProps {
   onBulkAssignToSelf: () => Promise<void>;
   onRefreshQueue: () => void;
   onOpenView: (v: ViewId) => void;
+  slaConfig?: QueueSlaConfig;
 }
 
 function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
@@ -120,6 +122,7 @@ export function QueueTable({
   syncing,
   triagingAlertIds,
   paneWidth = 0,
+  slaConfig = DEFAULT_QUEUE_SLA_CONFIG,
   onSelectAlert,
   onToggleChecked,
   onToggleAllVisible,
@@ -202,14 +205,27 @@ export function QueueTable({
             </Badge>
           </TableCell>
         );
-      case "severity":
+      case "severity": {
+        const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig) : null;
         return (
           <TableCell key="severity" className={cellPad}>
-            <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">
-              {item.severity}
-            </Badge>
+            <div className="flex items-center gap-1">
+              <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">
+                {item.severity}
+              </Badge>
+              {sla && sla.status !== "closed" && (
+                <Badge
+                  variant={sla.status === "breached" ? "destructive" : sla.status === "at_risk" ? "warn" : "meta"}
+                  className="shrink-0 whitespace-nowrap font-mono text-[10px]"
+                  title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
+                >
+                  {sla.label}
+                </Badge>
+              )}
+            </div>
           </TableCell>
         );
+      }
       case "tenant":
         return (
           <TableCell key="tenant" className={cellPad}>

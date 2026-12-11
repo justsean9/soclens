@@ -84,6 +84,13 @@ export function buildCommandPaletteGroups(opts: {
       action: { kind: "navigate", target: { view: "tools", toolsTab: "cases" } },
     },
     {
+      id: "tools-attack",
+      label: "MITRE ATT&CK Coverage & Activity Heatmap",
+      keywords: "tools mitre attack matrix heatmap coverage sigma gaps tactics",
+      hint: "Tools",
+      action: { kind: "navigate", target: { view: "tools", toolsTab: "attack" } },
+    },
+    {
       id: "view-logs",
       label: "Forensic Logs",
       keywords: "view expanded audit logs ocsf",

@@ -988,6 +988,9 @@ export function App() {
           <ToolsView
             initialTab={toolsTab}
             navigationRevision={navRevision}
+            queueItems={bootstrap.queue_items}
+            onOpenAlert={() => handleNavigate({ view: "queue-chat" })}
+            onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
             onStatus={setStatusBanner}
           />
         )}

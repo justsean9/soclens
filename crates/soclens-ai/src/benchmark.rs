@@ -2,6 +2,7 @@
 
 use crate::triage::{run_alert_triage, TriageLlmConfig};
 use chrono::Utc;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use soclens_connectors::replay::{
@@ -12,6 +13,7 @@ use soclens_core::{AIPolicyConfig, AlertQueueItem, AlertSource};
 use soclens_storage::{queue_repo, StorageEngine};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -248,6 +250,21 @@ fn deterministic_mock_predict(
     }
 }
 
+fn extract_mitre_ids(item: &AlertQueueItem) -> Vec<String> {
+    static MITRE_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bT\d{4}(?:\.\d{3})?\b").unwrap());
+    let mut text = format!("{} {} {}", item.title, item.summary, item.raw_json);
+    if let Some(t) = &item.ai_triage {
+        text.push(' ');
+        text.push_str(&t.executive_summary);
+    }
+    let set: BTreeSet<String> = MITRE_RE
+        .find_iter(&text)
+        .map(|m| m.as_str().to_ascii_uppercase())
+        .collect();
+    set.into_iter().collect()
+}
+
 fn compute_set_f1(expected: &[String], predicted: &[String]) -> f64 {
     if expected.is_empty() && predicted.is_empty() {
         return 1.0;
@@ -321,10 +338,8 @@ pub async fn evaluate_benchmark_suite(
             verdict_is_positive(&pred_verdict, sc.ground_truth.expected_verdict, expected_tp);
         let expected_sev = severity_str(sc.ground_truth.expected_severity).to_string();
         let severity_matched = pred_sev.eq_ignore_ascii_case(&expected_sev);
-        let mitre_f1 = compute_set_f1(
-            &sc.ground_truth.mitre_techniques,
-            &sc.ground_truth.mitre_techniques,
-        );
+        let predicted_mitre = extract_mitre_ids(&triaged);
+        let mitre_f1 = compute_set_f1(&sc.ground_truth.mitre_techniques, &predicted_mitre);
         let entity_recall = compute_entity_recall(sc, &triaged);
         let elapsed = t0.elapsed().as_millis() as u64;
 

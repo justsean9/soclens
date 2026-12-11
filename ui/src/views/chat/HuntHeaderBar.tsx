@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Cloud,
+  FileText,
   LayoutGrid,
   Lock,
   Minimize2,
@@ -64,6 +65,7 @@ interface HuntHeaderBarProps {
   onOpenView: (v: ViewId) => void;
   onOpenDispatchNotification?: () => void;
   onOpenCreateSalesforceCase?: () => void;
+  onOpenExportEvidence?: () => void;
 }
 
 export function HuntHeaderBar({
@@ -98,6 +100,7 @@ export function HuntHeaderBar({
   onOpenView,
   onOpenDispatchNotification,
   onOpenCreateSalesforceCase,
+  onOpenExportEvidence,
 }: HuntHeaderBarProps) {
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -330,6 +333,21 @@ export function HuntHeaderBar({
           >
             <Cloud className="h-3 w-3 text-cyan-bright" />
             <span className="hidden xl:inline">SF Case</span>
+          </Button>
+        )}
+
+        {onOpenExportEvidence && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="h-7 gap-1"
+            onClick={onOpenExportEvidence}
+            title="Export redacted Evidence Brief (Markdown / OCSF / STIX 2.1)"
+            data-testid="hunt-export-evidence"
+          >
+            <FileText className="h-3 w-3 text-cyan-bright" />
+            <span className="hidden xl:inline">Export</span>
           </Button>
         )}
 
