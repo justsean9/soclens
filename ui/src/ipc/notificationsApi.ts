@@ -15,7 +15,7 @@ import type {
   WebhookTargetSummary,
   XMattersRecipientsResult,
 } from "../types/notifications";
-import { ipcInvoke } from "./client";
+import { ipcInvoke, isLiveTauriRuntime } from "./client";
 import {
   DEV_PREVIEW_NOTIFICATION_RULES,
   DEV_PREVIEW_NOTIFICATION_TARGETS,
@@ -23,9 +23,7 @@ import {
   DEV_PREVIEW_XMATTERS_RECIPIENTS,
 } from "./devPreviewNotifications";
 
-function hasTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+const hasTauri = isLiveTauriRuntime;
 
 export const notificationsApi = {
   // ── Slack & Microsoft Teams (5 commands) ──────────────────────────

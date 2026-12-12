@@ -1,4 +1,4 @@
-import { ipcInvoke } from "./client";
+import { ipcInvoke, isLiveTauriRuntime } from "./client";
 
 export type CaseExportFormat = "markdown" | "ocsf_json" | "stix2_json";
 
@@ -9,9 +9,7 @@ export interface CaseExportOutput {
   redaction_count: number;
 }
 
-function hasTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+const hasTauri = isLiveTauriRuntime;
 
 export const caseExportApi = {
   exportBundle: async (args: {

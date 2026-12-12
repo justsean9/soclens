@@ -39,8 +39,8 @@ export function ToolsView({
             <div>
               <h2 className="text-sm font-bold text-bright">Analyst Tools</h2>
               <p className="text-xs text-muted-foreground">
-                Transpile &amp; validate Sigma detection rules across SPL, KQL, LogQL, and S1QL, or
-                run 16-feed passive IOC enrichment.
+                Transpile Sigma rules, run 16-feed passive OSINT enrichment, manage ServiceNow &amp;
+                Salesforce cases, and inspect MITRE ATT&amp;CK coverage.
               </p>
             </div>
             <TabsList>

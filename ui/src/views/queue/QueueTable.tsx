@@ -164,7 +164,7 @@ export function QueueTable({
       case "source":
         return { label: `SOURCE ${sortArrow("source")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[74px] px-1.5" : "w-[84px] px-2") };
       case "severity":
-        return { label: `SEV ${sortArrow("severity")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[66px] px-1.5" : "w-[76px] px-2") };
+        return { label: `SEV ${sortArrow("severity")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[96px] px-1.5" : "w-[112px] px-2") };
       case "tenant":
         return { label: `TENANT ${sortArrow("tenant")}`, className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[116px] px-1.5" : "w-32 px-2") };
       case "rule":
@@ -209,14 +209,14 @@ export function QueueTable({
         const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig) : null;
         return (
           <TableCell key="severity" className={cellPad}>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-col items-start gap-0.5">
               <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">
                 {item.severity}
               </Badge>
               {sla && sla.status !== "closed" && (
                 <Badge
                   variant={sla.status === "breached" ? "destructive" : sla.status === "at_risk" ? "warn" : "meta"}
-                  className="shrink-0 whitespace-nowrap font-mono text-[10px]"
+                  className="shrink-0 whitespace-nowrap font-mono text-[9.5px] leading-tight"
                   title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
                 >
                   {sla.label}

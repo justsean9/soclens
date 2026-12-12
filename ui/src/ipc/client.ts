@@ -60,6 +60,14 @@ import type {
   XMattersPageResult,
 } from "../types";
 
+export function isLiveTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window &&
+    !("__SOCLENS_DEV_PREVIEW__" in window)
+  );
+}
+
 export async function ipcInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return invoke<T>(cmd, args);
 }

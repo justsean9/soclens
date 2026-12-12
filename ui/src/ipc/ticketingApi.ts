@@ -23,7 +23,7 @@ import type {
   ServiceNowUpdateInput,
   ServiceNowUpdateRecordResult,
 } from "../types/ticketing";
-import { ipcInvoke } from "./client";
+import { ipcInvoke, isLiveTauriRuntime } from "./client";
 import {
   DEV_PREVIEW_SF_CASE_DETAILS,
   DEV_PREVIEW_SF_CASES,
@@ -33,9 +33,7 @@ import {
   DEV_PREVIEW_SNOW_RECORDS,
 } from "./devPreviewTicketing";
 
-function hasTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+const hasTauri = isLiveTauriRuntime;
 
 export const ticketingApi = {
   // ── ServiceNow Standalone (6 commands) ────────────────────────────

@@ -106,10 +106,13 @@ export function MitreAttackHeatmapPanel({
       </Card>
 
       <div className="overflow-x-auto rounded-lg border border-border/50 bg-surface p-3">
-        <div className="grid min-w-[1260px] grid-cols-[repeat(14,minmax(0,1fr))] gap-2">
+        <div className="grid min-w-[1620px] grid-cols-[repeat(14,minmax(0,1fr))] gap-2">
           {MITRE_ENTERPRISE_MATRIX.map((col) => (
-            <div key={col.id} className="space-y-1.5">
-              <div className="rounded bg-bar px-1.5 py-1 text-center text-[10px] font-bold uppercase tracking-wider text-bright">
+            <div key={col.id} className="min-w-0 space-y-1.5">
+              <div
+                title={col.name}
+                className="truncate rounded bg-bar px-1.5 py-1 text-center text-[10px] font-bold uppercase tracking-tight text-bright"
+              >
                 {col.name}
               </div>
               <div className="space-y-1">

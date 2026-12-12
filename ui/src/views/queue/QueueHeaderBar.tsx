@@ -127,6 +127,7 @@ export function QueueHeaderBar({
 }: QueueHeaderBarProps) {
   const [colsOpen, setColsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showEmptySources, setShowEmptySources] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const colsPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -558,7 +559,10 @@ export function QueueHeaderBar({
           >
             All Sources ({totalCount})
           </button>
-          {sources.map((src) => (
+          {(showEmptySources
+            ? sources
+            : sources.filter((src) => src.count > 0 || !src.enabled)
+          ).map((src) => (
             <button
               key={src.id} type="button" onClick={() => onToggleSource(src.id)} aria-pressed={src.enabled}
               className={cn(
@@ -575,6 +579,17 @@ export function QueueHeaderBar({
               <span className="font-mono text-[9.5px] opacity-75">({src.count})</span>
             </button>
           ))}
+          {sources.some((src) => src.count === 0 && src.enabled) && (
+            <button
+              type="button"
+              onClick={() => setShowEmptySources((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-dashed border-border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+            >
+              {showEmptySources
+                ? "Hide 0-count"
+                : `+${sources.filter((src) => src.count === 0 && src.enabled).length} idle`}
+            </button>
+          )}
         </div>
       </div>
     </div>

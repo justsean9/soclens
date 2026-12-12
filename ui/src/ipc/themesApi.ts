@@ -1,14 +1,12 @@
 import type { ThemeDefinition } from "../themes/themeSchema";
-import { ipcInvoke } from "./client";
+import { ipcInvoke, isLiveTauriRuntime } from "./client";
 
 export interface CustomThemesListResponse {
   personal: ThemeDefinition[];
   org_themes: ThemeDefinition[];
 }
 
-function hasTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+const hasTauri = isLiveTauriRuntime;
 
 const previewStore: CustomThemesListResponse = {
   personal: [],
