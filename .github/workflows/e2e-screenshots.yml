@@ -73,7 +73,7 @@ jobs:
           E2E_BASE_URL: http://127.0.0.1:1420/?preview=1
         run: |
           mkdir -p "${E2E_OUT_DIR}"
-          nohup npm --prefix ui run preview -- --host 127.0.0.1 --port 1420 --strictPort >"${RUNNER_TEMP}/vite-preview.log" 2>&1 &
+          nohup npm --prefix ui run dev -- --host 127.0.0.1 --port 1420 --strictPort >"${RUNNER_TEMP}/vite-dev.log" 2>&1 &
           UI_PID=$!
           trap 'kill "${UI_PID}" 2>/dev/null || true' EXIT
 
@@ -86,8 +86,8 @@ jobs:
             sleep 0.5
           done
           if [[ "${READY}" -ne 1 ]]; then
-            echo "Vite preview server failed to become ready" >&2
-            tail -n 30 "${RUNNER_TEMP}/vite-preview.log" >&2 || true
+            echo "Vite dev server failed to become ready" >&2
+            tail -n 30 "${RUNNER_TEMP}/vite-dev.log" >&2 || true
             exit 1
           fi
 

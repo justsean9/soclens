@@ -62,7 +62,7 @@ fn splunk_and_all_verify_ssl_specs_default_to_true() {
 
 #[test]
 fn broadened_secret_key_detection_catches_sensitive_keys_without_false_positives() {
-    for sensitive in [
+    for (idx, sensitive) in [
         "session_cookie",
         "proxy_auth",
         "custom_auth_header",
@@ -84,14 +84,17 @@ fn broadened_secret_key_detection_catches_sensitive_keys_without_false_positives
         "slack_webhook_url",
         "tenable_access_key",
         "proofpoint_tap_secret",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             is_secret_setting_key(sensitive),
-            "expected '{sensitive}' to be classified as secret"
+            "expected sensitive key at index {idx} to be classified as secret"
         );
     }
 
-    for non_sensitive in [
+    for (idx, non_sensitive) in [
         "ms_copilot_auth_mode",
         "servicenow_auth_mode",
         "xmatters_auth_mode",
@@ -108,21 +111,27 @@ fn broadened_secret_key_detection_catches_sensitive_keys_without_false_positives
         "certificate_authority",
         "SECRET_PROVIDER",
         "MS_COPILOT_AUTH_MODE",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             !is_secret_setting_key(non_sensitive),
-            "expected '{non_sensitive}' NOT to be classified as secret"
+            "expected non-sensitive key at index {idx} NOT to be classified as secret"
         );
     }
 
-    for upper_secret in [
+    for (idx, upper_secret) in [
         "SLACK_WEBHOOK_URL",
         "XMATTERS_FLOW_TRIGGER_URL",
         "TENABLE_ACCESS_KEY",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             is_secret_setting_key(upper_secret),
-            "expected uppercase spec '{upper_secret}' to be classified as secret"
+            "expected uppercase spec at index {idx} to be classified as secret"
         );
     }
     assert_eq!(setting_category_for_key("SPLUNK_HOST"), "splunk");
@@ -225,19 +234,22 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
     assert_eq!(auth_mode_spec.default_val, "bearer");
     assert_eq!(auth_mode_spec.choices, &["bearer", "basic"]);
 
-    for secret_key in [
+    for (idx, secret_key) in [
         "grafana_api_token",
         "grafana_password",
         "grafana_instance_prod_api_token",
         "grafana_instance_prod_password",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             is_secret_setting_key(secret_key),
-            "expected '{secret_key}' to be classified as secret"
+            "expected grafana secret key at index {idx} to be classified as secret"
         );
     }
 
-    for non_secret_key in [
+    for (idx, non_secret_key) in [
         "grafana_base_url",
         "grafana_auth_mode",
         "grafana_username",
@@ -249,15 +261,18 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
         "grafana_verify_ssl",
         "grafana_enabled",
         "auto_grafana_learning_enabled",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             !is_secret_setting_key(non_secret_key),
-            "expected '{non_secret_key}' NOT to be classified as secret"
+            "expected grafana non-secret key at index {idx} NOT to be classified as secret"
         );
         assert_eq!(
             setting_category_for_key(non_secret_key),
             "grafana",
-            "expected '{non_secret_key}' to belong to 'grafana' category"
+            "expected grafana non-secret key at index {idx} to belong to 'grafana' category"
         );
     }
 }
@@ -272,21 +287,24 @@ fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
     assert_eq!(ssl_spec.choices, &["true"]);
     assert!(validate_verify_ssl_setting_value("salesforce_verify_ssl", "false").is_err());
 
-    for secret_key in [
+    for (idx, secret_key) in [
         "salesforce_client_secret",
         "salesforce_password",
         "salesforce_security_token",
         "salesforce_refresh_token",
         "salesforce_access_token",
         "salesforce_instance_emea_client_secret",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             is_secret_setting_key(secret_key),
-            "expected '{secret_key}' to be classified as secret"
+            "expected salesforce secret key at index {idx} to be classified as secret"
         );
     }
 
-    for non_secret_key in [
+    for (idx, non_secret_key) in [
         "salesforce_api_url",
         "salesforce_login_url",
         "salesforce_web_base_url",
@@ -299,10 +317,13 @@ fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
         "salesforce_verify_ssl",
         "salesforce_enabled",
         "auto_salesforce_learning_enabled",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             !is_secret_setting_key(non_secret_key),
-            "expected '{non_secret_key}' NOT to be classified as secret"
+            "expected salesforce non-secret key at index {idx} NOT to be classified as secret"
         );
         assert_eq!(setting_category_for_key(non_secret_key), "salesforce");
     }
@@ -310,15 +331,18 @@ fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
 
 #[test]
 fn containment_allowlist_and_duration_specs_are_workspace_non_secret_with_defaults() {
-    for (key, expected_default) in [
+    for (idx, (key, expected_default)) in [
         ("protected_blocklist_cidrs", ""),
         ("protected_email_domains", ""),
         ("max_ip_block_duration_days", "30"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let spec = SETTING_SPECS
             .iter()
             .find(|s| s.key == key)
-            .unwrap_or_else(|| panic!("missing setting spec '{key}'"));
+            .unwrap_or_else(|| panic!("missing containment setting spec at index {idx}"));
         assert_eq!(spec.category, "workspace");
         assert!(!spec.secret);
         assert!(!is_secret_setting_key(key));
@@ -363,35 +387,30 @@ fn all_setting_specs_have_valid_scopes_and_privileged_keys_are_admin_scoped() {
     let mut seen_personal = HashSet::new();
     let mut seen_workspace = HashSet::new();
 
-    for spec in SETTING_SPECS {
+    for (idx, spec) in SETTING_SPECS.iter().enumerate() {
         assert!(
             matches!(
                 spec.scope,
                 SETTING_SCOPE_PERSONAL | SETTING_SCOPE_WORKSPACE | SETTING_SCOPE_ADMIN
             ),
-            "Invalid scope `{}` on spec `{}`",
-            spec.scope,
-            spec.key
+            "Invalid scope on SETTING_SPECS[{idx}]"
         );
         if is_privileged_setting_key(spec.key) {
             assert_eq!(
                 spec.scope, SETTING_SCOPE_ADMIN,
-                "Privileged spec `{}` must have admin scope",
-                spec.key
+                "Privileged SETTING_SPECS[{idx}] must have admin scope"
             );
         }
         if spec.scope == SETTING_SCOPE_PERSONAL {
             assert!(
                 personal_keys.contains(&spec.key),
-                "Unexpected personal-scoped spec `{}`",
-                spec.key
+                "Unexpected personal-scoped SETTING_SPECS[{idx}]"
             );
             seen_personal.insert(spec.key);
         } else if spec.scope == SETTING_SCOPE_WORKSPACE {
             assert!(
                 workspace_keys.contains(&spec.key),
-                "Unexpected workspace-scoped spec `{}`",
-                spec.key
+                "Unexpected workspace-scoped SETTING_SPECS[{idx}]"
             );
             seen_workspace.insert(spec.key);
         }
@@ -410,7 +429,7 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         .collect();
     assert_eq!(by_key.len(), SETTING_SPECS.len());
 
-    for key in [
+    for (idx, key) in [
         "soclens_analyst_id",
         "soclens_timezone",
         "splunk_es_user",
@@ -419,27 +438,39 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "rf_api_token",
         "splunk_token",
         "s1_api_token",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let item = &by_key[key];
-        assert_eq!(item.scope, SETTING_SCOPE_PERSONAL, "key `{key}`");
+        assert_eq!(
+            item.scope, SETTING_SCOPE_PERSONAL,
+            "personal key at index {idx}"
+        );
         assert!(
             !item.privileged,
-            "personal key `{key}` must not be privileged"
+            "personal key at index {idx} must not be privileged"
         );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_PERSONAL);
     }
 
-    for key in ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"] {
+    for (idx, key) in ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"]
+        .into_iter()
+        .enumerate()
+    {
         let item = &by_key[key];
-        assert_eq!(item.scope, SETTING_SCOPE_WORKSPACE, "key `{key}`");
+        assert_eq!(
+            item.scope, SETTING_SCOPE_WORKSPACE,
+            "workspace key at index {idx}"
+        );
         assert!(
             !item.privileged,
-            "workspace key `{key}` must not be privileged"
+            "workspace key at index {idx} must not be privileged"
         );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_WORKSPACE);
     }
 
-    for key in [
+    for (idx, key) in [
         "db_backend",
         "db_dsn",
         "splunk_es_tenant_field",
@@ -450,14 +481,20 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "auto_servicenow_learning_enabled",
         "auto_xmatters_learning_enabled",
         "auto_slack_learning_enabled",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let item = &by_key[key];
-        assert_eq!(item.scope, SETTING_SCOPE_ADMIN, "key `{key}`");
-        assert!(item.privileged, "key `{key}` must be privileged");
+        assert_eq!(item.scope, SETTING_SCOPE_ADMIN, "admin key at index {idx}");
+        assert!(
+            item.privileged,
+            "admin key at index {idx} must be privileged"
+        );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
     }
 
-    for key in [
+    for (idx, key) in [
         "verify_ssl",
         "ca_bundle",
         "https_proxy",
@@ -467,12 +504,18 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "splunk_host",
         "servicenow_instance_url",
         "crowdstrike_base_url",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let item = &by_key[key];
-        assert_eq!(item.scope, SETTING_SCOPE_ADMIN, "key `{key}`");
+        assert_eq!(
+            item.scope, SETTING_SCOPE_ADMIN,
+            "non-privileged admin key at index {idx}"
+        );
         assert!(
             !item.privileged,
-            "key `{key}` should not be flagged privileged"
+            "non-privileged admin key at index {idx} should not be flagged privileged"
         );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
     }
@@ -507,7 +550,7 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
     }
 
-    for priv_key in [
+    for (idx, priv_key) in [
         "  DB_BACKEND  ",
         "db_dsn",
         "db_host",
@@ -525,24 +568,30 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "ai_kill_switch_active",
         "disabled_tools",
         "AUTO_CUSTOM_LEARNING_ENABLED",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             is_privileged_setting_key(priv_key),
-            "expected `{priv_key}` to be privileged"
+            "expected key at index {idx} to be privileged"
         );
         assert_eq!(setting_scope_for_key(priv_key), SETTING_SCOPE_ADMIN);
     }
-    for non_priv in [
+    for (idx, non_priv) in [
         "soclens_timezone",
         "rf_llm_model",
         "auto_learning",
         "learning_enabled",
         "splunk_host",
         "db_backend_extra",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert!(
             !is_privileged_setting_key(non_priv),
-            "expected `{non_priv}` NOT to be privileged"
+            "expected key at index {idx} NOT to be privileged"
         );
     }
 }

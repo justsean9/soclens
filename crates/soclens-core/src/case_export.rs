@@ -105,15 +105,15 @@ fn scrub(s: &str, count: &mut usize) -> String {
     redacted
 }
 
-fn stix_uuid(scope_id: &str, salt: &str, idx: usize) -> String {
+fn stix_uuid(scope_id: &str, object_kind: &str, idx: usize) -> String {
     let mut h1 = DefaultHasher::new();
     scope_id.hash(&mut h1);
-    salt.hash(&mut h1);
+    object_kind.hash(&mut h1);
     idx.hash(&mut h1);
     let a = h1.finish();
     let mut h2 = DefaultHasher::new();
     a.hash(&mut h2);
-    salt.len().hash(&mut h2);
+    object_kind.len().hash(&mut h2);
     let b = h2.finish();
     let hex = format!("{a:016x}{b:016x}");
     format!(

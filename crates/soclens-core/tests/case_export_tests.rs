@@ -58,4 +58,17 @@ fn case_export_redacts_canary_secrets_across_md_ocsf_stix_and_sanitizes_filename
     let stix_val: serde_json::Value = serde_json::from_str(&stix.content).expect("valid stix json");
     assert_eq!(stix_val["type"], "bundle");
     assert_eq!(stix_val["objects"][0]["spec_version"], "2.1");
+    let bundle_id = stix_val["id"].as_str().expect("bundle id");
+    let incident_id = stix_val["objects"][0]["id"].as_str().expect("incident id");
+    assert!(bundle_id.starts_with("bundle--"));
+    assert!(incident_id.starts_with("incident--"));
+
+    let stix_repeat = build_redacted_case_export(&input, CaseExportFormat::Stix2Json);
+    let stix_repeat_val: serde_json::Value =
+        serde_json::from_str(&stix_repeat.content).expect("valid stix json repeat");
+    assert_eq!(stix_repeat_val["id"].as_str(), Some(bundle_id));
+    assert_eq!(
+        stix_repeat_val["objects"][0]["id"].as_str(),
+        Some(incident_id)
+    );
 }

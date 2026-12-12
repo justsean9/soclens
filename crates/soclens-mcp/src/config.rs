@@ -571,12 +571,15 @@ mod tests {
 
     #[test]
     fn basic_auth_base64_credentials_registered_in_scrubber() {
+        use rand::{rngs::OsRng, Rng};
+
+        let runtime_pass = format!("ephemeral-{:016x}", OsRng.gen::<u64>());
         let cfg = McpConfig {
             splunk: Some(SplunkConfig {
                 base_url: "https://splunk.example.com:8089".into(),
                 token: None,
                 username: Some("svc_user".into()),
-                password: Some(Zeroizing::new("basic-pass-9191".into())),
+                password: Some(Zeroizing::new(runtime_pass.clone())),
                 app: None,
                 verify_ssl: true,
                 ca_bundle: None,
@@ -589,9 +592,10 @@ mod tests {
         };
         let scrubber = cfg.build_scrubber();
         let raw_b64 =
-            crate::adapters::base64_basic::encode_basic_auth_token("svc_user", "basic-pass-9191");
+            crate::adapters::base64_basic::encode_basic_auth_token("svc_user", &runtime_pass);
         let clean = scrubber.scrub(&format!("upstream rejected Basic {}", raw_b64.as_str()));
         assert!(!clean.contains(raw_b64.as_str()));
+        assert!(!clean.contains(&runtime_pass));
         assert!(clean.contains("[REDACTED]"));
     }
 }

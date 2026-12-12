@@ -95,8 +95,9 @@ jobs:
           npm --prefix ui audit --audit-level=moderate
 
       - name: Set up Rust stable
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # v1
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Verify Rust formatting, clippy, workspace tests, arch tests & leak-check
@@ -166,7 +167,9 @@ jobs:
           package-manager-cache: false
 
       - name: Set up Rust stable
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # v1
+        with:
+          toolchain: stable
 
       - name: Build UI
         run: |
