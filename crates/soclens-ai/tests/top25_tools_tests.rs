@@ -1,7 +1,6 @@
 mod top25_support;
 
 use serde_json::{json, Value};
-use soclens_ai::learning::can_run_background_env_scan;
 use soclens_ai::tool_exec::{
     build_native_tool_declarations, filter_crowdstrike_alerts_for_tenant,
     filter_defender_incidents_for_tenant, filter_iris_cases_for_tenant,
@@ -18,7 +17,8 @@ use soclens_storage::{audit_repo, StorageEngine};
 use std::collections::HashSet;
 use tempfile::TempDir;
 use top25_support::{
-    base_params, json_ids, make_kill_switch, run_tool, safe_offline_args, UNCONFIGURED_TOOLS,
+    base_params, enable_all_integrations, json_ids, make_kill_switch, run_tool, safe_offline_args,
+    UNCONFIGURED_TOOLS,
 };
 
 #[tokio::test]
@@ -28,7 +28,8 @@ async fn all_88_catalog_tools_have_declarations_and_live_dispatch() {
         .await
         .unwrap();
     let ks = make_kill_switch(false);
-    let params = base_params("channel", "ch_hunt", "default");
+    let mut params = base_params("channel", "ch_hunt", "default");
+    enable_all_integrations(&mut params);
     let cfg = ChatToolConfig::default();
 
     let decls = build_native_tool_declarations(&params, &cfg);
@@ -36,8 +37,8 @@ async fn all_88_catalog_tools_have_declarations_and_live_dispatch() {
         .iter()
         .filter_map(|d| d.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(READONLY_TOOL_CATALOG.len(), 88);
-    assert_eq!(decl_names.len(), 88);
+    assert_eq!(READONLY_TOOL_CATALOG.len(), 90);
+    assert_eq!(decl_names.len(), 90);
 
     for tool in READONLY_TOOL_CATALOG {
         assert!(decl_names.contains(tool.name), "missing decl {}", tool.name);
@@ -76,7 +77,7 @@ async fn all_88_catalog_tools_have_declarations_and_live_dispatch() {
     let logs = audit_repo::list_audit_logs(&engine.pool, 200)
         .await
         .unwrap();
-    assert_eq!(logs.len(), 88);
+    assert_eq!(logs.len(), 90);
 }
 
 #[tokio::test]
@@ -87,6 +88,7 @@ async fn unconfigured_connectors_fail_closed_and_redact_secrets() {
         .unwrap();
     let ks = make_kill_switch(false);
     let mut params = base_params("queue", "alert_99", "thread_1");
+    enable_all_integrations(&mut params);
     let cfg = ChatToolConfig::default();
 
     let leaked_tok = "synthetic_bearer_tok_9876543210abcdef";
@@ -146,8 +148,9 @@ async fn sentinel_query_kql_blocks_management_and_drop_commands() {
     let engine = StorageEngine::connect_sqlite(&dir.path().join("kql_guard.db"))
         .await
         .unwrap();
-    let ks = make_kill_switch(false);
-    let params = base_params("channel", "ch_hunt", "default");
+    let ks_kql = make_kill_switch(false);
+    let mut params_kql = base_params("channel", "ch_hunt", "default");
+    enable_all_integrations(&mut params_kql);
     let cfg = ChatToolConfig::default();
 
     for bad_kql in [
@@ -160,8 +163,8 @@ async fn sentinel_query_kql_blocks_management_and_drop_commands() {
     ] {
         let out = run_tool(
             &engine,
-            &ks,
-            &params,
+            &ks_kql,
+            &params_kql,
             &cfg,
             "sentinel_query_kql",
             json!({ "kql": bad_kql }),
@@ -172,8 +175,8 @@ async fn sentinel_query_kql_blocks_management_and_drop_commands() {
 
     let valid = run_tool(
         &engine,
-        &ks,
-        &params,
+        &ks_kql,
+        &params_kql,
         &cfg,
         "sentinel_query_kql",
         json!({ "kql": "SecurityAlert | where TimeGenerated > ago(24h) | take 10" }),
@@ -218,6 +221,7 @@ async fn kill_switch_and_policy_disables_enforce_dual_chat_parity() {
 
         let ks_off = make_kill_switch(false);
         let mut params_pol = base_params(scope_type, scope_id, sub_id);
+        enable_all_integrations(&mut params_pol);
         params_pol.policy.disabled_tools =
             vec!["snow_search_incidents".into(), "sentinel_query_kql".into()];
         let decls = build_native_tool_declarations(&params_pol, &cfg);
@@ -293,35 +297,13 @@ async fn kill_switch_and_policy_disables_enforce_dual_chat_parity() {
 }
 
 #[test]
-fn can_run_background_env_scan_gates_company_trio_and_kill_switch() {
-    let mut policy = AIPolicyConfig::default();
-    for p in
-        "servicenow service_now snow xmatters x_matters xm slack slack_web_api".split_whitespace()
-    {
-        assert!(!can_run_background_env_scan(p, &policy));
-    }
-    policy.auto_servicenow_learning_enabled = true;
-    assert!(
-        can_run_background_env_scan("servicenow", &policy)
-            && can_run_background_env_scan("snow", &policy)
-    );
-    assert!(
-        !can_run_background_env_scan("xmatters", &policy)
-            && !can_run_background_env_scan("slack", &policy)
-    );
-
-    policy.auto_xmatters_learning_enabled = true;
-    policy.auto_slack_learning_enabled = true;
-    assert!(
-        can_run_background_env_scan("xmatters", &policy)
-            && can_run_background_env_scan("xm", &policy)
-    );
-    assert!(can_run_background_env_scan("slack", &policy));
-
-    policy.kill_switch_engaged = true;
-    for p in "servicenow xmatters slack splunk sentinelone".split_whitespace() {
-        assert!(!can_run_background_env_scan(p, &policy));
-    }
+fn manual_learning_policy_defaults_correctly() {
+    let mut policy = AIPolicyConfig {
+        learning_mode: "auto".into(),
+        ..Default::default()
+    };
+    policy.normalize_manual_only();
+    assert_eq!(policy.learning_mode, "manual");
 }
 
 #[test]

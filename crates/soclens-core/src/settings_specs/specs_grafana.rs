@@ -1,4 +1,4 @@
-use super::{auto_learn, choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 
 const GRAFANA_AUTH_MODES: &[&str] = &["bearer", "basic"];
 
@@ -82,10 +82,5 @@ pub(super) const GRAFANA_SETTING_SPECS: &[SettingSpec] = &[
         "grafana_enabled",
         "grafana",
         "Enable Grafana Connector",
-    ),
-    auto_learn(
-        "auto_grafana_learning_enabled",
-        "grafana",
-        "Auto-Learn from Grafana",
     ),
 ];

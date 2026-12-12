@@ -57,6 +57,24 @@ pub fn build_native_tool_declarations(
             &["query"],
         ),
         d(
+            "local_lookup_entity_graph",
+            "Look up tenant-isolated SOC entities (hosts, IPs, users, processes, tickets, MITRE TTPs) and their relationships.",
+            json!({
+                "query": sp("Entity name, alias, IP, host, user, process, or ticket"),
+                "kind": sp("Optional entity kind filter (host, ip, user, service_account, process, change_ticket, mitre_technique, etc.)")
+            }),
+            &["query"],
+        ),
+        d(
+            "local_lookup_static_context",
+            "Look up curated tenant-isolated Static Reference Context (Splunk ES assets & identities, authorized tools, network zones, escalation contacts, runbooks).",
+            json!({
+                "query": sp("Hostname, IP, username, tool name, or keyword"),
+                "kind": sp("Optional kind filter (asset_identity, authorized_tool, network_zone, escalation_contact, environment_runbook)")
+            }),
+            &[],
+        ),
+        d(
             "osint_enrich_target",
             "Enrich an indicator across 16 passive OSINT feeds and Recorded Future.",
             ind(),

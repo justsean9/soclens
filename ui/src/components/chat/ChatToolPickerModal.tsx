@@ -3,8 +3,8 @@ import { Search, ShieldCheck, Wrench } from "lucide-react";
 import { soclensApi } from "../../ipc/client";
 import {
   FALLBACK_TOOL_CATALOG,
+  groupToolsByIntegration,
   READONLY_TOOL_GROUPS,
-  TOOL_GROUP_LABELS,
 } from "../../lib/toolCatalog";
 import type { ChatToolConfig, ToolDefinition } from "../../types";
 import { Badge } from "../ui/badge";
@@ -31,15 +31,25 @@ export const DEFAULT_CHAT_TOOL_CONFIG: ChatToolConfig = {
 
 export function countEnabledTools(
   config: ChatToolConfig | undefined,
-  total = FALLBACK_TOOL_CATALOG.length,
+  catalogOrTotal: number | ToolDefinition[] = FALLBACK_TOOL_CATALOG.length,
 ): number {
   const cfg = config ?? DEFAULT_CHAT_TOOL_CONFIG;
   if (!cfg.tools_enabled) return 0;
+  if (Array.isArray(catalogOrTotal)) {
+    const names = new Set(catalogOrTotal.map((t) => t.name.toLowerCase()));
+    if (cfg.mode === "custom") {
+      return (cfg.enabled_tools ?? []).filter((t) => names.has(t.toLowerCase())).length;
+    }
+    const disabledInCatalog = (cfg.disabled_tools ?? []).filter((t) =>
+      names.has(t.toLowerCase()),
+    ).length;
+    return Math.max(0, catalogOrTotal.length - disabledInCatalog);
+  }
   if (cfg.mode === "custom") {
     return (cfg.enabled_tools ?? []).length;
   }
   const disabled = new Set((cfg.disabled_tools ?? []).map((t) => t.toLowerCase()));
-  return Math.max(0, total - disabled.size);
+  return Math.max(0, catalogOrTotal - disabled.size);
 }
 
 interface ChatToolPickerModalProps {
@@ -50,6 +60,7 @@ interface ChatToolPickerModalProps {
   subId: string;
   chatTitle: string;
   initialConfig?: ChatToolConfig;
+  catalog?: ToolDefinition[];
   onSaved: (config: ChatToolConfig) => void;
 }
 
@@ -61,13 +72,20 @@ export function ChatToolPickerModal({
   subId,
   chatTitle,
   initialConfig,
+  catalog: catalogProp,
   onSaved,
 }: ChatToolPickerModalProps) {
-  const [catalog, setCatalog] = useState<ToolDefinition[]>(FALLBACK_TOOL_CATALOG);
+  const [catalog, setCatalog] = useState<ToolDefinition[]>(catalogProp ?? FALLBACK_TOOL_CATALOG);
   const [draft, setDraft] = useState<ChatToolConfig>(initialConfig ?? DEFAULT_CHAT_TOOL_CONFIG);
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (catalogProp) {
+      setCatalog(catalogProp);
+    }
+  }, [catalogProp]);
 
   useEffect(() => {
     if (!open) return;
@@ -75,12 +93,14 @@ export function ChatToolPickerModal({
     setSearch("");
     setDraft(initialConfig ?? DEFAULT_CHAT_TOOL_CONFIG);
     let cancelled = false;
-    void soclensApi
-      .listAvailableTools()
-      .then((list) => {
-        if (!cancelled && Array.isArray(list) && list.length > 0) setCatalog(list);
-      })
-      .catch(() => {});
+    if (!catalogProp) {
+      void soclensApi
+        .listAvailableTools()
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) setCatalog(list);
+        })
+        .catch(() => {});
+    }
     if (scopeId) {
       void soclensApi
         .getChatToolConfig(scopeType, scopeId, subId)
@@ -114,13 +134,7 @@ export function ChatToolPickerModal({
   }, [catalog, search]);
 
   const groups = useMemo(() => {
-    const map = new Map<string, ToolDefinition[]>();
-    for (const tool of filteredTools) {
-      const list = map.get(tool.group) ?? [];
-      list.push(tool);
-      map.set(tool.group, list);
-    }
-    return Array.from(map.entries());
+    return groupToolsByIntegration(filteredTools);
   }, [filteredTools]);
 
   function isToolActive(name: string): boolean {
@@ -180,7 +194,7 @@ export function ChatToolPickerModal({
     }
   }
 
-  const activeCount = countEnabledTools(draft, catalog.length);
+  const activeCount = countEnabledTools(draft, catalog);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -256,16 +270,16 @@ export function ChatToolPickerModal({
           </div>
         ) : (
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-            {groups.map(([groupName, groupTools]) => (
-              <div key={groupName} className="rounded-md border border-border bg-deep p-2.5">
+            {groups.map((group) => (
+              <div key={group.id} className="rounded-md border border-border bg-deep p-2.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
                     <span className="font-mono text-[11px] font-bold uppercase text-bright">
-                      {TOOL_GROUP_LABELS[groupName] ?? groupName}
+                      {group.label}
                     </span>
                     <Badge variant="secondary" className="text-[9.5px]">
-                      {groupTools.filter((t) => isToolActive(t.name)).length}/{groupTools.length}
+                      {group.tools.filter((t) => isToolActive(t.name)).length}/{group.tools.length}
                     </Badge>
                   </div>
                   <div className="flex items-center gap-1">
@@ -273,7 +287,7 @@ export function ChatToolPickerModal({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      onClick={() => toggleGroup(groupTools, true)}
+                      onClick={() => toggleGroup(group.tools, true)}
                     >
                       All
                     </Button>
@@ -281,14 +295,14 @@ export function ChatToolPickerModal({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      onClick={() => toggleGroup(groupTools, false)}
+                      onClick={() => toggleGroup(group.tools, false)}
                     >
                       None
                     </Button>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                  {groupTools.map((tool) => {
+                  {group.tools.map((tool) => {
                     const checked = isToolActive(tool.name);
                     return (
                       <label

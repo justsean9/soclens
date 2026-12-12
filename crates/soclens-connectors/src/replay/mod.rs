@@ -18,5 +18,6 @@ pub use schema::{
 };
 pub use sinks::{
     build_loki_payload, build_splunk_payload, LokiPushConfig, LokiPushEmitter, LokiPushPayload,
-    LokiStream, SplunkHecConfig, SplunkHecEmitter, SplunkHecPayload,
+    LokiStream, SplunkHecConfig, SplunkHecEmitter, SplunkHecPayload, SplunkRestEmitter,
+    SplunkRestReceiverConfig,
 };

@@ -26,6 +26,10 @@ fn base_params(scope_type: &str, scope_id: &str, sub_id: &str, prompt: &str) -> 
         settings: ConnectorSettings {
             llm_provider: "openai".into(),
             llm_model: "gpt-4o-mini".into(),
+            custom_fields: HashMap::from([
+                ("osint_enabled".into(), "true".into()),
+                ("splunk_enabled".into(), "true".into()),
+            ]),
             ..Default::default()
         },
         secrets: HashMap::new(),
@@ -499,7 +503,7 @@ async fn per_chat_tool_enforcement_isolation_and_precedence() {
     let req_custom = resolve_effective_llm_request_with_tools(&p, &custom_cfg);
     assert!(req_custom
         .system_prompt
-        .contains("Active Per-Chat Tools (2/88)"));
+        .contains("Active Per-Chat Tools (2/"));
     assert!(req_custom.system_prompt.contains("osint_lookup_ioc"));
     assert!(!req_custom.system_prompt.contains("sigma_convert_rule"));
 
@@ -714,6 +718,7 @@ async fn slash_learn_proposes_without_writing_db_and_handles_bare_queue_and_json
         source: "manual".into(),
         tags: vec![],
         created_at: Utc::now(),
+        ..soclens_core::SocLearningEntry::default()
     }];
     let (summary, parsed) =
         soclens_ai::learn_skill::parse_llm_learning_proposals(&raw_llm, "contoso-prod", &existing);

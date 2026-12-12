@@ -25,6 +25,7 @@ import {
 import { Button } from "../components/ui/button";
 import { useChatPointerDrag } from "../hooks/useChatPointerDrag";
 import { useChatTiling } from "../hooks/useChatTiling";
+import { useAvailableTools } from "../hooks/useAvailableTools";
 import { soclensApi } from "../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { cn } from "../lib/utils";
@@ -86,6 +87,7 @@ export function FreeChatView({
   personas,
   chatSkills = DEFAULT_CHAT_SKILLS,
   activeRuns,
+  availableTools: availableToolsProp,
   syncRevision = 0,
   toolConfigRevision = 0,
   pendingTileTarget = null,
@@ -110,6 +112,8 @@ export function FreeChatView({
   onOpenView,
   onInspectRunInLogs,
 }: FreeChatViewProps) {
+  const fetchedTools = useAvailableTools(false);
+  const effectiveTools = availableToolsProp ?? fetchedTools;
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
@@ -528,6 +532,7 @@ export function FreeChatView({
       {activeThread && (
         <ChatToolsSummaryButton
           config={activeToolConfig}
+          catalog={effectiveTools}
           onOpenPicker={() =>
             setToolPickerTarget({
               scopeType: "channel",
@@ -721,6 +726,7 @@ export function FreeChatView({
                   personas={personas}
                   chatSkills={chatSkills}
                   activeRuns={activeRuns}
+                  availableTools={effectiveTools}
                   syncRevision={syncRevision}
                   toolConfigRevision={toolConfigRevision + localToolConfigRevision}
                   inlineError={chatErrors[paneKey(pane.scopeType, pane.scopeId, pane.subId)] ?? null}
@@ -816,6 +822,7 @@ export function FreeChatView({
               personas={personas}
               chatSkills={chatSkills}
               activeRuns={activeRuns}
+              availableTools={effectiveTools}
               syncRevision={syncRevision}
               toolConfigRevision={toolConfigRevision + localToolConfigRevision}
               inlineError={
@@ -941,6 +948,7 @@ export function FreeChatView({
         subId={toolPickerTarget?.subId ?? "default"}
         chatTitle={toolPickerTarget?.title ?? ""}
         initialConfig={toolPickerTarget?.config}
+        catalog={effectiveTools}
         onSaved={(saved) => {
           if (!toolPickerTarget) return;
           const k = paneKey(

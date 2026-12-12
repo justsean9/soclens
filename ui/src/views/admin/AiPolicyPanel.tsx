@@ -12,17 +12,12 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
+import { useAvailableTools } from "../../hooks/useAvailableTools";
 import {
-  FALLBACK_TOOL_CATALOG,
+  groupToolsByIntegration,
+  INTEGRATION_TOOL_LABELS,
   READONLY_TOOL_GROUPS,
   TOOL_GROUP_LABELS,
 } from "../../lib/toolCatalog";
@@ -35,15 +30,15 @@ export { READONLY_TOOL_GROUPS };
 interface AiPolicyPanelProps {
   bootstrap: BootstrapState;
   onBootstrapUpdated: (next: BootstrapState) => void;
+  onOpenIntegrationsHub?: () => void;
   onStatus: (msg: string) => void;
 }
 
 function normalizePolicy(p: AIPolicyConfig): AIPolicyConfig {
   return {
     ...p,
+    learning_mode: "manual",
     grafana_enabled: p.grafana_enabled ?? true,
-    auto_grafana_learning_enabled: Boolean(p.auto_grafana_learning_enabled),
-    auto_salesforce_learning_enabled: Boolean(p.auto_salesforce_learning_enabled),
     disabled_tools: p.disabled_tools ?? [],
     max_identical_tool_calls: p.max_identical_tool_calls ?? 2,
     max_same_tool_failures: p.max_same_tool_failures ?? 10,
@@ -53,33 +48,19 @@ function normalizePolicy(p: AIPolicyConfig): AIPolicyConfig {
 export function AiPolicyPanel({
   bootstrap,
   onBootstrapUpdated,
+  onOpenIntegrationsHub,
   onStatus,
 }: AiPolicyPanelProps) {
   const [draft, setDraft] = useState<AIPolicyConfig>(() => normalizePolicy(bootstrap.policy));
   const [tenantInput, setTenantInput] = useState(() =>
     (bootstrap.policy.env_tenant_fields ?? []).join(", "),
   );
-  const [toolCatalog, setToolCatalog] = useState<ToolDefinition[]>(FALLBACK_TOOL_CATALOG);
+  const toolCatalog = useAvailableTools(true, bootstrap.enabled_integrations);
   const [toolSearch, setToolSearch] = useState("");
   const [killConfirmTarget, setKillConfirmTarget] = useState<boolean | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const isAdmin = bootstrap.is_admin === true;
-
-  useEffect(() => {
-    let cancelled = false;
-    void soclensApi
-      .listAvailableTools()
-      .then((list) => {
-        if (!cancelled && Array.isArray(list) && list.length > 0) {
-          setToolCatalog(list);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     setDraft(normalizePolicy(bootstrap.policy));
@@ -101,30 +82,14 @@ export function AiPolicyPanel({
             t.name.toLowerCase().includes(q) ||
             t.label.toLowerCase().includes(q) ||
             t.group.toLowerCase().includes(q) ||
+            (t.integration ?? "core").toLowerCase().includes(q) ||
+            (INTEGRATION_TOOL_LABELS[t.integration ?? "core"] ?? "").toLowerCase().includes(q) ||
             (TOOL_GROUP_LABELS[t.group] ?? "").toLowerCase().includes(q) ||
             t.description.toLowerCase().includes(q),
         )
       : toolCatalog;
 
-    const byGroup = new Map<string, ToolDefinition[]>();
-    for (const tool of filtered) {
-      const list = byGroup.get(tool.group) ?? [];
-      list.push(tool);
-      byGroup.set(tool.group, list);
-    }
-
-    const ordered: ToolGroupBucket[] = [];
-    for (const group of READONLY_TOOL_GROUPS) {
-      const items = byGroup.get(group.id);
-      if (items && items.length > 0) {
-        ordered.push({ id: group.id, label: group.label, tools: items });
-        byGroup.delete(group.id);
-      }
-    }
-    for (const [id, items] of byGroup.entries()) {
-      ordered.push({ id, label: TOOL_GROUP_LABELS[id] ?? id, tools: items });
-    }
-    return ordered;
+    return groupToolsByIntegration(filtered);
   }, [toolCatalog, toolSearch]);
 
   function toggleTool(toolName: string, enabled: boolean) {
@@ -258,21 +223,9 @@ export function AiPolicyPanel({
 
           <div className="space-y-1">
             <label className="text-[11px] font-semibold text-bright">Learning Governance Mode</label>
-            <Select
-              value={draft.learning_mode || "manual"}
-              onValueChange={(val) => {
-                setDraft((p) => ({ ...p, learning_mode: val }));
-                setDirty(true);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="manual">manual (Stage Pending Review)</SelectItem>
-                <SelectItem value="auto">auto (Promote conf &gt;= 0.80 or seen &gt;= 2)</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="flex h-9 items-center rounded-md border border-ok/35 bg-ok-bg/40 px-3 text-xs font-medium text-bright">
+              Manual-Only (Static Reference + Explicit /learn)
+            </div>
           </div>
         </div>
 
@@ -291,39 +244,16 @@ export function AiPolicyPanel({
           />
         </div>
 
-        <div className="space-y-2 border-t border-border/40 pt-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            Background Knowledge Learning &amp; Tool Gates
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {(
-              [
-                ["Background Learning: Splunk", draft.auto_splunk_learning_enabled, "auto_splunk_learning_enabled"],
-                ["Background Learning: SentinelOne", draft.auto_s1_learning_enabled, "auto_s1_learning_enabled"],
-                ["Background Learning: RF", draft.auto_rf_learning_enabled, "auto_rf_learning_enabled"],
-                ["Background Learning: ServiceNow", Boolean(draft.auto_servicenow_learning_enabled), "auto_servicenow_learning_enabled"],
-                ["Background Learning: xMatters", Boolean(draft.auto_xmatters_learning_enabled), "auto_xmatters_learning_enabled"],
-                ["Background Learning: Slack", Boolean(draft.auto_slack_learning_enabled), "auto_slack_learning_enabled"],
-                ["Grafana AI Tools Enabled", draft.grafana_enabled ?? true, "grafana_enabled"],
-                ["Background Learning: Grafana", Boolean(draft.auto_grafana_learning_enabled), "auto_grafana_learning_enabled"],
-                ["Background Learning: Salesforce", Boolean(draft.auto_salesforce_learning_enabled), "auto_salesforce_learning_enabled"],
-              ] as const
-            ).map(([label, checked, field]) => (
-              <label
-                key={field}
-                className="flex cursor-pointer items-center justify-between rounded-md bg-surface px-3 py-2 text-xs transition-colors hover:bg-hover/65"
-              >
-                <span>{label}</span>
-                <Switch
-                  checked={checked}
-                  onCheckedChange={(v) => {
-                    setDraft((p) => ({ ...p, [field]: v }));
-                    setDirty(true);
-                  }}
-                />
-              </label>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3 text-xs text-muted-foreground">
+          <span>
+            Tools for disabled integrations are automatically removed and never exposed to the AI.
+            Enable or disable integrations in Integrations Hub.
+          </span>
+          {onOpenIntegrationsHub && (
+            <Button type="button" variant="outline" size="xs" onClick={onOpenIntegrationsHub}>
+              Manage Integrations →
+            </Button>
+          )}
         </div>
       </Card>
 

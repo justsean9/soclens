@@ -305,7 +305,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     let state = AppState::new_for_test(dir.0.clone()).await;
     let mut rx = state.storage.events_tx.subscribe();
 
-    assert_eq!(list_available_tools_inner().len(), 88);
+    assert_eq!(list_available_tools_inner(&state, false).unwrap().len(), 7);
 
     set_analyst(&state, "alice");
     let shared_group = create_chat_group_inner(
@@ -816,4 +816,239 @@ async fn ai_learn_proposal_commit_and_dismiss_lifecycle() {
         .await
         .unwrap();
     assert_eq!(dismissed.status, "dismissed");
+}
+
+#[tokio::test]
+async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
+    use crate::commands::rbac::CallerRole;
+    use crate::commands::settings_store::{
+        get_structured_settings_inner, save_structured_settings_inner,
+    };
+    use std::collections::HashMap;
+
+    let dir = TestDir::new("integ_rbac");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // 1. Non-admin analyst is denied from toggling any integration *_enabled key.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    for key in [
+        "splunk_enabled",
+        "servicenow_enabled",
+        "osint_enabled",
+        "grafana_enabled",
+    ] {
+        let err = save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(key.into(), "true".into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("Permission denied"),
+            "Non-admin must be denied toggling `{key}`, got: {err}"
+        );
+    }
+
+    // 2. Admin enables splunk_enabled -> 7 core + 11 splunk = 18 tools, reflected in Bootstrap & StructuredSettings.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let boot_on = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("splunk_enabled".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(boot_on.enabled_integrations.contains(&"splunk".to_string()));
+    let structured_on = get_structured_settings_inner(&state, None).await.unwrap();
+    assert!(structured_on
+        .enabled_integrations
+        .contains(&"splunk".to_string()));
+
+    let tools_on = list_available_tools_inner(&state, false).unwrap();
+    assert_eq!(tools_on.len(), 18);
+    assert!(tools_on.iter().any(|t| t.name == "splunk_search"));
+    assert!(!tools_on.iter().any(|t| t.name == "grafana_loki_query"));
+
+    // 3. Policy disabled_tools is excluded when include_policy_disabled=false, included when true,
+    //    while disabled integrations (e.g. grafana) stay excluded in BOTH modes.
+    state
+        .policy
+        .lock()
+        .unwrap()
+        .disabled_tools
+        .push("splunk_search".into());
+    let tools_filtered = list_available_tools_inner(&state, false).unwrap();
+    assert_eq!(tools_filtered.len(), 17);
+    assert!(!tools_filtered.iter().any(|t| t.name == "splunk_search"));
+
+    let tools_for_policy_ui = list_available_tools_inner(&state, true).unwrap();
+    assert_eq!(tools_for_policy_ui.len(), 18);
+    assert!(tools_for_policy_ui
+        .iter()
+        .any(|t| t.name == "splunk_search"));
+    assert!(!tools_for_policy_ui
+        .iter()
+        .any(|t| t.name == "grafana_loki_query"));
+
+    // 4. Admin disables splunk_enabled -> immediately reverts to 7 core tools.
+    let boot_off = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("splunk_enabled".into(), "false".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!boot_off
+        .enabled_integrations
+        .contains(&"splunk".to_string()));
+    let tools_off = list_available_tools_inner(&state, true).unwrap();
+    assert_eq!(tools_off.len(), 7);
+    assert!(!tools_off.iter().any(|t| t.name == "splunk_search"));
+}
+
+#[tokio::test]
+async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sensitive_placeholder()
+{
+    use crate::commands::settings_store::save_structured_settings_inner;
+    use std::collections::HashMap;
+
+    let dir = TestDir::new("integ_block_matrix");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // Configure credentials + settings, but explicitly disable all 5 integrations.
+    let cfg_updates = HashMap::from([
+        ("splunk_base_url".into(), "https://splunk.example.com:8089".into()),
+        ("splunk_token".into(), "tok-splunk".into()),
+        ("splunk_enabled".into(), "false".into()),
+        ("s1_base_url".into(), "https://s1.example.com".into()),
+        ("s1_api_token".into(), "tok-s1".into()),
+        ("sentinelone_enabled".into(), "false".into()),
+        ("rf_api_token".into(), "tok-rf".into()),
+        ("recorded_future_enabled".into(), "false".into()),
+        ("grafana_enabled".into(), "false".into()),
+        ("webhooks_enabled".into(), "false".into()),
+        (
+            "webhook_targets_json".into(),
+            r#"[{"id":"wh1","name":"SOC Hook","kind":"generic","url":"https://hooks.example.com/1","method":"POST","auth_mode":"none"}]"#.into(),
+        ),
+        (
+            "webhook_rules_json".into(),
+            r#"[{"id":"r1","name":"Rule 1","enabled":true,"target_ids":["wh1"],"min_severity":"high"}]"#.into(),
+        ),
+    ]);
+    save_structured_settings_inner(&state, "default".into(), cfg_updates, vec![], false)
+        .await
+        .unwrap();
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.splunk_base_url = "https://splunk.example.com:8089".into();
+        s.s1_base_url = "https://s1.example.com".into();
+        let mut sec = state.secrets.lock().unwrap();
+        sec.insert("splunk_token".into(), "tok-splunk".into());
+        sec.insert("s1_api_token".into(), "tok-s1".into());
+        sec.insert("rf_api_token".into(), "tok-rf".into());
+    }
+
+    // 1. dry_run_splunk_query fails closed when splunk_enabled=false.
+    let dry_err = crate::commands::studios::dry_run_splunk_query_inner(
+        &state,
+        "search index=_internal | head 1".into(),
+    )
+    .await
+    .unwrap_err();
+    assert!(dry_err.contains("disabled"));
+
+    // 2. test_grafana_connection fails closed when grafana_enabled=false.
+    let graf_err =
+        crate::commands::grafana::test_grafana_connection_with_transport(&state, None, None)
+            .await
+            .unwrap_err();
+    assert!(graf_err.contains("disabled"));
+
+    // 3. list_webhook_targets & list_notification_rules return empty when webhooks_enabled=false.
+    assert!(
+        crate::commands::webhooks_store::list_webhook_targets_inner(&state)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        crate::commands::webhooks_store::list_notification_rules_inner(&state)
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. execute_closeout_writeback skips SplunkEs, SentinelOne, and RecordedFuture when disabled.
+    for (src, label) in [
+        (soclens_core::models::AlertSource::SplunkEs, "Splunk"),
+        (
+            soclens_core::models::AlertSource::SentinelOne,
+            "SentinelOne",
+        ),
+        (
+            soclens_core::models::AlertSource::RecordedFuture,
+            "Recorded Future",
+        ),
+    ] {
+        let alert = soclens_core::models::AlertQueueItem {
+            id: format!("test_{label}"),
+            external_id: "EXT-123".into(),
+            source: src,
+            ..Default::default()
+        };
+        let (synced, msg) =
+            crate::commands::queue_v2_ops::dispatch_upstream_writeback_with_schema_and_transport(
+                &state,
+                &alert,
+                "closed",
+                "false_positive",
+                "test",
+                "test",
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(!synced);
+        assert!(msg.contains("disabled"), "{label}: {msg}");
+    }
+
+    // 5. Unlocked is_sensitive non-secret-store key never persists "********" placeholder.
+    soclens_storage::admin_settings_repo::upsert_admin_controlled_setting(
+        &state.storage.pool,
+        Some("default"),
+        "splunk_host",
+        "pam://vault/splunk/url",
+        Some("splunk"),
+        Some(true),
+        Some(false),
+        "admin",
+    )
+    .await
+    .unwrap();
+    save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("splunk_host".into(), "********".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    let host_after = state
+        .settings
+        .lock()
+        .unwrap()
+        .custom_fields
+        .get("splunk_host")
+        .cloned()
+        .unwrap_or_default();
+    assert_ne!(host_after, "********");
 }

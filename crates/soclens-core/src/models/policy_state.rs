@@ -19,37 +19,32 @@ fn default_caller_role() -> String {
     "analyst".to_string()
 }
 
+fn default_manual_learning_mode() -> String {
+    "manual".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AIPolicyConfig {
     pub kill_switch_engaged: bool,
     pub max_tool_steps: u32,
+    #[serde(default = "default_manual_learning_mode")]
     pub learning_mode: String,
     pub env_tenant_fields: Vec<String>,
-    pub auto_splunk_learning_enabled: bool,
-    pub auto_s1_learning_enabled: bool,
-    pub auto_rf_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_checkpoint_email_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_knowbe4_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_servicenow_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_xmatters_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_slack_learning_enabled: bool,
     #[serde(default = "default_true")]
     pub grafana_enabled: bool,
-    #[serde(default)]
-    pub auto_grafana_learning_enabled: bool,
-    #[serde(default)]
-    pub auto_salesforce_learning_enabled: bool,
     #[serde(default)]
     pub disabled_tools: Vec<String>,
     #[serde(default = "default_max_identical_tool_calls")]
     pub max_identical_tool_calls: u32,
     #[serde(default = "default_max_same_tool_failures")]
     pub max_same_tool_failures: u32,
+}
+
+impl AIPolicyConfig {
+    /// Enforce manual-only learning governance across all persisted or hydrated policies.
+    pub fn normalize_manual_only(&mut self) {
+        self.learning_mode = "manual".to_string();
+    }
 }
 
 impl Default for AIPolicyConfig {
@@ -65,17 +60,7 @@ impl Default for AIPolicyConfig {
                 "org".into(),
                 "bunit".into(),
             ],
-            auto_splunk_learning_enabled: false,
-            auto_s1_learning_enabled: false,
-            auto_rf_learning_enabled: false,
-            auto_checkpoint_email_learning_enabled: false,
-            auto_knowbe4_learning_enabled: false,
-            auto_servicenow_learning_enabled: false,
-            auto_xmatters_learning_enabled: false,
-            auto_slack_learning_enabled: false,
             grafana_enabled: true,
-            auto_grafana_learning_enabled: false,
-            auto_salesforce_learning_enabled: false,
             disabled_tools: Vec::new(),
             max_identical_tool_calls: default_max_identical_tool_calls(),
             max_same_tool_failures: default_max_same_tool_failures(),
@@ -93,6 +78,14 @@ pub struct Persona {
     pub avatar_badge: String,
 }
 
+fn default_learning_confidence() -> f64 {
+    0.75
+}
+
+fn default_seen_count() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SocLearningEntry {
     pub id: String,
@@ -106,6 +99,51 @@ pub struct SocLearningEntry {
     pub source: String,
     pub tags: Vec<String>,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default = "default_learning_confidence")]
+    pub confidence: f64,
+    #[serde(default = "default_seen_count")]
+    pub seen_count: i64,
+    #[serde(default)]
+    pub use_count: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub linked_entities: Vec<String>,
+    #[serde(default)]
+    pub predicates: Vec<String>,
+}
+
+impl Default for SocLearningEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            tenant_id: "global".to_string(),
+            tenant_field: String::new(),
+            tenant_scope: "global".to_string(),
+            category: "environment_fact".to_string(),
+            title: String::new(),
+            lesson: String::new(),
+            status: "pending".to_string(),
+            source: "manual_ui".to_string(),
+            tags: Vec::new(),
+            created_at: Utc::now(),
+            fingerprint: String::new(),
+            confidence: default_learning_confidence(),
+            seen_count: default_seen_count(),
+            use_count: 0,
+            pinned: false,
+            expires_at: None,
+            updated_at: None,
+            linked_entities: Vec::new(),
+            predicates: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +340,8 @@ pub struct BootstrapState {
     pub db_controlled_count: usize,
     #[serde(default)]
     pub discovered_tenants: Vec<DiscoveredTenant>,
+    #[serde(default)]
+    pub enabled_integrations: Vec<String>,
     #[serde(default)]
     pub is_admin: bool,
     #[serde(default = "default_caller_role")]

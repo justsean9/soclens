@@ -138,7 +138,7 @@ soclens_v4 · LISTEN/NOTIFY`"]
 | Crate / Package | Responsibility |
 | :--- | :--- |
 | **`crates/soclens-core`** | Domain models, analyst identity, timezones, IOC extraction/refanging, `StreamingSecretRedactor`, `leak_scanner`, 31 structured settings categories, and the 73-tool read-only catalog (strictly isolated from storage, connectors, AI, and HTTP). |
-| **`crates/soclens-storage`** | `sqlx` (`tls-rustls`) local SQLite (WAL, `0600`/`0700`) and optional shared PostgreSQL (`soclens_v4` schema, `LISTEN/NOTIFY` on `soclens_events`, fail-closed TLS policy in `pg_tls.rs`, 16 tables, and automatic v3 migration sync). |
+| **`crates/soclens-storage`** | `sqlx` (`tls-rustls`) local SQLite (WAL, `0600`/`0700`) and optional shared PostgreSQL (`soclens_v4` schema, `LISTEN/NOTIFY` on `soclens_events`, fail-closed TLS policy in `pg_tls.rs`, Static Reference Context, Entity Exposure/Drift reconciliation). |
 | **`crates/soclens-sigma`** | Pure-Rust Sigma YAML parser (`yaml-rust2`, zero `serde_yaml`), AST/modifiers, pipelines (`splunk_windows`, `splunk_windows_sysmon`, `splunk_cim`, `sentinelone_dv`), 4 output targets, 3 starter rules, folder scanning, and bulk export. |
 | **`crates/soclens-secrets`** | OS keyring (`keyring`: macOS Keychain, Windows Credential Manager, Linux Secret Service), Argon2id + HKDF-SHA512 + AES-256-GCM-SIV vault v4, `zeroize`, atomic `0600`/`0700` I/O, and 5 PAM backends. |
 | **`crates/soclens-connectors`** | Centralized hardened outbound `reqwest` (`rustls-tls`) builder, `HttpJsonTransport`/`MockJsonTransport`, 25 built-in SOC platforms, generic JSON + RFC-5322 `.eml` ingest, 16 passive OSINT feeds, secure event deep-links, and read-only SPL/KQL guards. |

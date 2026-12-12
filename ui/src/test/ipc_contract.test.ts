@@ -71,9 +71,6 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     max_tool_steps: 12,
     learning_mode: "manual",
     env_tenant_fields: ["tenant", "customer"],
-    auto_splunk_learning_enabled: true,
-    auto_s1_learning_enabled: false,
-    auto_rf_learning_enabled: false,
     disabled_tools: ["splunk_search"],
     max_identical_tool_calls: 2,
     max_same_tool_failures: 10,
@@ -534,7 +531,9 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     await soclensApi.deleteAdminControlledSetting("splunk_host", "prod");
     await soclensApi.rehydrateSettings("prod");
     await soclensApi.listDiscoveredTenants();
-    await soclensApi.runKnowledgeDiscovery();
+    await soclensApi.listStaticContext({ tenantId: "acme", limit: 50 });
+    await soclensApi.listEntitySuggestions({ tenantId: "acme", status: "open", limit: 25 });
+    await soclensApi.resolveEntitySuggestion({ suggestionId: "sug_1", action: "map_static" });
 
     expect(invokeSpy.mock.calls).toEqual([
       ["sync_connectors_detailed", {}, undefined],
@@ -555,7 +554,9 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["delete_admin_controlled_setting", { profile: "prod", key: "splunk_host" }, undefined],
       ["rehydrate_settings", { profile: "prod" }, undefined],
       ["list_discovered_tenants", {}, undefined],
-      ["run_knowledge_discovery", {}, undefined],
+      ["list_static_context", { tenantId: "acme", limit: 50 }, undefined],
+      ["list_entity_suggestions", { tenantId: "acme", status: "open", limit: 25 }, undefined],
+      ["resolve_entity_suggestion", { suggestionId: "sug_1", action: "map_static" }, undefined],
     ]);
   });
 

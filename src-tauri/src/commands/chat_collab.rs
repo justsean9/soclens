@@ -403,13 +403,53 @@ pub async fn auto_name_chat(
     auto_name_chat_inner(&state, scope_type, scope_id, sub_id, force).await
 }
 
-pub fn list_available_tools_inner() -> Vec<ToolDefinition> {
-    list_readonly_tools().to_vec()
+pub fn list_available_tools_for_state(
+    settings: &soclens_core::ConnectorSettings,
+    secrets: &std::collections::HashMap<String, String>,
+    policy: &soclens_core::AIPolicyConfig,
+    include_policy_disabled: bool,
+) -> Vec<ToolDefinition> {
+    list_readonly_tools()
+        .iter()
+        .copied()
+        .filter(|tool| {
+            soclens_core::integrations::is_tool_integration_enabled(
+                tool.name,
+                settings,
+                Some(secrets),
+                policy,
+            )
+            .is_ok()
+                && (include_policy_disabled
+                    || !policy
+                        .disabled_tools
+                        .iter()
+                        .any(|d| d.trim().eq_ignore_ascii_case(tool.name)))
+        })
+        .collect()
+}
+
+pub fn list_available_tools_inner(
+    state: &AppState,
+    include_policy_disabled: bool,
+) -> Result<Vec<ToolDefinition>, String> {
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+    Ok(list_available_tools_for_state(
+        &settings,
+        &secrets,
+        &policy,
+        include_policy_disabled,
+    ))
 }
 
 #[tauri::command]
-pub async fn list_available_tools() -> Result<Vec<ToolDefinition>, String> {
-    Ok(list_available_tools_inner())
+pub async fn list_available_tools(
+    state: State<'_, AppState>,
+    include_policy_disabled: Option<bool>,
+) -> Result<Vec<ToolDefinition>, String> {
+    list_available_tools_inner(&state, include_policy_disabled.unwrap_or(false))
 }
 
 pub async fn get_chat_tool_config_inner(

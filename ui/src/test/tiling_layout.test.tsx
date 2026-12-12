@@ -100,9 +100,6 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
             max_tool_steps: 8,
             learning_mode: "manual",
             env_tenant_fields: ["tenant"],
-            auto_splunk_learning_enabled: false,
-            auto_s1_learning_enabled: false,
-            auto_rf_learning_enabled: false,
             disabled_tools: [],
           },
           preferences: {
@@ -382,7 +379,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
 
     // Per-thread Tools button available to regular analyst + unified Investigation Mode
     const toolsBtn = within(sheet).getByRole("button", { name: "Queue Thread Tools" });
-    expect(toolsBtn).toHaveTextContent("Tools (88/88)");
+    expect(toolsBtn).toHaveTextContent("Tools (90/90)");
     const modeSelect = within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement;
     expect(modeSelect.value).toBe("full");
 
@@ -399,21 +396,21 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
         }),
       );
       expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Ask-Only (0/88)",
+        "Ask-Only (0/90)",
       );
     });
 
     // Open per-thread ChatToolPickerModal and switch back to All Tools
     await user.click(within(sheet).getByRole("button", { name: "Queue Thread Tools" }));
     const picker = await screen.findByRole("dialog", { name: /Per-Chat Tools/i });
-    await user.click(within(picker).getByRole("button", { name: "All Tools (88)" }));
+    await user.click(within(picker).getByRole("button", { name: "All Tools (90)" }));
     await user.click(within(picker).getByRole("button", { name: "Save Chat Tools" }));
     await waitFor(() => {
       expect((within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement).value).toBe(
         "full",
       );
       expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Tools (88/88)",
+        "Tools (90/90)",
       );
     });
 

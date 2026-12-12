@@ -7,11 +7,13 @@ import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
 import type { AdminControlledSettingItem, SanitizedSettingItem } from "../../types";
+import { ALL_INTEGRATION_IDS, INTEGRATION_ENABLED_KEYS } from "../settings/integrationCatalog";
 
 interface AdminDbControlledSectionProps {
   backend: string;
   targetProfile: string;
   settingSpecs: SanitizedSettingItem[];
+  enabledIntegrations?: ReadonlySet<string>;
   onChanged: (message: string) => Promise<void>;
   onStatus: (msg: string) => void;
 }
@@ -20,6 +22,7 @@ export function AdminDbControlledSection({
   backend,
   targetProfile,
   settingSpecs,
+  enabledIntegrations,
   onChanged,
   onStatus,
 }: AdminDbControlledSectionProps) {
@@ -189,11 +192,19 @@ export function AdminDbControlledSection({
             className="h-7 font-mono text-[11px]"
           />
           <datalist id="soclens-admin-setting-keys">
-            {settingSpecs.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label} ({s.category})
-              </option>
-            ))}
+            {settingSpecs
+              .filter(
+                (s) =>
+                  !enabledIntegrations ||
+                  !ALL_INTEGRATION_IDS.has(s.category) ||
+                  enabledIntegrations.has(s.category) ||
+                  INTEGRATION_ENABLED_KEYS.has(s.key),
+              )
+              .map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label} ({s.category})
+                </option>
+              ))}
           </datalist>
         </div>
         <div className="md:col-span-4">

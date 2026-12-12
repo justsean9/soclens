@@ -8,12 +8,15 @@ use crate::commands::rbac::{
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_ai::prompt_safety::contains_prompt_injection;
+use soclens_core::entity_map::{
+    compute_learning_fingerprint, extract_entities_from_knowledge, extract_predicates_from_text,
+};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     CommitLearningProposalsResult, ForensicAuditLog, LearningProposalCard, Persona,
     ProposedLearningItem, SocLearningEntry,
 };
-use soclens_storage::{audit_repo, channels_repo, knowledge_repo};
+use soclens_storage::{audit_repo, channels_repo, entity_repo, knowledge_repo};
 use tauri::State;
 use uuid::Uuid;
 
@@ -52,6 +55,7 @@ pub async fn review_knowledge_item_inner(
     knowledge_repo::update_learning_status(&state.storage.pool, clean_id, &clean_status)
         .await
         .map_err(|e| e.to_string())?;
+    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -193,16 +197,11 @@ pub async fn add_knowledge_entry_inner(
             f.to_string()
         }
     };
-    let tenant_scope = if clean_tenant == "global" {
+    let tenant_scope = if clean_tenant.eq_ignore_ascii_case("global") {
         "global".to_string()
     } else {
         "tenant".to_string()
     };
-    let learning_mode = state
-        .policy
-        .lock()
-        .map(|p| p.learning_mode.trim().to_ascii_lowercase())
-        .unwrap_or_else(|_| "manual".to_string());
     let clean_status = if !is_admin {
         "pending".to_string()
     } else {
@@ -214,32 +213,60 @@ pub async fn add_knowledge_entry_inner(
         {
             Some("approved") => "approved".to_string(),
             Some("rejected") => "rejected".to_string(),
-            Some("pending") => "pending".to_string(),
-            _ if learning_mode == "auto" => "approved".to_string(),
             _ => "pending".to_string(),
         }
     };
 
-    let entry = SocLearningEntry {
+    let clean_category = if category.trim().is_empty() {
+        "general".to_string()
+    } else {
+        category.trim().to_string()
+    };
+    let fp =
+        compute_learning_fingerprint(&clean_tenant, &clean_category, &clean_title, &clean_lesson);
+    let preds = extract_predicates_from_text(&format!("{clean_title} {clean_lesson}"));
+    let now = Utc::now();
+    let mut clean_tags: Vec<String> = Vec::new();
+    for raw_tag in tags {
+        let t = redact_secrets(raw_tag.trim());
+        if contains_prompt_injection(&t) {
+            return Err(
+                "Validation error: knowledge tag contains disallowed prompt-injection instructions."
+                    .into(),
+            );
+        }
+        if !t.is_empty() && !clean_tags.contains(&t) {
+            clean_tags.push(t);
+        }
+    }
+    let mut entry = SocLearningEntry {
         id: format!("lrn_{}", Uuid::new_v4().simple()),
-        tenant_id: clean_tenant,
+        tenant_id: if tenant_scope == "global" {
+            "global".into()
+        } else {
+            clean_tenant
+        },
         tenant_field: clean_field,
         tenant_scope,
-        category: if category.trim().is_empty() {
-            "general".into()
-        } else {
-            category.trim().to_string()
-        },
+        category: clean_category,
         title: clean_title,
         lesson: clean_lesson,
         status: clean_status.clone(),
         source: "manual_ui".into(),
-        tags,
-        created_at: Utc::now(),
+        tags: clean_tags,
+        created_at: now,
+        updated_at: Some(now),
+        fingerprint: fp,
+        predicates: preds,
+        ..SocLearningEntry::default()
     };
+    entry.linked_entities = extract_entities_from_knowledge(&entry).summary_names;
     knowledge_repo::upsert_learning(&state.storage.pool, &entry)
         .await
         .map_err(|e| e.to_string())?;
+    if entry.status.eq_ignore_ascii_case("approved") {
+        let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &entry).await;
+    }
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -332,6 +359,12 @@ pub async fn update_knowledge_entry_inner(
     let mut clean_tags: Vec<String> = Vec::new();
     for raw_tag in tags {
         let t = redact_secrets(raw_tag.trim());
+        if contains_prompt_injection(&t) {
+            return Err(
+                "Validation error: knowledge tag contains disallowed prompt-injection instructions."
+                    .into(),
+            );
+        }
         if !t.is_empty() && !clean_tags.contains(&t) {
             clean_tags.push(t);
         }
@@ -343,7 +376,14 @@ pub async fn update_knowledge_entry_inner(
         existing.status.clone()
     };
 
-    let updated = SocLearningEntry {
+    let fp = compute_learning_fingerprint(
+        &existing.tenant_id,
+        &clean_category,
+        &clean_title,
+        &clean_lesson,
+    );
+    let preds = extract_predicates_from_text(&format!("{clean_title} {clean_lesson}"));
+    let mut updated = SocLearningEntry {
         id: existing.id.clone(),
         tenant_id: existing.tenant_id.clone(),
         tenant_field: existing.tenant_field.clone(),
@@ -355,10 +395,25 @@ pub async fn update_knowledge_entry_inner(
         source: existing.source.clone(),
         tags: clean_tags,
         created_at: existing.created_at,
+        fingerprint: fp,
+        confidence: existing.confidence,
+        seen_count: existing.seen_count,
+        use_count: existing.use_count,
+        pinned: existing.pinned,
+        expires_at: existing.expires_at,
+        updated_at: Some(Utc::now()),
+        linked_entities: Vec::new(),
+        predicates: preds,
     };
-    knowledge_repo::upsert_learning(&state.storage.pool, &updated)
+    updated.linked_entities = extract_entities_from_knowledge(&updated).summary_names;
+    knowledge_repo::update_learning_by_id(&state.storage.pool, &updated)
         .await
         .map_err(|e| e.to_string())?;
+    if updated.status.eq_ignore_ascii_case("approved") {
+        let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &updated).await;
+    } else if existing.status.eq_ignore_ascii_case("approved") {
+        let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
+    }
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -410,11 +465,6 @@ pub async fn commit_learning_proposals_inner(
     })?;
 
     let can_direct_approve = is_admin;
-    let learning_mode = state
-        .policy
-        .lock()
-        .map(|p| p.learning_mode.trim().to_ascii_lowercase())
-        .unwrap_or_else(|_| "manual".to_string());
     let status_str = match target_status
         .as_deref()
         .map(str::trim)
@@ -423,7 +473,6 @@ pub async fn commit_learning_proposals_inner(
     {
         Some("pending") => "pending".to_string(),
         Some("approved") if can_direct_approve => "approved".to_string(),
-        None if can_direct_approve && learning_mode == "auto" => "approved".to_string(),
         _ => "pending".to_string(),
     };
     for item in items.iter().filter(|i| i.selected) {
@@ -464,13 +513,33 @@ pub async fn commit_learning_proposals_inner(
             let is_global = tid.is_empty()
                 || tid.eq_ignore_ascii_case("global")
                 || item.tenant_scope.eq_ignore_ascii_case("global");
-            let entry = SocLearningEntry {
+            let eff_tenant = if is_global {
+                "global".to_string()
+            } else {
+                tid.to_string()
+            };
+            let eff_cat = if item.category.trim().is_empty() {
+                "general".to_string()
+            } else {
+                item.category.trim().to_string()
+            };
+            let eff_title = if item.title.is_empty() {
+                item.lesson.chars().take(72).collect()
+            } else {
+                item.title.clone()
+            };
+            let fp = compute_learning_fingerprint(&eff_tenant, &eff_cat, &eff_title, &item.lesson);
+            let preds = extract_predicates_from_text(&format!("{eff_title} {}", item.lesson));
+            let now = Utc::now();
+            let clean_tags: Vec<String> = item
+                .tags
+                .iter()
+                .map(|t| redact_secrets(t.trim()))
+                .filter(|t| !t.is_empty() && !contains_prompt_injection(t))
+                .collect();
+            let mut entry = SocLearningEntry {
                 id: format!("learn_{}", Uuid::new_v4().simple()),
-                tenant_id: if is_global {
-                    "global".into()
-                } else {
-                    tid.to_string()
-                },
+                tenant_id: eff_tenant,
                 tenant_field: if is_global {
                     String::new()
                 } else {
@@ -481,25 +550,25 @@ pub async fn commit_learning_proposals_inner(
                 } else {
                     "tenant".into()
                 },
-                category: if item.category.trim().is_empty() {
-                    "general".into()
-                } else {
-                    item.category.trim().to_string()
-                },
-                title: if item.title.is_empty() {
-                    item.lesson.chars().take(72).collect()
-                } else {
-                    item.title.clone()
-                },
+                category: eff_cat,
+                title: eff_title,
                 lesson: item.lesson.clone(),
                 status: status_str.clone(),
                 source: "slash_learn_ai".into(),
-                tags: item.tags.clone(),
-                created_at: Utc::now(),
+                tags: clean_tags,
+                created_at: now,
+                updated_at: Some(now),
+                fingerprint: fp,
+                predicates: preds,
+                ..SocLearningEntry::default()
             };
+            entry.linked_entities = extract_entities_from_knowledge(&entry).summary_names;
             knowledge_repo::upsert_learning(&state.storage.pool, &entry)
                 .await
                 .map_err(|e| e.to_string())?;
+            if entry.status.eq_ignore_ascii_case("approved") {
+                let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &entry).await;
+            }
             committed_ids.push(entry.id.clone());
             saved_entries.push(entry);
         }

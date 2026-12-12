@@ -97,9 +97,9 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
   });
 
   it("registers 88 read-only AI tools (including 4 SNOW, 10 Grafana, and 5 Salesforce tools) and escalate_case/escalate_ritm actions", () => {
-    expect(FALLBACK_TOOL_CATALOG).toHaveLength(88);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(90);
     const names = new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name));
-    expect(names.size).toBe(88);
+    expect(names.size).toBe(90);
     expect(names.has("snow_lookup_contacts")).toBe(true);
     expect(names.has("snow_lookup_products")).toBe(true);
     expect(names.has("snow_list_catalog_items")).toBe(true);

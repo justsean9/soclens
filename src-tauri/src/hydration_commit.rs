@@ -19,7 +19,7 @@ use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
-use soclens_storage::{audit_repo, v3_migration, DbPool, StorageEngine};
+use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -244,8 +244,13 @@ pub(crate) async fn load_runtime_kv_overrides(
     Option<UiBranding>,
     Option<AppPreferences>,
 ) {
-    v3_migration::sync_v3_public_tables_into_v4(&storage.pool).await;
-    let kv_policy: Option<AIPolicyConfig> = load_kv(storage, "ai_policy").await;
+    let kv_policy: Option<AIPolicyConfig> =
+        load_kv(storage, "ai_policy")
+            .await
+            .map(|mut p: AIPolicyConfig| {
+                p.normalize_manual_only();
+                p
+            });
     let kv_branding: Option<UiBranding> = load_kv(storage, "ui_branding").await;
     let is_shared = matches!(storage.pool, DbPool::Postgres(_)) || state.is_shared_db_mode();
     let kv_prefs: Option<AppPreferences> = if is_shared {

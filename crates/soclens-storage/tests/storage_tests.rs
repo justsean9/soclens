@@ -72,6 +72,7 @@ async fn seeds_sqlite_and_enforces_tenant_and_owner_rules() {
         source: "scan".into(),
         tags: vec![],
         created_at: Utc::now(),
+        ..SocLearningEntry::default()
     };
     let l2 = SocLearningEntry {
         id: "l2".into(),
@@ -85,6 +86,7 @@ async fn seeds_sqlite_and_enforces_tenant_and_owner_rules() {
         source: "scan".into(),
         tags: vec![],
         created_at: Utc::now(),
+        ..SocLearningEntry::default()
     };
     knowledge_repo::upsert_learning(&engine.pool, &l1)
         .await

@@ -184,9 +184,6 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
               max_tool_steps: 8,
               learning_mode: "passive",
               env_tenant_fields: ["customer_code"],
-              auto_splunk_learning_enabled: true,
-              auto_s1_learning_enabled: true,
-              auto_rf_learning_enabled: false,
             },
             preferences: {
               minimize_to_tray: false,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, ExternalLink, Pencil, Save, Search, ShieldCheck, X } from "lucide-react";
+import { Check, Copy, ExternalLink, Pencil, Save, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -10,8 +10,10 @@ import type { AIPolicyConfig, DiscoveredTenant, SocLearningEntry } from "../../t
 import {
   KNOWLEDGE_CATEGORIES,
   evaluateLessonGuard,
+  formatCategoryLabel,
   formatEntryCount,
   formatKnowledgeTimestamp,
+  formatSourceLabel,
 } from "./knowledgeUtils";
 
 interface KnowledgeInspectorProps {
@@ -29,6 +31,8 @@ interface KnowledgeInspectorProps {
     lesson: string;
     tags: string[];
   }) => Promise<void>;
+  onDelete?: (id: string) => Promise<void>;
+  onJumpToEntity?: (entityName: string) => void;
   onFilterTenant: (tenantId: string) => void;
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }
@@ -42,6 +46,8 @@ export function KnowledgeInspector({
   timezone,
   onReview,
   onUpdateLesson,
+  onDelete,
+  onJumpToEntity,
   onFilterTenant,
   onUseInThreatHunt,
 }: KnowledgeInspectorProps) {
@@ -62,7 +68,10 @@ export function KnowledgeInspector({
     setIsEditing(false);
     setEditError("");
     setSavingEdit(false);
-  }, [selectedEntry?.id]);
+    if (selectedEntry?.tenant_id) {
+      setSimTenant(selectedEntry.tenant_id);
+    }
+  }, [selectedEntry?.id, selectedEntry?.tenant_id]);
 
   function startEditing() {
     if (!selectedEntry) return;
@@ -258,13 +267,14 @@ export function KnowledgeInspector({
                 <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Tenant / Scope</div>
                   <div className="truncate font-mono text-[11px] text-cyan-bright">
-                    {selectedEntry.tenant_id || "global"} ({selectedEntry.tenant_scope})
+                    {selectedEntry.tenant_id || "global"} (
+                    {selectedEntry.tenant_scope === "global" ? "Global" : "Tenant-Isolated"})
                   </div>
                 </div>
                 <div className="bg-card p-2">
                   <div className="text-[9.5px] font-bold uppercase text-dim">Category / Field</div>
-                  <div className="truncate font-mono text-[11px] text-bright">
-                    {selectedEntry.category} • {selectedEntry.tenant_field || "tenant"}
+                  <div className="truncate text-[11px] text-bright">
+                    {formatCategoryLabel(selectedEntry.category)} • {selectedEntry.tenant_field || "tenant"}
                   </div>
                 </div>
               </div>
@@ -416,14 +426,40 @@ export function KnowledgeInspector({
                         ))}
                       </div>
                     )}
+                    {(selectedEntry.linked_entities ?? []).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[10.5px] font-semibold text-muted-foreground">Linked Entities:</span>
+                        {(selectedEntry.linked_entities ?? []).map((ent) => (
+                          <Button
+                            key={ent}
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => onJumpToEntity?.(ent)}
+                            className="h-5 px-1.5 font-mono text-[10px]"
+                          >
+                            {ent}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+                      <span>Confidence: {Math.round((selectedEntry.confidence ?? 0.85) * 100)}%</span>
+                      <span>· Sightings: {selectedEntry.seen_count ?? 1}</span>
+                      <span>· Applied: {selectedEntry.use_count ?? 0}x</span>
+                      {selectedEntry.pinned && <Badge variant="cyan" className="text-[9.5px]">Pinned</Badge>}
+                      {selectedEntry.expires_at && (
+                        <span>· Expires: {formatKnowledgeTimestamp(selectedEntry.expires_at, timezone)}</span>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
                       <span className="text-[11px] text-dim">
-                        Source: {selectedEntry.source} • Created:{" "}
+                        Source: {formatSourceLabel(selectedEntry.source)} • Created:{" "}
                         <time dateTime={selectedEntry.created_at} title={selectedEntry.created_at}>
                           {formatKnowledgeTimestamp(selectedEntry.created_at, timezone)}
                         </time>
                       </span>
-                      <div className="ml-auto flex gap-1.5">
+                      <div className="ml-auto flex flex-wrap gap-1.5">
                         {selectedEntry.status !== "approved" && (
                           <Button
                             size="xs"
@@ -432,7 +468,7 @@ export function KnowledgeInspector({
                             title={isAdmin ? undefined : "Administrator role required to approve lessons"}
                             onClick={() => void onReview(selectedEntry.id, "approved")}
                           >
-                            Approve Lesson
+                            Approve
                           </Button>
                         )}
                         {selectedEntry.status !== "rejected" && (
@@ -443,7 +479,17 @@ export function KnowledgeInspector({
                             title={isAdmin ? undefined : "Administrator role required to reject lessons"}
                             onClick={() => void onReview(selectedEntry.id, "rejected")}
                           >
-                            Reject Lesson
+                            Reject
+                          </Button>
+                        )}
+                        {isAdmin && onDelete && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-label="Delete knowledge entry"
+                            onClick={() => void onDelete(selectedEntry.id)}
+                          >
+                            <Trash2 className="h-3 w-3 text-destructive-bright" />
                           </Button>
                         )}
                       </div>
@@ -572,11 +618,7 @@ export function KnowledgeInspector({
               <span className="font-mono text-cyan-bright">
                 {policy.env_tenant_fields.join(", ")}
               </span>{" "}
-              • Auto-Learn: Splunk={policy.auto_splunk_learning_enabled ? "ON" : "OFF"} • S1=
-              {policy.auto_s1_learning_enabled ? "ON" : "OFF"} • RF=
-              {policy.auto_rf_learning_enabled ? "ON" : "OFF"} • Grafana=
-              {policy.auto_grafana_learning_enabled ? "ON" : "OFF"} • Salesforce=
-              {policy.auto_salesforce_learning_enabled ? "ON" : "OFF"}
+              • Learning Mode: Manual-Only (Static Reference + Semi-Auto Drift)
             </div>
           </Card>
 

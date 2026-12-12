@@ -22,12 +22,15 @@ import type {
   CustomProviderConfig,
   DatabaseConnectionTestResult,
   DiscoveredTenant,
+  EntityMapRebuildReport,
+  EntityMappingSuggestion,
+  EntityNeighborhood,
   ForensicAuditLog,
   GrafanaConnectionTestReport,
   GrafanaInstanceInput,
   GrafanaInstanceSecretInput,
   GrafanaInstanceSummary,
-  KnowledgeDiscoveryReport,
+  KnowledgeConsolidationReport,
   LearningProposalCard,
   LiveChatState,
   OsintLookupBundle,
@@ -49,8 +52,12 @@ import type {
   SlackChannelListResult,
   SlackEscalateRequest,
   SlackEscalateResult,
+  SocEntity,
+  SocEntityEdge,
   SocLearningEntry,
   SplunkEsUser,
+  StaticContextEntry,
+  StaticContextImportReport,
   StructuredSettingsPayload,
   SyncConnectorsReport,
   ToolDefinition,
@@ -175,7 +182,10 @@ export const soclensApi = {
     if (force !== undefined) payload.force = force;
     return ipcInvoke<string>("auto_name_chat", payload);
   },
-  listAvailableTools: () => ipcInvoke<ToolDefinition[]>("list_available_tools"),
+  listAvailableTools: (includePolicyDisabled?: boolean) =>
+    includePolicyDisabled === undefined
+      ? ipcInvoke<ToolDefinition[]>("list_available_tools")
+      : ipcInvoke<ToolDefinition[]>("list_available_tools", { includePolicyDisabled }),
   getChatToolConfig: (scopeType: string, scopeId: string, subId: string) =>
     ipcInvoke<ChatToolConfig>("get_chat_tool_config", { scopeType, scopeId, subId }),
   setChatToolConfig: (
@@ -414,7 +424,32 @@ export const soclensApi = {
       ? ipcInvoke<ConnectorHealthCard[]>("test_connector_health")
       : ipcInvoke<ConnectorHealthCard[]>("test_connector_health", { live }),
   listDiscoveredTenants: () => ipcInvoke<DiscoveredTenant[]>("list_discovered_tenants"),
-  runKnowledgeDiscovery: () => ipcInvoke<KnowledgeDiscoveryReport>("run_knowledge_discovery"),
+  listStaticContext: (args?: {
+    tenantId?: string;
+    kind?: string;
+    query?: string;
+    limit?: number;
+  }) => ipcInvoke<StaticContextEntry[]>("list_static_context", args),
+  upsertStaticContext: (entry: StaticContextEntry) =>
+    ipcInvoke<StaticContextEntry>("upsert_static_context", { entry }),
+  deleteStaticContext: (id: string) =>
+    ipcInvoke<void>("delete_static_context", { id }),
+  importStaticContextBulk: (args: {
+    format: "splunk_es_csv" | "csv" | "json";
+    tenantId: string;
+    rawContent: string;
+  }) => ipcInvoke<StaticContextImportReport>("import_static_context_bulk", args),
+  listEntitySuggestions: (args?: {
+    tenantId?: string;
+    status?: string;
+    limit?: number;
+  }) => ipcInvoke<EntityMappingSuggestion[]>("list_entity_suggestions", args),
+  resolveEntitySuggestion: (args: {
+    suggestionId: string;
+    action: "dismiss" | "map_static" | "teach_lesson";
+    customEntry?: StaticContextEntry;
+    customLesson?: string;
+  }) => ipcInvoke<EntityMappingSuggestion>("resolve_entity_suggestion", args),
   listAdminControlledSettings: (profile?: string) =>
     ipcInvoke<AdminControlledSettingItem[]>("list_admin_controlled_settings", { profile }),
   upsertAdminControlledSetting: (args: {
@@ -461,6 +496,18 @@ export const soclensApi = {
   }) => ipcInvoke<SocLearningEntry>("update_knowledge_entry", args),
   reviewKnowledgeItem: (id: string, status: string) =>
     ipcInvoke<void>("review_knowledge_item", { id, status }),
+  deleteKnowledgeEntry: (id: string) =>
+    ipcInvoke<void>("delete_knowledge_entry", { id }),
+  consolidateKnowledgeBase: () =>
+    ipcInvoke<KnowledgeConsolidationReport>("consolidate_knowledge_base"),
+  listKnowledgeEntities: (tenantId?: string, kind?: string, query?: string, limit?: number) =>
+    ipcInvoke<SocEntity[]>("list_knowledge_entities", { tenantId, kind, query, limit }),
+  listKnowledgeEdges: (tenantId?: string, limit?: number) =>
+    ipcInvoke<SocEntityEdge[]>("list_knowledge_edges", { tenantId, limit }),
+  getEntityNeighborhood: (entityId: string, tenantId?: string) =>
+    ipcInvoke<EntityNeighborhood | null>("get_entity_neighborhood", { entityId, tenantId }),
+  rebuildKnowledgeEntityMap: () =>
+    ipcInvoke<EntityMapRebuildReport>("rebuild_knowledge_entity_map"),
   commitLearningProposals: (
     messageId: string,
     items: ProposedLearningItem[],

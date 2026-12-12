@@ -26,6 +26,7 @@ export type ShareScope = "private" | "team" | "users";
 export interface ToolDefinition {
   name: string;
   group: string;
+  integration?: string | null;
   label: string;
   description: string;
 }
@@ -256,6 +257,119 @@ export interface SocLearningEntry {
   source: string;
   tags: string[];
   created_at: string;
+  fingerprint?: string;
+  confidence?: number;
+  seen_count?: number;
+  use_count?: number;
+  pinned?: boolean;
+  expires_at?: string | null;
+  updated_at?: string | null;
+  linked_entities?: string[];
+  predicates?: string[];
+}
+
+export type EntityKind =
+  | "host"
+  | "ip"
+  | "user"
+  | "service_account"
+  | "process"
+  | "domain"
+  | "url"
+  | "email"
+  | "hash"
+  | "mitre_technique"
+  | "change_ticket"
+  | "rule"
+  | "splunk_index"
+  | "cve";
+
+export type RelationKind =
+  | "runs_process"
+  | "spawned_process"
+  | "accessed_process"
+  | "logged_on_host"
+  | "executed_process"
+  | "uses_ip"
+  | "communicates_with"
+  | "forwards_mail_to"
+  | "authorized_by"
+  | "triggered_rule"
+  | "maps_to_technique"
+  | "logs_to_index"
+  | "described_by_knowledge"
+  | "observed_with";
+
+export * from "./staticContextTypes";
+import type { StaticContextEntry, EntityMappingSuggestion } from "./staticContextTypes";
+
+export interface SocEntity {
+  entity_id: string;
+  entity_type: EntityKind;
+  canonical_name: string;
+  display_name: string;
+  tenant_id: string;
+  aliases: string[];
+  attributes: Record<string, unknown>;
+  source: string;
+  confidence: number;
+  sighting_count: number;
+  risk_level: string;
+  priority?: string;
+  category_tags?: string[];
+  bunit?: string;
+  owner?: string;
+  mapping_status?: string;
+  source_platforms?: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface SocEntityEdge {
+  edge_id: string;
+  src_entity_id: string;
+  rel_type: string;
+  dst_entity_id: string;
+  tenant_id: string;
+  source: string;
+  evidence_summary: string;
+  confidence: number;
+  observation_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface EntityAlertRef {
+  id: string;
+  title: string;
+  source: string;
+  severity: string;
+  status: string;
+  disposition: string;
+  occurred_at: string;
+}
+
+export interface EntityNeighborhood {
+  entity: SocEntity;
+  edges: SocEntityEdge[];
+  neighbors: SocEntity[];
+  linked_learnings: SocLearningEntry[];
+  linked_alerts: EntityAlertRef[];
+  linked_static_context?: StaticContextEntry[];
+  open_suggestions?: EntityMappingSuggestion[];
+}
+
+export interface KnowledgeConsolidationReport {
+  noise_pruned: number;
+  duplicates_merged: number;
+  remaining_entries: number;
+}
+
+export interface EntityMapRebuildReport {
+  alerts_scanned: number;
+  learnings_scanned: number;
+  entities_upserted: number;
+  edges_upserted: number;
 }
 
 export interface ForensicAuditLog {
@@ -279,17 +393,7 @@ export interface AIPolicyConfig {
   max_tool_steps: number;
   learning_mode: string;
   env_tenant_fields: string[];
-  auto_splunk_learning_enabled: boolean;
-  auto_s1_learning_enabled: boolean;
-  auto_rf_learning_enabled: boolean;
-  auto_checkpoint_email_learning_enabled?: boolean;
-  auto_knowbe4_learning_enabled?: boolean;
-  auto_servicenow_learning_enabled?: boolean;
-  auto_xmatters_learning_enabled?: boolean;
-  auto_slack_learning_enabled?: boolean;
   grafana_enabled?: boolean;
-  auto_grafana_learning_enabled?: boolean;
-  auto_salesforce_learning_enabled?: boolean;
   disabled_tools?: string[];
   max_identical_tool_calls?: number;
   max_same_tool_failures?: number;
@@ -610,6 +714,7 @@ export interface BootstrapState {
   secret_sources?: Record<string, string>;
   db_controlled_count?: number;
   discovered_tenants?: DiscoveredTenant[];
+  enabled_integrations?: string[];
   is_admin?: boolean;
   caller_role?: CallerRole;
 }
@@ -662,6 +767,7 @@ export interface StructuredSettingsPayload {
   db_controlled_count?: number;
   hydrated_secrets_count?: number;
   user_credentials?: UserCredentialSummary[];
+  enabled_integrations?: string[];
   is_admin?: boolean;
   caller_role?: CallerRole;
 }
@@ -698,6 +804,7 @@ export interface FreeChatViewProps {
   personas: Persona[];
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
+  availableTools?: ToolDefinition[];
   syncRevision?: number;
   toolConfigRevision?: number;
   pendingTileTarget?: PendingTileTarget | null;
@@ -731,6 +838,7 @@ export interface FreeChatViewProps {
   onToggleVisibility: (key: "show_thinking" | "show_tools" | "show_matched_findings", val: boolean) => void;
   onBootstrapRefresh?: () => Promise<void> | void;
   onOpenView: (v: ViewId) => void;
+  onPivotToOsint?: (indicator: string) => void;
   onInspectRunInLogs?: (runId?: string) => void;
 }
 
@@ -749,6 +857,7 @@ export interface QueueCloseoutViewProps {
   personas: Persona[];
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
+  availableTools?: ToolDefinition[];
   toolConfigRevision?: number;
   inlineError?: string | null;
   onSelectAlert: (alert: AlertQueueItem) => void;
@@ -768,6 +877,7 @@ export interface QueueCloseoutViewProps {
   onStatus?: (msg: string) => void;
   onOpenInTileWorkspace?: (alertId: string, threadId: string, title?: string) => void;
   onOpenView: (v: ViewId) => void;
+  onPivotToOsint?: (indicator: string) => void;
   currentAnalystId?: string;
   providers?: ProviderDescriptor[];
   queueUiPrefs?: QueueUiPrefs;
@@ -885,5 +995,7 @@ export interface KnowledgeViewProps {
   onRefreshBootstrap: () => Promise<void>;
   onStatus: (msg: string) => void;
   onOpenView: (v: ViewId) => void;
+  onOpenAlert?: (alertId: string) => void;
+  onPivotToOsint?: (indicator: string) => void;
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }

@@ -1,6 +1,8 @@
 use chrono::Utc;
+use soclens_core::entity_drift::EntityMappingSuggestion;
 use soclens_core::ioc::{defang_indicator, extract_iocs};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::static_context::{StaticContextEntry, StaticContextKind};
 use soclens_core::{
     AiTriageAssessment, AlertQueueItem, AlertSource, SocLearningEntry, TriageReasoningStep,
 };
@@ -117,6 +119,84 @@ pub fn analyze_alert_deterministic(
 
     let (mut verified_safe_sim_phish, mut has_high_risk_artifact, mut quarantine_state) =
         (false, false, String::new());
+
+    // Raw telemetry pattern & MITRE inference (independent of any ground-truth labels)
+    let raw_tel =
+        format!("{} {} {}", alert.title, alert.summary, alert.raw_json).to_ascii_lowercase();
+    let mut inferred_ttps: Vec<&'static str> = Vec::new();
+    if raw_tel.contains("powershell")
+        && (raw_tel.contains("-enc") || raw_tel.contains("encodedcommand"))
+    {
+        inferred_ttps.push("T1059.001");
+    }
+    if (raw_tel.contains("comsvcs.dll") || raw_tel.contains("minidump"))
+        && raw_tel.contains("lsass")
+    {
+        inferred_ttps.push("T1003.001");
+    }
+    if raw_tel.contains("schtasks")
+        && (raw_tel.contains("programdata")
+            || raw_tel.contains("appdata")
+            || raw_tel.contains("temp"))
+    {
+        inferred_ttps.push("T1053.005");
+    }
+    if raw_tel.contains("psexesvc") || raw_tel.contains("admin$") {
+        inferred_ttps.push("T1021.002");
+    }
+    if raw_tel.contains("certutil") && raw_tel.contains("-urlcache") {
+        inferred_ttps.push("T1105");
+    }
+    if raw_tel.contains("wmiprvse")
+        && (raw_tel.contains("cmd.exe") || raw_tel.contains("powershell"))
+    {
+        inferred_ttps.push("T1047");
+    }
+    if raw_tel.contains("winword")
+        && (raw_tel.contains("cmd.exe") || raw_tel.contains("powershell"))
+    {
+        inferred_ttps.push("T1566.001");
+    }
+    if raw_tel.contains("vssadmin") && raw_tel.contains("delete shadows") {
+        inferred_ttps.push("T1490");
+    }
+    if raw_tel.contains("reg save") && raw_tel.contains("hklm") && raw_tel.contains("sam") {
+        inferred_ttps.push("T1003.002");
+    }
+    if raw_tel.contains("mfa_fatigue")
+        || (raw_tel.contains("mfa") && raw_tel.contains("attempt_failed"))
+    {
+        inferred_ttps.push("T1621");
+    }
+    if raw_tel.contains("new-inboxrule") && raw_tel.contains("forward_to") {
+        inferred_ttps.push("T1114.003");
+    }
+    if !inferred_ttps.is_empty() {
+        has_high_risk_artifact = true;
+        risk_score = risk_score.max(78) + 10;
+        steps.push(TriageReasoningStep {
+            label: "Telemetry Pattern & MITRE Analysis".into(),
+            outcome: "fail".into(),
+            detail: format!(
+                "Detected malicious telemetry signatures ({}).",
+                inferred_ttps.join(", ")
+            ),
+        });
+    } else if !fp_memory_hit
+        && ((raw_tel.contains("signed_by")
+            && raw_tel.contains("microsoft windows publisher")
+            && raw_tel.contains("ccmexec.exe"))
+            || (raw_tel.contains("service_account") && raw_tel.contains("change_ticket"))
+            || (raw_tel.contains("veeam.backup.agent.exe")
+                && raw_tel.contains("maintenance_window")))
+    {
+        risk_score -= 10;
+        steps.push(TriageReasoningStep {
+            label: "Authorized Maintenance Signal".into(),
+            outcome: "pass".into(),
+            detail: "Raw telemetry includes signed publisher, change ticket, or scheduled backup window.".into(),
+        });
+    }
 
     if let Some(ev) = &alert.evidence {
         if let Some(em) = &ev.email {
@@ -558,11 +638,13 @@ fn match_tenant_learnings<'a>(
     alert: &AlertQueueItem,
     learnings: &'a [SocLearningEntry],
 ) -> Vec<&'a SocLearningEntry> {
+    let now = Utc::now();
     let mut hay = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         alert.title,
         alert.summary,
-        alert.entities.join(" ")
+        alert.entities.join(" "),
+        alert.raw_json
     )
     .to_ascii_lowercase();
     if let Some(em) = alert.evidence.as_ref().and_then(|e| e.email.as_ref()) {
@@ -578,16 +660,46 @@ fn match_tenant_learnings<'a>(
         .collect();
     let norm_alert_tenant = alert.tenant_id.trim().to_ascii_lowercase();
 
-    learnings
+    let mut scored: Vec<(&'a SocLearningEntry, i64)> = learnings
         .iter()
-        .filter(|l| {
+        .filter_map(|l| {
+            if !l.status.eq_ignore_ascii_case("approved") && !l.status.is_empty() {
+                return None;
+            }
+            if l.expires_at.is_some_and(|exp| exp < now) {
+                return None;
+            }
             let lt = l.tenant_id.trim().to_ascii_lowercase();
             let scope_ok = lt == norm_alert_tenant || lt == "global" || lt.is_empty();
             if !scope_ok {
-                return false;
+                return None;
             }
+            // If a benign/FP rule specifies entity predicates (process=..., service_account=..., change_ticket=..., ip=...),
+            // require ALL entity predicates to appear in the alert telemetry so benign rules never over-suppress attacks.
+            let entity_preds: Vec<&str> = l
+                .predicates
+                .iter()
+                .filter_map(|p| {
+                    let (k, v) = p.split_once('=')?;
+                    matches!(k, "process" | "service_account" | "change_ticket" | "ip")
+                        .then_some(v)
+                        .filter(|v| v.len() >= 3)
+                })
+                .collect();
+            if !entity_preds.is_empty() && !entity_preds.iter().all(|v| hay.contains(v)) {
+                return None;
+            }
+
             let l_hay =
                 format!("{} {} {}", l.title, l.lesson, l.tags.join(" ")).to_ascii_lowercase();
+            let linked_hits = l
+                .linked_entities
+                .iter()
+                .filter(|le| {
+                    let low = le.trim().to_ascii_lowercase();
+                    low.len() >= 3 && hay.contains(&low)
+                })
+                .count() as i64;
             let entity_hit = alert.entities.iter().any(|e| {
                 let low = e.trim().to_ascii_lowercase();
                 low.len() >= 4 && l_hay.contains(&low)
@@ -595,11 +707,20 @@ fn match_tenant_learnings<'a>(
             let token_hits = alert_tokens
                 .iter()
                 .filter(|t| l_hay.contains(t.as_str()))
-                .count();
-            entity_hit || token_hits >= 2
+                .count() as i64;
+            if linked_hits == 0 && !entity_hit && token_hits < 2 {
+                return None;
+            }
+            let score = linked_hits * 10
+                + if entity_hit { 5 } else { 0 }
+                + token_hits
+                + if l.pinned { 3 } else { 0 }
+                + (l.confidence * 2.0) as i64;
+            Some((l, score))
         })
-        .take(5)
-        .collect()
+        .collect();
+    scored.sort_by_key(|a| std::cmp::Reverse(a.1));
+    scored.into_iter().take(5).map(|(l, _)| l).collect()
 }
 
 pub fn is_rfc1918_or_loopback(ip: &str) -> bool {
@@ -607,6 +728,131 @@ pub fn is_rfc1918_or_loopback(ip: &str) -> bool {
         return false;
     };
     addr.is_private() || addr.is_loopback() || addr.is_link_local()
+}
+
+/// Enrich a triage assessment with curated Static Reference Context (Splunk ES A&I attributes
+/// and authorized tools) and open Entity Drift / Unmapped suggestions without modifying knowledge.
+pub fn apply_static_context_and_drift(
+    assessment: &mut AiTriageAssessment,
+    alert: &AlertQueueItem,
+    statics: &[StaticContextEntry],
+    open_suggestions: &[EntityMappingSuggestion],
+) {
+    let norm_alert_tenant = alert.tenant_id.trim().to_ascii_lowercase();
+    let hay = format!(
+        "{} {} {} {}",
+        alert.title,
+        alert.summary,
+        alert.entities.join(" "),
+        alert.raw_json
+    )
+    .to_ascii_lowercase();
+
+    let mut matched_statics: Vec<&StaticContextEntry> = Vec::new();
+    for s in statics {
+        let st = s.tenant_id.trim().to_ascii_lowercase();
+        if !(st == norm_alert_tenant || st == "global" || st.is_empty()) {
+            continue;
+        }
+        // Condition-bound predicates if present (same safety rule as manual lessons)
+        let entity_preds: Vec<&str> = s
+            .predicates
+            .iter()
+            .filter_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                matches!(k, "process" | "service_account" | "change_ticket" | "ip")
+                    .then_some(v)
+                    .filter(|v| v.len() >= 3)
+            })
+            .collect();
+        let key_hit = s.key.len() >= 3 && hay.contains(&s.key.to_ascii_lowercase());
+        let alias_hit = s
+            .aliases
+            .iter()
+            .any(|a| a.len() >= 3 && hay.contains(&a.to_ascii_lowercase()));
+        if !(key_hit || alias_hit) {
+            continue;
+        }
+        if s.kind == StaticContextKind::AuthorizedTool
+            && !entity_preds.is_empty()
+            && !entity_preds.iter().all(|v| hay.contains(v))
+        {
+            continue;
+        }
+        matched_statics.push(s);
+    }
+
+    if !matched_statics.is_empty() {
+        let top = matched_statics[0];
+        let is_benign_tool = matched_statics.iter().any(|s| {
+            s.kind == StaticContextKind::AuthorizedTool
+                || (s.kind == StaticContextKind::AssetIdentity
+                    && !s.expected_processes.is_empty()
+                    && s.expected_processes
+                        .iter()
+                        .any(|p| hay.contains(&p.to_ascii_lowercase()))
+                    && !open_suggestions.iter().any(|sg| {
+                        sg.tenant_id.eq_ignore_ascii_case(&alert.tenant_id)
+                            && sg.kind
+                                == soclens_core::entity_drift::SuggestionKind::UnexpectedProcess
+                    }))
+        });
+        if is_benign_tool
+            && assessment.verdict != "false_positive"
+            && !assessment.verdict.eq_ignore_ascii_case("benign_positive")
+            && !hay.contains("vssadmin")
+            && !hay.contains("mimikatz")
+        {
+            assessment.verdict = "false_positive".into();
+            assessment.confidence = assessment.confidence.max(88);
+            assessment.recommended_disposition = "false_positive".into();
+        }
+        let static_detail = format!(
+            "Matched Static Reference `{}` (kind={}, priority={}, owner={}, bunit={}).",
+            top.key,
+            top.kind.as_str(),
+            top.priority,
+            if top.owner.is_empty() {
+                "unassigned"
+            } else {
+                &top.owner
+            },
+            if top.bunit.is_empty() {
+                "unspecified"
+            } else {
+                &top.bunit
+            },
+        );
+        assessment.reasoning_steps.push(TriageReasoningStep {
+            label: "Static SOC Reference Match".into(),
+            outcome: if is_benign_tool { "pass" } else { "info" }.into(),
+            detail: redact_secrets(&static_detail),
+        });
+    }
+
+    let alert_drift: Vec<&EntityMappingSuggestion> = open_suggestions
+        .iter()
+        .filter(|sg| {
+            sg.tenant_id.eq_ignore_ascii_case(&alert.tenant_id)
+                && (hay.contains(&sg.entity_name.to_ascii_lowercase())
+                    || (!sg.observed_value.is_empty()
+                        && hay.contains(&sg.observed_value.to_ascii_lowercase())))
+        })
+        .take(3)
+        .collect();
+    if !alert_drift.is_empty() {
+        let titles: Vec<String> = alert_drift.iter().map(|d| d.title.clone()).collect();
+        let msg = format!(
+            "Entity Exposure/Drift detected ({}): {}. Review in Knowledge -> Entity Map to map or teach.",
+            alert_drift.len(),
+            titles.join("; ")
+        );
+        assessment.reasoning_steps.push(TriageReasoningStep {
+            label: "Entity Exposure & Drift".into(),
+            outcome: "warn".into(),
+            detail: redact_secrets(&msg),
+        });
+    }
 }
 
 fn build_exec_summary(

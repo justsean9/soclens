@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Radar, Search } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -8,13 +8,25 @@ import { soclensApi } from "../../ipc/client";
 import type { OsintLookupBundle } from "../../types";
 
 interface OsintLookupPanelProps {
+  initialIndicator?: string;
+  navigationRevision?: number;
   onStatus: (msg: string) => void;
 }
 
-export function OsintLookupPanel({ onStatus }: OsintLookupPanelProps) {
-  const [iocInput, setIocInput] = useState("");
+export function OsintLookupPanel({
+  initialIndicator,
+  navigationRevision = 0,
+  onStatus,
+}: OsintLookupPanelProps) {
+  const [iocInput, setIocInput] = useState(initialIndicator ?? "");
   const [iocBundle, setIocBundle] = useState<OsintLookupBundle | null>(null);
   const [iocBusy, setIocBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialIndicator && initialIndicator.trim()) {
+      setIocInput(initialIndicator.trim());
+    }
+  }, [initialIndicator, navigationRevision]);
 
   async function handleLookupIoc() {
     const clean = iocInput.trim();

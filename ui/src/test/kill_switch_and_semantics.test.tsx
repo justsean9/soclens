@@ -228,9 +228,6 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
         max_tool_steps: 6,
         learning_mode: "manual",
         env_tenant_fields: ["tenant"],
-        auto_splunk_learning_enabled: false,
-        auto_s1_learning_enabled: false,
-        auto_rf_learning_enabled: false,
         disabled_tools: [],
       },
       preferences: {

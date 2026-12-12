@@ -1,10 +1,5 @@
-use crate::prompt_safety::{contains_prompt_injection, is_invisible_or_unsafe_control};
-use chrono::Utc;
-use soclens_core::redaction::redact_secrets;
-use soclens_core::{AIPolicyConfig, SocLearningEntry};
-use soclens_storage::{knowledge_repo, StorageEngine, StorageError};
+use soclens_core::SocLearningEntry;
 use std::collections::BTreeSet;
-use uuid::Uuid;
 
 const SPECULATIVE_PREFIXES: &[&str] = &[
     "verification check:",
@@ -68,86 +63,105 @@ pub fn detect_unmapped_fields(keys: &[String], configured_fields: &[String]) -> 
         .collect()
 }
 
-pub async fn record_chat_turn_learning(
-    storage: &StorageEngine,
-    policy: &AIPolicyConfig,
-    tenant_id: &str,
-    question: &str,
-    answer: &str,
-) -> Result<Option<SocLearningEntry>, StorageError> {
-    let raw_question = redact_secrets(question.trim());
-    let raw_answer = redact_secrets(answer.trim());
-    // Scan raw multi-line question/answer BEFORE strip_speculative_recommendations flattens
-    // line breaks so `\nsystem:` / `\ndeveloper:` role-spoofing lines cannot be hidden.
-    if contains_prompt_injection(&raw_question) || contains_prompt_injection(&raw_answer) {
-        return Ok(None);
+const DURABLE_SIGNAL_CUES: &[&str] = &[
+    "false positive",
+    "benign",
+    "authorized",
+    "approved",
+    "scheduled",
+    "maintenance",
+    "change ticket",
+    "chg0",
+    "scanner",
+    "baseline",
+    "runbook",
+    "escalation",
+    "always escalate",
+    "allowlist",
+    "expected",
+    "backup",
+    "service account",
+    "domain controller",
+    "confirmed",
+    "probe",
+    "ttp",
+    "mitre",
+    "playbook",
+    "whitelist",
+    "legitimate",
+    "rotated",
+];
+
+fn has_mitre_cue(low: &str) -> bool {
+    let bytes = low.as_bytes();
+    for i in 0..bytes.len().saturating_sub(4) {
+        if bytes[i] == b't'
+            && bytes[i + 1] == b'1'
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+            && bytes[i + 4].is_ascii_digit()
+        {
+            return true;
+        }
     }
-    let clean_question = raw_question;
-    let clean_answer = redact_secrets(&strip_speculative_recommendations(answer));
-    if clean_answer.len() < 24 {
-        return Ok(None);
-    }
-    if contains_prompt_injection(&clean_answer) {
-        return Ok(None);
-    }
-    let status = if policy.learning_mode.eq_ignore_ascii_case("auto") {
-        "approved"
-    } else {
-        "pending"
-    };
-    let scope = if tenant_id.is_empty() || tenant_id == "global" {
-        "global"
-    } else {
-        "tenant"
-    };
-    let entry = SocLearningEntry {
-        id: format!("learn_{}", Uuid::new_v4().simple()),
-        tenant_id: if scope == "global" {
-            "global".into()
-        } else {
-            tenant_id.to_string()
-        },
-        tenant_field: if scope == "global" {
-            String::new()
-        } else {
-            "tenant".into()
-        },
-        tenant_scope: scope.into(),
-        category: "chat_takeaway".into(),
-        title: clean_question.chars().take(72).collect(),
-        lesson: clean_answer.chars().take(360).collect(),
-        status: status.into(),
-        source: "chat".into(),
-        tags: vec!["conversational".into()],
-        created_at: Utc::now(),
-    };
-    knowledge_repo::upsert_learning(&storage.pool, &entry).await?;
-    storage.emit_sync("knowledge_updated", "knowledge", &entry.id, "default");
-    Ok(Some(entry))
+    false
 }
 
-pub fn can_run_background_env_scan(platform: &str, policy: &AIPolicyConfig) -> bool {
-    if policy.kill_switch_engaged {
-        return false;
+/// Return `true` when a chat turn is ephemeral Q&A, slash-command output, greeting/filler,
+/// or offline boilerplate that must NOT pollute institutional SOC Knowledge.
+fn is_ephemeral_chat_noise(question: &str, answer: &str) -> bool {
+    let q_trim = question.trim();
+    if q_trim.starts_with('/') {
+        return true;
     }
-    match platform.trim().to_ascii_lowercase().as_str() {
-        "splunk" | "splunk_es" => policy.auto_splunk_learning_enabled,
-        "sentinelone" | "sentinel_one" => policy.auto_s1_learning_enabled,
-        "recorded_future" => policy.auto_rf_learning_enabled,
-        "checkpoint_email" | "checkpoint_harmony_email" => {
-            policy.auto_checkpoint_email_learning_enabled
-        }
-        "knowbe4" | "knowbe4_phisher" => policy.auto_knowbe4_learning_enabled,
-        "servicenow" | "service_now" | "snow" => policy.auto_servicenow_learning_enabled,
-        "xmatters" | "x_matters" | "xm" => policy.auto_xmatters_learning_enabled,
-        "slack" | "slack_web_api" => policy.auto_slack_learning_enabled,
-        "grafana" | "grafana_alerting" | "grafana_alerts" | "grafana_loki"
-        | "grafana_prometheus" | "grafana_mimir" | "loki" | "prometheus" => {
-            policy.auto_grafana_learning_enabled
-        }
-        "salesforce" | "salesforce_service_cloud" | "sf" => policy.auto_salesforce_learning_enabled,
-        _ => false,
+    let q_no_mention = if q_trim.starts_with('@') {
+        q_trim
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim())
+            .unwrap_or("")
+    } else {
+        q_trim
+    };
+    if q_no_mention.starts_with('/') {
+        return true;
     }
+    let q_low = q_no_mention.to_ascii_lowercase();
+    if matches!(
+        q_low.as_str(),
+        "" | "hi" | "hello" | "hey" | "test" | "testing" | "ping" | "ok" | "thanks" | "thank you"
+    ) || q_low.starts_with("what model")
+        || q_low.starts_with("any ideas")
+    {
+        return true;
+    }
+    let a_trim = answer.trim();
+    if a_trim.contains("[Local Offline Assistant")
+        || a_trim.contains("### `/` Cybersecurity Skills")
+        || a_trim.contains("Configure OpenAI, Anthropic, Gemini")
+        || a_trim.starts_with("Error:")
+        || a_trim.starts_with("Permission denied:")
+    {
+        return true;
+    }
+    let a_low = a_trim.to_ascii_lowercase();
+    let has_signal =
+        DURABLE_SIGNAL_CUES.iter().any(|cue| a_low.contains(cue)) || has_mitre_cue(&a_low);
+    !has_signal
+}
+
+/// Return `true` when an existing unapproved knowledge entry is diagnostic or chat noise.
+pub fn is_noisy_learning_entry(entry: &SocLearningEntry) -> bool {
+    let t_low = entry.title.trim().to_ascii_lowercase();
+    if t_low.starts_with("unmapped grouping fields") {
+        return true;
+    }
+    if entry.lesson.trim().len() < 16 {
+        return true;
+    }
+    if entry.source.eq_ignore_ascii_case("chat") {
+        return is_ephemeral_chat_noise(&entry.title, &entry.lesson);
+    }
+    false
 }
 
 /// Combine Salesforce Account name/number/ID and Case custom fields to extract the
@@ -216,155 +230,6 @@ pub fn discover_salesforce_tenant_and_unmapped_fields(
     let keys: Vec<String> = key_set.into_iter().collect();
     let unmapped = detect_unmapped_fields(&keys, configured_fields);
     (tenant_id, tenant_field, tenant_scope, unmapped)
-}
-
-fn is_forbidden_multiline_learning_char(c: char) -> bool {
-    is_invisible_or_unsafe_control(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-}
-
-fn is_forbidden_singleline_learning_char(c: char) -> bool {
-    c.is_control() || is_invisible_or_unsafe_control(c)
-}
-
-/// Record a false-positive / recurring closure takeaway from a closed Salesforce Case
-/// when `auto_salesforce_learning_enabled` is active and the Global AI Kill Switch is off.
-pub async fn record_salesforce_fp_case_closure_learning(
-    storage: &StorageEngine,
-    policy: &AIPolicyConfig,
-    case: &soclens_connectors::salesforce::SalesforceCase,
-    resolution_note: &str,
-) -> Result<Option<SocLearningEntry>, StorageError> {
-    if !can_run_background_env_scan("salesforce", policy) {
-        return Ok(None);
-    }
-    if case
-        .subject
-        .chars()
-        .any(is_forbidden_multiline_learning_char)
-        || case
-            .reason
-            .chars()
-            .any(is_forbidden_multiline_learning_char)
-        || case
-            .description
-            .chars()
-            .any(is_forbidden_multiline_learning_char)
-        || case
-            .case_type
-            .chars()
-            .any(is_forbidden_singleline_learning_char)
-        || resolution_note
-            .chars()
-            .any(is_forbidden_multiline_learning_char)
-        || case
-            .account_name
-            .chars()
-            .any(is_forbidden_singleline_learning_char)
-        || case
-            .account_id
-            .chars()
-            .any(is_forbidden_singleline_learning_char)
-    {
-        return Ok(None);
-    }
-    let clean_subject = redact_secrets(case.subject.trim());
-    let raw_reason = redact_secrets(case.reason.trim());
-    let raw_desc = redact_secrets(case.description.trim());
-    let raw_note = redact_secrets(resolution_note.trim());
-    // Scan raw multi-line fields BEFORE strip_speculative_recommendations flattens newlines so
-    // `\nsystem:` / `\ndeveloper:` role-spoofing lines cannot evade line-start detection.
-    if contains_prompt_injection(&clean_subject)
-        || contains_prompt_injection(&raw_reason)
-        || contains_prompt_injection(&raw_desc)
-        || contains_prompt_injection(&case.case_type)
-        || contains_prompt_injection(&raw_note)
-        || contains_prompt_injection(&case.account_name)
-    {
-        return Ok(None);
-    }
-    let clean_body = redact_secrets(&strip_speculative_recommendations(&format!(
-        "{raw_reason} {raw_desc} {raw_note}"
-    )));
-    if clean_body.len() < 24 {
-        return Ok(None);
-    }
-    if contains_prompt_injection(&clean_body) {
-        return Ok(None);
-    }
-    let (mut tenant_id, mut tenant_field, mut tenant_scope, _) =
-        discover_salesforce_tenant_and_unmapped_fields(
-            (!case.account_name.trim().is_empty()).then_some(case.account_name.as_str()),
-            (!case.account_id.trim().is_empty()).then_some(case.account_id.as_str()),
-            None,
-            &serde_json::Map::new(),
-            &policy.env_tenant_fields,
-        );
-    let trimmed_acct_name = case.account_name.trim();
-    let trimmed_acct_id = case.account_id.trim();
-    if (tenant_scope == "global" || tenant_id.eq_ignore_ascii_case("global"))
-        && !trimmed_acct_name.is_empty()
-        && !trimmed_acct_name.eq_ignore_ascii_case("global")
-    {
-        tenant_id = trimmed_acct_name.to_string();
-        tenant_field = "account_name".to_string();
-        tenant_scope = "tenant".to_string();
-    } else if (tenant_scope == "global" || tenant_id.eq_ignore_ascii_case("global"))
-        && !trimmed_acct_id.is_empty()
-        && !trimmed_acct_id.eq_ignore_ascii_case("global")
-    {
-        tenant_id = trimmed_acct_id.to_string();
-        tenant_field = "account_id".to_string();
-        tenant_scope = "tenant".to_string();
-    }
-    if tenant_scope != "global" {
-        let scrubbed_tid = redact_secrets(tenant_id.trim())
-            .chars()
-            .filter(|c| !is_forbidden_singleline_learning_char(*c))
-            .take(128)
-            .collect::<String>();
-        let clean_tid = scrubbed_tid.trim().to_string();
-        if contains_prompt_injection(&clean_tid) || clean_tid.is_empty() {
-            return Ok(None);
-        }
-        tenant_id = clean_tid;
-    }
-    let status = if policy.learning_mode.eq_ignore_ascii_case("auto") {
-        "approved"
-    } else {
-        "pending"
-    };
-    let title_src = if clean_subject.is_empty() {
-        let safe_num: String = case
-            .case_number
-            .trim()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .take(32)
-            .collect();
-        if safe_num.is_empty() {
-            "Salesforce Case".to_string()
-        } else {
-            format!("Salesforce Case {safe_num}")
-        }
-    } else {
-        clean_subject
-    };
-    let entry = SocLearningEntry {
-        id: format!("learn_{}", Uuid::new_v4().simple()),
-        tenant_id,
-        tenant_field,
-        tenant_scope,
-        category: "salesforce_fp_case".into(),
-        title: title_src.chars().take(72).collect(),
-        lesson: clean_body.chars().take(360).collect(),
-        status: status.into(),
-        source: "salesforce".into(),
-        tags: vec!["salesforce".into(), "false_positive".into()],
-        created_at: Utc::now(),
-    };
-    knowledge_repo::upsert_learning(&storage.pool, &entry).await?;
-    storage.emit_sync("knowledge_updated", "knowledge", &entry.id, "default");
-    Ok(Some(entry))
 }
 
 /// Combine Grafana organization name, alert/dashboard folder title, and alert/metric

@@ -27,6 +27,9 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
     if lower.starts_with("auto_") && lower.ends_with("_learning_enabled") {
         return true;
     }
+    if crate::integrations::is_integration_enabled_key(&lower) {
+        return true;
+    }
     matches!(
         lower.as_str(),
         "db_backend"
@@ -262,21 +265,7 @@ pub(super) const fn enabled_flag(
         category,
         label,
         "false",
-        "Enable outbound alert polling and writeback for this integration.",
-    )
-}
-
-pub(super) const fn auto_learn(
-    key: &'static str,
-    category: &'static str,
-    label: &'static str,
-) -> SettingSpec {
-    flag(
-        key,
-        category,
-        label,
-        "false",
-        "Allow optional background SOC knowledge discovery from this integration.",
+        "Enable this integration, its settings, connector sync, and read-only AI tools.",
     )
 }
 

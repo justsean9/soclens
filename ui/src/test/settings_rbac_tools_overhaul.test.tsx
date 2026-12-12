@@ -29,7 +29,6 @@ function makeBootstrap(isAdmin?: boolean): BootstrapState {
     identity: { analyst_id: "analyst1", display_name: "analyst1", source: "os_auto" },
     policy: {
       kill_switch_engaged: false, max_tool_steps: 8, learning_mode: "manual", env_tenant_fields: ["tenant"],
-      auto_splunk_learning_enabled: false, auto_s1_learning_enabled: false, auto_rf_learning_enabled: false,
       disabled_tools: [], max_identical_tool_calls: 2, max_same_tool_failures: 10,
     },
     preferences: { minimize_to_tray: true, quit_on_close: false, desktop_notifications: true, timezone: "UTC", show_thinking: true, show_tools: true, show_matched_findings: true },
@@ -219,7 +218,7 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       expect(within(sidebarNav).getByText("Administration")).toBeInTheDocument();
       expect(screen.queryByText(/Open & Free-Testable Integrations/i)).not.toBeInTheDocument();
 
-      for (const tab of [/^All\b/i, /^Connected\b/i, /^Needs Attention\b/i, /^Not Configured\b/i]) {
+      for (const tab of [/^All\b/i, /^Enabled\b/i, /^Needs Attention\b/i, /^Disabled\b/i]) {
         expect(within(hub).getByRole("tab", { name: tab })).toBeInTheDocument();
       }
       for (const pill of ["SIEM", "EDR & XDR", "Email Security", "ITSM & Response", "Threat Intel", "Cloud & Identity", "OSINT Feeds"]) {
@@ -227,7 +226,7 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       }
 
       const splunkCard = within(hub).getByTestId("integration-card-splunk");
-      await user.click(within(splunkCard).getByRole("button", { name: /Configure|Enable/i }));
+      await user.click(within(splunkCard).getByRole("button", { name: /Configure|Open/i }));
       const detail = await screen.findByTestId("integration-detail-splunk");
       expect(within(detail).getByRole("button", { name: /Integrations/i })).toBeInTheDocument();
     });

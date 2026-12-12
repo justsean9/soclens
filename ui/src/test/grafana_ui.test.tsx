@@ -37,11 +37,7 @@ function makeBootstrap(overrides?: Partial<BootstrapState["policy"]>): Bootstrap
       max_tool_steps: 12,
       learning_mode: "manual",
       env_tenant_fields: ["tenant", "customer_code"],
-      auto_splunk_learning_enabled: true,
-      auto_s1_learning_enabled: false,
-      auto_rf_learning_enabled: false,
       grafana_enabled: true,
-      auto_grafana_learning_enabled: false,
       disabled_tools: [],
       max_identical_tool_calls: 2,
       max_same_tool_failures: 10,
@@ -261,9 +257,9 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
     expect(within(card).getByLabelText("API Token (default)")).toBeDisabled();
   });
 
-  it("toggles Grafana AI Tools Enabled and Background Learning: Grafana switches and renders all 10 Grafana tools in AiPolicyPanel", async () => {
+  it("toggles Grafana AI Tools Enabled switch and renders all 10 Grafana tools in AiPolicyPanel without Background Learning toggles", async () => {
     const user = userEvent.setup();
-    const bootstrap = makeBootstrap({ grafana_enabled: true, auto_grafana_learning_enabled: false });
+    const bootstrap = makeBootstrap({ grafana_enabled: true });
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_available_tools") return [];
       if (cmd === "save_settings") return bootstrap;
@@ -287,8 +283,9 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
       expect(screen.getByText(tool.name)).toBeInTheDocument();
     }
 
-    await user.click(screen.getByText("Grafana AI Tools Enabled"));
-    await user.click(screen.getByText("Background Learning: Grafana"));
+    expect(screen.queryByText(/Background Learning:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Grafana AI Tools Enabled")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Allow tool grafana_loki_query" }));
     await user.click(screen.getByRole("button", { name: /Push AI Policy to DB/i }));
 
     await waitFor(() => {
@@ -297,8 +294,8 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
         expect.objectContaining({
           payload: expect.objectContaining({
             policy: expect.objectContaining({
-              grafana_enabled: false,
-              auto_grafana_learning_enabled: true,
+              disabled_tools: ["grafana_loki_query"],
+              learning_mode: "manual",
             }),
           }),
         }),
@@ -306,9 +303,9 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
     });
   });
 
-  it("renders and toggles Auto-Learn Grafana in KnowledgeView", async () => {
+  it("renders Manual-Only Learning policy in KnowledgeView without Auto-Learn toggles", async () => {
     const user = userEvent.setup();
-    const bootstrap = makeBootstrap({ auto_grafana_learning_enabled: false });
+    const bootstrap = makeBootstrap({});
     const onUpdatePolicy = vi.fn(async () => {});
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "list_knowledge") return [];
@@ -328,12 +325,8 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
     );
 
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
-    const checkbox = await screen.findByRole("checkbox", { name: /Auto-Learn Grafana/i });
-    expect(checkbox).not.toBeChecked();
-    await user.click(checkbox);
-    expect(onUpdatePolicy).toHaveBeenCalledWith(
-      expect.objectContaining({ auto_grafana_learning_enabled: true }),
-    );
+    expect(await screen.findByText(/Manual-Only Learning Active/i)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Auto-Learn/i })).not.toBeInTheDocument();
   });
 
   it("provides offline preview handlers for all 8 Grafana IPC commands", () => {

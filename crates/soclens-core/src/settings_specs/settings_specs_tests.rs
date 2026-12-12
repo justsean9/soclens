@@ -260,7 +260,6 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
         "grafana_instances_json",
         "grafana_verify_ssl",
         "grafana_enabled",
-        "auto_grafana_learning_enabled",
     ]
     .into_iter()
     .enumerate()
@@ -316,7 +315,6 @@ fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
         "salesforce_sync_interval_mins",
         "salesforce_verify_ssl",
         "salesforce_enabled",
-        "auto_salesforce_learning_enabled",
     ]
     .into_iter()
     .enumerate()
@@ -476,11 +474,6 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "splunk_es_tenant_field",
         "splunk_es_tenant_aliases",
         "soclens_tenant_field",
-        "auto_checkpoint_email_learning_enabled",
-        "auto_knowbe4_learning_enabled",
-        "auto_servicenow_learning_enabled",
-        "auto_xmatters_learning_enabled",
-        "auto_slack_learning_enabled",
     ]
     .into_iter()
     .enumerate()
@@ -493,6 +486,11 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
     }
+    // Verify no auto_*_learning_enabled specs remain while legacy keys stay fail-closed privileged.
+    assert!(!SETTING_SPECS
+        .iter()
+        .any(|s| s.key.starts_with("auto_") && s.key.ends_with("_learning_enabled")));
+    assert!(is_privileged_setting_key("auto_slack_learning_enabled"));
 
     for (idx, key) in [
         "verify_ssl",

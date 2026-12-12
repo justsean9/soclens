@@ -2,16 +2,18 @@ use crate::replay_benchmark::run_benchmark_cmd;
 use chrono::{DateTime, Utc};
 use clap::{Subcommand, ValueEnum};
 use soclens_connectors::replay::{
-    dry_run_scenario, execute_replay, health_check_from_env, load_scenario_file,
-    scenario_json_schema, LokiPushConfig, LokiPushEmitter, ReplayOptions, ReplayPacing, SinkTarget,
-    SplunkHecConfig, SplunkHecEmitter,
+    dry_run_scenario, execute_replay, generate_replay_run_id, health_check_from_env,
+    load_scenario_file, rebase_timestamp_ms, scenario_json_schema, LokiPushConfig, LokiPushEmitter,
+    ReplayOptions, ReplayPacing, SinkTarget, SplunkHecConfig, SplunkHecEmitter, SplunkRestEmitter,
+    SplunkRestReceiverConfig,
 };
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum CliSink {
     Both,
     Splunk,
+    SplunkRest,
     Loki,
 }
 
@@ -19,7 +21,7 @@ impl From<CliSink> for SinkTarget {
     fn from(value: CliSink) -> Self {
         match value {
             CliSink::Both => Self::Both,
-            CliSink::Splunk => Self::Splunk,
+            CliSink::Splunk | CliSink::SplunkRest => Self::Splunk,
             CliSink::Loki => Self::Loki,
         }
     }
@@ -121,8 +123,8 @@ pub fn execute_replay_cli(action: ReplayAction) -> i32 {
             seed,
             pace_ms,
             json,
-        } => run_scenario_cmd(scenario, sink.into(), dry_run, anchor, seed, pace_ms, json),
-        ReplayAction::HealthCheck { sink, json } => run_health_check_cmd(sink.into(), json),
+        } => run_scenario_cmd(scenario, sink, dry_run, anchor, seed, pace_ms, json),
+        ReplayAction::HealthCheck { sink, json } => run_health_check_cmd(sink, json),
         ReplayAction::Benchmark {
             scenarios_dir,
             mock,
@@ -135,13 +137,14 @@ pub fn execute_replay_cli(action: ReplayAction) -> i32 {
 
 fn run_scenario_cmd(
     path: PathBuf,
-    sink_filter: SinkTarget,
+    cli_sink: CliSink,
     dry_run: bool,
     anchor: Option<String>,
     seed: Option<String>,
     pace_ms: u64,
     json: bool,
 ) -> i32 {
+    let sink_filter: SinkTarget = cli_sink.into();
     let scenario = match load_scenario_file(&path) {
         Ok(s) => s,
         Err(e) => {
@@ -178,6 +181,42 @@ fn run_scenario_cmd(
             Ok(r) => r,
             Err(e) => {
                 eprintln!("[-] Dry-run failed: {e}");
+                return 1;
+            }
+        }
+    } else if cli_sink == CliSink::SplunkRest {
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("[-] Failed to initialize async runtime: {e}");
+                return 1;
+            }
+        };
+        let run_id = generate_replay_run_id(&scenario.scenario_id, anchor_ts, opts.seed.as_deref());
+        let res: Result<usize, soclens_connectors::ConnectorError> = rt.block_on(async {
+            let emitter = SplunkRestEmitter::new(SplunkRestReceiverConfig::from_env()?)?;
+            let mut sent = 0usize;
+            for ev in &scenario.events {
+                let ts = rebase_timestamp_ms(anchor_ts, ev.offset_ms);
+                emitter
+                    .emit_scenario_event(&scenario, ev, ts, &run_id, "purple-team-lab")
+                    .await?;
+                sent += 1;
+            }
+            Ok(sent)
+        });
+        match res {
+            Ok(sent) => soclens_connectors::replay::ReplayRunReport {
+                scenario_id: scenario.scenario_id.clone(),
+                replay_run_id: run_id,
+                anchor_timestamp: anchor_ts,
+                dry_run: false,
+                splunk_events_sent: sent,
+                loki_events_sent: 0,
+                rendered: Vec::new(),
+            },
+            Err(e) => {
+                eprintln!("[-] Splunk REST replay failed: {e}");
                 return 1;
             }
         }
@@ -234,7 +273,7 @@ fn run_scenario_cmd(
     0
 }
 
-fn run_health_check_cmd(sink_filter: SinkTarget, json: bool) -> i32 {
+fn run_health_check_cmd(cli_sink: CliSink, json: bool) -> i32 {
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -242,6 +281,34 @@ fn run_health_check_cmd(sink_filter: SinkTarget, json: bool) -> i32 {
             return 1;
         }
     };
+    if cli_sink == CliSink::SplunkRest {
+        return match rt.block_on(async {
+            SplunkRestEmitter::new(SplunkRestReceiverConfig::from_env()?)?
+                .health_check()
+                .await
+        }) {
+            Ok(msg) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "healthy": true,
+                            "sinks": [msg],
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("[+] {msg}");
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("[-] Splunk REST health-check failed: {e}");
+                1
+            }
+        };
+    }
+    let sink_filter: SinkTarget = cli_sink.into();
     match rt.block_on(health_check_from_env(sink_filter)) {
         Ok(statuses) => {
             if json {

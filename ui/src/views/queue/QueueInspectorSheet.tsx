@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
-  ArrowUpRight, BookOpen, Check, Copy, ExternalLink, FileText, Loader2, Maximize2,
+  AlertTriangle, ArrowUpRight, BookOpen, Check, Copy, Database, ExternalLink, FileText, Loader2, Maximize2,
   Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
 } from "lucide-react";
+import { soclensApi } from "../../ipc/client";
+import type { EntityMappingSuggestion } from "../../types";
 import { EvidenceExportModal } from "../../components/dispatch/EvidenceExportModal";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -63,6 +65,7 @@ export interface QueueInspectorSheetProps {
   onPivotToHunt: (query: string) => Promise<void>;
   onTeachFromAlert: (entry: { tenantId: string; title: string; lesson: string }) => Promise<void>;
   onOpenView: (v: ViewId) => void;
+  onPivotToOsint?: (indicator: string) => void;
   onSelectSimilarAlert: (alert: AlertQueueItem) => void;
   onAskCopilot: (prompt: string) => void;
   onSwitchCopilotMode: (mode: QueueCopilotMode) => void;
@@ -99,7 +102,7 @@ export function QueueInspectorSheet({
   onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
   onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
   onRunAiTriage, onRefineNote, onApproveAndClose,
-  onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onSelectSimilarAlert,
+  onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onPivotToOsint, onSelectSimilarAlert,
   onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
   onQueueMutated,
 }: QueueInspectorSheetProps) {
@@ -138,6 +141,46 @@ export function QueueInspectorSheet({
     if (kind === "json") { setCopiedJson(true); setTimeout(() => setCopiedJson(false), 1400); }
     else { setCopiedId(true); setTimeout(() => setCopiedId(false), 1400); }
   }
+
+  const [alertDrift, setAlertDrift] = useState<EntityMappingSuggestion[]>([]);
+  const [driftBusyId, setDriftBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    soclensApi
+      .listEntitySuggestions({ tenantId: alert.tenant_id || undefined, status: "open", limit: 50 })
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        const hay = `${alert.title} ${alert.summary} ${alert.entities.join(" ")}`.toLowerCase();
+        setAlertDrift(
+          list.filter(
+            (sg) =>
+              hay.includes(sg.entity_name.toLowerCase()) ||
+              (sg.observed_value && hay.includes(sg.observed_value.toLowerCase())),
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setAlertDrift([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [alert.id, alert.tenant_id, alert.title, alert.summary, alert.entities]);
+
+  const handleResolveAlertDrift = async (
+    sug: EntityMappingSuggestion,
+    action: "map_static" | "teach_lesson",
+  ) => {
+    setDriftBusyId(sug.suggestion_id);
+    try {
+      await soclensApi.resolveEntitySuggestion({ suggestionId: sug.suggestion_id, action });
+      setAlertDrift((prev) => prev.filter((x) => x.suggestion_id !== sug.suggestion_id));
+      onQueueMutated?.();
+    } finally {
+      setDriftBusyId(null);
+    }
+  };
 
   return (
     <div className="sl-inspector-shell flex h-full min-h-0 flex-col bg-background">
@@ -295,6 +338,49 @@ export function QueueInspectorSheet({
         <TabsContent value="details" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
           <div ref={detailsScrollRef} className="sl-scroll-thin min-h-0 flex-1 overflow-y-auto p-3.5">
             <div className="sl-inspector-bento">
+              {alertDrift.length > 0 && (
+                <div
+                  data-testid="queue-entity-drift-notice"
+                  className="col-span-full rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Entity Exposure / Drift Detected ({alertDrift.length})
+                    </span>
+                  </div>
+                  {alertDrift.slice(0, 2).map((sg) => (
+                    <div
+                      key={sg.suggestion_id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card px-2.5 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-bright">{sg.title}</div>
+                        <div className="text-[11px] text-muted-foreground">{sg.reason}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={driftBusyId === sg.suggestion_id}
+                          onClick={() => void handleResolveAlertDrift(sg, "map_static")}
+                        >
+                          <Database className="h-3 w-3 mr-1" /> Map to Static Context
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={driftBusyId === sg.suggestion_id}
+                          onClick={() => void handleResolveAlertDrift(sg, "teach_lesson")}
+                        >
+                          <BookOpen className="h-3 w-3 mr-1" /> Teach Lesson
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="space-y-2.5">
                 <AiTriageCloseoutCard
                   alert={alert}
@@ -367,7 +453,7 @@ export function QueueInspectorSheet({
             alert={alert}
             similarAlerts={similarAlerts}
             onPivotToHunt={onPivotToHunt}
-            onPivotToOsint={() => onOpenView("tools")}
+            onPivotToOsint={(ind) => (onPivotToOsint ? onPivotToOsint(ind) : onOpenView("tools"))}
             onSelectSimilarAlert={onSelectSimilarAlert}
           />
         </TabsContent>

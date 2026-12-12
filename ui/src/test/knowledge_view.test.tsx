@@ -2,7 +2,9 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KnowledgeView } from "../views/KnowledgeView";
-import type { AIPolicyConfig, DiscoveredTenant, SocLearningEntry } from "../types";
+import { buildAttackGraphAndTimeline } from "../lib/attackGraph";
+import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../lib/alertProviders";
+import type { AIPolicyConfig, AlertQueueItem, DiscoveredTenant, SocLearningEntry } from "../types";
 
 const mockInvoke = vi.fn();
 
@@ -19,6 +21,12 @@ vi.mock("../ipc/client", async () => {
       reviewKnowledgeItem: (id: string, status: string) =>
         mockInvoke("review_knowledge_item", { id, status }),
       runKnowledgeDiscovery: () => mockInvoke("run_knowledge_discovery"),
+      listKnowledgeEntities: () => mockInvoke("list_knowledge_entities"),
+      getEntityNeighborhood: (entityId: string) =>
+        mockInvoke("get_entity_neighborhood", { entityId }),
+      consolidateKnowledgeBase: () => mockInvoke("consolidate_knowledge_base"),
+      deleteKnowledgeEntry: (id: string) => mockInvoke("delete_knowledge_entry", { id }),
+      rebuildKnowledgeEntityMap: () => mockInvoke("rebuild_knowledge_entity_map"),
     },
   };
 });
@@ -28,10 +36,6 @@ const BASE_POLICY: AIPolicyConfig = {
   max_tool_steps: 12,
   learning_mode: "manual",
   env_tenant_fields: ["tenant", "customer_code", "site_name"],
-  auto_splunk_learning_enabled: true,
-  auto_s1_learning_enabled: true,
-  auto_rf_learning_enabled: true,
-  auto_grafana_learning_enabled: false,
   disabled_tools: [],
   max_identical_tool_calls: 2,
   max_same_tool_failures: 10,
@@ -118,8 +122,46 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     });
   });
 
-  it("defaults Per-Tenant Overview to collapsed and fixes pluralization, labels, zero-active styling, and dates", async () => {
+  it("renders unified 3-tab Knowledge Base with Tenant Overview, Entity Map, consolidation, and process graph typing", async () => {
     const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_knowledge") return SAMPLE_ENTRIES;
+      if (cmd === "list_discovered_tenants") return SAMPLE_TENANTS;
+      if (cmd === "list_knowledge_entities") {
+        return [
+          {
+            entity_id: "ent_1",
+            entity_type: "host",
+            canonical_name: "srv-backup-14.corp.example",
+            display_name: "srv-backup-14.corp.example",
+            tenant_id: "meridian-ops",
+            aliases: ["srv-backup-14"],
+            attributes: {},
+            source: "splunk_es",
+            confidence: 0.95,
+            sighting_count: 3,
+            risk_level: "low",
+            first_seen_at: "2026-12-03T08:15:00.000Z",
+            last_seen_at: "2026-12-03T08:15:00.000Z",
+          },
+        ];
+      }
+      if (cmd === "consolidate_knowledge_base") {
+        return { noise_pruned: 4, duplicates_merged: 1, remaining_entries: 4 };
+      }
+      if (cmd === "update_knowledge_entry") {
+        const existing = SAMPLE_ENTRIES.find((e) => e.id === args?.id) ?? SAMPLE_ENTRIES[0];
+        return {
+          ...existing,
+          category: String(args?.category ?? existing.category),
+          title: String(args?.title ?? existing.title),
+          lesson: String(args?.lesson ?? existing.lesson),
+          tags: (args?.tags as string[]) ?? existing.tags,
+        };
+      }
+      return null;
+    });
+
     render(
       <KnowledgeView
         policy={BASE_POLICY}
@@ -134,35 +176,52 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     );
 
     await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
-
-    // Collapsed by default: tenant cards are not mounted until Expand is clicked
-    expect(screen.queryByText("All Knowledge")).toBeNull();
-    const expandBtn = screen.getByRole("button", { name: /Expand/i });
-    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
-
-    await user.click(expandBtn);
-
-    // Proper singular/plural and plain active/pending labels
     expect(screen.queryByText(/\b1 entries\b/i)).toBeNull();
-    expect(screen.queryByText(/\b\d+ act\b/i)).toBeNull();
-    expect(screen.queryByText(/\b\d+ pend\b/i)).toBeNull();
-
-    const fabrikamBtn = screen.getByRole("button", { name: /fabrikam-fin/i });
-    expect(within(fabrikamBtn).getByText(/1 entry • 1 pending/i)).toBeTruthy();
-    const zeroActiveBadge = within(fabrikamBtn).getByText("0 active");
-    expect(zeroActiveBadge.className).toContain("text-muted-foreground");
-    expect(zeroActiveBadge.className).not.toContain("text-ok");
-
-    const contosoBtn = screen.getByRole("button", { name: /contoso-prod/i });
-    expect(within(contosoBtn).getByText(/2 entries/i)).toBeTruthy();
-    expect(within(contosoBtn).getByText("2 active").className).toContain("text-ok-bright");
 
     // Formatted human-readable date with exact ISO tooltip (no raw ISO rendered inline)
     const timeEl = document.querySelector("time") as HTMLElement;
     expect(timeEl).toBeTruthy();
     expect(timeEl.getAttribute("title")).toBe("2026-12-06T22:10:26.946Z");
     expect(timeEl.textContent).not.toContain("2026-12-06T22:10:26.946Z");
-    expect(timeEl.textContent).toMatch(/Dec 6, 2026/i);
+
+    // Switch to Tenant Overview tab
+    await user.click(screen.getByRole("tab", { name: /Tenant Overview/i }));
+    expect(await screen.findByTestId("tenant-overview-tab")).toBeTruthy();
+    expect(screen.getByText("contoso-prod")).toBeTruthy();
+    expect(screen.getByText("fabrikam-fin")).toBeTruthy();
+
+    // Switch to Entity Map & Exposure tab
+    await user.click(screen.getByRole("tab", { name: /Entity Map & Exposure/i }));
+    expect(await screen.findByTestId("entity-map-tab")).toBeTruthy();
+    expect(await screen.findByTestId("entity-row-srv-backup-14.corp.example")).toBeTruthy();
+
+    // Clean Noise & Deduplicate
+    await user.click(screen.getByRole("button", { name: /Clean Noise & Deduplicate/i }));
+    expect(await screen.findByTestId("consolidation-banner")).toBeTruthy();
+
+    // Attack graph classifies .exe processes, service accounts, and change tickets accurately (never as domain)
+    const sampleAlert = {
+      id: "al_proc_test",
+      workspace_id: "ws_default",
+      source: "splunk_es",
+      external_id: "pt-14",
+      title: "Veeam Backup Snapshot",
+      severity: "low",
+      status: "open",
+      disposition: "none",
+      assignee: "",
+      tenant_id: "purple-team-lab",
+      entities: ["srv-backup-14.corp.example", "Veeam.Backup.Agent.exe", "svc-nessus-prod", "CHG0001001"],
+      summary: "Backup agent snapshot",
+      raw_json: {},
+      occurred_at: "2026-12-06T00:00:00.000Z",
+      updated_at: "2026-12-06T00:00:00.000Z",
+      unread: true,
+    } as AlertQueueItem;
+    const graph = buildAttackGraphAndTimeline(sampleAlert);
+    expect(graph.nodes.find((n) => n.label === "Veeam.Backup.Agent.exe")?.kind).toBe("process");
+    expect(graph.nodes.find((n) => n.label === "svc-nessus-prod")?.kind).toBe("service_account");
+    expect(graph.nodes.find((n) => n.label === "CHG0001001")?.kind).toBe("change_ticket");
   });
 
   it("gates Learning Policy drawer controls to read-only for non-admin analysts", async () => {
@@ -182,10 +241,10 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
 
-    const drawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
+    const drawer = await screen.findByRole("dialog", { name: /Learning Policy/i });
     expect(within(drawer).getByText(/Read-only view/i)).toBeTruthy();
-    expect(within(drawer).getByLabelText("Self-Learning Mode")).toBeDisabled();
-    expect(within(drawer).getByRole("checkbox", { name: /Auto-Learn Splunk/i })).toBeDisabled();
+    expect(within(drawer).getByText(/Manual-Only Learning Active/i)).toBeTruthy();
+    expect(within(drawer).queryByRole("checkbox", { name: /Auto-Learn/i })).toBeNull();
     expect(within(drawer).getByLabelText("Tenant Fields")).toBeDisabled();
   });
 
@@ -256,12 +315,36 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     );
 
     await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
-    expect(screen.getByRole("button", { name: /^Approve$/i })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /^Reject$/i })).toBeDisabled();
+    for (const btn of screen.getAllByRole("button", { name: /^Approve$/i })) {
+      expect(btn).toBeDisabled();
+    }
+    for (const btn of screen.getAllByRole("button", { name: /^Reject$/i })) {
+      expect(btn).toBeDisabled();
+    }
 
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
-    const drawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
+    const drawer = await screen.findByRole("dialog", { name: /Learning Policy/i });
     expect(within(drawer).getByText(/Read-only view/i)).toBeTruthy();
-    expect(within(drawer).getByLabelText("Self-Learning Mode")).toBeDisabled();
+    expect(within(drawer).getByText(/Manual-Only Learning Active/i)).toBeTruthy();
+    expect(within(drawer).getByLabelText("Tenant Fields")).toBeDisabled();
+  });
+
+  it("ignores stale open/undetermined labels on closed alerts", () => {
+    const closedAlert = {
+      id: "q_closed_1",
+      source: "splunk_es",
+      status: "closed",
+      status_label: "New",
+      disposition: "true_positive",
+      disposition_label: "Undetermined",
+      title: "Closed Notable",
+      severity: "high",
+      tenant_id: "purple-team-lab",
+      entities: [],
+      summary: "",
+      occurred_at: "2026-12-12T00:00:00Z",
+    } as unknown as AlertQueueItem;
+    expect(resolveStatusDisplayLabel(closedAlert, null)).toBe("closed");
+    expect(resolveDispositionDisplayLabel(closedAlert, null)).toBe("true positive");
   });
 });

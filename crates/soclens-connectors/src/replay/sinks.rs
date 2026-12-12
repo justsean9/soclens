@@ -345,6 +345,184 @@ impl<T: HttpJsonTransport> SplunkHecEmitter<T> {
     }
 }
 
+#[derive(Clone)]
+pub struct SplunkRestReceiverConfig {
+    pub base_url: String,
+    pub token: Zeroizing<String>,
+    pub index: String,
+    pub sourcetype: String,
+    pub source: String,
+    pub ca_bundle: Option<String>,
+    pub timeout_secs: u64,
+    pub max_retries: usize,
+    pub retry_backoff_ms: u64,
+}
+
+impl fmt::Debug for SplunkRestReceiverConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplunkRestReceiverConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &"[REDACTED]")
+            .field("index", &self.index)
+            .field("sourcetype", &self.sourcetype)
+            .field("source", &self.source)
+            .field("ca_bundle", &self.ca_bundle)
+            .finish()
+    }
+}
+
+impl SplunkRestReceiverConfig {
+    pub fn from_env() -> Result<Self, ConnectorError> {
+        let base_url = env_non_empty("SOCLENS_SPLUNK_URL")
+            .or_else(|| env_non_empty("SPLUNK_URL"))
+            .unwrap_or_else(|| "https://127.0.0.1:8089".to_owned());
+        let token = env_non_empty("SOCLENS_SPLUNK_TOKEN")
+            .or_else(|| env_non_empty("SPLUNK_TOKEN"))
+            .ok_or_else(|| {
+                ConnectorError::NotConfigured("SOCLENS_SPLUNK_TOKEN is not set".into())
+            })?;
+        let index = env_non_empty("SOCLENS_SPLUNK_INDEX").unwrap_or_else(|| "main".to_owned());
+        let sourcetype = env_non_empty("SOCLENS_SPLUNK_SOURCETYPE")
+            .unwrap_or_else(|| "soclens:purple_team".to_owned());
+        let ca_bundle =
+            env_non_empty("SOCLENS_SPLUNK_CA_BUNDLE").or_else(|| env_non_empty("SPLUNK_CA_BUNDLE"));
+        let cfg = Self {
+            base_url,
+            token: Zeroizing::new(token),
+            index,
+            sourcetype,
+            source: "soclens_purple_team_replay".to_owned(),
+            ca_bundle,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            max_retries: DEFAULT_MAX_RETRIES,
+            retry_backoff_ms: DEFAULT_RETRY_BACKOFF_MS,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), ConnectorError> {
+        validate_outbound_url(&self.base_url)?;
+        if self.token.trim().is_empty() {
+            return Err(ConnectorError::NotConfigured(
+                "Splunk REST token cannot be empty".into(),
+            ));
+        }
+        if self.index.trim().is_empty() {
+            return Err(ConnectorError::NotConfigured(
+                "Splunk REST index cannot be empty".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn transport(&self) -> ReqwestTransport {
+        ReqwestTransport {
+            verify_ssl: true,
+            ca_bundle: self.ca_bundle.clone(),
+            https_proxy: None,
+            timeout_secs: self.timeout_secs,
+            allow_loopback_http: false,
+        }
+    }
+}
+
+pub struct SplunkRestEmitter<T: HttpJsonTransport = ReqwestTransport> {
+    config: SplunkRestReceiverConfig,
+    transport: T,
+}
+
+impl SplunkRestEmitter<ReqwestTransport> {
+    pub fn new(config: SplunkRestReceiverConfig) -> Result<Self, ConnectorError> {
+        config.validate()?;
+        let transport = config.transport();
+        Ok(Self { config, transport })
+    }
+}
+
+impl<T: HttpJsonTransport> SplunkRestEmitter<T> {
+    pub fn with_transport(
+        config: SplunkRestReceiverConfig,
+        transport: T,
+    ) -> Result<Self, ConnectorError> {
+        config.validate()?;
+        Ok(Self { config, transport })
+    }
+
+    pub async fn emit_scenario_event(
+        &self,
+        scenario: &ReplayScenario,
+        event: &ScenarioEvent,
+        rebased_ts: DateTime<Utc>,
+        replay_run_id: &str,
+        tenant_id: &str,
+    ) -> Result<(), ConnectorError> {
+        let index = event
+            .index
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.config.index);
+        let sourcetype = event
+            .sourcetype
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.config.sourcetype);
+        let enc =
+            |v: &str| url::form_urlencoded::byte_serialize(v.trim().as_bytes()).collect::<String>();
+        let host_q = event
+            .host
+            .as_deref()
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| format!("&host={}", enc(h)))
+            .unwrap_or_default();
+        let url = format!(
+            "{}/services/receivers/simple?index={}&sourcetype={}&source={}{}",
+            self.config.base_url.trim_end_matches('/'),
+            enc(index),
+            enc(sourcetype),
+            enc(&self.config.source),
+            host_q
+        );
+        let body = json!({
+            "timestamp": rebased_ts.to_rfc3339(),
+            "lab": LAB_ISOLATION_LABEL_VALUE,
+            "tenant": tenant_id,
+            "replay_run_id": replay_run_id,
+            "scenario_id": scenario.scenario_id,
+            "scenario_title": scenario.title,
+            "category": scenario.category,
+            "host": event.host,
+            "source": event.source,
+            "labels": event.labels,
+            "payload": event.payload,
+        });
+        let auth_hdr = format!("Bearer {}", self.config.token.as_str().trim());
+        send_with_retry(
+            &self.transport,
+            self.config.max_retries,
+            self.config.retry_backoff_ms,
+            || {
+                TransportRequest::post(&url)
+                    .header("Authorization", &auth_hdr)
+                    .header("Content-Type", "application/json")
+                    .with_json_body(body.clone())
+            },
+        )
+        .await
+    }
+
+    pub async fn health_check(&self) -> Result<String, ConnectorError> {
+        let url = format!(
+            "{}/services/server/info?output_mode=json",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let auth_hdr = format!("Bearer {}", self.config.token.as_str().trim());
+        let req = TransportRequest::get(&url).header("Authorization", &auth_hdr);
+        let resp = self.transport.execute(req).await?.ensure_success()?;
+        Ok(format!("Splunk REST healthy (status {})", resp.status))
+    }
+}
+
 pub struct LokiPushEmitter<T: HttpJsonTransport = ReqwestTransport> {
     config: LokiPushConfig,
     transport: T,

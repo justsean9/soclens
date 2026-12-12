@@ -10,6 +10,7 @@ import { SigmaStudioWorkbench } from "./tools/SigmaStudioWorkbench";
 
 export interface ToolsViewProps {
   initialTab?: ToolsTabId;
+  initialIndicator?: string;
   navigationRevision?: number;
   queueItems?: AlertQueueItem[];
   onOpenAlert?: (alertId: string) => void;
@@ -19,6 +20,7 @@ export interface ToolsViewProps {
 
 export function ToolsView({
   initialTab = "sigma",
+  initialIndicator,
   navigationRevision = 0,
   queueItems = [],
   onOpenAlert,
@@ -68,7 +70,11 @@ export function ToolsView({
           </TabsContent>
 
           <TabsContent value="osint">
-            <OsintLookupPanel onStatus={onStatus} />
+            <OsintLookupPanel
+              initialIndicator={initialIndicator}
+              navigationRevision={navigationRevision}
+              onStatus={onStatus}
+            />
           </TabsContent>
 
           <TabsContent value="cases">

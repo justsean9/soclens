@@ -1,6 +1,4 @@
-use soclens_ai::learning::{
-    can_run_background_env_scan, detect_unmapped_fields, strip_speculative_recommendations,
-};
+use soclens_ai::learning::{detect_unmapped_fields, strip_speculative_recommendations};
 use soclens_ai::orchestrator::{execute_dual_chat_turn, ChatTurnParams, KillSwitchController};
 use soclens_core::{AIPolicyConfig, ConnectorSettings};
 use soclens_sigma::SigmaConversionProfile;
@@ -28,7 +26,10 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
             tenant_id: "contoso-prod".into(),
             prompt: "/sigma".into(),
             persona_system_prompt: "You are a SOC analyst".into(),
-            settings: ConnectorSettings::default(),
+            settings: ConnectorSettings {
+                custom_fields: HashMap::from([("splunk_enabled".into(), "true".into())]),
+                ..Default::default()
+            },
             secrets: HashMap::new(),
             policy: AIPolicyConfig::default(),
             sigma_profile: SigmaConversionProfile::default(),
@@ -54,7 +55,10 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
             tenant_id: "contoso-prod".into(),
             prompt: "/spl index=main | stats count by host".into(),
             persona_system_prompt: "You are a SOC analyst".into(),
-            settings: ConnectorSettings::default(),
+            settings: ConnectorSettings {
+                custom_fields: HashMap::from([("splunk_enabled".into(), "true".into())]),
+                ..Default::default()
+            },
             secrets: HashMap::new(),
             policy: AIPolicyConfig::default(),
             sigma_profile: SigmaConversionProfile::default(),
@@ -109,10 +113,6 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
     let cleaned =
         strip_speculative_recommendations("Observed Nessus scan.\nVerification Check: check logs");
     assert_eq!(cleaned, "Observed Nessus scan.");
-    assert!(!can_run_background_env_scan(
-        "splunk",
-        &AIPolicyConfig::default()
-    ));
     let unmapped =
         detect_unmapped_fields(&["customer_code".into(), "host".into()], &["tenant".into()]);
     assert_eq!(unmapped, vec!["customer_code".to_string()]);

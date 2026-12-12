@@ -250,6 +250,7 @@ async fn queue_scope_forces_alert_tenant_fails_closed_when_missing_and_isolates_
                 source: "analyst".into(),
                 tags: vec![],
                 created_at: Utc::now(),
+                ..SocLearningEntry::default()
             },
         )
         .await

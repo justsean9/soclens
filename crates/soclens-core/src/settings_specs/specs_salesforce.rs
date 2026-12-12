@@ -1,4 +1,4 @@
-use super::{auto_learn, choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 
 const SALESFORCE_AUTH_MODES: &[&str] = &[
     "oauth2_client_credentials",
@@ -119,10 +119,5 @@ pub(super) const SALESFORCE_SETTING_SPECS: &[SettingSpec] = &[
         "salesforce_enabled",
         "salesforce",
         "Enable Salesforce Connector",
-    ),
-    auto_learn(
-        "auto_salesforce_learning_enabled",
-        "salesforce",
-        "Auto-Learn from Salesforce",
     ),
 ];

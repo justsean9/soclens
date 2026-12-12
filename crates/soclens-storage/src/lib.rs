@@ -8,6 +8,7 @@ pub mod audit_repo;
 pub mod channels_repo;
 pub mod containment_blocks_repo;
 pub mod e2e_seed;
+pub mod entity_repo;
 pub mod fs_perms;
 pub mod groups_repo;
 pub mod knowledge_repo;
@@ -16,7 +17,7 @@ pub mod pg_pubsub;
 pub mod pg_tls;
 pub mod presence_repo;
 pub mod queue_repo;
-pub mod v3_migration;
+pub mod static_context_repo;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

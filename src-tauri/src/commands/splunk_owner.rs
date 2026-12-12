@@ -1,5 +1,6 @@
 use crate::commands::connectors::{
-    build_rf_connector, build_splunk_connector, resolve_connector_http_options,
+    build_rf_connector, build_splunk_connector, is_connector_enabled,
+    resolve_connector_http_options,
 };
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::state::AppState;
@@ -20,7 +21,7 @@ pub fn validate_owner_value(raw: &str) -> Result<String, String> {
     validate_splunk_owner(raw).map_err(|e| redact_secrets(&e.to_string()))
 }
 
-/// Return true when Splunk ES base URL and authentication credentials are configured.
+/// Return true when Splunk ES integration is enabled and base URL + credentials are configured.
 pub fn is_splunk_es_configured(state: &AppState) -> bool {
     let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
         return false;
@@ -28,6 +29,9 @@ pub fn is_splunk_es_configured(state: &AppState) -> bool {
     let Ok(secrets) = state.effective_secrets_snapshot() else {
         return false;
     };
+    if !is_connector_enabled("splunk", &settings, &secrets) {
+        return false;
+    }
     let conn = build_splunk_connector(&settings, &secrets);
     !conn.base_url.trim().is_empty() && conn.has_auth()
 }
@@ -128,6 +132,9 @@ pub async fn list_splunk_es_users_inner(
 ) -> Result<Vec<SplunkEsUser>, String> {
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
+    if !is_connector_enabled("splunk", &settings, &secrets) {
+        return Ok(Vec::new());
+    }
     let conn = build_splunk_connector(&settings, &secrets);
     let base = conn.base_url.trim().to_string();
     if base.is_empty() || !conn.has_auth() {
@@ -180,7 +187,11 @@ pub async fn assign_alert_to_self_inner(
     match &item.source {
         AlertSource::SplunkEs => {
             let conn = build_splunk_connector(&settings, &secrets);
-            if !conn.base_url.trim().is_empty() && conn.has_auth() && !ext_id.is_empty() {
+            if is_connector_enabled("splunk", &settings, &secrets)
+                && !conn.base_url.trim().is_empty()
+                && conn.has_auth()
+                && !ext_id.is_empty()
+            {
                 if let Err(err) = conn
                     .assign_notable_owner_with_http_options(ext_id, &owner, https_proxy.as_deref())
                     .await
@@ -208,7 +219,10 @@ pub async fn assign_alert_to_self_inner(
         }
         AlertSource::RecordedFuture => {
             let conn = build_rf_connector(&settings, &secrets);
-            if !conn.api_token.trim().is_empty() && !ext_id.is_empty() {
+            if is_connector_enabled("recorded_future", &settings, &secrets)
+                && !conn.api_token.trim().is_empty()
+                && !ext_id.is_empty()
+            {
                 let is_pb = is_rf_playbook_alert(&item.id, ext_id, &item.raw_json);
                 if let Err(err) = conn
                     .assign_alert_owner_with_http_options(

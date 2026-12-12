@@ -3,9 +3,7 @@
 pub use crate::commands::connectors_top25_health::{
     append_top25_health_cards, configured_top25_provider_ids,
 };
-pub use crate::commands::connectors_top25_sync::{
-    run_top25_knowledge_discovery, sync_top25_connectors,
-};
+pub use crate::commands::connectors_top25_sync::sync_top25_connectors;
 
 use crate::commands::connectors_extra::{cf_str, resolve_connector_http_options, sec_str};
 use soclens_connectors::cloudflare::{CloudflareConfig, CloudflareConnector};

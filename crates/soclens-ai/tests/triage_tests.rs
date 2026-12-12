@@ -1,9 +1,9 @@
 use chrono::Utc;
 use serde_json::json;
-use soclens_ai::learning::can_run_background_env_scan;
 use soclens_ai::triage::{
     build_queue_alert_context_block, refine_closeout_note, run_alert_triage, TriageLlmConfig,
 };
+use soclens_ai::triage_rules::{analyze_alert_deterministic, apply_static_context_and_drift};
 use soclens_connectors::checkpoint_email::parse_checkpoint_event_to_alert;
 use soclens_connectors::knowbe4::parse_knowbe4_message_to_alert;
 use soclens_core::{AIPolicyConfig, AlertQueueItem, AlertSource, SocLearningEntry};
@@ -109,6 +109,7 @@ async fn enforces_tenant_isolated_fp_memory_and_refines_notes_with_redaction() {
             source: "analyst".into(),
             tags: vec!["nessus".into()],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await
@@ -220,28 +221,66 @@ async fn enforces_tenant_isolated_fp_memory_and_refines_notes_with_redaction() {
 }
 
 #[test]
-fn background_env_scan_supports_email_connectors_and_respects_kill_switch() {
-    let mut policy = AIPolicyConfig::default();
-    assert!(!can_run_background_env_scan(
-        "checkpoint_harmony_email",
-        &policy
-    ));
-    assert!(!can_run_background_env_scan("knowbe4_phisher", &policy));
+fn static_context_and_drift_enrich_triage_without_self_learning() {
+    let static_asset = soclens_core::static_context::normalize_static_entry(
+        soclens_core::static_context::StaticContextEntry {
+            tenant_id: "acme".into(),
+            kind: soclens_core::static_context::StaticContextKind::AssetIdentity,
+            key: "srv-backup-14.corp.example".into(),
+            title: "Veeam Backup Server".into(),
+            body: "Authorized Veeam backup host".into(),
+            priority: "high".into(),
+            bunit: "IT-Ops".into(),
+            owner: "backup@example.com".into(),
+            expected_ips: vec!["192.0.2.14".into()],
+            expected_processes: vec!["Veeam.Backup.Agent.exe".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
-    policy.auto_checkpoint_email_learning_enabled = true;
-    policy.auto_knowbe4_learning_enabled = true;
-    assert!(can_run_background_env_scan("checkpoint_email", &policy));
-    assert!(can_run_background_env_scan(
-        "checkpoint_harmony_email",
-        &policy
-    ));
-    assert!(can_run_background_env_scan("knowbe4", &policy));
-    assert!(can_run_background_env_scan("knowbe4_phisher", &policy));
+    let sug = soclens_core::entity_drift::EntityMappingSuggestion {
+        suggestion_id: "sug_1".into(),
+        tenant_id: "acme".into(),
+        entity_id: "host:1234".into(),
+        entity_type: soclens_core::entity_map::EntityKind::Host,
+        entity_name: "srv-backup-14.corp.example".into(),
+        kind: soclens_core::entity_drift::SuggestionKind::UnexpectedProcess,
+        severity: "high".into(),
+        title: "Unexpected Process on srv-backup-14.corp.example: vssadmin.exe".into(),
+        reason: "Observed vssadmin.exe".into(),
+        observed_value: "vssadmin.exe".into(),
+        expected_value: "Veeam.Backup.Agent.exe".into(),
+        recommended_static_kind: soclens_core::static_context::StaticContextKind::AssetIdentity,
+        recommended_action: "Investigate".into(),
+        status: "open".into(),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
 
-    policy.kill_switch_engaged = true;
-    assert!(!can_run_background_env_scan(
-        "checkpoint_harmony_email",
-        &policy
-    ));
-    assert!(!can_run_background_env_scan("knowbe4_phisher", &policy));
+    let alert = AlertQueueItem {
+        id: "al_drift_t1".into(),
+        source: AlertSource::SplunkEs,
+        title: "Shadow copy deletion via vssadmin.exe on srv-backup-14.corp.example".into(),
+        severity: "high".into(),
+        tenant_id: "acme".into(),
+        entities: vec!["srv-backup-14.corp.example".into(), "vssadmin.exe".into()],
+        ..Default::default()
+    };
+
+    let mut res = analyze_alert_deterministic(&alert, &[], &[]);
+    apply_static_context_and_drift(&mut res, &alert, &[static_asset], &[sug]);
+    assert!(
+        matches!(res.verdict.as_str(), "suspicious" | "true_positive"),
+        "drift/vssadmin must never be downgraded to false_positive, got {}",
+        res.verdict
+    );
+    assert!(res
+        .reasoning_steps
+        .iter()
+        .any(|s| s.label == "Static SOC Reference Match"));
+    assert!(res
+        .reasoning_steps
+        .iter()
+        .any(|s| s.label == "Entity Exposure & Drift"));
 }

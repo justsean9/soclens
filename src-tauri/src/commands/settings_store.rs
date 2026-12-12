@@ -58,6 +58,8 @@ pub struct StructuredSettingsPayload {
     pub db_backend: String,
     pub user_credentials: Vec<UserCredentialSummary>,
     #[serde(default)]
+    pub enabled_integrations: Vec<String>,
+    #[serde(default)]
     pub is_admin: bool,
     #[serde(default = "default_caller_role")]
     pub caller_role: String,
@@ -122,6 +124,29 @@ pub async fn get_structured_settings_inner(
         DbPool::Postgres(_) => "postgres".to_string(),
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
+    let effective_settings_for_target = if target == store.active_profile {
+        state.settings.lock().map_err(|e| e.to_string())?.clone()
+    } else {
+        let mut eff_map = prof_map.clone();
+        for row in &db_rows {
+            if !row.is_sensitive {
+                eff_map.insert(row.key.trim().to_ascii_lowercase(), row.value_text.clone());
+            }
+        }
+        let mut s = soclens_core::ConnectorSettings::default();
+        let mut tmp_sec = secrets.clone();
+        let mut tmp_prefs = soclens_core::AppPreferences::default();
+        crate::state::apply_profile_to_runtime(&eff_map, &[], &mut s, &mut tmp_sec, &mut tmp_prefs);
+        s
+    };
+    let enabled_integrations: Vec<String> =
+        soclens_core::integrations::list_enabled_integration_ids(
+            &effective_settings_for_target,
+            Some(&secrets),
+        )
+        .into_iter()
+        .map(str::to_string)
+        .collect();
 
     Ok(StructuredSettingsPayload {
         categories: SETTING_CATEGORIES
@@ -141,6 +166,7 @@ pub async fn get_structured_settings_inner(
         db_controlled_count: db_rows.len(),
         db_backend,
         user_credentials,
+        enabled_integrations,
         is_admin,
         caller_role,
     })
@@ -360,7 +386,9 @@ pub async fn save_structured_settings_inner(
         }
     }
     for (key, trimmed) in &canon_updates {
-        if locked_db_keys.contains(key) || (trimmed == "********" && is_secret_store_key(key)) {
+        if locked_db_keys.contains(key)
+            || (trimmed == "********" && (is_secret_store_key(key) || sensitive_keys.contains(key)))
+        {
             continue;
         }
         if trimmed.is_empty() {

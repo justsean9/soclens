@@ -729,6 +729,7 @@ pub async fn save_settings_inner(
         .map_err(|e| e.to_string())?;
     }
     if is_admin {
+        payload.policy.normalize_manual_only();
         audit_repo::set_kv_setting(
             &state.storage.pool,
             "ai_policy",

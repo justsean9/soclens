@@ -24,6 +24,7 @@ import { PluggableSourcesSection } from "../admin/PluggableSourcesSection";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
+import { ALL_INTEGRATION_IDS, resolveEnabledIntegrations } from "./integrationCatalog";
 import { IntegrationsHub } from "./IntegrationsHub";
 import { PamSecretManagerSection } from "./PamSecretManagerSection";
 import { PersonalVaultPanel, ProfileIdentityPanel } from "./PersonalIdentityVault";
@@ -60,6 +61,7 @@ interface SettingsSectionRouterProps {
   uiZoom?: number;
   textScale?: number;
   onRequestNavigate: (section: SettingsSectionId, integrationId?: string | null) => void;
+  onToggleIntegrationEnabled?: (integrationId: string, enabled: boolean) => Promise<void>;
   onChangeDraft: (key: string, value: string) => void;
   onClearKey: (key: string) => void;
   onSaveStructured: () => Promise<boolean>;
@@ -110,6 +112,7 @@ export function SettingsSectionRouter({
   uiZoom,
   textScale,
   onRequestNavigate,
+  onToggleIntegrationEnabled,
   onChangeDraft,
   onClearKey,
   onSaveStructured,
@@ -134,6 +137,7 @@ export function SettingsSectionRouter({
   onStatus,
 }: SettingsSectionRouterProps) {
   const effectiveSearch = searchQuery.trim();
+  const enabledIntegrations = resolveEnabledIntegrations(data, draft);
   const saveNoReturn = async () => {
     await onSaveStructured();
   };
@@ -141,7 +145,11 @@ export function SettingsSectionRouter({
   if (effectiveSearch) {
     const visibleSearchSettings = {
       ...data,
-      settings: data.settings.filter((s) => isAdmin || (!s.privileged && s.scope !== "admin")),
+      settings: data.settings.filter((s) => {
+        if (!isAdmin && (s.privileged || s.scope === "admin")) return false;
+        if (ALL_INTEGRATION_IDS.has(s.category) && !enabledIntegrations.has(s.category)) return false;
+        return true;
+      }),
     };
     return (
       <SettingsCategoryPanel
@@ -188,6 +196,7 @@ export function SettingsSectionRouter({
           settingItems={data.settings}
           targetProfile={data.target_profile}
           allowLocked={isAdmin}
+          enabledIntegrations={enabledIntegrations}
           onChangeDraft={onChangeDraft}
           onSaveDesktopPrefs={onSaveDesktopPrefs}
           onAppliedBootstrap={onAppliedBootstrap}
@@ -203,6 +212,7 @@ export function SettingsSectionRouter({
           branding={branding}
           settingItems={data.settings}
           userCredentials={data.user_credentials ?? []}
+          enabledIntegrations={enabledIntegrations}
           onBootstrapUpdated={onBootstrapUpdated}
           onSettingsUpdated={onSettingsUpdated}
           onOpenPamModal={onOpenPamModal}
@@ -269,6 +279,7 @@ export function SettingsSectionRouter({
           healthCards={healthCards}
           draft={draft}
           isAdmin={isAdmin}
+          enabledIntegrations={enabledIntegrations}
           onChangeDraft={onChangeDraft}
           onOpenIntegrationsHub={isAdmin ? () => onRequestNavigate("integrations", null) : undefined}
         />
@@ -291,6 +302,7 @@ export function SettingsSectionRouter({
       return isAdmin ? (
         <IntegrationsHub
           data={data}
+          bootstrap={bootstrap}
           selectedIntegrationId={selectedIntegrationId}
           draft={draft}
           clearKeys={clearKeys}
@@ -306,6 +318,9 @@ export function SettingsSectionRouter({
           branding={branding}
           settings={settings}
           onSelectIntegration={(id) => onRequestNavigate("integrations", id)}
+          onToggleIntegrationEnabled={
+            onToggleIntegrationEnabled ?? (async () => {})
+          }
           onTestHealth={onTestHealth}
           onChangeDraft={onChangeDraft}
           onClearKey={onClearKey}
@@ -336,6 +351,7 @@ export function SettingsSectionRouter({
             <AiPolicyPanel
               bootstrap={bootstrap}
               onBootstrapUpdated={onBootstrapUpdated}
+              onOpenIntegrationsHub={() => onRequestNavigate("integrations", null)}
               onStatus={onStatus}
             />
           )}
@@ -421,6 +437,7 @@ export function SettingsSectionRouter({
             backend={bootstrap?.active_workspace.backend ?? "sqlite"}
             targetProfile={data.target_profile}
             settingSpecs={data.settings}
+            enabledIntegrations={enabledIntegrations}
             onChanged={async (msg) => {
               await onRehydrate();
               onStatus(msg);

@@ -161,9 +161,6 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
         max_tool_steps: 6,
         learning_mode: "manual",
         env_tenant_fields: ["tenant"],
-        auto_splunk_learning_enabled: false,
-        auto_s1_learning_enabled: false,
-        auto_rf_learning_enabled: false,
         disabled_tools: [],
         max_identical_tool_calls: 2,
         max_same_tool_failures: 10,
@@ -816,13 +813,13 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
-    expect(screen.getByText("Per-Tenant Knowledge Overview")).toBeTruthy();
+    expect(screen.getByText("Unified SOC Knowledge Base")).toBeTruthy();
     expect(screen.getByText(/Knowledge Inspector —/i)).toBeTruthy();
 
-    // Open compact Learning Policy drawer to verify Self-Learning Mode & Frozen Prefix
+    // Open compact Learning Policy drawer to verify Manual-Only Learning & Frozen Prefix
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
-    const policyDrawer = await screen.findByRole("dialog", { name: /Self-Learning Policy/i });
-    expect(within(policyDrawer).getByLabelText("Self-Learning Mode")).toBeTruthy();
+    const policyDrawer = await screen.findByRole("dialog", { name: /Learning Policy/i });
+    expect(within(policyDrawer).getByText(/Manual-Only Learning Active/i)).toBeTruthy();
     expect(within(policyDrawer).getByText(/Frozen Prefix Budget/i)).toBeTruthy();
     await user.click(within(policyDrawer).getByRole("button", { name: /Close drawer/i }));
 

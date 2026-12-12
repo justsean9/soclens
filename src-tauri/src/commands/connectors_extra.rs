@@ -28,12 +28,27 @@ pub(crate) fn sec_str(secrets: &HashMap<String, String>, key: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn connector_not_disabled(settings: &ConnectorSettings, key: &str) -> bool {
+pub fn verify_ssl_enabled(settings: &ConnectorSettings, key: &str) -> bool {
     settings
         .custom_fields
         .get(key)
         .map(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0")
         .unwrap_or(true)
+}
+
+pub fn is_connector_enabled(
+    integration_id: &str,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+) -> bool {
+    soclens_core::integrations::is_integration_enabled(integration_id, settings, Some(secrets))
+}
+
+pub fn connector_not_disabled(settings: &ConnectorSettings, key: &str) -> bool {
+    if let Some(id) = soclens_core::integrations::integration_id_for_enabled_key(key) {
+        return soclens_core::integrations::is_integration_enabled(id, settings, None);
+    }
+    verify_ssl_enabled(settings, key)
 }
 
 pub(crate) fn connector_explicitly_enabled(settings: &ConnectorSettings, key: &str) -> bool {
@@ -68,7 +83,7 @@ pub fn build_http_client_config(
     settings: &ConnectorSettings,
     timeout_secs: u64,
 ) -> HttpClientConfig {
-    let verify_ssl = connector_not_disabled(settings, "verify_ssl");
+    let verify_ssl = verify_ssl_enabled(settings, "verify_ssl");
     let (ca_bundle, _) = resolve_connector_http_options(settings);
     HttpClientConfig {
         verify_ssl,
@@ -118,15 +133,22 @@ pub(crate) fn configured_builtin_provider_ids(
 ) -> HashSet<String> {
     let mut configured = HashSet::new();
     let sp = build_splunk_connector(settings, secrets);
-    if !sp.base_url.trim().is_empty() && sp.has_auth() {
+    if !sp.base_url.trim().is_empty()
+        && sp.has_auth()
+        && is_connector_enabled("splunk", settings, secrets)
+    {
         configured.insert("splunk_es".to_string());
     }
     let s1 = build_s1_connector(settings, secrets);
-    if !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty() {
+    if !s1.base_url.trim().is_empty()
+        && !s1.api_token.trim().is_empty()
+        && is_connector_enabled("sentinelone", settings, secrets)
+    {
         configured.insert("sentinel_one".to_string());
     }
     let rf = build_rf_connector(settings, secrets);
-    if !rf.api_token.trim().is_empty() {
+    if !rf.api_token.trim().is_empty() && is_connector_enabled("recorded_future", settings, secrets)
+    {
         configured.insert("recorded_future".to_string());
     }
     let cp = build_checkpoint_email_connector(settings, secrets);

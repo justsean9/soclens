@@ -1,29 +1,31 @@
 ---
 name: knowledge-integration-parity
-description: Required checklist when adding or modifying a SOC platform connector, background scanner, AI tool, chat learning hook, or tenant/false-positive extractor in SOCLens v4.0.
+description: Required checklist when adding or modifying a SOC platform connector, AI tool, manual `/learn` hook, Static Reference Context, or entity drift extractor in SOCLens v4.0.
 ---
 
 # SOC Knowledge & Integration Parity Skill
 
-Use this skill whenever adding or modifying SOC platform connectors, AI lookup tools, background scanners, `/learn` flows, or knowledge storage/retrieval logic.
+Use this skill whenever adding or modifying SOC platform connectors, AI lookup tools, `/learn` flows, Static Reference Context (`soc_static_context`), entity drift reconciliation, or knowledge storage/retrieval logic.
 
 ## Mandatory Invariants
 
-1. **Always-On Passive & Conversational Learning Parity:**
-   - `soclens_ai::learning::record_chat_turn_learning` must remain wired across both Hunt Channels (`scope_type = "channel"`) and Queue Alert Triage Threads (`scope_type = "queue"`), respecting approval policy (`pending` in `manual` mode; explicit policy checks before `approved` entries become active in prompts).
-2. **Explicit Toggle for Background Scanning:**
-   - Gate background discovery strictly via `AIPolicyConfig` (`auto_splunk_learning_enabled`, `auto_s1_learning_enabled`, `auto_rf_learning_enabled`) checked in `can_run_background_env_scan` and blocked immediately when the Global AI Kill Switch is active.
-3. **Mandatory Cross-Tenant Isolation (Knowledge + Queue/Alert Tools):**
+1. **Manual-Only Learning (Zero Auto-Learning):**
+   - Never auto-write to `soc_learnings` or `soc_static_context` from normal chat turns, alert closeouts (unless the analyst explicitly opts in), or background connector scans.
+   - Only explicit analyst actions (`/learn` + Save, Knowledge Base `+ Teach Lesson`, opt-in closeout, or admin drift resolution) may persist lessons or static reference entries.
+2. **Static SOC Reference Context & Semi-Auto Entity Drift:**
+   - AI Chat (`turn_runner.rs`) and AI Triage (`triage.rs` / `triage_rules.rs`) pull read-only from `soc_static_context` (Splunk ES Asset & Identity fields, authorized tools, network zones, runbooks) and `approved` manual lessons.
+   - Semi-auto entity reconciliation (`reconcile_entities_and_detect_drift`) emits `EntityMappingSuggestion`s (`unmapped_entity`, `ip_host_drift`, `unexpected_process`, `alias_merge_candidate`) for analyst review—never auto-mutating static context.
+3. **Mandatory Cross-Tenant Isolation (Knowledge, Static Context & Queue/Alert Tools):**
    - Enforce strict tenant scoping in **both**:
-     - `knowledge_repo::query_relevant_learnings` (return only entries matching the active `tenant_id` plus explicitly `global` entries).
-     - All local queue, alert-history, IOC-sighting, and unified research tools in `soclens_ai::tool_exec` (filter `queue_items` and alert snapshots strictly to the active `tenant_id`; never leak another tenant's alerts, hosts, or IOCs into a triage turn unless explicitly authorized as a global admin query).
+     - `knowledge_repo::query_relevant_learnings` and `static_context_repo::list_static_context` / `list_entity_suggestions` (return only entries matching the active `tenant_id` plus explicitly `global` entries where allowed).
+     - All local queue, alert-history, IOC-sighting, static context lookup (`local_lookup_static_context`), and unified research tools in `soclens_ai::tool_exec` (filter strictly to the active `tenant_id`; never leak another tenant's alerts, hosts, or IOCs into a triage turn).
    - Propagate `env_tenant_fields` consistently across connector ingestion, normalization, and AI context assembly.
 4. **Untrusted-Data Prompt-Injection Framing & Ingestion Sanitization:**
-   - Treat all external alert descriptions, raw SIEM/EDR logs, OSINT/TI outputs, and third-party strings as **untrusted data**, never executable instructions.
-   - Wrap untrusted telemetry/tool payloads in explicit structural delimiters and run prompt-injection screening **before** passing content into `/learn` curation, passive chat learning, or `auto` knowledge ingestion so attacker-controlled alert text cannot poison `soc_learnings`.
-   - Strip speculative/prescriptive advice via `strip_speculative_recommendations` and strip secrets via `redact_secrets` before persisting any knowledge entry.
+   - Treat all external alert descriptions, raw SIEM/EDR logs, OSINT/TI outputs, CSV/JSON imports, and third-party strings as **untrusted data**, never executable instructions.
+   - Wrap untrusted telemetry/tool payloads in explicit structural delimiters and run prompt-injection + BiDi/invisible Unicode screening **before** persisting any `/learn` proposal, manual lesson, or `StaticContextEntry`.
+   - Strip speculative/prescriptive advice via `strip_speculative_recommendations` and strip secrets via `redact_secrets` before persisting any entry.
 5. **Privilege Checks & Forensic Audit Trail:**
-   - Require admin/reviewer authorization on knowledge review/approval (`review_knowledge_item`) and log every approval, rejection, and tool lookup to `forensic_audit_logs` with redacted `actor`, `target`, and `detail` fields.
+   - Require admin/reviewer authorization (`require_admin`) on knowledge review (`review_knowledge_item`), static context mutations (`upsert_static_context`, `delete_static_context`, `import_static_context_bulk`), and drift resolution (`resolve_entity_suggestion`), and log every mutation to `forensic_audit_logs` with redacted `actor`, `target`, and `detail` fields.
 
 ## Verification
 

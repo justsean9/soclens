@@ -13,6 +13,7 @@ pub const MAX_TOOL_ARGS_BYTES: usize = 65_536;
 pub struct ToolDefinition {
     pub name: &'static str,
     pub group: &'static str,
+    pub integration: Option<&'static str>,
     pub label: &'static str,
     pub description: &'static str,
 }
@@ -187,6 +188,35 @@ const GENERAL_MUTATING_VERB_TOKENS: &[&str] = &[
 
 pub fn list_readonly_tools() -> &'static [ToolDefinition] {
     READONLY_TOOL_CATALOG
+}
+
+pub fn tool_integration(name: &str) -> Option<&'static str> {
+    let trimmed = name.trim();
+    READONLY_TOOL_CATALOG
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(trimmed))
+        .and_then(|t| t.integration)
+}
+
+pub fn tools_for_integration(integration_id: &str) -> Vec<&'static ToolDefinition> {
+    let trimmed = integration_id.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    READONLY_TOOL_CATALOG
+        .iter()
+        .filter(|t| {
+            t.integration
+                .is_some_and(|id| id.eq_ignore_ascii_case(trimmed))
+        })
+        .collect()
+}
+
+pub fn core_builtin_tools() -> Vec<&'static ToolDefinition> {
+    READONLY_TOOL_CATALOG
+        .iter()
+        .filter(|t| t.integration.is_none())
+        .collect()
 }
 
 pub fn is_known_readonly_tool(name: &str) -> bool {
@@ -486,10 +516,32 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_contains_88_unique_readonly_tools() {
-        assert_eq!(READONLY_TOOL_CATALOG.len(), 88);
+    fn catalog_contains_90_unique_readonly_tools() {
+        assert_eq!(READONLY_TOOL_CATALOG.len(), 90);
         let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 88);
+        assert_eq!(names.len(), 90);
+        assert_eq!(core_builtin_tools().len(), 7);
+        let integration_owned: usize = READONLY_TOOL_CATALOG
+            .iter()
+            .filter(|t| t.integration.is_some())
+            .count();
+        assert_eq!(integration_owned, 83);
+        assert_eq!(tool_integration("sigma_convert_rule"), None);
+        assert_eq!(tool_integration("unified_research_target"), None);
+        assert_eq!(tool_integration("local_search_soc_knowledge"), None);
+        assert_eq!(tool_integration("splunk_search"), Some("splunk"));
+        assert_eq!(tool_integration("SPLUNK_ES_LIST_NOTABLES"), Some("splunk"));
+        assert_eq!(tool_integration("osint_lookup_ioc"), Some("osint"));
+        assert_eq!(tool_integration("rf_get_alert"), Some("recorded_future"));
+        assert_eq!(tool_integration("s1_list_threats"), Some("sentinelone"));
+        assert_eq!(tool_integration("grafana_loki_query"), Some("grafana"));
+        assert_eq!(tool_integration("sf_search_cases"), Some("salesforce"));
+        assert_eq!(tools_for_integration("splunk").len(), 11);
+        assert_eq!(tools_for_integration("grafana").len(), 10);
+        assert_eq!(tools_for_integration("salesforce").len(), 5);
+        assert_eq!(tools_for_integration("osint").len(), 2);
+        assert_eq!(tools_for_integration("recorded_future").len(), 10);
+        assert_eq!(tools_for_integration("sentinelone").len(), 7);
 
         assert!(is_known_readonly_tool("sigma_convert_rule"));
         assert!(is_known_readonly_tool("splunk_es_list_notables"));
@@ -578,7 +630,7 @@ mod tests {
     #[test]
     fn registry_fails_closed_on_unknown_case_variant_mutating_and_bad_args() {
         let reg = ReadOnlyToolRegistry::new();
-        assert_eq!(reg.len(), 88);
+        assert_eq!(reg.len(), 90);
         assert!(reg.authorize_tool("splunk_search").is_ok());
         assert!(reg.authorize_tool("grafana_loki_query").is_ok());
         assert!(reg.authorize_tool("grafana_promql_query").is_ok());

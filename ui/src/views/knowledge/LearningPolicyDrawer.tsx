@@ -53,13 +53,13 @@ export function LearningPolicyDrawer({
         <SheetHeader>
           <div className="flex items-center gap-2 pr-6">
             <SlidersHorizontal className="h-4 w-4 text-cyan-bright" />
-            <SheetTitle>Self-Learning Policy &amp; Prefix Budget</SheetTitle>
+            <SheetTitle>Knowledge &amp; Learning Policy</SheetTitle>
             <Badge variant={isAdmin ? "ok" : "secondary"} className="ml-auto text-[10px]">
               {isAdmin ? "Admin" : "Read-only"}
             </Badge>
           </div>
           <SheetDescription>
-            Governance controls for automated knowledge staging, connector discovery, and tenant field extraction.
+            Manual-only learning governance, prompt prefix budget, and tenant field isolation.
           </SheetDescription>
         </SheetHeader>
 
@@ -71,7 +71,7 @@ export function LearningPolicyDrawer({
             >
               <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
               <span>
-                Read-only view. Administrator privileges are required to modify self-learning mode, auto-learn connectors, or tenant fields.
+                Read-only view. Administrator privileges are required to modify tenant field extraction.
               </span>
             </div>
           )}
@@ -94,102 +94,15 @@ export function LearningPolicyDrawer({
             </p>
           </section>
 
-          <section className="space-y-1.5">
-            <label
-              htmlFor="kb-self-learning-mode"
-              className="block font-semibold text-bright"
-            >
-              Self-Learning Mode
-            </label>
-            <select
-              id="kb-self-learning-mode"
-              aria-label="Self-Learning Mode"
-              disabled={!isAdmin}
-              value={policy.learning_mode || "manual"}
-              onChange={(e) =>
-                void onUpdatePolicy({ ...policy, learning_mode: e.target.value })
-              }
-              className="h-8 w-full rounded border border-input bg-deep px-2.5 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="manual">manual (Stage Pending Review)</option>
-              <option value="auto">auto (Auto-Approve High-Confidence)</option>
-            </select>
-          </section>
-
-          <section className="space-y-2">
-            <div className="font-semibold text-bright">Auto-Learn Platform Connectors</div>
-            <div className="grid grid-cols-2 gap-2 rounded border border-border bg-card p-3">
-              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={policy.auto_splunk_learning_enabled}
-                  onChange={(e) =>
-                    void onUpdatePolicy({
-                      ...policy,
-                      auto_splunk_learning_enabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-Learn Splunk</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={policy.auto_s1_learning_enabled}
-                  onChange={(e) =>
-                    void onUpdatePolicy({
-                      ...policy,
-                      auto_s1_learning_enabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-Learn S1</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={policy.auto_rf_learning_enabled}
-                  onChange={(e) =>
-                    void onUpdatePolicy({
-                      ...policy,
-                      auto_rf_learning_enabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-Learn RF</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={Boolean(policy.auto_grafana_learning_enabled)}
-                  onChange={(e) =>
-                    void onUpdatePolicy({
-                      ...policy,
-                      auto_grafana_learning_enabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-Learn Grafana</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={Boolean(policy.auto_salesforce_learning_enabled)}
-                  onChange={(e) =>
-                    void onUpdatePolicy({
-                      ...policy,
-                      auto_salesforce_learning_enabled: e.target.checked,
-                    })
-                  }
-                />
-                <span>Auto-Learn Salesforce</span>
-              </label>
-            </div>
+          <section className="space-y-1.5 rounded border border-ok/30 bg-ok-bg/40 p-3">
+            <div className="font-semibold text-bright">Manual-Only Learning Active</div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Auto-learning from chats, alert closures, and background platform scans is disabled.
+              SOCLens AI reads directly from <strong>Static Reference Context</strong> (Splunk ES A&amp;I,
+              authorized tools, runbooks) and <strong>Manually Taught Lessons</strong> (via{" "}
+              <code>/learn</code>, <strong>+ Teach Lesson</strong>, or opt-in closeout). Semi-auto
+              entity extraction surfaces drift suggestions in Entity Map for analyst review.
+            </p>
           </section>
 
           <section className="space-y-1.5">

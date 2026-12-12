@@ -380,6 +380,31 @@ pub async fn list_queue_items(
     }
 }
 
+pub async fn list_all_queue_items(pool: &DbPool) -> Result<Vec<AlertQueueItem>, StorageError> {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                queue_select_cols!(),
+                " FROM queue_items ORDER BY occurred_at DESC"
+            ))
+            .fetch_all(sq)
+            .await?;
+            rows.iter().map(map_queue_row).collect()
+        }
+        DbPool::Postgres(pg) => {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                queue_select_cols!(),
+                " FROM queue_items ORDER BY occurred_at DESC"
+            ))
+            .fetch_all(pg)
+            .await?;
+            rows.iter().map(map_queue_row).collect()
+        }
+    }
+}
+
 pub async fn delete_demo_queue_items(
     pool: &DbPool,
     workspace_id: &str,

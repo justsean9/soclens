@@ -284,6 +284,10 @@ fn openai_request_body_omits_response_format_when_tools_active() {
 #[test]
 fn openai_tool_conversion_and_orchestrator_gating_respect_policy_and_kill_switch() {
     let mut params = sample_openai_turn_params("Investigate 198.51.100.10");
+    params
+        .settings
+        .custom_fields
+        .insert("grafana_enabled".into(), "true".into());
     let custom_cfg = ChatToolConfig {
         tools_enabled: true,
         mode: "custom".into(),

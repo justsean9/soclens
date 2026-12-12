@@ -468,40 +468,7 @@ pub fn merge_tenant_fields_into_policy(
             policy.env_tenant_fields.insert(0, field);
         }
     }
-    for (key, target) in [
-        (
-            "auto_checkpoint_email_learning_enabled",
-            &mut policy.auto_checkpoint_email_learning_enabled,
-        ),
-        (
-            "auto_knowbe4_learning_enabled",
-            &mut policy.auto_knowbe4_learning_enabled,
-        ),
-        (
-            "auto_servicenow_learning_enabled",
-            &mut policy.auto_servicenow_learning_enabled,
-        ),
-        (
-            "auto_xmatters_learning_enabled",
-            &mut policy.auto_xmatters_learning_enabled,
-        ),
-        (
-            "auto_slack_learning_enabled",
-            &mut policy.auto_slack_learning_enabled,
-        ),
-        (
-            "auto_grafana_learning_enabled",
-            &mut policy.auto_grafana_learning_enabled,
-        ),
-        (
-            "auto_salesforce_learning_enabled",
-            &mut policy.auto_salesforce_learning_enabled,
-        ),
-    ] {
-        if let Some(val) = lookup_ci(effective_values, key) {
-            *target = val.eq_ignore_ascii_case("true") || val == "1";
-        }
-    }
+    policy.normalize_manual_only();
 }
 
 pub(crate) fn is_non_vault_secret_source(
@@ -683,46 +650,6 @@ pub fn apply_effective_to_runtime_with_vault(
     }
 
     merge_tenant_fields_into_policy(&eff.values, policy);
-    for (key, target) in [
-        (
-            "auto_checkpoint_email_learning_enabled",
-            &mut policy.auto_checkpoint_email_learning_enabled,
-        ),
-        (
-            "auto_knowbe4_learning_enabled",
-            &mut policy.auto_knowbe4_learning_enabled,
-        ),
-        (
-            "auto_servicenow_learning_enabled",
-            &mut policy.auto_servicenow_learning_enabled,
-        ),
-        (
-            "auto_xmatters_learning_enabled",
-            &mut policy.auto_xmatters_learning_enabled,
-        ),
-        (
-            "auto_slack_learning_enabled",
-            &mut policy.auto_slack_learning_enabled,
-        ),
-        (
-            "auto_grafana_learning_enabled",
-            &mut policy.auto_grafana_learning_enabled,
-        ),
-        (
-            "auto_salesforce_learning_enabled",
-            &mut policy.auto_salesforce_learning_enabled,
-        ),
-    ] {
-        if eff.locked_keys.contains(key)
-            && eff
-                .values
-                .get(key)
-                .map(|v| v.trim().is_empty())
-                .unwrap_or(true)
-        {
-            *target = false;
-        }
-    }
     eff
 }
 
@@ -885,7 +812,7 @@ pub fn scrub_stale_pam_secrets_from_effective(
 
 pub(crate) use crate::secret_keys::scrub_pam_maps_for_effective;
 
-/// Re-hydrate all settings, secrets, policies, branding, and v3 data from storage + local store.
+/// Re-hydrate all settings, secrets, policies, and branding from storage + local store.
 pub async fn rehydrate_state_from_storage(
     state: &AppState,
     storage: &StorageEngine,

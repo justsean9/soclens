@@ -769,6 +769,7 @@ pub fn seed_soc_learnings() -> Vec<SocLearningEntry> {
             source: "triage".into(),
             tags: vec!["lsass".into(), "dc".into(), "fabrikam-eu".into()],
             created_at: at_minus_mins(1440),
+            ..SocLearningEntry::default()
         },
         SocLearningEntry {
             id: "kn_e2e_002".into(),
@@ -782,6 +783,7 @@ pub fn seed_soc_learnings() -> Vec<SocLearningEntry> {
             source: "chat".into(),
             tags: vec!["scanner".into(), "benign".into(), "contoso-prod".into()],
             created_at: at_minus_mins(2880),
+            ..SocLearningEntry::default()
         },
         SocLearningEntry {
             id: "kn_e2e_003".into(),
@@ -795,6 +797,7 @@ pub fn seed_soc_learnings() -> Vec<SocLearningEntry> {
             source: "triage".into(),
             tags: vec!["knowbe4".into(), "simulation".into(), "acme-corp".into()],
             created_at: at_minus_mins(4320),
+            ..SocLearningEntry::default()
         },
         SocLearningEntry {
             id: "kn_e2e_004".into(),
@@ -808,6 +811,7 @@ pub fn seed_soc_learnings() -> Vec<SocLearningEntry> {
             source: "admin".into(),
             tags: vec!["osint".into(), "privacy".into(), "global".into()],
             created_at: at_minus_mins(5760),
+            ..SocLearningEntry::default()
         },
         SocLearningEntry {
             id: "kn_e2e_005".into(),
@@ -821,6 +825,7 @@ pub fn seed_soc_learnings() -> Vec<SocLearningEntry> {
             source: "chat".into(),
             tags: vec!["grafana".into(), "auth".into(), "contoso-prod".into()],
             created_at: at_minus_mins(135),
+            ..SocLearningEntry::default()
         },
     ]
 }
@@ -948,7 +953,7 @@ pub fn seed_ai_policy() -> AIPolicyConfig {
     AIPolicyConfig {
         kill_switch_engaged: false,
         max_tool_steps: 8,
-        learning_mode: "review".into(),
+        learning_mode: "manual".into(),
         ..AIPolicyConfig::default()
     }
 }

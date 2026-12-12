@@ -140,7 +140,7 @@ function makeBootstrap(queueItems: AlertQueueItem[]) {
     channels: [{ id: "ch_general_hunt", workspace_id: "ws_default", slug: "general-hunt", name: "general-hunt", kind: "hunt_channel", is_shared: true, owner: "system", topic: "Ad-hoc threat hunting", unread_count: 0 }],
     queue_items: structuredClone(queueItems),
     identity: { analyst_id: "alice", display_name: "alice", source: "os_auto" },
-    policy: { kill_switch_engaged: false, max_tool_steps: 6, learning_mode: "manual", env_tenant_fields: ["tenant"], auto_splunk_learning_enabled: false, auto_s1_learning_enabled: false, auto_rf_learning_enabled: false, disabled_tools: [], max_identical_tool_calls: 2, max_same_tool_failures: 10 },
+    policy: { kill_switch_engaged: false, max_tool_steps: 6, learning_mode: "manual", env_tenant_fields: ["tenant"], disabled_tools: [], max_identical_tool_calls: 2, max_same_tool_failures: 10 },
     preferences: { minimize_to_tray: true, quit_on_close: false, desktop_notifications: true, timezone: "UTC", show_thinking: true, show_tools: true, show_matched_findings: true },
     branding: { app_title: "SOCLens", subtitle: "Native", logo_text: "SL", accent_color: "#5865f2", banner_text: "", banner_tone: "info" },
     settings: { splunk_base_url: "https://splunk.example.com:8089", splunk_verify_ssl: true, splunk_ca_bundle: "", s1_base_url: "https://s1.example.com", s1_verify_ssl: true, rf_base_url: "https://rf.example.com", llm_provider: "openai", llm_base_url: "https://openai.example.com/v1", llm_model: "gpt-4.1", copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "", pam_provider: "none", pam_url: "", pam_mount: "secret", custom_fields: {} },

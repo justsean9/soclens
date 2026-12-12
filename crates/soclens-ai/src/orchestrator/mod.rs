@@ -312,15 +312,17 @@ pub fn check_tool_allowed(
     if soclens_core::tools::is_forbidden_mutating_method(tool_name) {
         return Err(format!("Mutating method `{tool_name}` is forbidden."));
     }
-    let is_grafana = tool_name
-        .trim()
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("grafana_"));
-    if !params.policy.grafana_enabled && is_grafana {
+    if !soclens_core::tools::is_known_readonly_tool(tool_name) {
         return Err(format!(
-            "Grafana AI tools disabled by AI Policy (`grafana_enabled = false`); `{tool_name}` blocked."
+            "Tool `{tool_name}` is not in the read-only SOC tool allowlist."
         ));
     }
+    soclens_core::integrations::is_tool_integration_enabled(
+        tool_name,
+        &params.settings,
+        Some(&params.secrets),
+        &params.policy,
+    )?;
     if !params.enable_tools || !effective_cfg.tools_enabled {
         return Err(format!(
             "Ask-Only mode is enabled: tool `{tool_name}` execution was skipped."
@@ -460,6 +462,23 @@ pub fn resolve_effective_llm_request_with_tools(
     let tool_suffix = if !params.enable_tools || !effective_cfg.tools_enabled {
         "[Per-Chat Tool Mode: Ask-Only — tool execution is disabled for this turn. Do not emit function calls; respond in plain Markdown text.]".to_string()
     } else {
+        let available_tools_count = READONLY_TOOL_CATALOG
+            .iter()
+            .filter(|t| {
+                soclens_core::integrations::is_tool_integration_enabled(
+                    t.name,
+                    &params.settings,
+                    Some(&params.secrets),
+                    &params.policy,
+                )
+                .is_ok()
+                    && !params
+                        .policy
+                        .disabled_tools
+                        .iter()
+                        .any(|d| d.trim().eq_ignore_ascii_case(t.name))
+            })
+            .count();
         let active_tools: Vec<&str> = READONLY_TOOL_CATALOG
             .iter()
             .filter(|t| check_tool_allowed(t.name, params, effective_cfg).is_ok())
@@ -471,14 +490,14 @@ pub fn resolve_effective_llm_request_with_tools(
             format!(
                 "[Active Per-Chat Tools ({}/{}): {} — No native function declarations are attached; respond in plain Markdown text without emitting function calls.]",
                 active_tools.len(),
-                READONLY_TOOL_CATALOG.len(),
+                available_tools_count,
                 active_tools.join(", ")
             )
         } else {
             format!(
                 "[Active Per-Chat Tools ({}/{}): {} — Use ONLY the attached function declarations when live tool data is needed.]",
                 active_tools.len(),
-                READONLY_TOOL_CATALOG.len(),
+                available_tools_count,
                 active_tools.join(", ")
             )
         }

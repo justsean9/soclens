@@ -21,6 +21,7 @@ import type {
 } from "../../types";
 import { DangerZoneCard } from "./DangerZoneCard";
 import {
+  ALL_INTEGRATION_IDS,
   domainLabel,
   resolveIntegrationDescriptors,
   summarizeIntegration,
@@ -127,6 +128,7 @@ interface ConnectedServicesSummaryProps {
   healthCards: ConnectorHealthCard[];
   draft: Record<string, string>;
   isAdmin: boolean;
+  enabledIntegrations?: ReadonlySet<string>;
   onChangeDraft: (key: string, value: string) => void;
   onOpenIntegrationsHub?: () => void;
 }
@@ -136,20 +138,24 @@ export function ConnectedServicesSummary({
   healthCards,
   draft,
   isAdmin,
+  enabledIntegrations,
   onChangeDraft,
   onOpenIntegrationsHub,
 }: ConnectedServicesSummaryProps) {
   const descriptors = resolveIntegrationDescriptors(data.categories);
   const configuredServices = descriptors
-    .map((desc) => summarizeIntegration(desc, data.settings, healthCards))
-    .filter((s) => s.status !== "not_configured");
+    .map((desc) => summarizeIntegration(desc, data.settings, healthCards, enabledIntegrations))
+    .filter((s) => s.enabled);
 
   const unlockedWorkspaceOverrides = data.settings.filter(
     (item) =>
       item.scope === "workspace" &&
       !isSettingLocked(item) &&
       !item.privileged &&
-      !item.secret,
+      !item.secret &&
+      (!ALL_INTEGRATION_IDS.has(item.category) ||
+        !enabledIntegrations ||
+        enabledIntegrations.has(item.category)),
   );
 
   return (

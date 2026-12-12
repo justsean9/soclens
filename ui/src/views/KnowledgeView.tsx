@@ -1,25 +1,46 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronRight,
+  Building2,
+  Database,
   Download,
+  Library,
+  Network,
   Plus,
-  Radar,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
-import type { DiscoveredTenant, KnowledgeViewProps, SocLearningEntry } from "../types";
+import type {
+  DiscoveredTenant,
+  EntityMappingSuggestion,
+  KnowledgeConsolidationReport,
+  KnowledgeViewProps,
+  SocEntity,
+  SocLearningEntry,
+  StaticContextEntry,
+} from "../types";
+import { EntityMapTab } from "./knowledge/EntityMapTab";
 import { KnowledgeInspector } from "./knowledge/KnowledgeInspector";
 import { LearningPolicyDrawer } from "./knowledge/LearningPolicyDrawer";
+import { StaticContextTab } from "./knowledge/StaticContextTab";
 import { TeachLessonModal } from "./knowledge/TeachLessonModal";
-import { formatEntryCount } from "./knowledge/knowledgeUtils";
+import { TenantOverviewTab } from "./knowledge/TenantOverviewTab";
+import {
+  computePerTenantPrefixChars,
+  formatCategoryLabel,
+  formatEntryCount,
+  formatSourceLabel,
+} from "./knowledge/knowledgeUtils";
+
+type KbTab = "static" | "library" | "entities" | "tenants";
 
 export function KnowledgeView({
   policy,
@@ -29,14 +50,23 @@ export function KnowledgeView({
   onUpdatePolicy,
   onRefreshBootstrap,
   onStatus,
+  onOpenAlert,
+  onPivotToOsint,
   onUseInThreatHunt,
 }: KnowledgeViewProps) {
+  const [activeTab, setActiveTab] = useState<KbTab>("library");
   const [entries, setEntries] = useState<SocLearningEntry[]>([]);
+  const [staticEntries, setStaticEntries] = useState<StaticContextEntry[]>([]);
+  const [suggestions, setSuggestions] = useState<EntityMappingSuggestion[]>([]);
+  const [entities, setEntities] = useState<SocEntity[]>([]);
   const [discoveredTenants, setDiscoveredTenants] = useState<DiscoveredTenant[]>(
     initialDiscoveredTenants,
   );
   const [loading, setLoading] = useState(true);
-  const [scanning, setScanning] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
+  const [rebuildingMap, setRebuildingMap] = useState(false);
+  const [consolidationBanner, setConsolidationBanner] =
+    useState<KnowledgeConsolidationReport | null>(null);
   const [loadError, setLoadError] = useState("");
   const [statusChip, setStatusChip] = useState<"all" | "pending" | "approved" | "rejected">("all");
   const [tenantFilter, setTenantFilter] = useState("__all__");
@@ -44,9 +74,15 @@ export function KnowledgeView({
   const [sourceFilter, setSourceFilter] = useState("__all__");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [overviewExpanded, setOverviewExpanded] = useState(false);
+  const [selectedEntityId, setSelectedEntityId] = useState("");
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
   const [teachOpen, setTeachOpen] = useState(false);
+  const [teachPrefill, setTeachPrefill] = useState<{
+    tenant?: string;
+    category?: string;
+    title?: string;
+    lesson?: string;
+  }>({});
   const [batchApproving, setBatchApproving] = useState(false);
 
   useEffect(() => {
@@ -59,11 +95,17 @@ export function KnowledgeView({
     setLoading(true);
     setLoadError("");
     try {
-      const [items, tenants] = await Promise.all([
+      const [items, tenants, mappedEntities, scList, sugList] = await Promise.all([
         soclensApi.listKnowledge(undefined, undefined),
         soclensApi.listDiscoveredTenants().catch(() => null),
+        soclensApi.listKnowledgeEntities(undefined, undefined, undefined, 250).catch(() => []),
+        soclensApi.listStaticContext({ limit: 300 }).catch(() => []),
+        soclensApi.listEntitySuggestions({ status: "open", limit: 200 }).catch(() => []),
       ]);
       setEntries(Array.isArray(items) ? items : []);
+      setEntities(Array.isArray(mappedEntities) ? mappedEntities : []);
+      setStaticEntries(Array.isArray(scList) ? scList : []);
+      setSuggestions(Array.isArray(sugList) ? sugList : []);
       if (Array.isArray(tenants)) {
         setDiscoveredTenants(tenants);
       }
@@ -76,31 +118,41 @@ export function KnowledgeView({
     }
   }
 
-  async function handleRunDiscovery() {
-    setScanning(true);
-    try {
-      const res = await soclensApi.runKnowledgeDiscovery();
-      await refresh();
-      await onRefreshBootstrap();
-      if (res && typeof res === "object" && "tenants_discovered" in res) {
-        const errs = (res.sources ?? [])
-          .filter((s) => !s.ok)
-          .map((s) => `${s.source}: ${s.error || "failed"}`);
-        const base = `Platform scan discovered ${res.tenants_discovered} tenant(s) and staged ${res.learnings_staged} learning(s).`;
-        onStatus(errs.length > 0 ? `${base} Warnings: ${errs.join(" | ")}` : base);
-      } else {
-        onStatus("Knowledge platform discovery completed.");
-      }
-    } catch (err) {
-      onStatus(`Knowledge discovery failed: ${String(err)}`);
-    } finally {
-      setScanning(false);
-    }
-  }
-
   useEffect(() => {
     void refresh();
   }, []);
+
+  async function handleConsolidateNoise() {
+    setConsolidating(true);
+    try {
+      const report = await soclensApi.consolidateKnowledgeBase();
+      setConsolidationBanner(report);
+      await refresh();
+      await onRefreshBootstrap();
+      onStatus(
+        `Cleaned ${report.noise_pruned} noisy item(s) and merged ${report.duplicates_merged} duplicate(s).`,
+      );
+    } catch (err) {
+      onStatus(`Knowledge consolidation failed: ${String(err)}`);
+    } finally {
+      setConsolidating(false);
+    }
+  }
+
+  async function handleRebuildEntityMap() {
+    setRebuildingMap(true);
+    try {
+      const rep = await soclensApi.rebuildKnowledgeEntityMap();
+      await refresh();
+      onStatus(
+        `Rebuilt entity map: ${rep.entities_upserted} entities and ${rep.edges_upserted} relationships from ${rep.alerts_scanned} alerts & ${rep.learnings_scanned} rules.`,
+      );
+    } catch (err) {
+      onStatus(`Rebuild entity map failed: ${String(err)}`);
+    } finally {
+      setRebuildingMap(false);
+    }
+  }
 
   async function handleReview(id: string, status: "approved" | "rejected") {
     try {
@@ -113,6 +165,18 @@ export function KnowledgeView({
     }
   }
 
+  async function handleDeleteEntry(id: string) {
+    try {
+      await soclensApi.deleteKnowledgeEntry(id);
+      if (selectedId === id) setSelectedId("");
+      await refresh();
+      await onRefreshBootstrap();
+      onStatus("Knowledge entry deleted.");
+    } catch (err) {
+      onStatus(`Failed to delete knowledge entry: ${String(err)}`);
+    }
+  }
+
   async function handleUpdateLesson(args: {
     id: string;
     category: string;
@@ -120,21 +184,16 @@ export function KnowledgeView({
     lesson: string;
     tags: string[];
   }) {
-    const prev = entries.find((e) => e.id === args.id);
     const updated = await soclensApi.updateKnowledgeEntry(args);
-    setEntries((cur) => cur.map((item) => (item.id === updated.id ? updated : item)));
     await refresh();
     await onRefreshBootstrap();
-    if (prev?.status === "approved" && updated.status === "pending") {
-      onStatus(`Updated lesson (re-staged for admin review): ${updated.title}`);
-    } else {
-      onStatus(`Updated knowledge lesson: ${updated.title}`);
-    }
+    setSelectedId(updated.id);
+    onStatus(`Updated knowledge lesson: ${updated.title}`);
   }
 
-  async function handleApproveAllPending() {
-    const pendingItems = entries.filter((e) => e.status === "pending");
-    if (pendingItems.length === 0) return;
+  async function handleBatchApprovePending() {
+    const pendingItems = filtered.filter((e) => e.status === "pending");
+    if (!isAdmin || pendingItems.length === 0) return;
     setBatchApproving(true);
     try {
       for (const item of pendingItems) {
@@ -144,83 +203,26 @@ export function KnowledgeView({
       await onRefreshBootstrap();
       onStatus(`Approved ${pendingItems.length} pending knowledge item(s).`);
     } catch (err) {
-      onStatus(`Batch approve failed: ${String(err)}`);
+      onStatus(`Batch approval failed: ${String(err)}`);
     } finally {
       setBatchApproving(false);
     }
   }
 
-  const stats = useMemo(() => {
-    let approved = 0;
-    let pending = 0;
-    let rejected = 0;
-    let globalCount = 0;
-    let mappedCount = 0;
-    let prefixChars = 0;
-    const byTenant = new Map<
-      string,
-      { approved: number; pending: number; total: number; source?: string; tenantField?: string }
-    >();
-
+  const tenantOptions = useMemo(() => {
+    const set = new Set<string>(entries.map((e) => e.tenant_id).filter(Boolean));
     for (const dt of discoveredTenants) {
-      const tid = (dt.tenant_id || "").trim();
-      if (!tid || tid.toLowerCase() === "global") continue;
-      if (!byTenant.has(tid)) {
-        byTenant.set(tid, {
-          approved: 0,
-          pending: 0,
-          total: 0,
-          source: dt.source,
-          tenantField: dt.tenant_field,
-        });
-      }
+      if (dt.tenant_id) set.add(dt.tenant_id);
     }
-
-    for (const e of entries) {
-      if (e.status === "approved") {
-        approved += 1;
-        prefixChars += e.title.length + e.lesson.length + 12;
-      } else if (e.status === "pending") {
-        pending += 1;
-      } else if (e.status === "rejected") {
-        rejected += 1;
-      }
-
-      const tid = (e.tenant_id || "").trim();
-      if (!tid || tid.toLowerCase() === "global" || e.tenant_scope === "global") {
-        globalCount += 1;
-        mappedCount += 1;
-      } else {
-        mappedCount += 1;
-        const cur = byTenant.get(tid) ?? { approved: 0, pending: 0, total: 0 };
-        cur.total += 1;
-        if (e.status === "approved") cur.approved += 1;
-        if (e.status === "pending") cur.pending += 1;
-        byTenant.set(tid, cur);
-      }
-    }
-
-    const tenantCards = Array.from(byTenant.entries())
-      .map(([tenantId, counts]) => ({ tenantId, ...counts }))
-      .sort((a, b) => b.total - a.total || a.tenantId.localeCompare(b.tenantId));
-
-    const mappedPct = entries.length > 0 ? Math.round((mappedCount / entries.length) * 100) : 100;
-    return {
-      approved,
-      pending,
-      rejected,
-      globalCount,
-      mappedPct,
-      prefixChars: Math.min(2500, prefixChars),
-      tenantCards,
-    };
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [entries, discoveredTenants]);
 
-  const categories = useMemo(
+  const categoryOptions = useMemo(
     () => Array.from(new Set(entries.map((e) => e.category).filter(Boolean))).sort(),
     [entries],
   );
-  const sources = useMemo(
+
+  const sourceOptions = useMemo(
     () => Array.from(new Set(entries.map((e) => e.source).filter(Boolean))).sort(),
     [entries],
   );
@@ -229,446 +231,438 @@ export function KnowledgeView({
     const q = searchQuery.trim().toLowerCase();
     return entries.filter((e) => {
       if (statusChip !== "all" && e.status !== statusChip) return false;
-      if (tenantFilter === "__global__") {
-        if (e.tenant_scope !== "global" && e.tenant_id.toLowerCase() !== "global") return false;
-      } else if (tenantFilter !== "__all__" && e.tenant_id !== tenantFilter) {
-        return false;
-      }
+      if (tenantFilter !== "__all__" && e.tenant_id !== tenantFilter) return false;
       if (categoryFilter !== "__all__" && e.category !== categoryFilter) return false;
       if (sourceFilter !== "__all__" && e.source !== sourceFilter) return false;
-      if (q) {
-        return (
-          e.title.toLowerCase().includes(q) ||
-          e.lesson.toLowerCase().includes(q) ||
-          e.tenant_id.toLowerCase().includes(q) ||
-          e.tags.some((t) => t.toLowerCase().includes(q))
-        );
-      }
-      return true;
+      if (!q) return true;
+      return (
+        e.title.toLowerCase().includes(q) ||
+        e.lesson.toLowerCase().includes(q) ||
+        e.tenant_id.toLowerCase().includes(q) ||
+        e.tags.some((t) => t.toLowerCase().includes(q)) ||
+        (e.linked_entities ?? []).some((ent) => ent.toLowerCase().includes(q))
+      );
     });
   }, [entries, statusChip, tenantFilter, categoryFilter, sourceFilter, searchQuery]);
 
-  const selectedEntry = filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null;
-  const prefixPct = Math.min(100, Math.round((stats.prefixChars / 2500) * 100));
-  const modeLabel = (policy.learning_mode || "manual") === "auto" ? "Auto" : "Manual";
+  const selectedEntry = useMemo(
+    () => filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null,
+    [filtered, selectedId],
+  );
+
+  const counts = useMemo(
+    () => ({
+      all: entries.length,
+      pending: entries.filter((e) => e.status === "pending").length,
+      approved: entries.filter((e) => e.status === "approved").length,
+      rejected: entries.filter((e) => e.status === "rejected").length,
+    }),
+    [entries],
+  );
+
+  const prefixChars = useMemo(
+    () => computePerTenantPrefixChars(entries, tenantFilter),
+    [entries, tenantFilter],
+  );
+
+  const filteredPendingCount = useMemo(
+    () => filtered.filter((e) => e.status === "pending").length,
+    [filtered],
+  );
 
   function handleExportJson() {
-    const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
+    const payload = {
+      exported_at: new Date().toISOString(),
+      count: filtered.length,
+      entries: filtered,
+      entities,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "soclens_knowledge.json";
+    a.download = `soclens-knowledge-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    onStatus(`Exported ${filtered.length} knowledge item(s).`);
+  }
+
+  function jumpToEntityByName(name: string) {
+    const match = entities.find(
+      (e) =>
+        e.canonical_name.toLowerCase() === name.toLowerCase() ||
+        e.aliases.some((a) => a.toLowerCase() === name.toLowerCase()),
+    );
+    if (match) {
+      setSelectedEntityId(match.entity_id);
+    }
+    setActiveTab("entities");
   }
 
   return (
-    <div data-testid="knowledge-view" className="flex h-full min-h-0 flex-col bg-background">
-      {/* Compact Single-Row Governance Header */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <strong className="text-xs text-bright">SOC Institutional Knowledge</strong>
-          <Badge
-            variant={stats.approved > 0 ? "ok" : "secondary"}
-            className="font-mono text-[10px]"
-          >
-            {stats.approved} active
-          </Badge>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => setPolicyDrawerOpen(true)}
-            aria-label="Learning Policy"
-            title={
-              isAdmin
-                ? "Configure self-learning mode, auto-learn connectors, tenant fields, and prefix budget"
-                : "View self-learning policy and prefix budget (read-only)"
-            }
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            Policy: {modeLabel} · {prefixPct}% prefix
-          </Button>
+    <div className="flex h-full min-h-0 flex-col gap-3 p-4" data-testid="knowledge-view">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-bold text-bright">Unified SOC Knowledge Base</h2>
+          <p className="text-xs text-muted-foreground">
+            Institutional baselines, semantic entity graph, and per-tenant environment intelligence.
+          </p>
         </div>
-
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="xs"
-            variant="default"
-            className="sl-btn-primary sl-win98-btn"
-            onClick={() => setTeachOpen(true)}
-          >
-            <Plus className="h-3 w-3" />
-            Teach / New Lesson
-          </Button>
           <Button
             size="xs"
             variant="ok"
-            className="sl-win98-btn"
-            disabled={stats.pending === 0 || batchApproving || !isAdmin}
-            title={isAdmin ? undefined : "Administrator role required to approve pending lessons"}
-            onClick={() => void handleApproveAllPending()}
-          >
-            Approve Pending ({stats.pending})
-          </Button>
-          <Button
-            size="xs"
-            variant="cyan"
-            className="sl-win98-btn"
-            disabled={scanning}
-            onClick={() => void handleRunDiscovery()}
-            title="Discover tenants and stage baselines from configured Splunk, SentinelOne, RF, and Grafana connectors"
-          >
-            <Radar className={scanning ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-            {scanning ? "Scanning..." : "Scan Platforms"}
-          </Button>
-          <Button size="xs" variant="outline" className="sl-win98-btn" onClick={handleExportJson}>
-            <Download className="h-3 w-3" />
-            Export JSON
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            className="sl-win98-btn"
-            onClick={() => void refresh()}
-            title="Reload SOC Knowledge entries from storage"
-          >
-            <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-            Refresh
-          </Button>
-        </div>
-      </div>
-
-      {/* Compact Single-Row Per-Tenant Summary Strip (collapsed by default) */}
-      <div className="shrink-0 border-b border-border bg-header px-3.5 py-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-            <strong className="text-xs text-bright">Per-Tenant Knowledge Overview</strong>
-            <Badge variant="cyan">Tenants: {stats.tenantCards.length}</Badge>
-            <Badge variant="meta">Total: {entries.length}</Badge>
-            <Badge variant="ok">Mapped: {stats.mappedPct}%</Badge>
-            <Badge variant="meta">Global: {stats.globalCount}</Badge>
-            <Badge variant={stats.pending > 0 ? "warn" : "meta"}>
-              Pending: {stats.pending}
-            </Badge>
-          </div>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-expanded={overviewExpanded}
-            onClick={() => setOverviewExpanded((v) => !v)}
-          >
-            {overviewExpanded ? (
-              <>
-                <ChevronDown className="h-3 w-3" />
-                Collapse
-              </>
-            ) : (
-              <>
-                <ChevronRight className="h-3 w-3" />
-                Expand
-              </>
-            )}
-          </Button>
-        </div>
-
-        {overviewExpanded && (
-          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-            <button
-              type="button"
-              onClick={() => setTenantFilter("__all__")}
-              className={cn(
-                "sl-card rounded border p-2 text-left transition-colors",
-                tenantFilter === "__all__"
-                  ? "border-accent-brand bg-accent-active"
-                  : "border-border/60 bg-card hover:border-border-strong/70",
-              )}
-            >
-              <div className="flex items-center justify-between text-[11px] font-bold text-bright">
-                <span>All Knowledge</span>
-                <span
-                  className={cn(
-                    "font-mono text-[10px]",
-                    stats.approved > 0 ? "text-ok-bright" : "text-muted-foreground",
-                  )}
-                >
-                  {stats.approved} active
-                </span>
-              </div>
-              <div className="mt-0.5 text-[10px] text-dim">All tenants + global</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTenantFilter("__global__")}
-              className={cn(
-                "sl-card rounded border p-2 text-left transition-colors",
-                tenantFilter === "__global__"
-                  ? "border-accent-brand bg-accent-active"
-                  : "border-border/60 bg-card hover:border-border-strong/70",
-              )}
-            >
-              <div className="flex items-center justify-between text-[11px] font-bold text-bright">
-                <span>Global / Shared</span>
-                <span className="font-mono text-[10px] text-cyan-bright">
-                  {formatEntryCount(stats.globalCount)}
-                </span>
-              </div>
-              <div className="mt-0.5 text-[10px] text-dim">Cross-tenant playbooks</div>
-            </button>
-
-            {stats.tenantCards.map((tc) => (
-              <button
-                key={tc.tenantId}
-                type="button"
-                onClick={() => setTenantFilter(tc.tenantId)}
-                className={cn(
-                  "sl-card rounded border p-2 text-left transition-colors",
-                  tenantFilter === tc.tenantId
-                    ? "border-accent-brand bg-accent-active"
-                    : "border-border/60 bg-card hover:border-border-strong/70",
-                )}
-              >
-                <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-bright">
-                  <span className="truncate">{tc.tenantId}</span>
-                  <span
-                    className={cn(
-                      "shrink-0 font-mono text-[10px]",
-                      tc.approved > 0 ? "text-ok-bright" : "text-muted-foreground",
-                    )}
-                  >
-                    {tc.approved} active
-                  </span>
-                </div>
-                <div className="mt-0.5 truncate text-[10px] text-dim">
-                  {formatEntryCount(tc.total)}
-                  {tc.pending > 0 ? ` • ${tc.pending} pending` : ""}
-                  {tc.source ? ` • ${tc.source}` : ""}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Compact Filter Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              ["all", `All (${entries.length})`],
-              ["pending", `Pending (${stats.pending})`],
-              ["approved", `Approved (${stats.approved})`],
-              ["rejected", `Rejected (${stats.rejected})`],
-            ] as const
-          ).map(([id, label]) => (
-            <Button
-              key={id}
-              size="xs"
-              variant={statusChip === id ? "default" : "outline"}
-              className="rounded-full"
-              onClick={() => setStatusChip(id)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search title, body, tags, tenant..."
-            className="h-7 w-52 text-[11px]"
-          />
-          <select
-            aria-label="Filter Category"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground"
-          >
-            <option value="__all__">Category: All ({categories.length})</option>
-            {categories.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter Source"
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value)}
-            className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground"
-          >
-            <option value="__all__">Source: All ({sources.length})</option>
-            {sources.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter Tenant"
-            value={tenantFilter}
-            onChange={(e) => setTenantFilter(e.target.value)}
-            className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground"
-          >
-            <option value="__all__">Tenant: All</option>
-            <option value="__global__">Global / Shared</option>
-            {stats.tenantCards.map((tc) => (
-              <option key={tc.tenantId} value={tc.tenantId}>
-                {tc.tenantId}
-              </option>
-            ))}
-          </select>
-          <Button
-            size="xs"
-            variant="ghost"
             onClick={() => {
-              setStatusChip("all");
-              setTenantFilter("__all__");
-              setCategoryFilter("__all__");
-              setSourceFilter("__all__");
-              setSearchQuery("");
+              setTeachPrefill({});
+              setTeachOpen(true);
             }}
           >
-            <RotateCcw className="h-3 w-3" />
-            Reset
+            <Plus className="h-3.5 w-3.5" />
+            Teach / New Lesson
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => setPolicyDrawerOpen(true)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Learning Policy
+          </Button>
+          {isAdmin && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={consolidating}
+              onClick={() => void handleConsolidateNoise()}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {consolidating ? "Cleaning..." : "Clean Noise & Deduplicate"}
+            </Button>
+          )}
+          {isAdmin && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={rebuildingMap}
+              onClick={() => void handleRebuildEntityMap()}
+            >
+              <Network className="h-3.5 w-3.5" />
+              {rebuildingMap ? "Rebuilding..." : "Rebuild Entity Map"}
+            </Button>
+          )}
+          <Button size="xs" variant="outline" onClick={handleExportJson} disabled={filtered.length === 0}>
+            <Download className="h-3.5 w-3.5" />
+            Export
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            title="Reload SOC Knowledge entries from storage"
+            onClick={() => void refresh()}
+            disabled={loading}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
           </Button>
         </div>
       </div>
 
-      {/* Split Pane */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-border">
-          <div className="flex items-center justify-between border-b border-border bg-header px-3.5 py-1.5">
-            <div className="flex items-center gap-2">
-              <strong className="text-xs text-bright">Knowledge Entries</strong>
-              <Badge variant="meta" className="font-mono text-[10px]">
-                {filtered.length} visible
-              </Badge>
-            </div>
-            <span className="text-[11px] text-dim">Select an entry to inspect, edit, or simulate</span>
-          </div>
+      {consolidationBanner && (
+        <div
+          role="status"
+          data-testid="consolidation-banner"
+          className="flex items-center justify-between gap-2 rounded border border-ok/45 bg-ok-bg px-3 py-1.5 text-xs text-bright"
+        >
+          <span>
+            Knowledge Base cleaned: pruned <strong>{consolidationBanner.noise_pruned}</strong> noisy
+            item(s), merged <strong>{consolidationBanner.duplicates_merged}</strong> duplicate(s) —{" "}
+            <strong>{consolidationBanner.remaining_entries}</strong> high-signal rule(s) active.
+          </span>
+          <Button size="xs" variant="ghost" onClick={() => setConsolidationBanner(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
 
-          <div className="sl-scroll-thin min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-background p-2.5">
-            {loadError && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright"
-              >
-                <span>Failed to load SOC knowledge: {loadError}</span>
-                <Button size="xs" variant="outline" onClick={() => void refresh()}>
-                  Retry
-                </Button>
-              </div>
-            )}
-            {loading && entries.length === 0 ? (
-              <div className="text-xs text-muted-foreground">Loading SOC knowledge entries...</div>
-            ) : filtered.length === 0 ? (
-              <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                No knowledge entries match this filter.
-              </div>
-            ) : (
-              filtered.map((item) => {
-                const active = selectedEntry?.id === item.id;
-                return (
-                  <Card
-                    key={item.id}
-                    onClick={() => setSelectedId(item.id)}
-                    className={cn(
-                      "sl-card cursor-pointer space-y-1 px-3 py-2 transition-colors",
-                      active
-                        ? "border-accent-brand bg-accent-active"
-                        : "border-border/60 bg-card hover:border-border-strong/70",
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="meta" className="font-mono text-[10px]">
-                            {item.category}
-                          </Badge>
-                          <Badge variant="meta" className="font-mono text-[10px]">
-                            {item.tenant_id || "global"}
-                          </Badge>
-                          <strong className="truncate text-xs text-bright">{item.title}</strong>
-                        </div>
-                        <p className="line-clamp-1 text-xs text-foreground">{item.lesson}</p>
-                      </div>
-                      <Badge
-                        variant={
-                          item.status === "approved"
-                            ? "ok"
-                            : item.status === "rejected"
-                              ? "destructive"
-                              : "warn"
-                        }
-                      >
-                        {item.status}
-                      </Badge>
-                    </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as KbTab)}
+        className="flex min-h-0 flex-1 flex-col gap-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="static" className="gap-1.5">
+              <Database className="h-3.5 w-3.5" />
+              Static Reference ({staticEntries.length})
+            </TabsTrigger>
+            <TabsTrigger value="library" className="gap-1.5">
+              <Library className="h-3.5 w-3.5" />
+              AI Lessons ({entries.length})
+            </TabsTrigger>
+            <TabsTrigger value="entities" className="gap-1.5">
+              <Network className="h-3.5 w-3.5" />
+              Entity Map &amp; Exposure ({entities.length})
+              {suggestions.length > 0 && (
+                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[10px]">
+                  {suggestions.length}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="tenants" className="gap-1.5">
+              <Building2 className="h-3.5 w-3.5" />
+              Tenant Overview ({tenantOptions.length})
+            </TabsTrigger>
+          </TabsList>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="text-[10.5px] text-dim">{item.source}</span>
-                        {item.tags.map((tag) => (
-                          <Badge key={tag} variant="subtle" className="font-mono text-[9.5px]">
-                            {tag}
-                          </Badge>
-                        ))}
-                      </div>
-                      {item.status === "pending" && (
-                        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                          <Button
-                            variant="ok"
-                            size="xs"
-                            disabled={!isAdmin}
-                            title={isAdmin ? undefined : "Administrator role required to approve"}
-                            onClick={() => void handleReview(item.id, "approved")}
-                          >
-                            Approve
-                          </Button>
-                          <Button
-                            variant="destructive"
-                            size="xs"
-                            disabled={!isAdmin}
-                            title={isAdmin ? undefined : "Administrator role required to reject"}
-                            onClick={() => void handleReview(item.id, "rejected")}
-                          >
-                            Reject
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </Card>
-                );
-              })
-            )}
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span>{counts.approved} approved</span>
+            <span>·</span>
+            <span>{counts.pending} pending</span>
+            <span>·</span>
+            <span className="font-mono">{prefixChars}/2,500 chars</span>
           </div>
         </div>
 
-        <div className="w-[44%] min-w-[380px] max-w-[600px] shrink-0">
-          <KnowledgeInspector
-            selectedEntry={selectedEntry}
-            allEntries={entries}
-            discoveredTenants={discoveredTenants}
-            policy={policy}
-            isAdmin={isAdmin}
-            timezone={timezone}
-            onReview={handleReview}
-            onUpdateLesson={handleUpdateLesson}
-            onFilterTenant={(tid) => setTenantFilter(tid)}
-            onUseInThreatHunt={onUseInThreatHunt}
+        <TabsContent value="static" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
+          <StaticContextTab
+            entries={staticEntries}
+            tenants={tenantOptions}
+            activeTenant={tenantFilter === "__all__" ? "all" : tenantFilter}
+            onRefresh={async () => {
+              await refresh();
+              await onRefreshBootstrap();
+            }}
+            onStatus={(msg) => onStatus(msg)}
           />
-        </div>
-      </div>
+        </TabsContent>
+
+        <TabsContent value="library" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 data-[state=inactive]:hidden">
+          {/* Filter Bar */}
+          <Card className="flex flex-wrap items-center gap-2 p-2.5">
+            {(["all", "pending", "approved", "rejected"] as const).map((chip) => (
+              <Button
+                key={chip}
+                size="xs"
+                variant={statusChip === chip ? "default" : "outline"}
+                onClick={() => setStatusChip(chip)}
+                className="capitalize"
+              >
+                {chip} ({counts[chip]})
+              </Button>
+            ))}
+            <Input
+              aria-label="Search knowledge"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search rules, entities, IPs, hosts..."
+              className="h-7 w-52 text-xs"
+            />
+            <select
+              aria-label="Filter by tenant"
+              value={tenantFilter}
+              onChange={(e) => setTenantFilter(e.target.value)}
+              className="h-7 rounded border border-input bg-deep px-2 text-xs text-foreground"
+            >
+              <option value="__all__">All tenants</option>
+              {tenantOptions.map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="h-7 rounded border border-input bg-deep px-2 text-xs text-foreground"
+            >
+              <option value="__all__">All categories</option>
+              {categoryOptions.map((c) => (
+                <option key={c} value={c}>{formatCategoryLabel(c)}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by source"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="h-7 rounded border border-input bg-deep px-2 text-xs text-foreground"
+            >
+              <option value="__all__">All sources</option>
+              {sourceOptions.map((s) => (
+                <option key={s} value={s}>{formatSourceLabel(s)}</option>
+              ))}
+            </select>
+            {isAdmin && filteredPendingCount > 0 && (
+              <Button
+                size="xs"
+                variant="ok"
+                disabled={batchApproving}
+                onClick={() => void handleBatchApprovePending()}
+              >
+                {batchApproving ? "Approving..." : `Batch Approve Pending (${filteredPendingCount})`}
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setStatusChip("all");
+                setTenantFilter("__all__");
+                setCategoryFilter("__all__");
+                setSourceFilter("__all__");
+                setSearchQuery("");
+              }}
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset Filters
+            </Button>
+          </Card>
+
+          {loadError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright">
+              {loadError}
+            </div>
+          )}
+
+          {/* Split Master-Detail */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[360px_minmax(0,1fr)]">
+            <Card className="flex min-h-0 flex-col overflow-hidden p-2.5">
+              <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                <span>Showing {formatEntryCount(filtered.length)}</span>
+              </div>
+              <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+                {filtered.map((entry) => {
+                  const active = selectedEntry?.id === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedId(entry.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedId(entry.id);
+                        }
+                      }}
+                      className={cn(
+                        "w-full cursor-pointer rounded-md border p-2.5 text-left transition",
+                        active ? "border-accent bg-accent/10" : "border-border/70 bg-card hover:border-border-strong",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[9.5px]">
+                          {entry.status}
+                        </Badge>
+                        <span className="truncate font-mono text-[10px] text-cyan-bright">{entry.tenant_id}</span>
+                      </div>
+                      <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
+                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{entry.lesson}</div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-dim">
+                        <span>{formatCategoryLabel(entry.category)}</span>
+                        <span>·</span>
+                        <span>{formatSourceLabel(entry.source)}</span>
+                        {(entry.use_count ?? 0) > 0 && <span>· {entry.use_count}x used</span>}
+                        {entry.status === "pending" && (
+                          <span className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <Button
+                              size="xs"
+                              variant="ok"
+                              disabled={!isAdmin}
+                              title={isAdmin ? undefined : "Administrator role required"}
+                              onClick={() => void handleReview(entry.id, "approved")}
+                              className="h-5 px-1.5 text-[10px]"
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="destructive"
+                              disabled={!isAdmin}
+                              title={isAdmin ? undefined : "Administrator role required"}
+                              onClick={() => void handleReview(entry.id, "rejected")}
+                              className="h-5 px-1.5 text-[10px]"
+                            >
+                              Reject
+                            </Button>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+
+            <Card className="min-h-0 overflow-hidden">
+              <KnowledgeInspector
+                selectedEntry={selectedEntry}
+                allEntries={entries}
+                discoveredTenants={discoveredTenants}
+                policy={policy}
+                isAdmin={isAdmin}
+                timezone={timezone}
+                onReview={handleReview}
+                onUpdateLesson={handleUpdateLesson}
+                onDelete={handleDeleteEntry}
+                onJumpToEntity={jumpToEntityByName}
+                onFilterTenant={(tid) => setTenantFilter(tid)}
+                onUseInThreatHunt={onUseInThreatHunt}
+              />
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="entities" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
+          <EntityMapTab
+            entities={entities}
+            suggestions={suggestions}
+            selectedEntityId={selectedEntityId}
+            tenantFilter={tenantFilter}
+            timezone={timezone}
+            onSelectEntity={setSelectedEntityId}
+            onRefresh={async () => {
+              await refresh();
+              await onRefreshBootstrap();
+            }}
+            onTeachForEntity={(ent) => {
+              setTeachPrefill({
+                tenant: ent.tenant_id,
+                category: "host_role",
+                title: `Baseline for ${ent.display_name || ent.canonical_name}`,
+                lesson: `${ent.entity_type} ${ent.canonical_name} in tenant ${ent.tenant_id}: `,
+              });
+              setTeachOpen(true);
+            }}
+            onOpenAlert={onOpenAlert}
+            onPivotToOsint={onPivotToOsint}
+            onUseInThreatHunt={onUseInThreatHunt}
+            onStatus={onStatus}
+          />
+        </TabsContent>
+
+        <TabsContent value="tenants" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
+          <TenantOverviewTab
+            entries={entries}
+            entities={entities}
+            staticEntries={staticEntries}
+            suggestions={suggestions}
+            discoveredTenants={discoveredTenants}
+            onViewTenantRules={(tid) => {
+              setTenantFilter(tid);
+              setActiveTab("library");
+            }}
+            onViewTenantEntities={(tid) => {
+              setTenantFilter(tid);
+              setActiveTab("entities");
+            }}
+            onTeachTenantRule={(tid) => {
+              setTeachPrefill({ tenant: tid });
+              setTeachOpen(true);
+            }}
+          />
+        </TabsContent>
+      </Tabs>
 
       <LearningPolicyDrawer
         open={policyDrawerOpen}
         onOpenChange={setPolicyDrawerOpen}
         policy={policy}
-        prefixChars={stats.prefixChars}
+        prefixChars={prefixChars}
         isAdmin={isAdmin}
         onUpdatePolicy={onUpdatePolicy}
         onStatus={onStatus}
@@ -677,14 +671,20 @@ export function KnowledgeView({
       <TeachLessonModal
         open={teachOpen}
         defaultTenantFields={policy.env_tenant_fields}
+        discoveredTenants={discoveredTenants}
+        isAdmin={isAdmin}
+        initialTenant={teachPrefill.tenant}
+        initialCategory={teachPrefill.category}
+        initialTitle={teachPrefill.title}
+        initialLesson={teachPrefill.lesson}
         onOpenChange={setTeachOpen}
         onCreated={async (created) => {
-          setSelectedId(created.id);
           await refresh();
           await onRefreshBootstrap();
-          onStatus(`Added knowledge lesson: ${created.title}`);
+          setSelectedId(created.id);
+          onStatus(`Added knowledge lesson "${created.title}".`);
         }}
-        onError={onStatus}
+        onError={(msg) => onStatus(msg)}
       />
     </div>
   );

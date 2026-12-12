@@ -29,6 +29,7 @@ export interface NavigationTarget {
   settingsSection?: SettingsSectionId;
   integrationId?: string;
   toolsTab?: ToolsTabId;
+  osintIndicator?: string;
   adminTab?: string;
 }
 

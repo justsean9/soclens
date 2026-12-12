@@ -29,7 +29,7 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 ## Mandatory Parity & On-Demand Playbooks
 
 - **Dual-Chat Parity:** Apply streaming, thinking, outbound/inbound redaction, presence, slash-commands, tool auditing, and learning uniformly to Hunt Channels (`scope_type = "channel"`) and Queue Triage (`scope_type = "queue"`). See `.agents/skills/dual-chat-parity/SKILL.md`.
-- **Knowledge & Integration Parity:** Keep passive learning active across both scopes, gate background scans behind `auto_<platform>_learning_enabled`, frame untrusted inputs, and isolate tenants. See `.agents/skills/knowledge-integration-parity/SKILL.md`.
+- **Knowledge & Integration Parity:** Enforce manual-only learning across both scopes (never auto-learn from chats/closures/scans), pull read-only from `soc_static_context` + approved manual lessons, surface semi-auto entity drift suggestions for analyst review, frame untrusted inputs, and isolate tenants. See `.agents/skills/knowledge-integration-parity/SKILL.md`.
 - **Security, Review, Mocks & Release Skills:** Load `.agents/skills/soclens-security-hardening/SKILL.md`, `.agents/skills/soclens-adversarial-review/SKILL.md`, `.agents/skills/soclens-release-supply-chain/SKILL.md`, and `.agents/skills/mock-api-builder/SKILL.md` (pure-Rust in-memory traits only — never HTTP servers).
 
 ## Verification Commands

@@ -308,6 +308,8 @@ async fn execute_native_tool_inner(
         "unified_research_target"
         | "local_search_alerts_history"
         | "local_search_soc_knowledge"
+        | "local_lookup_entity_graph"
+        | "local_lookup_static_context"
         | "local_lookup_ioc_sightings" => {
             handlers_local::execute_local_or_unified_tool(storage, params, tool_name, args).await
         }

@@ -115,6 +115,9 @@ fn resolve_secret_source(
 pub fn list_webhook_targets_inner(state: &AppState) -> Result<Vec<WebhookTargetSummary>, String> {
     let _ = resolve_verified_identity(state)?;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    if !crate::commands::connectors::connector_not_disabled(&settings, "webhooks_enabled") {
+        return Ok(Vec::new());
+    }
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
     let raw_json = cf(&settings, "webhook_targets_json");
@@ -537,6 +540,9 @@ pub async fn save_webhook_targets_inner(
 pub fn list_notification_rules_inner(state: &AppState) -> Result<Vec<NotificationRule>, String> {
     let _ = resolve_verified_identity(state)?;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    if !crate::commands::connectors::connector_not_disabled(&settings, "webhooks_enabled") {
+        return Ok(Vec::new());
+    }
     let raw = cf(&settings, "webhook_rules_json");
     Ok(validate_notification_rules_json(&raw).unwrap_or_default())
 }

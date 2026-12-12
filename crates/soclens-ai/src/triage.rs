@@ -12,7 +12,7 @@ use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
 use soclens_core::{
     AIPolicyConfig, AiTriageAssessment, AlertQueueItem, ConnectorSettings, SocLearningEntry,
 };
-use soclens_storage::{knowledge_repo, queue_repo, StorageEngine, StorageError};
+use soclens_storage::{entity_repo, knowledge_repo, queue_repo, StorageEngine, StorageError};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use tokio::sync::mpsc;
@@ -36,7 +36,7 @@ const CUSTOM_NON_DESTRUCTIVE_ACTIONS: &[&str] = &[
 
 static UNTRUSTED_DELIMITER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|system|similar_alerts_count)(?:\s[^>]*)?>",
+        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|static_soc_reference|approved_manual_lessons|system|similar_alerts_count)(?:\s[^>]*)?>",
     )
     .unwrap()
 });
@@ -313,6 +313,7 @@ pub async fn run_alert_triage(
         return Ok(alert);
     }
 
+    let _ = entity_repo::ingest_alert_entities(&storage.pool, &alert).await;
     let learnings = knowledge_repo::query_relevant_learnings(
         &storage.pool,
         Some(&alert.tenant_id),
@@ -320,19 +321,57 @@ pub async fn run_alert_triage(
     )
     .await
     .unwrap_or_default();
+    let statics = soclens_storage::static_context_repo::list_static_context(
+        &storage.pool,
+        Some(&alert.tenant_id),
+        None,
+        None,
+        100,
+    )
+    .await
+    .unwrap_or_default();
+    let open_suggestions = soclens_storage::static_context_repo::list_entity_suggestions(
+        &storage.pool,
+        Some(&alert.tenant_id),
+        Some("open"),
+        50,
+    )
+    .await
+    .unwrap_or_default();
     let similar = queue_repo::find_similar_alerts_in_tenant(&storage.pool, alert_id, 5)
         .await
         .unwrap_or_default();
 
-    let baseline = analyze_alert_deterministic(&alert, &learnings, &similar);
+    let mut baseline = analyze_alert_deterministic(&alert, &learnings, &similar);
+    crate::triage_rules::apply_static_context_and_drift(
+        &mut baseline,
+        &alert,
+        &statics,
+        &open_suggestions,
+    );
     let assessment = if !ai_policy.kill_switch_engaged {
-        match try_llm_triage(&alert, &learnings, &similar, &baseline, llm_cfg).await {
-            Some(llm_res) => llm_res,
+        match try_llm_triage(&alert, &learnings, &statics, &similar, &baseline, llm_cfg).await {
+            Some(mut llm_res) => {
+                crate::triage_rules::apply_static_context_and_drift(
+                    &mut llm_res,
+                    &alert,
+                    &statics,
+                    &open_suggestions,
+                );
+                llm_res
+            }
             None => baseline,
         }
     } else {
         baseline
     };
+    if !assessment.matched_memory_ids.is_empty() {
+        let _ = knowledge_repo::increment_learning_use_count(
+            &storage.pool,
+            &assessment.matched_memory_ids,
+        )
+        .await;
+    }
 
     let updated = queue_repo::update_alert_ai_triage(&storage.pool, alert_id, &assessment)
         .await?
@@ -661,6 +700,15 @@ pub fn build_triage_llm_prompts(
     learnings: &[SocLearningEntry],
     similar: &[AlertQueueItem],
 ) -> (String, String) {
+    build_triage_llm_prompts_with_static(alert, learnings, &[], similar)
+}
+
+pub fn build_triage_llm_prompts_with_static(
+    alert: &AlertQueueItem,
+    learnings: &[SocLearningEntry],
+    statics: &[soclens_core::static_context::StaticContextEntry],
+    similar: &[AlertQueueItem],
+) -> (String, String) {
     let allowed_actions = non_destructive_action_allowlist(alert);
     let (valid_statuses, valid_disps) = provider_valid_statuses_and_disps(alert);
     let already_closed = is_alert_closed(alert);
@@ -681,8 +729,24 @@ pub fn build_triage_llm_prompts(
             .collect::<Vec<_>>()
             .join("\n"),
     ));
+    let safe_static = sanitize_untrusted_delimiters(&redact_secrets(
+        &statics
+            .iter()
+            .take(6)
+            .map(|s| {
+                format!(
+                    "[{}|priority={}] {}: {}",
+                    s.kind.as_str(),
+                    s.priority,
+                    s.key,
+                    s.body
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ));
     let usr = format!(
-        "{}\n<tenant_knowledge>\n{safe_kb}\n</tenant_knowledge>\n<similar_alerts_count>{}</similar_alerts_count>",
+        "{}\n<static_soc_reference>\n{safe_static}\n</static_soc_reference>\n<tenant_knowledge>\n{safe_kb}\n</tenant_knowledge>\n<similar_alerts_count>{}</similar_alerts_count>",
         wrap_untrusted_data("alert_data", &raw_alert_str),
         similar.len()
     );
@@ -692,11 +756,12 @@ pub fn build_triage_llm_prompts(
 async fn try_llm_triage(
     alert: &AlertQueueItem,
     learnings: &[SocLearningEntry],
+    statics: &[soclens_core::static_context::StaticContextEntry],
     similar: &[AlertQueueItem],
     baseline: &AiTriageAssessment,
     cfg: &TriageLlmConfig,
 ) -> Option<AiTriageAssessment> {
-    let (sys, usr) = build_triage_llm_prompts(alert, learnings, similar);
+    let (sys, usr) = build_triage_llm_prompts_with_static(alert, learnings, statics, similar);
     let mut req = build_llm_request(cfg, sys, usr)?;
     req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     let raw = run_one_shot_llm(req).await?;

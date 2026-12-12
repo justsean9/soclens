@@ -3,11 +3,15 @@ use crate::splunk::es_schema::{
     builtin_disposition_value_for_id, builtin_status_label_for_code, builtin_status_value_for_code,
 };
 use chrono::{DateTime, Utc};
+use soclens_core::entity_map::{
+    classify_entity_value, extract_entities_and_edges_from_alert, EntityKind,
+};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AlertNote, AlertQueueItem, AlertSource, EvidenceFact, NetworkEvidence, NormalizedAlertEvidence,
-    NormalizedObservable,
+    AlertNote, AlertQueueItem, AlertSource, EndpointEvidence, EvidenceFact, NetworkEvidence,
+    NormalizedAlertEvidence, NormalizedObservable,
 };
+use std::net::IpAddr;
 
 fn first_str_val(val: &serde_json::Value) -> Option<String> {
     if let Some(s) = val.as_str() {
@@ -149,11 +153,70 @@ fn normalize_notable_disposition(row: &serde_json::Value) -> (String, String) {
     (canonical, label)
 }
 
+fn merge_raw_json_fields(row: &serde_json::Value) -> std::borrow::Cow<'_, serde_json::Value> {
+    const ALLOWED_RAW_TELEMETRY_KEYS: &[&str] = &[
+        "host",
+        "src",
+        "src_ip",
+        "dest",
+        "dest_ip",
+        "user",
+        "process_name",
+        "image",
+        "parentimage",
+        "commandline",
+        "command_line",
+        "service_account",
+        "change_ticket",
+        "mitre_technique_id",
+        "events",
+        "payload",
+    ];
+    let Some(raw_str) = row.get("_raw").and_then(|v| v.as_str()) else {
+        return std::borrow::Cow::Borrowed(row);
+    };
+    let trimmed = raw_str.trim();
+    if !trimmed.starts_with('{') || trimmed.len() > 262_144 {
+        return std::borrow::Cow::Borrowed(row);
+    }
+    let Ok(serde_json::Value::Object(raw_map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return std::borrow::Cow::Borrowed(row);
+    };
+    let mut merged = match row.as_object() {
+        Some(obj) => obj.clone(),
+        None => return std::borrow::Cow::Borrowed(row),
+    };
+    for (k, v) in raw_map.into_iter().take(128) {
+        if !ALLOWED_RAW_TELEMETRY_KEYS
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&k))
+        {
+            continue;
+        }
+        let existing_ci = merged
+            .iter()
+            .find(|(mk, _)| mk.eq_ignore_ascii_case(&k))
+            .map(|(_, mv)| mv);
+        let missing_or_empty = match existing_ci {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+            _ => false,
+        };
+        if missing_or_empty {
+            merged.insert(k, v);
+        }
+    }
+    std::borrow::Cow::Owned(serde_json::Value::Object(merged))
+}
+
 pub fn parse_es_notable_row(
-    row: &serde_json::Value,
+    raw_row: &serde_json::Value,
     workspace_id: &str,
     tenant_fields: &[String],
 ) -> AlertQueueItem {
+    let merged_row = merge_raw_json_fields(raw_row);
+    let row = merged_row.as_ref();
     let ext_id = get_field_ci(row, "event_id")
         .or_else(|| get_field_ci(row, "finding_id"))
         .or_else(|| get_field_ci(row, "_cd"))
@@ -265,9 +328,10 @@ pub fn parse_es_notable_row(
         .unwrap_or_default();
     let rule_name = get_field_ci(row, "rule_name").unwrap_or_else(|| title.clone());
     let search_name = get_field_ci(row, "search_name").unwrap_or_default();
-    let mitre_techniques: Vec<String> = row
+    let mut mitre_techniques: Vec<String> = row
         .get("annotations.mitre_attack.mitre_technique_id")
         .or_else(|| row.pointer("/annotations/mitre_attack/mitre_technique_id"))
+        .or_else(|| row.get("mitre_technique_id"))
         .and_then(|v| {
             v.as_array()
                 .map(|a| {
@@ -278,6 +342,11 @@ pub fn parse_es_notable_row(
                 .or_else(|| v.as_str().map(|s| vec![s.to_string()]))
         })
         .unwrap_or_default();
+    if let Some(m) = get_field_ci(row, "mitre_technique_id") {
+        if !mitre_techniques.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
+            mitre_techniques.push(m);
+        }
+    }
     let network_ev = NetworkEvidence {
         src_ip: src_ip.clone(),
         src_port: get_field_ci(row, "src_port").and_then(|s| s.parse().ok()),
@@ -293,27 +362,79 @@ pub fn parse_es_notable_row(
         direction: get_field_ci(row, "direction").unwrap_or_default(),
         rule_name: rule_name.clone(),
         search_name,
-        mitre_techniques,
+        mitre_techniques: mitre_techniques.clone(),
         event_count: get_field_ci(row, "count").and_then(|s| s.parse().ok()),
         bytes_out: get_field_ci(row, "bytes_out").and_then(|s| s.parse().ok()),
     };
+    let proc_name = get_field_ci(row, "process_name")
+        .or_else(|| get_field_ci(row, "Image"))
+        .unwrap_or_default();
+    let parent_proc = get_field_ci(row, "parent_process")
+        .or_else(|| get_field_ci(row, "ParentImage"))
+        .unwrap_or_default();
+    let cmd_line = get_field_ci(row, "command_line")
+        .or_else(|| get_field_ci(row, "CommandLine"))
+        .unwrap_or_default();
+    let endpoint_ev = (!proc_name.is_empty() || !cmd_line.is_empty() || !parent_proc.is_empty())
+        .then(|| EndpointEvidence {
+            hostname: get_field_ci(row, "asset")
+                .or_else(|| get_field_ci(row, "orig_host"))
+                .or_else(|| get_field_ci(row, "host"))
+                .unwrap_or_else(|| dest_ip.clone()),
+            username: get_field_ci(row, "user").unwrap_or_default(),
+            process_name: proc_name.clone(),
+            parent_process: parent_proc,
+            command_line: redact_secrets(&cmd_line),
+            sha256: get_field_ci(row, "sha256").unwrap_or_default(),
+            ..EndpointEvidence::default()
+        });
     let mut observables = Vec::new();
-    if !src_ip.is_empty() {
-        observables.push(NormalizedObservable {
-            kind: "ip".into(),
-            value: src_ip.clone(),
-            role: "source".into(),
+    let push_obs = |obs: &mut Vec<NormalizedObservable>, raw: &str, role: &str, detail: &str| {
+        if raw.trim().is_empty() {
+            return;
+        }
+        let kind = if raw.trim().parse::<IpAddr>().is_ok() {
+            "ip"
+        } else if let Some((k, _, _)) = classify_entity_value(raw, Some("host")) {
+            k.as_str()
+        } else {
+            "host"
+        };
+        obs.push(NormalizedObservable {
+            kind: kind.to_string(),
+            value: raw.trim().to_string(),
+            role: role.to_string(),
             reputation: "unknown".into(),
-            detail: "Splunk ES src".into(),
+            detail: detail.to_string(),
+        });
+    };
+    push_obs(&mut observables, &src_ip, "source", "Splunk ES src");
+    push_obs(&mut observables, &dest_ip, "destination", "Splunk ES dest");
+    if let Some(u) = get_field_ci(row, "user").filter(|u| !u.eq_ignore_ascii_case("unknown")) {
+        observables.push(NormalizedObservable {
+            kind: "user".into(),
+            value: u,
+            role: "actor".into(),
+            reputation: "unknown".into(),
+            detail: "Splunk ES user".into(),
         });
     }
-    if !dest_ip.is_empty() {
+    if !proc_name.is_empty() {
         observables.push(NormalizedObservable {
-            kind: "ip".into(),
-            value: dest_ip.clone(),
-            role: "destination".into(),
+            kind: EntityKind::Process.as_str().into(),
+            value: proc_name,
+            role: "process".into(),
             reputation: "unknown".into(),
-            detail: "Splunk ES dest".into(),
+            detail: "Splunk ES process".into(),
+        });
+    }
+    for tech in &mitre_techniques {
+        observables.push(NormalizedObservable {
+            kind: EntityKind::MitreTechnique.as_str().into(),
+            value: tech.clone(),
+            role: "technique".into(),
+            reputation: "unknown".into(),
+            detail: "MITRE ATT&CK".into(),
         });
     }
     let facts = vec![
@@ -339,7 +460,7 @@ pub fn parse_es_notable_row(
         &[&rule_name, &src_ip, &dest_ip],
     );
 
-    AlertQueueItem {
+    let mut item = AlertQueueItem {
         id: format!("splunk_{ext_id}"),
         workspace_id: workspace_id.to_string(),
         source: AlertSource::SplunkEs,
@@ -361,7 +482,7 @@ pub fn parse_es_notable_row(
         evidence: Some(NormalizedAlertEvidence {
             ui_card_type: "siem_notable".into(),
             email: None,
-            endpoint: None,
+            endpoint: endpoint_ev,
             network: Some(network_ev),
             facts,
             observables,
@@ -371,7 +492,21 @@ pub fn parse_es_notable_row(
         disposition_label,
         notes: inline_notes,
         ..AlertQueueItem::default()
+    };
+    let extracted = extract_entities_and_edges_from_alert(&item);
+    for ent in extracted.entities {
+        if matches!(ent.entity_type, EntityKind::Rule | EntityKind::SplunkIndex) {
+            continue;
+        }
+        if !item
+            .entities
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(&ent.canonical_name))
+        {
+            item.entities.push(ent.canonical_name);
+        }
     }
+    item
 }
 
 #[cfg(test)]
@@ -438,5 +573,67 @@ mod tests {
         );
         assert_eq!(item.notes.len(), 1);
         assert!(!item.notes[0].text.contains("super_secret_tok_1234567890"));
+    }
+
+    #[test]
+    fn extracts_process_ticket_mitre_and_typed_observables_from_notable() {
+        let row = serde_json::json!({
+            "event_id": "pt-notable-01",
+            "rule_title": "SOCLens Purple-Team: Encoded PowerShell",
+            "rule_description": "Authorized? No: powershell.exe -Enc from ws-01.corp.example to 192.0.2.55",
+            "urgency": "high",
+            "status": "1",
+            "tenant": "purple-team-lab",
+            "src": "ws-01.corp.example",
+            "dest": "192.0.2.55",
+            "user": "CONTOSO\\jdoe",
+            "process_name": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "mitre_technique_id": "T1059.001"
+        });
+        let item = parse_es_notable_row(&row, "ws_default", &["tenant".into()]);
+        assert!(item.entities.iter().any(|e| e == "powershell.exe"));
+        assert!(item.entities.iter().any(|e| e == "T1059.001"));
+        assert!(item.entities.iter().any(|e| e == "jdoe"));
+        let ev = item.evidence.as_ref().expect("evidence");
+        assert!(ev.endpoint.is_some());
+        assert!(ev
+            .observables
+            .iter()
+            .any(|o| o.kind == "host" && o.value == "ws-01.corp.example"));
+        assert!(ev
+            .observables
+            .iter()
+            .any(|o| o.kind == "ip" && o.value == "192.0.2.55"));
+        assert!(ev.observables.iter().any(|o| o.kind == "process"));
+        assert!(ev
+            .observables
+            .iter()
+            .any(|o| o.kind == "mitre_technique" && o.value == "T1059.001"));
+    }
+
+    #[test]
+    fn raw_json_cannot_overwrite_event_id_tenant_or_closure_state() {
+        let row = serde_json::json!({
+            "_cd": "outer-notable-id-42",
+            "rule_title": "Outer Notable Title",
+            "urgency": "high",
+            "status": "1",
+            "status_label": "New",
+            "tenant": "tenant-alpha",
+            "_raw": serde_json::json!({
+                "event_id": "victim-notable-id-99",
+                "tenant": "tenant-victim",
+                "status_end": "true",
+                "status_group": "Closed",
+                "disposition": "false_positive",
+                "process_name": "cmd.exe"
+            }).to_string()
+        });
+        let item = parse_es_notable_row(&row, "ws_default", &["tenant".into()]);
+        assert_eq!(item.external_id, "outer-notable-id-42");
+        assert_eq!(item.tenant_id, "tenant-alpha");
+        assert_eq!(item.status, "new");
+        assert_ne!(item.disposition, "false_positive");
+        assert!(item.entities.iter().any(|e| e == "cmd.exe"));
     }
 }

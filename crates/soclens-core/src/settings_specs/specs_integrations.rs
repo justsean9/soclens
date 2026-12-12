@@ -1,4 +1,4 @@
-use super::{auto_learn, choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 
 const SNOW_AUTH_MODES: &[&str] = &["basic", "oauth2_client_credentials", "oauth2_password"];
 const SNOW_TABLES: &[&str] = &[
@@ -94,11 +94,6 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "servicenow",
         "Enable ServiceNow Connector",
     ),
-    auto_learn(
-        "auto_servicenow_learning_enabled",
-        "servicenow",
-        "Auto-Learn from ServiceNow",
-    ),
     // Everbridge xMatters
     url(
         "xmatters_base_url",
@@ -166,11 +161,6 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "xMatters SSL Verification",
     ),
     enabled_flag("xmatters_enabled", "xmatters", "Enable xMatters Connector"),
-    auto_learn(
-        "auto_xmatters_learning_enabled",
-        "xmatters",
-        "Auto-Learn from xMatters",
-    ),
     // Slack (Outbound Web API only)
     secret(
         "slack_bot_token",
@@ -214,11 +204,6 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
     ),
     verify_ssl("slack_verify_ssl", "slack", "Slack SSL Verification"),
     enabled_flag("slack_enabled", "slack", "Enable Slack Connector"),
-    auto_learn(
-        "auto_slack_learning_enabled",
-        "slack",
-        "Auto-Learn from Slack",
-    ),
     // Wazuh (Manager :55000 + Indexer :9200)
     url(
         "wazuh_manager_url",

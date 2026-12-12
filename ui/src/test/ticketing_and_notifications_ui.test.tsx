@@ -286,6 +286,7 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
       settings: [],
       categories: [],
       user_credentials: [],
+      enabled_integrations: ["salesforce", "webhooks", "teams"],
     };
     const commonProps = {
       data: baseData,
@@ -314,9 +315,6 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
         max_tool_steps: 10,
         learning_mode: "manual",
         env_tenant_fields: [],
-        auto_splunk_learning_enabled: false,
-        auto_s1_learning_enabled: false,
-        auto_rf_learning_enabled: false,
         disabled_tools: [],
         max_identical_tool_calls: 2,
         max_same_tool_failures: 5,

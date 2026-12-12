@@ -134,7 +134,7 @@ fn ai_policy_and_live_chat_state_backward_compatible_defaults() {
 }
 
 #[test]
-fn setting_specs_include_v33_ai_and_copilot_keys() {
+fn setting_specs_include_ai_and_copilot_keys() {
     let keys: Vec<&str> = SETTING_SPECS.iter().map(|s| s.key).collect();
     for required in [
         "rf_llm_reasoning_effort",

@@ -51,6 +51,15 @@ pub fn base_params(scope_type: &str, scope_id: &str, sub_id: &str) -> ChatTurnPa
     }
 }
 
+pub fn enable_all_integrations(params: &mut ChatTurnParams) {
+    for meta in soclens_core::integrations::INTEGRATION_REGISTRY {
+        params
+            .settings
+            .custom_fields
+            .insert(meta.enabled_key.into(), "true".into());
+    }
+}
+
 pub async fn run_tool(
     e: &StorageEngine,
     ks: &KillSwitchController,

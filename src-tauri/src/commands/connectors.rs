@@ -1,14 +1,13 @@
 use crate::commands::connectors_extra::{append_extended_health_cards, cf_str, sec_str};
 pub use crate::commands::connectors_extra::{
     build_checkpoint_email_connector, build_http_client_config, build_knowbe4_connector,
-    connector_not_disabled, resolve_connector_http_options,
+    connector_not_disabled, is_connector_enabled, resolve_connector_http_options,
 };
 use crate::commands::queue_v2::{
     load_custom_providers, resolve_custom_provider_secret, validate_custom_auth_header,
     validate_custom_poll_url,
 };
 use crate::state::AppState;
-use soclens_ai::learning::can_run_background_env_scan;
 use soclens_ai::providers::{discover_ai_models, resolve_llm_api_key};
 use soclens_connectors::generic_ingest::poll_custom_http_provider;
 use soclens_connectors::recorded_future::RecordedFutureConnector;
@@ -18,7 +17,7 @@ use soclens_connectors::ConnectorError;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AlertQueueItem, ConnectorSettings, ConnectorSyncReport, ConnectorSyncSourceResult,
-    DiscoveredTenant, KnowledgeDiscoveryReport,
+    DiscoveredTenant,
 };
 use soclens_storage::{admin_settings_repo, knowledge_repo, queue_repo, DbPool};
 use std::collections::{HashMap, HashSet};
@@ -85,6 +84,9 @@ pub async fn get_or_fetch_es_closing_schema(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Option<EsClosingSchema> {
+    if !is_connector_enabled("splunk", settings, secrets) {
+        return None;
+    }
     let splunk = build_splunk_connector(settings, secrets);
     let base = splunk.base_url.trim();
     if base.is_empty() || !splunk.has_auth() {
@@ -152,6 +154,7 @@ pub(crate) async fn record_sync_batch(
                     }
                 }
                 if queue_repo::upsert_queue_item(pool, &item).await.is_ok() {
+                    let _ = soclens_storage::entity_repo::ingest_alert_entities(pool, &item).await;
                     count += 1;
                 }
             }
@@ -190,14 +193,22 @@ pub async fn sync_connectors_detailed_inner(
     let rf = build_rf_connector(&settings, &secrets);
     let cp = build_checkpoint_email_connector(&settings, &secrets);
     let kb4 = build_knowbe4_connector(&settings, &secrets);
+    let splunk_on = !splunk.base_url.trim().is_empty()
+        && splunk.has_auth()
+        && is_connector_enabled("splunk", &settings, &secrets);
+    let s1_on = !s1.base_url.trim().is_empty()
+        && !s1.api_token.trim().is_empty()
+        && is_connector_enabled("sentinelone", &settings, &secrets);
+    let rf_on = !rf.api_token.trim().is_empty()
+        && is_connector_enabled("recorded_future", &settings, &secrets);
     let cp_on = cp.config.has_credentials()
-        && connector_not_disabled(&settings, "checkpoint_email_enabled");
-    let kb4_on = kb4.config.has_phisher() && connector_not_disabled(&settings, "knowbe4_enabled");
+        && is_connector_enabled("checkpoint_email", &settings, &secrets);
+    let kb4_on = kb4.config.has_phisher() && is_connector_enabled("knowbe4", &settings, &secrets);
     let site_map = admin_settings_repo::load_s1_site_tenant_map(&state.storage.pool).await;
 
     let (mut splunk_res, mut s1_res, s1_sites_res, rf_res, rf_pb_res, cp_res, kb4_res, _es_schema) = tokio::join!(
         async {
-            if splunk.base_url.trim().is_empty() || !splunk.has_auth() {
+            if !splunk_on {
                 None
             } else {
                 Some(
@@ -213,7 +224,7 @@ pub async fn sync_connectors_detailed_inner(
             }
         },
         async {
-            if s1.base_url.trim().is_empty() || s1.api_token.trim().is_empty() {
+            if !s1_on {
                 None
             } else {
                 Some(
@@ -229,7 +240,7 @@ pub async fn sync_connectors_detailed_inner(
             }
         },
         async {
-            if s1.base_url.trim().is_empty() || s1.api_token.trim().is_empty() {
+            if !s1_on {
                 None
             } else {
                 Some(
@@ -243,7 +254,7 @@ pub async fn sync_connectors_detailed_inner(
             }
         },
         async {
-            if rf.api_token.trim().is_empty() {
+            if !rf_on {
                 None
             } else {
                 Some(
@@ -258,7 +269,7 @@ pub async fn sync_connectors_detailed_inner(
             }
         },
         async {
-            if rf.api_token.trim().is_empty() {
+            if !rf_on {
                 None
             } else {
                 Some(
@@ -286,7 +297,13 @@ pub async fn sync_connectors_detailed_inner(
                 None
             }
         },
-        get_or_fetch_es_closing_schema(state, &settings, &secrets),
+        async {
+            if splunk_on {
+                get_or_fetch_es_closing_schema(state, &settings, &secrets).await
+            } else {
+                None
+            }
+        },
     );
 
     if let Some(Ok(ref mut notables)) = splunk_res {
@@ -554,9 +571,12 @@ pub async fn test_connector_health_mode_inner(
     let s1 = build_s1_connector(&settings, &secrets);
     let rf = build_rf_connector(&settings, &secrets);
 
-    let rf_cfg = !rf.api_token.trim().is_empty();
-    let sp_cfg = !splunk.base_url.trim().is_empty() && splunk.has_auth();
-    let s1_cfg = !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty();
+    let rf_en = is_connector_enabled("recorded_future", &settings, &secrets);
+    let sp_en = is_connector_enabled("splunk", &settings, &secrets);
+    let s1_en = is_connector_enabled("sentinelone", &settings, &secrets);
+    let rf_cfg = rf_en && !rf.api_token.trim().is_empty();
+    let sp_cfg = sp_en && !splunk.base_url.trim().is_empty() && splunk.has_auth();
+    let s1_cfg = s1_en && !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty();
     let db_dialect = match &state.storage.pool {
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
@@ -586,7 +606,9 @@ pub async fn test_connector_health_mode_inner(
     };
 
     let (rf_st, sp_st, es_st, s1_st, ai_st) = if !live {
-        let rf_dt = if !rf_cfg {
+        let rf_dt = if !rf_en {
+            "Recorded Future integration is disabled".into()
+        } else if !rf_cfg {
             "No RF token configured".into()
         } else if settings.rf_base_url.is_empty() {
             "RF API token configured".into()
@@ -600,13 +622,23 @@ pub async fn test_connector_health_mode_inner(
         } else {
             format!("{llm_prov}/{}", settings.llm_model)
         };
-        let cfg_st = |b: bool| if b { "configured" } else { "unconfigured" };
+        let cfg_st = |b: bool, en: bool| {
+            if !en {
+                "disabled"
+            } else if b {
+                "configured"
+            } else {
+                "unconfigured"
+            }
+        };
         (
-            (rf_cfg, cfg_st(rf_cfg), rf_dt, String::new()),
+            (rf_cfg, cfg_st(rf_cfg, rf_en), rf_dt, String::new()),
             (
                 sp_cfg,
-                cfg_st(sp_cfg),
-                if sp_cfg {
+                cfg_st(sp_cfg, sp_en),
+                if !sp_en {
+                    "Splunk integration is disabled".into()
+                } else if sp_cfg {
                     settings.splunk_base_url.clone()
                 } else {
                     "Splunk host/token unset".into()
@@ -615,8 +647,10 @@ pub async fn test_connector_health_mode_inner(
             ),
             (
                 sp_cfg,
-                cfg_st(sp_cfg),
-                if sp_cfg {
+                cfg_st(sp_cfg, sp_en),
+                if !sp_en {
+                    "Splunk integration is disabled".into()
+                } else if sp_cfg {
                     "Enterprise Security notables ready".into()
                 } else {
                     "Splunk ES host/token unset".into()
@@ -625,15 +659,17 @@ pub async fn test_connector_health_mode_inner(
             ),
             (
                 s1_cfg,
-                cfg_st(s1_cfg),
-                if s1_cfg {
+                cfg_st(s1_cfg, s1_en),
+                if !s1_en {
+                    "SentinelOne integration is disabled".into()
+                } else if s1_cfg {
                     settings.s1_base_url.clone()
                 } else {
                     "S1 URL/token unset".into()
                 },
                 String::new(),
             ),
-            (ai_cfg, cfg_st(ai_cfg), ai_dt, String::new()),
+            (ai_cfg, cfg_st(ai_cfg, true), ai_dt, String::new()),
         )
     } else {
         tokio::join!(
@@ -830,224 +866,4 @@ pub async fn list_discovered_tenants(
     knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
         .map_err(|e| e.to_string())
-}
-
-pub(crate) async fn record_discovery(
-    pool: &DbPool,
-    source: &str,
-    tenant_field: &str,
-    scan_src: &str,
-    res: Result<Vec<AlertQueueItem>, ConnectorError>,
-    tenants_discovered: &mut usize,
-    sources: &mut Vec<ConnectorSyncSourceResult>,
-) {
-    match res {
-        Ok(items) => {
-            let mut cnt = 0usize;
-            for item in items {
-                if !item.tenant_id.trim().is_empty()
-                    && !item.tenant_id.eq_ignore_ascii_case("global")
-                    && knowledge_repo::upsert_discovered_tenant(
-                        pool,
-                        &item.tenant_id,
-                        tenant_field,
-                        scan_src,
-                    )
-                    .await
-                    .is_ok()
-                {
-                    cnt += 1;
-                }
-            }
-            *tenants_discovered += cnt;
-            sources.push(ConnectorSyncSourceResult {
-                source: source.into(),
-                ok: true,
-                synced: cnt,
-                error: None,
-            });
-        }
-        Err(e) => sources.push(ConnectorSyncSourceResult {
-            source: source.into(),
-            ok: false,
-            synced: 0,
-            error: Some(redact_secrets(&e.to_string())),
-        }),
-    }
-}
-
-pub async fn run_knowledge_discovery_inner(
-    state: &AppState,
-) -> Result<KnowledgeDiscoveryReport, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
-    let tenant_fields = collect_tenant_fields(&settings, &policy.env_tenant_fields);
-    let primary_field = tenant_fields
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "tenant".into());
-
-    let mut tenants_discovered = 0usize;
-    let mut learnings_staged = 0usize;
-    let mut sources = Vec::new();
-    let pool = &state.storage.pool;
-
-    if let Ok(items) = queue_repo::list_queue_items(pool, "ws_default").await {
-        for item in items {
-            if !item.tenant_id.trim().is_empty()
-                && !item.tenant_id.eq_ignore_ascii_case("global")
-                && knowledge_repo::upsert_discovered_tenant(
-                    pool,
-                    &item.tenant_id,
-                    &primary_field,
-                    "passive_queue",
-                )
-                .await
-                .is_ok()
-            {
-                tenants_discovered += 1;
-            }
-        }
-    }
-
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
-    if can_run_background_env_scan("sentinelone", &policy) {
-        let s1 = build_s1_connector(&settings, &secrets);
-        if !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty() {
-            match s1
-                .fetch_sites_with_http_options(100, ca_bundle.as_deref(), https_proxy.as_deref())
-                .await
-            {
-                Ok(sites) => {
-                    let mut cnt = 0usize;
-                    for s in sites {
-                        let tid = if !s.tenant_id.trim().is_empty() {
-                            s.tenant_id
-                        } else {
-                            s.site_name
-                        };
-                        if !tid.trim().is_empty()
-                            && knowledge_repo::upsert_discovered_tenant(
-                                pool,
-                                &tid,
-                                "s1_site",
-                                "sentinelone_scan",
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            cnt += 1;
-                        }
-                    }
-                    tenants_discovered += cnt;
-                    sources.push(ConnectorSyncSourceResult {
-                        source: "sentinelone".into(),
-                        ok: true,
-                        synced: cnt,
-                        error: None,
-                    });
-                }
-                Err(e) => sources.push(ConnectorSyncSourceResult {
-                    source: "sentinelone".into(),
-                    ok: false,
-                    synced: 0,
-                    error: Some(redact_secrets(&e.to_string())),
-                }),
-            }
-        }
-    }
-    if can_run_background_env_scan("splunk", &policy) {
-        let sp = build_splunk_connector(&settings, &secrets);
-        if !sp.base_url.trim().is_empty() && sp.has_auth() {
-            let res = sp
-                .fetch_es_notables_with_http_options(
-                    "ws_default",
-                    25,
-                    &tenant_fields,
-                    https_proxy.as_deref(),
-                )
-                .await;
-            record_discovery(
-                pool,
-                "splunk",
-                &primary_field,
-                "splunk_scan",
-                res,
-                &mut tenants_discovered,
-                &mut sources,
-            )
-            .await;
-        }
-    }
-    if can_run_background_env_scan("checkpoint_harmony_email", &policy) {
-        let cp = build_checkpoint_email_connector(&settings, &secrets);
-        if cp.config.has_credentials()
-            && connector_not_disabled(&settings, "checkpoint_email_enabled")
-        {
-            let res = cp.fetch_events("ws_default", 25).await;
-            record_discovery(
-                pool,
-                "checkpoint_harmony_email",
-                "checkpoint_tenant",
-                "checkpoint_email_scan",
-                res,
-                &mut tenants_discovered,
-                &mut sources,
-            )
-            .await;
-        }
-    }
-    if can_run_background_env_scan("knowbe4_phisher", &policy) {
-        let kb4 = build_knowbe4_connector(&settings, &secrets);
-        if kb4.config.has_phisher() && connector_not_disabled(&settings, "knowbe4_enabled") {
-            let res = kb4.fetch_phisher_messages("ws_default", 25).await;
-            record_discovery(
-                pool,
-                "knowbe4_phisher",
-                "knowbe4_tenant",
-                "knowbe4_scan",
-                res,
-                &mut tenants_discovered,
-                &mut sources,
-            )
-            .await;
-        }
-    }
-    crate::commands::connectors_top25::run_top25_knowledge_discovery(
-        pool,
-        &settings,
-        &secrets,
-        &policy,
-        &mut tenants_discovered,
-        &mut sources,
-    )
-    .await;
-    crate::commands::grafana_sync::run_grafana_knowledge_discovery(
-        pool,
-        &settings,
-        &secrets,
-        &policy,
-        &tenant_fields,
-        &mut tenants_discovered,
-        &mut learnings_staged,
-        &mut sources,
-    )
-    .await;
-
-    state
-        .storage
-        .emit_sync("knowledge_updated", "knowledge", "ws_default", "default");
-    Ok(KnowledgeDiscoveryReport {
-        tenants_discovered,
-        learnings_staged,
-        sources,
-    })
-}
-
-#[tauri::command]
-pub async fn run_knowledge_discovery(
-    state: State<'_, AppState>,
-) -> Result<KnowledgeDiscoveryReport, String> {
-    run_knowledge_discovery_inner(&state).await
 }

@@ -47,6 +47,7 @@ fn make_learning(id: &str, tenant_id: &str, tenant_scope: &str, title: &str) -> 
         source: "manual_ui".into(),
         tags: vec!["test".into()],
         created_at: Utc::now(),
+        ..SocLearningEntry::default()
     }
 }
 
@@ -385,4 +386,318 @@ async fn admin_settings_rejects_mixed_case_forbidden_keys_and_redacts_url_userin
 
     let contact_item = items.iter().find(|i| i.key == "soc_contact").unwrap();
     assert_eq!(contact_item.value_display, "soc-team@example.com");
+}
+
+#[tokio::test]
+async fn entity_repo_enforces_cross_tenant_isolation_and_knowledge_dedupes_fingerprints() {
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("entity_iso.db"))
+        .await
+        .unwrap();
+
+    let alert_a = soclens_core::AlertQueueItem {
+        id: "a_ten_a".into(),
+        source: soclens_core::AlertSource::SplunkEs,
+        title: "Tenant A Scanner".into(),
+        severity: "low".into(),
+        tenant_id: "tenant-a".into(),
+        entities: vec!["scanner-a.corp.example".into(), "192.0.2.10".into()],
+        raw_json: serde_json::json!({
+            "host": "scanner-a.corp.example",
+            "src_ip": "192.0.2.10",
+            "service_account": "svc-nessus-a",
+            "change_ticket": "CHG0001001"
+        }),
+        ..soclens_core::AlertQueueItem::default()
+    };
+    let alert_b = soclens_core::AlertQueueItem {
+        id: "a_ten_b".into(),
+        source: soclens_core::AlertSource::SplunkEs,
+        title: "Tenant B Secret Host".into(),
+        severity: "high".into(),
+        tenant_id: "tenant-b".into(),
+        entities: vec!["dc-secret-b.corp.example".into(), "198.51.100.99".into()],
+        raw_json: serde_json::json!({
+            "host": "dc-secret-b.corp.example",
+            "src_ip": "198.51.100.99",
+            "user": "bob_admin"
+        }),
+        ..soclens_core::AlertQueueItem::default()
+    };
+
+    soclens_storage::queue_repo::upsert_queue_item(&engine.pool, &alert_a)
+        .await
+        .unwrap();
+    soclens_storage::entity_repo::ingest_alert_entities(&engine.pool, &alert_a)
+        .await
+        .unwrap();
+    soclens_storage::entity_repo::ingest_alert_entities(&engine.pool, &alert_b)
+        .await
+        .unwrap();
+
+    let ents_a = soclens_storage::entity_repo::list_entities(
+        &engine.pool,
+        Some("tenant-a"),
+        None,
+        None,
+        100,
+    )
+    .await
+    .unwrap();
+    assert!(ents_a
+        .iter()
+        .any(|e| e.canonical_name == "scanner-a.corp.example"));
+    assert!(!ents_a
+        .iter()
+        .any(|e| e.canonical_name == "dc-secret-b.corp.example"));
+
+    // Cross-tenant neighborhood lookup MUST fail closed (None).
+    let b_id = soclens_core::entity_map::make_entity_id(
+        soclens_core::entity_map::EntityKind::Host,
+        "tenant-b",
+        "dc-secret-b.corp.example",
+    );
+    let cross_nb = soclens_storage::entity_repo::get_entity_neighborhood(
+        &engine.pool,
+        &b_id,
+        Some("tenant-a"),
+    )
+    .await
+    .unwrap();
+    assert!(cross_nb.is_none());
+
+    // Fingerprint deduplication: two identical-meaning entries with different IDs merge into 1 row with seen_count=2.
+    let mut e1 = make_learning("lrn_dup_1", "tenant-a", "tenant", "Authorized Nessus");
+    e1.lesson = "192.0.2.10 is authorized Nessus scanner under CHG0001001.".into();
+    let mut e2 = make_learning("lrn_dup_2", "tenant-a", "tenant", "  authorized nessus ");
+    e2.lesson = "192.0.2.10 is   authorized Nessus scanner under CHG0001001.".into();
+    knowledge_repo::upsert_learning(&engine.pool, &e1)
+        .await
+        .unwrap();
+    knowledge_repo::upsert_learning(&engine.pool, &e2)
+        .await
+        .unwrap();
+
+    let all_a = knowledge_repo::query_relevant_learnings(&engine.pool, Some("tenant-a"), None)
+        .await
+        .unwrap();
+    assert_eq!(all_a.len(), 1);
+    assert_eq!(all_a[0].seen_count, 2);
+
+    // Unapproved (pending) and rejected learnings MUST NOT be ingested into the Entity Map
+    // or returned in get_entity_neighborhood().linked_learnings.
+    let mut pending_e = make_learning("lrn_pend_iso", "tenant-a", "tenant", "Pending Evil IP");
+    pending_e.status = "pending".into();
+    pending_e.lesson = "198.51.100.222 on scanner-a.corp.example is pending".into();
+    let mut rejected_e = make_learning("lrn_rej_iso", "tenant-a", "tenant", "Rejected Evil IP");
+    rejected_e.status = "rejected".into();
+    rejected_e.lesson = "203.0.113.222 on scanner-a.corp.example is rejected".into();
+    knowledge_repo::upsert_learning(&engine.pool, &pending_e)
+        .await
+        .unwrap();
+    knowledge_repo::upsert_learning(&engine.pool, &rejected_e)
+        .await
+        .unwrap();
+    soclens_storage::entity_repo::rebuild_entity_map_from_storage(&engine.pool)
+        .await
+        .unwrap();
+
+    let ents_after = soclens_storage::entity_repo::list_entities(
+        &engine.pool,
+        Some("tenant-a"),
+        None,
+        None,
+        100,
+    )
+    .await
+    .unwrap();
+    assert!(!ents_after
+        .iter()
+        .any(|e| e.canonical_name == "198.51.100.222"));
+    assert!(!ents_after
+        .iter()
+        .any(|e| e.canonical_name == "203.0.113.222"));
+
+    let a_scanner_id = soclens_core::entity_map::make_entity_id(
+        soclens_core::entity_map::EntityKind::Host,
+        "tenant-a",
+        "scanner-a.corp.example",
+    );
+    let hood_a = soclens_storage::entity_repo::get_entity_neighborhood(
+        &engine.pool,
+        &a_scanner_id,
+        Some("tenant-a"),
+    )
+    .await
+    .unwrap()
+    .expect("scanner-a neighborhood");
+    assert!(hood_a
+        .linked_learnings
+        .iter()
+        .all(|l| l.status.eq_ignore_ascii_case("approved")));
+
+    // Colon in tenant_id MUST NOT cause entity_id collision across tenants.
+    let col1 = soclens_core::entity_map::make_entity_id(
+        soclens_core::entity_map::EntityKind::Host,
+        "a:b",
+        "c",
+    );
+    let col2 = soclens_core::entity_map::make_entity_id(
+        soclens_core::entity_map::EntityKind::Host,
+        "a",
+        "b:c",
+    );
+    assert_ne!(col1, col2);
+
+    // Cross-tenant entity_id collision MUST fail closed with Validation error and leave tenant-a intact.
+    let mut cross_tenant_ent =
+        soclens_storage::entity_repo::get_entity_by_id(&engine.pool, &a_scanner_id)
+            .await
+            .unwrap()
+            .expect("scanner-a entity exists");
+    let orig_name = cross_tenant_ent.canonical_name.clone();
+    cross_tenant_ent.tenant_id = "tenant-b".into();
+    let collision_err =
+        soclens_storage::entity_repo::upsert_entity(&engine.pool, &cross_tenant_ent)
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(collision_err, soclens_storage::StorageError::Validation(_)),
+        "expected cross-tenant collision Validation error, got {collision_err:?}"
+    );
+    let intact = soclens_storage::entity_repo::get_entity_by_id(&engine.pool, &a_scanner_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(intact.tenant_id, "tenant-a");
+    assert_eq!(intact.canonical_name, orig_name);
+}
+
+#[tokio::test]
+async fn static_context_and_drift_enforce_tenant_isolation_and_dismiss_persistence() {
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("static_drift.db"))
+        .await
+        .unwrap();
+
+    let mut sc_a = soclens_core::static_context::StaticContextEntry {
+        tenant_id: "tenant-a".into(),
+        kind: soclens_core::static_context::StaticContextKind::AssetIdentity,
+        key: "srv-backup-14.corp.example".into(),
+        title: "Backup Server A".into(),
+        body: "Authorized Veeam host".into(),
+        priority: "high".into(),
+        bunit: "IT-Ops".into(),
+        owner: "backup@example.com".into(),
+        expected_ips: vec!["192.0.2.14".into()],
+        expected_processes: vec!["Veeam.Backup.Agent.exe".into()],
+        ..Default::default()
+    };
+    sc_a = soclens_storage::static_context_repo::upsert_static_context(&engine.pool, &sc_a)
+        .await
+        .unwrap();
+
+    // Cross-tenant static context ID collision MUST fail closed.
+    let mut sc_b_coll = sc_a.clone();
+    sc_b_coll.tenant_id = "tenant-b".into();
+    let err = soclens_storage::static_context_repo::upsert_static_context(&engine.pool, &sc_b_coll)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, soclens_storage::StorageError::Validation(_)));
+
+    // Tenant-B & global-only ("") queries MUST NOT see Tenant-A static entries.
+    let b_list = soclens_storage::static_context_repo::list_static_context(
+        &engine.pool,
+        Some("tenant-b"),
+        None,
+        None,
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(b_list.is_empty());
+    let g_list = soclens_storage::static_context_repo::list_static_context(
+        &engine.pool,
+        Some(""),
+        None,
+        None,
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(g_list.is_empty());
+
+    // Ingest drifted alert on tenant-a & rebuild entity map
+    let alert_a = soclens_core::AlertQueueItem {
+        id: "al_drift_a1".into(),
+        source: soclens_core::AlertSource::SplunkEs,
+        title: "Unexpected vssadmin on backup host".into(),
+        severity: "high".into(),
+        tenant_id: "tenant-a".into(),
+        entities: vec![
+            "srv-backup-14.corp.example".into(),
+            "vssadmin.exe".into(),
+            "198.51.100.77".into(),
+        ],
+        raw_json: serde_json::json!({
+            "host": "srv-backup-14.corp.example",
+            "src_ip": "198.51.100.77",
+            "process_name": "vssadmin.exe"
+        }),
+        ..Default::default()
+    };
+    soclens_storage::queue_repo::upsert_queue_item(&engine.pool, &alert_a)
+        .await
+        .unwrap();
+    soclens_storage::entity_repo::rebuild_entity_map_from_storage(&engine.pool)
+        .await
+        .unwrap();
+
+    let sugs_a = soclens_storage::static_context_repo::list_entity_suggestions(
+        &engine.pool,
+        Some("tenant-a"),
+        Some("open"),
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(sugs_a
+        .iter()
+        .any(|s| s.kind == soclens_core::entity_drift::SuggestionKind::UnexpectedProcess));
+    assert!(sugs_a
+        .iter()
+        .any(|s| s.kind == soclens_core::entity_drift::SuggestionKind::IpHostDrift));
+
+    // Tenant-B MUST NOT see Tenant-A suggestions.
+    let sugs_b = soclens_storage::static_context_repo::list_entity_suggestions(
+        &engine.pool,
+        Some("tenant-b"),
+        Some("open"),
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(sugs_b.is_empty());
+
+    // Dismissing a suggestion MUST persist across entity map rebuilds.
+    let first_id = sugs_a[0].suggestion_id.clone();
+    soclens_storage::static_context_repo::set_entity_suggestion_status(
+        &engine.pool,
+        &first_id,
+        "dismissed",
+    )
+    .await
+    .unwrap();
+    soclens_storage::entity_repo::rebuild_entity_map_from_storage(&engine.pool)
+        .await
+        .unwrap();
+    let open_after = soclens_storage::static_context_repo::list_entity_suggestions(
+        &engine.pool,
+        Some("tenant-a"),
+        Some("open"),
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(!open_after.iter().any(|s| s.suggestion_id == first_id));
 }

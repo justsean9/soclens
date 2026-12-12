@@ -231,15 +231,11 @@ fn alert_queue_item_and_policy_backward_compatible_serde() {
         "auto_s1_learning_enabled": false,
         "auto_rf_learning_enabled": false
     });
-    let policy: AIPolicyConfig =
+    let mut policy: AIPolicyConfig =
         serde_json::from_value(legacy_policy).expect("deserialize legacy AIPolicyConfig");
-    assert!(!policy.auto_checkpoint_email_learning_enabled);
-    assert!(!policy.auto_knowbe4_learning_enabled);
-    assert!(!policy.auto_servicenow_learning_enabled);
-    assert!(!policy.auto_xmatters_learning_enabled);
-    assert!(!policy.auto_slack_learning_enabled);
+    policy.normalize_manual_only();
+    assert_eq!(policy.learning_mode, "manual");
     assert!(policy.grafana_enabled);
-    assert!(!policy.auto_grafana_learning_enabled);
 }
 
 #[test]
@@ -452,28 +448,23 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
         "checkpoint_email_client_secret",
         "checkpoint_email_region",
         "checkpoint_email_enabled",
-        "auto_checkpoint_email_learning_enabled",
         "knowbe4_phisher_api_url",
         "knowbe4_phisher_api_token",
         "knowbe4_kmsat_api_url",
         "knowbe4_kmsat_api_token",
         "knowbe4_enabled",
-        "auto_knowbe4_learning_enabled",
         "abusech_auth_key",
         "servicenow_instance_url",
         "servicenow_auth_mode",
         "servicenow_table",
         "servicenow_verify_ssl",
-        "auto_servicenow_learning_enabled",
         "xmatters_base_url",
         "xmatters_flow_trigger_url",
         "xmatters_verify_ssl",
-        "auto_xmatters_learning_enabled",
         "slack_bot_token",
         "slack_webhook_url",
         "slack_war_room_prefix",
         "slack_verify_ssl",
-        "auto_slack_learning_enabled",
         "wazuh_manager_url",
         "wazuh_indexer_url",
         "elastic_es_url",
@@ -498,7 +489,6 @@ fn settings_specs_include_checkpoint_email_and_knowbe4_without_duplicates() {
         "grafana_instances_json",
         "grafana_verify_ssl",
         "grafana_enabled",
-        "auto_grafana_learning_enabled",
         "crowdstrike_client_secret",
         "ms_defender_mde_scope",
         "ms_sentinel_workspace_id",

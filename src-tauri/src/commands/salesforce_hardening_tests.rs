@@ -13,7 +13,6 @@ use crate::commands::salesforce::{
     update_salesforce_case_with_transport, SalesforceInstanceSecretInput,
 };
 use crate::commands::salesforce_tests::{sample_sf_instance, TempDirGuard};
-use crate::commands::salesforce_types::{is_fp_case_closure, is_fp_closure_confirmed};
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
 use crate::commands::settings_store::{
     import_settings_from_path_inner, save_structured_settings_inner, switch_or_create_profile_inner,
@@ -21,8 +20,8 @@ use crate::commands::settings_store::{
 use crate::state::AppState;
 use serde_json::json;
 use soclens_connectors::salesforce::{
-    SalesforceAddCommentRequest, SalesforceCase, SalesforceCaseComment, SalesforceCaseFilter,
-    SalesforceCreateCaseRequest, SalesforceUpdateCaseRequest,
+    SalesforceAddCommentRequest, SalesforceCaseFilter, SalesforceCreateCaseRequest,
+    SalesforceUpdateCaseRequest,
 };
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::HttpMethod;
@@ -166,39 +165,6 @@ async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
 #[tokio::test]
 async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_fp_denials() {
     // 1. Declarative cross-clause FP denials (`[MEDIUM-1]`) must abort FP learning cleanly.
-    for denied_note in [
-        "Benign activity. Denied by SOC lead.",
-        "False positive. Incorrect assessment.",
-        "Authorized event. Rejected upon review.",
-    ] {
-        assert!(!is_fp_case_closure(&SalesforceUpdateCaseRequest {
-            status: Some("Closed".into()),
-            reason: Some("False Positive".into()),
-            resolution_summary: Some(denied_note.into()),
-            ..Default::default()
-        }));
-    }
-
-    let req_fp = SalesforceUpdateCaseRequest {
-        status: Some("Closed".into()),
-        reason: Some("False Positive".into()),
-        ..Default::default()
-    };
-    let clean_case = SalesforceCase {
-        id: "500xx0000000333AAA".into(),
-        status: "Closed".into(),
-        is_closed: true,
-        subject: "Periodic sweep".into(),
-        ..Default::default()
-    };
-    let comment = SalesforceCaseComment {
-        id: "00axx0000000333AAA".into(),
-        parent_id: "500xx0000000333AAA".into(),
-        comment_body: "False positive. Incorrect assessment.".into(),
-        ..Default::default()
-    };
-    assert!(!is_fp_closure_confirmed(&req_fp, &clean_case, &[comment]));
-
     let dir = TempDirGuard::new("sf_round6_sec");
     let state = AppState::new_for_test(dir.0.clone()).await;
 
@@ -292,11 +258,6 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
         .lock()
         .unwrap()
         .insert("salesforce_access_token".into(), "tok-decl-deny".into());
-    state
-        .policy
-        .lock()
-        .unwrap()
-        .auto_salesforce_learning_enabled = true;
     let tx = MockJsonTransport::new();
     tx.enqueue(
         RequestMatcher::new(
@@ -323,7 +284,11 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
         &state,
         None,
         "500xx0000000333AAA".into(),
-        req_fp,
+        SalesforceUpdateCaseRequest {
+            status: Some("Closed".into()),
+            reason: Some("False Positive".into()),
+            ..Default::default()
+        },
         true,
         Some(&tx),
     )

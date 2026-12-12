@@ -804,7 +804,9 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     .await
     .unwrap();
     // Verify `upsert("true")` -> `delete` directly revokes runtime flag and KV persistence
-    let s1 = state.settings.lock().unwrap().clone();
+    let mut s1 = state.settings.lock().unwrap().clone();
+    s1.custom_fields
+        .insert("grafana_enabled".into(), "true".into());
     assert!(resolve_loki_target_config(&s1, &HashMap::new()).allow_loopback_http);
 
     delete_admin_controlled_setting_inner(&state, None, "loki_allow_loopback_http".into())
@@ -920,6 +922,9 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     multi_cross
         .custom_fields
         .insert("verify_ssl".into(), "no".into());
+    multi_cross
+        .custom_fields
+        .insert("splunk_enabled".into(), "true".into());
     let lk_cross = resolve_loki_target_config(&multi_cross, &multi_sec);
     assert!(lk_cross.bearer_token.is_none());
     assert!(!lk_cross.verify_ssl);
@@ -935,6 +940,12 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     mixed_case
         .custom_fields
         .insert("Loki_Allow_Loopback_HTTP".into(), "no".into());
+    mixed_case
+        .custom_fields
+        .insert("splunk_enabled".into(), "true".into());
+    mixed_case
+        .custom_fields
+        .insert("grafana_enabled".into(), "true".into());
     assert!(!resolve_splunk_target_config_with(&mixed_case, &HashMap::new(), &|_| None).verify_ssl);
     assert!(!resolve_loki_target_config_with(&mixed_case, &HashMap::new(), &env_allow).verify_ssl);
     assert!(

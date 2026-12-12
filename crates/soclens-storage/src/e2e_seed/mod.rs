@@ -362,6 +362,7 @@ pub async fn seed_e2e_demo(pool: &DbPool, reset: bool) -> Result<E2eSeedReport, 
     for entry in &learnings {
         knowledge_repo::upsert_learning(pool, entry).await?;
     }
+    let _ = crate::entity_repo::rebuild_entity_map_from_storage(pool).await?;
 
     // 9. Forensic Audit Logs
     let audits = seed_audit_logs();
@@ -514,6 +515,12 @@ pub async fn export_e2e_snapshot(
         .map(|r| r.is_admin)
         .unwrap_or(false);
 
+    let enabled_integrations: Vec<String> =
+        soclens_core::integrations::list_enabled_integration_ids(&settings, None)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
     let bootstrap = BootstrapState {
         workspaces,
         active_workspace,
@@ -537,6 +544,7 @@ pub async fn export_e2e_snapshot(
         secret_sources: HashMap::new(),
         db_controlled_count: admin_controlled_settings.len(),
         discovered_tenants,
+        enabled_integrations,
         is_admin,
         caller_role: if is_admin { "admin" } else { "analyst" }.into(),
     };

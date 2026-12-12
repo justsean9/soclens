@@ -1,7 +1,7 @@
 use crate::commands::connectors::{
     build_checkpoint_email_connector, build_knowbe4_connector, build_rf_connector,
     build_s1_connector, build_splunk_connector, connector_not_disabled,
-    get_or_fetch_es_closing_schema, resolve_connector_http_options,
+    get_or_fetch_es_closing_schema, is_connector_enabled, resolve_connector_http_options,
 };
 use crate::commands::queue_v2_validate::{has_destructive_confirmation, is_destructive_action};
 use crate::commands::rbac::{refresh_and_is_caller_admin, resolve_verified_identity};
@@ -160,27 +160,43 @@ pub(crate) async fn maybe_record_closeout_learning(
         return Ok(false);
     }
 
-    let is_admin = refresh_and_is_caller_admin(state).await?;
-    let learning_mode = state
-        .policy
-        .lock()
-        .map(|p| p.learning_mode.trim().to_ascii_lowercase())
-        .unwrap_or_else(|_| "manual".to_string());
-    let entry_status = if is_admin && learning_mode == "auto" {
-        "approved"
-    } else {
-        "pending"
-    };
+    let _is_admin = refresh_and_is_caller_admin(state).await?;
+    let entry_status = "pending".to_string();
 
     let tid = alert.tenant_id.trim();
     let is_global = tid.is_empty() || tid.eq_ignore_ascii_case("global");
-    let entry = SocLearningEntry {
+    let eff_tenant = if is_global {
+        "global".to_string()
+    } else {
+        tid.to_string()
+    };
+    let eff_cat = if eff_disp.contains("false_positive") || eff_disp == "clean" {
+        "fp_baseline".to_string()
+    } else {
+        "closeout_lesson".to_string()
+    };
+    let eff_title: String = redact_secrets(&format!(
+        "{}: {}",
+        alert.source.default_display_label(),
+        alert.title.trim()
+    ))
+    .chars()
+    .take(72)
+    .collect();
+    let eff_lesson: String = factual.chars().take(500).collect();
+    let fp = soclens_core::entity_map::compute_learning_fingerprint(
+        &eff_tenant,
+        &eff_cat,
+        &eff_title,
+        &eff_lesson,
+    );
+    let preds = soclens_core::entity_map::extract_predicates_from_text(&format!(
+        "{eff_title} {eff_lesson}"
+    ));
+    let now = Utc::now();
+    let mut entry = SocLearningEntry {
         id: format!("lrn_{}", Uuid::new_v4().simple()),
-        tenant_id: if is_global {
-            "global".into()
-        } else {
-            tid.into()
-        },
+        tenant_id: eff_tenant,
         tenant_field: if is_global {
             String::new()
         } else {
@@ -191,34 +207,33 @@ pub(crate) async fn maybe_record_closeout_learning(
         } else {
             "tenant".into()
         },
-        category: if eff_disp.contains("false_positive") || eff_disp == "clean" {
-            "fp_baseline".into()
-        } else {
-            "closeout_lesson".into()
-        },
-        title: redact_secrets(&format!(
-            "{}: {}",
-            alert.source.default_display_label(),
-            alert.title.trim()
-        ))
-        .chars()
-        .take(72)
-        .collect(),
-        lesson: factual.chars().take(500).collect(),
-        status: entry_status.into(),
+        category: eff_cat,
+        title: eff_title,
+        lesson: eff_lesson,
+        status: entry_status.clone(),
         source: "queue_closeout".into(),
         tags: vec![alert.source.as_str().to_string(), eff_disp.to_string()],
-        created_at: Utc::now(),
+        created_at: now,
+        updated_at: Some(now),
+        fingerprint: fp,
+        predicates: preds,
+        ..SocLearningEntry::default()
     };
+    entry.linked_entities =
+        soclens_core::entity_map::extract_entities_from_knowledge(&entry).summary_names;
     knowledge_repo::upsert_learning(&state.storage.pool, &entry)
         .await
         .map_err(|e| e.to_string())?;
+    if entry.status.eq_ignore_ascii_case("approved") {
+        let _ = soclens_storage::entity_repo::ingest_learning_entities(&state.storage.pool, &entry)
+            .await;
+    }
     append_audit(
         state,
         &actor,
         "closeout_learning_recorded",
         &entry.id,
-        entry_status,
+        &entry_status,
         &format!(
             "Recorded closeout learning for tenant `{}` (status={entry_status})",
             entry.tenant_id
@@ -316,6 +331,12 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
     let ext_id = alert.external_id.trim();
     match &alert.source {
         AlertSource::SplunkEs => {
+            if !is_connector_enabled("splunk", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved locally (Splunk integration is disabled).".into(),
+                );
+            }
             let conn = build_splunk_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (false, "Saved locally (Splunk ES not configured).".into());
@@ -364,6 +385,12 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
             .unwrap_or_else(|e| wb_err("Splunk ES", e))
         }
         AlertSource::SentinelOne => {
+            if !is_connector_enabled("sentinelone", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved locally (SentinelOne integration is disabled).".into(),
+                );
+            }
             let conn = build_s1_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty()
                 || conn.api_token.trim().is_empty()
@@ -384,6 +411,12 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
             .unwrap_or_else(|e| wb_err("SentinelOne", e))
         }
         AlertSource::RecordedFuture => {
+            if !is_connector_enabled("recorded_future", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved locally (Recorded Future integration is disabled).".into(),
+                );
+            }
             let conn = build_rf_connector(&settings, &secrets);
             if conn.api_token.trim().is_empty() || ext_id.is_empty() {
                 return (
@@ -586,6 +619,9 @@ pub(crate) async fn dispatch_fetch_alert_notes(
     }
     match &alert.source {
         AlertSource::SplunkEs => {
+            if !is_connector_enabled("splunk", &settings, &secrets) {
+                return None;
+            }
             let conn = build_splunk_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() {
                 return None;
@@ -599,6 +635,9 @@ pub(crate) async fn dispatch_fetch_alert_notes(
             .ok()
         }
         AlertSource::SentinelOne => {
+            if !is_connector_enabled("sentinelone", &settings, &secrets) {
+                return None;
+            }
             let conn = build_s1_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty() || conn.api_token.trim().is_empty() {
                 return None;
@@ -612,6 +651,9 @@ pub(crate) async fn dispatch_fetch_alert_notes(
             .ok()
         }
         AlertSource::RecordedFuture => {
+            if !is_connector_enabled("recorded_future", &settings, &secrets) {
+                return None;
+            }
             let conn = build_rf_connector(&settings, &secrets);
             if conn.api_token.trim().is_empty() {
                 return None;
@@ -663,6 +705,13 @@ pub(crate) async fn dispatch_add_alert_note(
     let ext_id = alert.external_id.trim();
     match &alert.source {
         AlertSource::SplunkEs => {
+            if !is_connector_enabled("splunk", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved note locally (Splunk integration is disabled).".into(),
+                    make_local("splunk_es", "comment"),
+                );
+            }
             let conn = build_splunk_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (
@@ -698,6 +747,13 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::SentinelOne => {
+            if !is_connector_enabled("sentinelone", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved note locally (SentinelOne integration is disabled).".into(),
+                    make_local("sentinel_one", "note"),
+                );
+            }
             let conn = build_s1_connector(&settings, &secrets);
             if conn.base_url.trim().is_empty()
                 || conn.api_token.trim().is_empty()
@@ -735,6 +791,13 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::RecordedFuture => {
+            if !is_connector_enabled("recorded_future", &settings, &secrets) {
+                return (
+                    false,
+                    "Saved note locally (Recorded Future integration is disabled).".into(),
+                    make_local("recorded_future", "review_note"),
+                );
+            }
             let conn = build_rf_connector(&settings, &secrets);
             if conn.api_token.trim().is_empty() || ext_id.is_empty() {
                 return (

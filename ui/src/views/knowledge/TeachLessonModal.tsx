@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
@@ -11,12 +11,18 @@ import {
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { soclensApi } from "../../ipc/client";
-import type { SocLearningEntry } from "../../types";
-import { KNOWLEDGE_CATEGORIES, evaluateLessonGuard } from "./knowledgeUtils";
+import type { DiscoveredTenant, SocLearningEntry } from "../../types";
+import { KNOWLEDGE_CATEGORIES, evaluateLessonGuard, formatCategoryLabel } from "./knowledgeUtils";
 
 interface TeachLessonModalProps {
   open: boolean;
   defaultTenantFields: string[];
+  discoveredTenants?: DiscoveredTenant[];
+  isAdmin?: boolean;
+  initialTenant?: string;
+  initialCategory?: string;
+  initialTitle?: string;
+  initialLesson?: string;
   onOpenChange: (open: boolean) => void;
   onCreated: (entry: SocLearningEntry) => Promise<void>;
   onError: (msg: string) => void;
@@ -25,6 +31,12 @@ interface TeachLessonModalProps {
 export function TeachLessonModal({
   open,
   defaultTenantFields,
+  discoveredTenants = [],
+  isAdmin = true,
+  initialTenant,
+  initialCategory,
+  initialTitle,
+  initialLesson,
   onOpenChange,
   onCreated,
   onError,
@@ -39,6 +51,23 @@ export function TeachLessonModal({
   const [lesson, setLesson] = useState("");
   const [saving, setSaving] = useState(false);
   const guard = evaluateLessonGuard(title, lesson);
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialTenant) {
+      if (initialTenant === "global") {
+        setScope("global");
+        setTenantId("");
+      } else {
+        setScope("tenant");
+        setTenantId(initialTenant);
+      }
+    }
+    if (initialCategory) setCategory(initialCategory);
+    if (initialTitle) setTitle(initialTitle);
+    if (initialLesson) setLesson(initialLesson);
+    if (!isAdmin) setStatus("pending");
+  }, [open, initialTenant, initialCategory, initialTitle, initialLesson, isAdmin]);
 
   async function handleSubmit() {
     if (!title.trim() || !lesson.trim()) {
@@ -108,11 +137,17 @@ export function TeachLessonModal({
                 {scope === "global" ? "Scope Binding" : "Tenant / Site ID"}
               </label>
               <Input
+                list="kb-discovered-tenants"
                 disabled={scope === "global"}
                 value={scope === "global" ? "global" : tenantId}
                 onChange={(e) => setTenantId(e.target.value)}
-                placeholder="e.g. ACME-CORP"
+                placeholder="e.g. ACME-CORP, purple-team-lab"
               />
+              <datalist id="kb-discovered-tenants">
+                {discoveredTenants.map((dt) => (
+                  <option key={dt.tenant_id} value={dt.tenant_id} />
+                ))}
+              </datalist>
             </div>
           </div>
 
@@ -135,7 +170,7 @@ export function TeachLessonModal({
               >
                 {KNOWLEDGE_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
-                    {c}
+                    {formatCategoryLabel(c)}
                   </option>
                 ))}
               </select>
@@ -144,12 +179,13 @@ export function TeachLessonModal({
               <label className="font-semibold text-muted-foreground">Initial Status</label>
               <select
                 aria-label="Lesson Initial Status"
-                value={status}
+                value={isAdmin ? status : "pending"}
+                disabled={!isAdmin}
                 onChange={(e) => setStatus(e.target.value as "pending" | "approved")}
-                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground disabled:opacity-70"
               >
-                <option value="pending">Pending Review</option>
-                <option value="approved">Approved (Active)</option>
+                <option value="pending">Pending Admin Review</option>
+                {isAdmin && <option value="approved">Approved (Active)</option>}
               </select>
             </div>
           </div>

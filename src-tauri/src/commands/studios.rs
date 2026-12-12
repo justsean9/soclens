@@ -2,7 +2,9 @@
 //! Copilot OAuth, and AI model discovery commands.
 
 pub use crate::commands::connectors::test_connector_health_inner;
+pub use crate::commands::studios_entities::*;
 pub use crate::commands::studios_knowledge::*;
+pub use crate::commands::studios_static_context::*;
 
 use crate::commands::connectors::{
     build_rf_connector, build_splunk_connector, resolve_connector_http_options,
@@ -142,6 +144,20 @@ pub async fn dry_run_splunk_query_inner(
             "validated_readonly_spl": validated,
             "note": "Read-only SPL guardrail passed. Configure Splunk URL & token in Settings to execute live."
         }));
+    }
+    if !crate::commands::connectors::is_connector_enabled("splunk", &settings, &secrets) {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "splunk_dry_run",
+                "splunk",
+                "blocked",
+                "Splunk integration is disabled",
+            ),
+        )
+        .await;
+        return Err("Splunk integration is disabled by admin policy.".into());
     }
 
     match conn
@@ -333,6 +349,12 @@ pub async fn lookup_ioc_intel_inner(
 
     let secrets = state.effective_secrets_snapshot()?;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    if !crate::commands::connectors::is_connector_enabled("osint", &settings, &secrets) {
+        return Err(
+            "OSINT Enrichment integration is disabled. Enable it in Settings -> Integrations Hub."
+                .into(),
+        );
+    }
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
         &indicator,
@@ -342,8 +364,10 @@ pub async fn lookup_ioc_intel_inner(
     )
     .await;
 
+    let rf_enabled =
+        crate::commands::connectors::is_connector_enabled("recorded_future", &settings, &secrets);
     let rf = build_rf_connector(&settings, &secrets);
-    if !rf.api_token.trim().is_empty() {
+    if rf_enabled && !rf.api_token.trim().is_empty() {
         let extracted = extract_iocs(&indicator);
         if let Some(first) = extracted.first() {
             let (etype, lookup_val) = match first.kind {

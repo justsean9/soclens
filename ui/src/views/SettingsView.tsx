@@ -8,7 +8,12 @@ import { isAdminSettingsSection, isKnownSettingsSection, type SettingsSectionId 
 import { buildInitialSettingsDraft, computeDirtySettingUpdates, isSettingDbControlled, isSettingLocked } from "../lib/settingsUtils";
 import { cn } from "../lib/utils";
 import type { BootstrapState, ConnectorHealthCard, SettingsViewProps, StructuredSettingsPayload } from "../types";
-import { resolveIntegrationDescriptors, summarizeIntegration } from "./settings/integrationCatalog";
+import {
+  INTEGRATION_CATALOG_BY_ID,
+  resolveEnabledIntegrations,
+  resolveIntegrationDescriptors,
+  summarizeIntegration,
+} from "./settings/integrationCatalog";
 import { PamHydrationModal } from "./settings/PamHydrationModal";
 import { SettingsSectionRouter } from "./settings/SettingsSectionRouter";
 import { ADMIN_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
@@ -128,14 +133,15 @@ export function SettingsView({
 
   const sidebarStats = useMemo(() => {
     if (!data) return { connectedOrgCount: 0, dbManagedCount: 0 };
+    const enabledSet = resolveEnabledIntegrations(data, draft);
     const descriptors = resolveIntegrationDescriptors(data.categories);
     const connectedOrgCount = descriptors
-      .map((d) => summarizeIntegration(d, data.settings, healthCards))
-      .filter((s) => s.status !== "not_configured").length;
+      .map((d) => summarizeIntegration(d, data.settings, healthCards, enabledSet))
+      .filter((s) => s.enabled).length;
     const dbManagedCount =
       data.db_controlled_count ?? data.settings.filter((s) => isSettingDbControlled(s)).length;
     return { connectedOrgCount, dbManagedCount };
-  }, [data, healthCards]);
+  }, [data, draft, healthCards]);
 
   if (!data) {
     return (
@@ -196,6 +202,33 @@ export function SettingsView({
     } catch (e) {
       reportStatus(String(e));
       return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleIntegrationEnabled(integrationId: string, enabled: boolean) {
+    if (!data) return;
+    const desc = INTEGRATION_CATALOG_BY_ID.get(integrationId);
+    const enabledKey = desc?.enabledKey ?? `${integrationId}_enabled`;
+    const label = desc?.label ?? integrationId;
+    setSaving(true);
+    try {
+      const next = await soclensApi.saveStructuredSettings(
+        data.target_profile,
+        { [enabledKey]: enabled ? "true" : "false" },
+        [],
+      );
+      setDraft((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
+      setInitialValues((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
+      await applyFreshBootstrap(
+        next,
+        enabled
+          ? `Enabled ${label} (settings & AI tools active).`
+          : `Disabled ${label} (settings hidden & AI tools disabled).`,
+      );
+    } catch (e) {
+      reportStatus(String(e));
     } finally {
       setSaving(false);
     }
@@ -409,6 +442,7 @@ export function SettingsView({
               uiZoom={uiZoom}
               textScale={textScale}
               onRequestNavigate={requestNavigate}
+              onToggleIntegrationEnabled={handleToggleIntegrationEnabled}
               onChangeDraft={onChangeDraft}
               onClearKey={onClearKey}
               onSaveStructured={handleSaveStructured}

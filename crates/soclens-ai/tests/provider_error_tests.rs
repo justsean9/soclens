@@ -123,6 +123,7 @@ async fn native_tool_gating_and_tenant_isolation_enforced() {
             source: "analyst".into(),
             tags: vec![],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await
@@ -141,6 +142,7 @@ async fn native_tool_gating_and_tenant_isolation_enforced() {
             source: "analyst".into(),
             tags: vec![],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await

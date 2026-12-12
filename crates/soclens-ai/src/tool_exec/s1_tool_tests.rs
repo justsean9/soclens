@@ -26,6 +26,9 @@ fn s1_params(
     configured: bool,
 ) -> ChatTurnParams {
     let mut settings = ConnectorSettings::default();
+    settings
+        .custom_fields
+        .insert("sentinelone_enabled".into(), "true".into());
     let mut secrets = HashMap::new();
     if configured {
         settings.s1_base_url = S1_URL.into();

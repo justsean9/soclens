@@ -185,6 +185,85 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_provider_target ON containment_blocks (provider, target)",
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_rule_id ON containment_blocks (provider, external_rule_id)",
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_expires ON containment_blocks (expires_at)",
+    "CREATE TABLE IF NOT EXISTS soc_entities (
+        entity_id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        canonical_name TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        attributes_json TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT 'alert',
+        confidence REAL NOT NULL DEFAULT 0.85,
+        sighting_count INTEGER NOT NULL DEFAULT 1,
+        risk_level TEXT NOT NULL DEFAULT 'neutral',
+        priority TEXT NOT NULL DEFAULT 'unknown',
+        category_tags_json TEXT NOT NULL DEFAULT '[]',
+        bunit TEXT NOT NULL DEFAULT '',
+        owner TEXT NOT NULL DEFAULT '',
+        mapping_status TEXT NOT NULL DEFAULT 'unmapped',
+        source_platforms_json TEXT NOT NULL DEFAULT '[]',
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entities_tenant ON soc_entities (tenant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entities_type_name ON soc_entities (entity_type, canonical_name)",
+    "CREATE TABLE IF NOT EXISTS soc_entity_edges (
+        edge_id TEXT PRIMARY KEY,
+        src_entity_id TEXT NOT NULL,
+        rel_type TEXT NOT NULL,
+        dst_entity_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        source TEXT NOT NULL DEFAULT 'alert',
+        evidence_summary TEXT NOT NULL DEFAULT '',
+        confidence REAL NOT NULL DEFAULT 0.85,
+        observation_count INTEGER NOT NULL DEFAULT 1,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entity_edges_tenant ON soc_entity_edges (tenant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entity_edges_src ON soc_entity_edges (src_entity_id)",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entity_edges_dst ON soc_entity_edges (dst_entity_id)",
+    "CREATE TABLE IF NOT EXISTS soc_static_context (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        kind TEXT NOT NULL,
+        lookup_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'unknown',
+        category_tags_json TEXT NOT NULL DEFAULT '[]',
+        bunit TEXT NOT NULL DEFAULT '',
+        owner TEXT NOT NULL DEFAULT '',
+        expected_ips_json TEXT NOT NULL DEFAULT '[]',
+        expected_processes_json TEXT NOT NULL DEFAULT '[]',
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        predicates_json TEXT NOT NULL DEFAULT '[]',
+        source TEXT NOT NULL DEFAULT 'manual_ui',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_soc_static_context_tenant_kind ON soc_static_context (tenant_id, kind)",
+    "CREATE INDEX IF NOT EXISTS idx_soc_static_context_tenant_key ON soc_static_context (tenant_id, lookup_key)",
+    "CREATE TABLE IF NOT EXISTS soc_entity_suggestions (
+        suggestion_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        entity_id TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'low',
+        title TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        observed_value TEXT NOT NULL DEFAULT '',
+        expected_value TEXT NOT NULL DEFAULT '',
+        recommended_static_kind TEXT NOT NULL DEFAULT 'asset_identity',
+        recommended_action TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_soc_entity_suggestions_tenant_status ON soc_entity_suggestions (tenant_id, status)",
 ];
 
 const SQLITE_ALTER_COLUMNS: &[&str] = &[
@@ -211,6 +290,21 @@ const SQLITE_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN notes_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE containment_blocks ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'",
     "ALTER TABLE containment_blocks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'",
+    "ALTER TABLE soc_learnings ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_learnings ADD COLUMN confidence REAL NOT NULL DEFAULT 0.75",
+    "ALTER TABLE soc_learnings ADD COLUMN seen_count INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE soc_learnings ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE soc_learnings ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE soc_learnings ADD COLUMN expires_at TEXT",
+    "ALTER TABLE soc_learnings ADD COLUMN updated_at TEXT",
+    "ALTER TABLE soc_learnings ADD COLUMN linked_entities_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_learnings ADD COLUMN predicates_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_entities ADD COLUMN priority TEXT NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE soc_entities ADD COLUMN category_tags_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_entities ADD COLUMN bunit TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_entities ADD COLUMN owner TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_entities ADD COLUMN mapping_status TEXT NOT NULL DEFAULT 'unmapped'",
+    "ALTER TABLE soc_entities ADD COLUMN source_platforms_json TEXT NOT NULL DEFAULT '[]'",
 ];
 
 const POSTGRES_ALTER_COLUMNS: &[&str] = &[
@@ -237,6 +331,21 @@ const POSTGRES_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS notes_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default'",
     "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'global'",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS fingerprint TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION NOT NULL DEFAULT 0.75",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS seen_count BIGINT NOT NULL DEFAULT 1",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS expires_at TEXT",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS updated_at TEXT",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS linked_entities_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS predicates_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS category_tags_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS bunit TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS mapping_status TEXT NOT NULL DEFAULT 'unmapped'",
+    "ALTER TABLE soc_entities ADD COLUMN IF NOT EXISTS source_platforms_json TEXT NOT NULL DEFAULT '[]'",
 ];
 
 const POST_ALTER_INDEX_STATEMENTS: &[&str] = &[
@@ -297,7 +406,6 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
 
 pub async fn seed_defaults_if_empty(engine: &StorageEngine) -> Result<(), StorageError> {
     crate::admin_settings_repo::ensure_admin_settings_table(&engine.pool).await?;
-    crate::v3_migration::sync_v3_public_tables_into_v4(&engine.pool).await;
     crate::channels_repo::seed_default_personas_if_empty(&engine.pool).await?;
     let existing = crate::channels_repo::list_workspaces(&engine.pool).await?;
     if !existing.is_empty() {

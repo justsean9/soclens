@@ -2,7 +2,6 @@ use super::{
     bind_queue_tenant_scope, resolve_effective_llm_request_with_tools, ChatTurnParams,
     KillSwitchController,
 };
-use crate::learning::record_chat_turn_learning;
 use crate::naming::{generate_chat_title, slugify_title};
 use crate::providers::{
     stream_llm_completion_with_policy, NativeToolExecutor, StreamDelta, ToolLoopPolicy,
@@ -12,12 +11,16 @@ use crate::skills::{
     parse_slash_skill,
 };
 use crate::tool_exec::execute_native_tool;
+use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use chrono::Utc;
 use soclens_core::ioc::extract_iocs;
 use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
 use soclens_core::{ChatMessage, ChatToolConfig, ForensicAuditLog, LiveChatState, SigmaEmbedCard};
-use soclens_storage::{audit_repo, channels_repo, presence_repo, queue_repo, StorageEngine};
+use soclens_storage::{
+    audit_repo, channels_repo, knowledge_repo, presence_repo, queue_repo, static_context_repo,
+    StorageEngine,
+};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -197,6 +200,94 @@ pub(super) async fn run_inner_turn(
         let mut effective_params = base_params;
         effective_params.prompt = clean_prompt.clone();
         effective_params.persona_system_prompt = redact_secrets(&base_persona_prompt);
+
+        // Pull curated Static Reference Context + Approved Manual Lessons (read-only; never auto-learns)
+        let ref_scope = effective_params.tenant_id.trim();
+        let statics = static_context_repo::list_static_context(
+            &storage.pool,
+            Some(ref_scope),
+            None,
+            None,
+            12,
+        )
+        .await
+        .unwrap_or_default();
+        let approved_lessons = knowledge_repo::query_relevant_learnings(
+            &storage.pool,
+            Some(ref_scope),
+            Some("approved"),
+        )
+        .await
+        .unwrap_or_default();
+        if !statics.is_empty() || !approved_lessons.is_empty() {
+            let mut ctx_block = String::new();
+            if !statics.is_empty() {
+                let s_lines: String = statics
+                    .iter()
+                    .take(8)
+                    .map(|s| {
+                        format!(
+                            "- [{}|{}] {} (priority={}, owner={}, bunit={}): {}",
+                            s.tenant_id,
+                            s.kind.as_str(),
+                            s.key,
+                            s.priority,
+                            if s.owner.is_empty() {
+                                "unassigned"
+                            } else {
+                                &s.owner
+                            },
+                            if s.bunit.is_empty() {
+                                "unspecified"
+                            } else {
+                                &s.bunit
+                            },
+                            s.body
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let clean_s: String = sanitize_untrusted_delimiters(&redact_secrets(&s_lines))
+                    .chars()
+                    .take(1250)
+                    .collect();
+                ctx_block.push_str(&format!(
+                    "<static_soc_reference>\n{clean_s}\n</static_soc_reference>"
+                ));
+            }
+            if !approved_lessons.is_empty() {
+                let l_lines: String = approved_lessons
+                    .iter()
+                    .take(6)
+                    .map(|l| {
+                        format!(
+                            "- [{}|{}] {}: {}",
+                            l.tenant_id, l.category, l.title, l.lesson
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let clean_l: String = sanitize_untrusted_delimiters(&redact_secrets(&l_lines))
+                    .chars()
+                    .take(1250)
+                    .collect();
+                if !ctx_block.is_empty() {
+                    ctx_block.push('\n');
+                }
+                ctx_block.push_str(&format!(
+                    "<approved_manual_lessons>\n{clean_l}\n</approved_manual_lessons>"
+                ));
+            }
+            effective_params.persona_system_prompt =
+                if effective_params.persona_system_prompt.trim().is_empty() {
+                    ctx_block
+                } else {
+                    format!(
+                        "{}\n\n{ctx_block}",
+                        effective_params.persona_system_prompt.trim()
+                    )
+                };
+        }
 
         if effective_params.scope_type.eq_ignore_ascii_case("queue") {
             if let Some(alert_ctx_block) = crate::triage::build_queue_alert_context_block(
@@ -488,20 +579,6 @@ pub(super) async fn run_inner_turn(
         &params.scope_id,
         &params.sub_id,
     );
-
-    if !parsed_skill
-        .as_ref()
-        .is_some_and(|(cmd, _)| cmd == "/learn")
-    {
-        let _ = record_chat_turn_learning(
-            storage,
-            &bound_params.policy,
-            &bound_params.tenant_id,
-            &clean_prompt,
-            &assistant_msg.content,
-        )
-        .await;
-    }
 
     Ok(assistant_msg)
 }

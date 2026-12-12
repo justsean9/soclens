@@ -362,6 +362,7 @@ async fn live_e2e_hermes_proxy_native_readonly_tool_call() {
             source: "analyst".into(),
             tags: vec!["scanner".into(), "synthetic-e2e".into()],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await

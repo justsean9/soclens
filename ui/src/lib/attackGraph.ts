@@ -5,6 +5,9 @@ export type GraphNodeKind =
   | "related_alert"
   | "host"
   | "user"
+  | "service_account"
+  | "process"
+  | "change_ticket"
   | "ip"
   | "domain"
   | "hash"
@@ -58,18 +61,17 @@ export function defangIndicator(raw: string): string {
 
 function classifyEntity(raw: string): Exclude<GraphNodeKind, "alert" | "related_alert"> {
   const v = raw.trim();
+  const low = v.toLowerCase();
   if (/^T\d{4}(?:\.\d{3})?$/i.test(v)) return "mitre";
+  if (/^(?:CHG\d{4,}|SIR\d{4,}|INC\d{4,}|RITM\d{4,}|SEC-\d{2,})$/i.test(v)) return "change_ticket";
+  if (/\.(?:exe|dll|ps1|bat|cmd|vbs|msi|sys|sh)$/i.test(v)) return "process";
+  if (/^(?:svc[-_][a-z0-9._-]+|[a-z0-9._-]+_svc)$/i.test(v)) return "service_account";
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(v)) return "ip";
   if (/^[0-9a-f]{32,64}$/i.test(v)) return "hash";
   if (v.includes("@") || (!v.includes(".") && (v.includes("\\") || /^[a-z0-9._-]+$/i.test(v)))) {
     return "user";
   }
-  if (
-    v.toLowerCase().startsWith("ws-") ||
-    v.toLowerCase().startsWith("srv-") ||
-    v.toLowerCase().startsWith("dc-") ||
-    v.toLowerCase().includes("wks")
-  ) {
+  if (low.startsWith("ws-") || low.startsWith("srv-") || low.startsWith("dc-") || low.includes("wks") || low.endsWith(".corp.example") || low.endsWith(".local")) {
     return "host";
   }
   if (v.includes(".")) return "domain";
@@ -93,7 +95,7 @@ export function buildAttackGraphAndTimeline(
   const rootNode: AttackGraphNode = {
     id: `alert:${alert.id}`,
     kind: "alert",
-    label: alert.title.slice(0, 40),
+    label: alert.title.length > 32 ? `${alert.title.slice(0, 31)}…` : alert.title,
     sublabel: `${alert.source} · ${alert.severity.toUpperCase()}`,
     x: 340,
     y: 190,
@@ -122,7 +124,8 @@ export function buildAttackGraphAndTimeline(
     }
   }
 
-  const maxEntityNodes = MAX_NODES - 1 - Math.min(similarAlerts.length, 10);
+  const cappedSimilar = similarAlerts.slice(0, 6);
+  const maxEntityNodes = MAX_NODES - 1 - cappedSimilar.length;
   const cappedEntities = uniqueEntities.slice(0, Math.max(0, maxEntityNodes));
   const truncatedEntities = Math.max(0, uniqueEntities.length - cappedEntities.length);
 
@@ -149,16 +152,17 @@ export function buildAttackGraphAndTimeline(
     });
   });
 
-  similarAlerts.slice(0, 10).forEach((sim, idx) => {
+  const relatedStep = Math.min(54, Math.floor(280 / Math.max(1, cappedSimilar.length)));
+  cappedSimilar.forEach((sim, idx) => {
     if (nodes.length >= MAX_NODES || edges.length >= MAX_EDGES) return;
     const simId = `related:${sim.id}`;
     const simNode: AttackGraphNode = {
       id: simId,
       kind: "related_alert",
-      label: sim.title.slice(0, 34),
+      label: sim.title.length > 22 ? `${sim.title.slice(0, 21)}…` : sim.title,
       sublabel: `${sim.source} · ${sim.severity}`,
-      x: 560 + (idx % 2) * 40,
-      y: 70 + idx * 54,
+      x: 530,
+      y: 54 + idx * relatedStep,
       alertId: sim.id,
     };
     nodes.push(simNode);

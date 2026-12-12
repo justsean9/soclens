@@ -10,8 +10,8 @@ pub use crate::commands::salesforce_types::*;
 use crate::commands::connectors::connector_not_disabled;
 use crate::commands::rbac::resolve_verified_identity;
 use crate::commands::salesforce_types::{
-    emit_sf_audit, is_fp_case_closure, redact_extra_fields, resolve_active_analyst_sf_user,
-    resolve_config_or_audit, resolve_target_salesforce_config, SensitiveSfScrubber,
+    emit_sf_audit, redact_extra_fields, resolve_active_analyst_sf_user, resolve_config_or_audit,
+    resolve_target_salesforce_config, SensitiveSfScrubber,
 };
 use crate::state::AppState;
 use soclens_connectors::salesforce::{
@@ -608,29 +608,6 @@ pub async fn update_salesforce_case_with_transport(
         &format!("Updated Salesforce Case {case_id}"),
     )
     .await;
-
-    let policy_snap = state.policy.lock().map(|p| p.clone()).unwrap_or_default();
-    if is_fp_case_closure(&clean_req)
-        && !state.kill_switch.is_engaged()
-        && soclens_ai::learning::can_run_background_env_scan("salesforce", &policy_snap)
-    {
-        if let Ok(detail) = client.get_case_with(tx, &case_id).await {
-            if crate::commands::salesforce_types::is_fp_closure_confirmed(
-                &clean_req,
-                &detail.case,
-                &detail.comments,
-            ) {
-                let note = clean_req.resolution_summary.as_deref().unwrap_or("");
-                let _ = soclens_ai::learning::record_salesforce_fp_case_closure_learning(
-                    &state.storage,
-                    &policy_snap,
-                    &detail.case,
-                    note,
-                )
-                .await;
-            }
-        }
-    }
     Ok(())
 }
 

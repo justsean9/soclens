@@ -3,14 +3,22 @@
 
 pub mod alert_schema;
 pub mod case_export;
+pub mod entity_drift;
+pub mod entity_map;
 pub mod identity;
+pub mod integrations;
 pub mod ioc;
 pub mod leak_scanner;
 pub mod models;
 pub mod redaction;
 pub mod settings_specs;
+pub mod static_context;
 pub mod timezone;
 pub mod tools;
 
 pub use alert_schema::*;
+pub use entity_drift::*;
+pub use entity_map::*;
+pub use integrations::*;
 pub use models::*;
+pub use static_context::*;

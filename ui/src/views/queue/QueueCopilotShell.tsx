@@ -8,11 +8,11 @@ import {
   ChatToolPickerModal,
   countEnabledTools,
   DEFAULT_CHAT_TOOL_CONFIG,
-  FALLBACK_TOOL_CATALOG,
 } from "../../components/chat/ChatToolPickerModal";
 import { ChatComposer, ChatTimeline } from "../../components/chat/DualChat";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { useAvailableTools } from "../../hooks/useAvailableTools";
 import { soclensApi } from "../../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../../lib/chatSkills";
 import { cn } from "../../lib/utils";
@@ -186,11 +186,11 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   const effectiveModelError = modelProbeError || selectedProvInfo?.error || "";
   const isProbing = Boolean(props.modelsLoading) || probingModels;
-  const totalTools =
-    props.toolCatalog && props.toolCatalog.length > 0
-      ? props.toolCatalog.length
-      : FALLBACK_TOOL_CATALOG.length;
-  const toolCount = countEnabledTools(toolConfig, totalTools);
+  const fetchedTools = useAvailableTools(false);
+  const effectiveCatalog =
+    props.toolCatalog && props.toolCatalog.length > 0 ? props.toolCatalog : fetchedTools;
+  const totalTools = effectiveCatalog.length;
+  const toolCount = countEnabledTools(toolConfig, effectiveCatalog);
   const activeRuns = props.activeRuns ?? [];
   const activeStreams = liveStates.filter((s) => s.kind === "stream" && s.status === "running");
   const matchedRun = alert ? activeRuns.find((r) => r.scope_type === "queue" && r.scope_id === alert.id && r.sub_id === resolvedThreadId) : undefined;
@@ -452,7 +452,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
       {alert && (
         <ChatToolPickerModal
           open={toolPickerOpen} onOpenChange={setToolPickerOpen} scopeType="queue" scopeId={alert.id} subId={resolvedThreadId}
-          chatTitle={`${alert.external_id} — ${activeThreadTitle}`} initialConfig={toolConfig}
+          chatTitle={`${alert.external_id} — ${activeThreadTitle}`} initialConfig={toolConfig} catalog={effectiveCatalog}
           onSaved={(saved) => { setToolConfig(saved); if (props.onSetThreadToolConfig) void props.onSetThreadToolConfig(resolvedThreadId, saved); }}
         />
       )}

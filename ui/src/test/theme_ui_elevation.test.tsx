@@ -393,8 +393,7 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
         }}
         policy={{
           kill_switch_engaged: false, max_tool_steps: 10, learning_mode: "manual",
-          env_tenant_fields: ["tenant"], auto_splunk_learning_enabled: false,
-          auto_s1_learning_enabled: false, auto_rf_learning_enabled: false,
+          env_tenant_fields: ["tenant"],
         }}
         branding={{
           app_title: "SOCLens", subtitle: "Native", logo_text: "SL",

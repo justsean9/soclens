@@ -69,14 +69,14 @@ export function QueueCloseoutView(
   const {
     items, selectedAlert, threads, activeThreadId, messages, liveStates,
     showThinking, showTools, showMatchedFindings, killSwitchEngaged, settings,
-    personas, chatSkills, activeRuns, toolConfigRevision, inlineError = null,
+    personas, chatSkills, activeRuns, availableTools, toolConfigRevision, inlineError = null,
     currentAnalystId = "", providers: propProviders, queueUiPrefs: propPrefs, uiZoom,
     onSendAlertMessage, onUpdateQueueUiPrefs, triagingAlertIds: propTriagingAlertIds, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onBulkCloseout, onFindSimilarAlerts, onFetchAlertNotes,
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
     onDeleteThread, onSendMessage, onStopRun, onTyping, onToggleVisibility,
     onCloseout, onAssignToSelf, onPivotToHunt, onTeachFromAlert, onSynced, onStatus,
-    onOpenInTileWorkspace, onOpenView,
+    onOpenInTileWorkspace, onOpenView, onPivotToOsint,
   } = props;
 
   const providers = useMemo(() => (propProviders?.length ? propProviders : DEFAULT_BUILT_IN_PROVIDERS), [propProviders]);
@@ -743,6 +743,7 @@ export function QueueCloseoutView(
 
   const copilotBaseProps: CopilotBaseProps = {
     ...embeddedCopilotProps,
+    toolCatalog: availableTools,
     alert: copilotAlert, provider: copilotProvider,
     threads: isPinnedDifferent ? pinnedThreads : threads,
     activeThreadId: isPinnedDifferent ? pinnedThreadId : activeThreadId,
@@ -866,7 +867,7 @@ export function QueueCloseoutView(
               onRunAiTriage={(force) => handleRunTriage(selectedAlert.id, force)}
               onRefineNote={handleRefineNote} onApproveAndClose={(confirmed) => handleApproveAndClose(confirmed)}
               onAssignToSelf={handleAssignAlertToSelf} assigning={assigningAlertId === selectedAlert.id} onOpenInSource={handleOpenInSource} openingEventLink={openingEventLinkId === selectedAlert.id} onPivotToHunt={onPivotToHunt}
-              onTeachFromAlert={onTeachFromAlert} onOpenView={onOpenView} onSelectSimilarAlert={onSelectAlert}
+              onTeachFromAlert={onTeachFromAlert} onOpenView={onOpenView} onPivotToOsint={onPivotToOsint} onSelectSimilarAlert={onSelectAlert}
               onAskCopilot={(prompt) => {
                 if (dockTab !== "chat") {
                   userToggledCopilotRef.current = true;

@@ -11,16 +11,14 @@ use crate::commands::salesforce::{
     save_salesforce_instances_inner, test_salesforce_connection_with_transport,
     update_salesforce_case_with_transport, SalesforceInstanceInput, SalesforceInstanceSecretInput,
 };
-use crate::commands::salesforce_types::{is_fp_case_closure, is_fp_closure_confirmed};
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
 use crate::commands::settings_store::save_structured_settings_inner;
 use crate::hydration::is_salesforce_instance_secret_key;
 use crate::state::AppState;
 use serde_json::json;
 use soclens_connectors::salesforce::{
-    SalesforceAddCommentRequest, SalesforceCase, SalesforceCaseComment,
-    SalesforceCreateCaseRequest, SalesforceHydrationBundle, SalesforceUpdateCaseRequest,
-    SalesforceUser,
+    SalesforceAddCommentRequest, SalesforceCreateCaseRequest, SalesforceHydrationBundle,
+    SalesforceUpdateCaseRequest, SalesforceUser,
 };
 use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
 use soclens_connectors::transport::HttpMethod;
@@ -456,14 +454,14 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
             .is_err()
     );
 
-    // 6. Auto-learning policy flag hydrates cleanly into AppState::policy.
+    // 6. Legacy auto-learning policy flags never enable auto-learning; policy stays manual.
     let mut enable_learn = HashMap::new();
     enable_learn.insert("auto_salesforce_learning_enabled".into(), "true".into());
     let boot =
         save_structured_settings_inner(&state, "default".into(), enable_learn, vec![], false)
             .await
             .unwrap();
-    assert!(boot.policy.auto_salesforce_learning_enabled);
+    assert_eq!(boot.policy.learning_mode, "manual");
 
     // 7. Assign-to-me skips inactive users and fails closed on ambiguous display_name.
     {
@@ -837,62 +835,7 @@ async fn salesforce_sensitive_mask_roundtrip_connection_masking_and_text_validat
 #[tokio::test]
 async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials() {
     // [MEDIUM-4]: Cross-clause split negations and question forms must fail closed.
-    for bad in [
-        "False positive? No, active threat.",
-        "Confirmed benign? Negative — escalate immediately.",
-        "False positive?",
-        "This looks benign. No, incorrect assessment.",
-        "Confirmed authorized activity.",
-    ] {
-        let expected_ok = bad == "Confirmed authorized activity.";
-        assert_eq!(
-            is_fp_case_closure(&SalesforceUpdateCaseRequest {
-                status: Some("Closed".into()),
-                reason: Some("Other".into()),
-                resolution_summary: Some(bad.into()),
-                ..Default::default()
-            }),
-            expected_ok,
-            "unexpected result for `{bad}`"
-        );
-    }
-
-    // Full invisible/BiDi stripping on `contains_tp_conflict` and fetched `CaseComment` denial.
-    let bidi_case = SalesforceCase {
-        id: "500xx0000000111AAA".into(),
-        status: "Closed".into(),
-        is_closed: true,
-        case_type: "mal\u{202E}ware".into(),
-        ..Default::default()
-    };
-    let clean_req = SalesforceUpdateCaseRequest {
-        status: Some("Closed".into()),
-        reason: Some("False Positive".into()),
-        ..Default::default()
-    };
-    assert!(!is_fp_closure_confirmed(&clean_req, &bidi_case, &[]));
-
-    let neutral_case = SalesforceCase {
-        id: "500xx0000000111AAA".into(),
-        status: "Closed".into(),
-        is_closed: true,
-        subject: "Periodic scanner alert".into(),
-        description: "Alert triggered on internal host.".into(),
-        ..Default::default()
-    };
-    let denial_comment = SalesforceCaseComment {
-        id: "00axx0000000222AAA".into(),
-        parent_id: "500xx0000000111AAA".into(),
-        comment_body: "Reviewed: NOT a false positive and NOT benign; keep investigating.".into(),
-        ..Default::default()
-    };
-    assert!(!is_fp_closure_confirmed(
-        &clean_req,
-        &neutral_case,
-        &[denial_comment]
-    ));
-
-    // End-to-end `update_salesforce_case_with_transport` must skip FP learning when CaseComment denies FP.
+    // End-to-end `update_salesforce_case_with_transport` never auto-learns on closure.
     let dir = TempDirGuard::new("sf_fp_comment_deny");
     let state = AppState::new_for_test(dir.0.clone()).await;
     let mut s = state.settings.lock().unwrap().clone();
@@ -908,11 +851,6 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
         .lock()
         .unwrap()
         .insert("salesforce_access_token".into(), "tok-comment-deny".into());
-    state
-        .policy
-        .lock()
-        .unwrap()
-        .auto_salesforce_learning_enabled = true;
 
     let tx = MockJsonTransport::new();
     tx.enqueue(
@@ -956,7 +894,11 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
         &state,
         None,
         "500xx0000000111AAA".into(),
-        clean_req,
+        SalesforceUpdateCaseRequest {
+            status: Some("Closed".into()),
+            reason: Some("False Positive".into()),
+            ..Default::default()
+        },
         true,
         Some(&tx),
     )

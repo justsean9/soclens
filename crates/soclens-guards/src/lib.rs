@@ -21,7 +21,7 @@ pub use spl::{
     validate_readonly_spl, validate_spl_time_bound, validate_splunk_app, MAX_SPL_QUERY_BYTES,
 };
 pub use tools::{
-    is_forbidden_mutating_method, is_known_readonly_tool, list_readonly_tools,
-    ReadOnlyToolRegistry, ToolDefinition, FORBIDDEN_MUTATING_METHOD_NAMES, MAX_TOOL_ARGS_BYTES,
-    READONLY_TOOL_CATALOG,
+    core_builtin_tools, is_forbidden_mutating_method, is_known_readonly_tool, list_readonly_tools,
+    tool_integration, tools_for_integration, ReadOnlyToolRegistry, ToolDefinition,
+    FORBIDDEN_MUTATING_METHOD_NAMES, MAX_TOOL_ARGS_BYTES, READONLY_TOOL_CATALOG,
 };

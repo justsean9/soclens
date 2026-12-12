@@ -43,6 +43,7 @@ interface SettingsCategoryPanelProps {
   data: StructuredSettingsPayload;
   selectedCat: string;
   searchQuery: string;
+  hiddenKeys?: readonly string[];
   draft: Record<string, string>;
   clearKeys: string[];
   showSecrets: boolean;
@@ -75,6 +76,7 @@ export function SettingsCategoryPanel({
   data,
   selectedCat,
   searchQuery,
+  hiddenKeys = [],
   draft,
   clearKeys,
   showSecrets,
@@ -183,15 +185,18 @@ export function SettingsCategoryPanel({
     );
   }
 
-  const visibleItems: SanitizedSettingItem[] = q
-    ? data.settings.filter(
-        (s) =>
-          s.key.toLowerCase().includes(q) ||
-          s.label.toLowerCase().includes(q) ||
-          s.description.toLowerCase().includes(q) ||
-          s.category.toLowerCase().includes(q),
-      )
-    : data.settings.filter((s) => s.category === selectedCat);
+  const hiddenSet = new Set(hiddenKeys.map((k) => k.toLowerCase()));
+  const visibleItems: SanitizedSettingItem[] = (
+    q
+      ? data.settings.filter(
+          (s) =>
+            s.key.toLowerCase().includes(q) ||
+            s.label.toLowerCase().includes(q) ||
+            s.description.toLowerCase().includes(q) ||
+            s.category.toLowerCase().includes(q),
+        )
+      : data.settings.filter((s) => s.category === selectedCat)
+  ).filter((s) => !hiddenSet.has(s.key.toLowerCase()));
 
   const catHealth = !q ? matchIntegrationHealthCards(selectedCat, healthCards) : [];
 

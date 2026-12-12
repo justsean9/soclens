@@ -100,11 +100,7 @@ fn secrets_hydration_verify_ssl_and_reserved_top25_slugs() {
         sec.get("proofpoint_tap_secret").map(String::as_str),
         Some("mock-pp-sec-001")
     );
-    assert!(
-        pol.auto_servicenow_learning_enabled
-            && pol.auto_xmatters_learning_enabled
-            && pol.auto_slack_learning_enabled
-    );
+    assert_eq!(pol.learning_mode, "manual");
     assert_eq!(
         s.custom_fields
             .get("servicenow_instance_url")

@@ -56,6 +56,7 @@ interface ChatTilePaneProps {
   personas: Persona[];
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
+  availableTools?: import("../../types").ToolDefinition[];
   syncRevision: number;
   toolConfigRevision: number;
   inlineError?: string | null;
@@ -110,6 +111,7 @@ export function ChatTilePane({
   personas,
   chatSkills = DEFAULT_CHAT_SKILLS,
   activeRuns,
+  availableTools,
   syncRevision,
   toolConfigRevision,
   inlineError = null,
@@ -190,7 +192,7 @@ export function ChatTilePane({
       r.scope_id === pane.scopeId &&
       r.sub_id === pane.subId,
   );
-  const toolCount = countEnabledTools(toolConfig, FALLBACK_TOOL_CATALOG.length);
+  const toolCount = countEnabledTools(toolConfig, availableTools ?? FALLBACK_TOOL_CATALOG);
 
   async function handleSend(prompt: string) {
     if (!pane.scopeId) return;

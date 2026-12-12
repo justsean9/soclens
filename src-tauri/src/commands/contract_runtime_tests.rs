@@ -9,7 +9,6 @@ use crate::commands::{
 };
 use crate::state::AppState;
 use chrono::Utc;
-use soclens_ai::learning::record_chat_turn_learning;
 use soclens_ai::orchestrator::{execute_dual_chat_turn, ChatTurnParams, KillSwitchController};
 use soclens_ai::providers::discover_ai_models;
 use soclens_core::{AIPolicyConfig, ConnectorSettings, LiveChatState, Persona, SocLearningEntry};
@@ -87,7 +86,10 @@ async fn orchestrator_enforces_ask_only_and_disabled_tools_and_sets_run_id() {
             tenant_id: "contoso-prod".into(),
             prompt: "/spl index=main | stats count".into(),
             persona_system_prompt: String::new(),
-            settings: ConnectorSettings::default(),
+            settings: ConnectorSettings {
+                custom_fields: HashMap::from([("splunk_enabled".into(), "true".into())]),
+                ..Default::default()
+            },
             secrets: HashMap::new(),
             policy,
             sigma_profile: SigmaConversionProfile::default(),
@@ -186,6 +188,7 @@ async fn discover_ai_models_and_knowledge_tenant_isolation() {
             source: "manual_ui".into(),
             tags: vec!["scanner".into()],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await
@@ -204,6 +207,7 @@ async fn discover_ai_models_and_knowledge_tenant_isolation() {
             source: "manual_ui".into(),
             tags: vec![],
             created_at: Utc::now(),
+            ..SocLearningEntry::default()
         },
     )
     .await
@@ -316,7 +320,10 @@ async fn orchestrator_ask_only_blocks_lookup_and_offline_tools() {
             tenant_id: "contoso-prod".into(),
             prompt: "/lookup 203.0.113.88".into(),
             persona_system_prompt: String::new(),
-            settings: ConnectorSettings::default(),
+            settings: ConnectorSettings {
+                custom_fields: HashMap::from([("osint_enabled".into(), "true".into())]),
+                ..Default::default()
+            },
             secrets: HashMap::new(),
             policy: AIPolicyConfig::default(),
             sigma_profile: SigmaConversionProfile::default(),
@@ -360,6 +367,7 @@ async fn query_relevant_learnings_global_scope_and_title_redaction() {
                 source: "manual_ui".into(),
                 tags: vec![],
                 created_at: Utc::now(),
+                ..SocLearningEntry::default()
             },
         )
         .await
@@ -384,20 +392,7 @@ async fn query_relevant_learnings_global_scope_and_title_redaction() {
         .await
         .unwrap();
     assert_eq!(all_rows.len(), 3);
-
-    let saved = record_chat_turn_learning(
-        &engine,
-        &AIPolicyConfig::default(),
-        "acme",
-        "Check Bearer super_secret_token_1234567890abcd on host alpha",
-        "Confirmed benign scheduled task with Bearer another_secret_token_9876543210xyz.",
-    )
-    .await
-    .unwrap()
-    .expect("learning entry");
-    assert!(!saved.title.contains("super_secret_token_1234567890abcd"));
-    assert!(saved.title.contains("[REDACTED]"));
-    assert!(!saved.lesson.contains("another_secret_token_9876543210xyz"));
+    assert_eq!(AIPolicyConfig::default().learning_mode, "manual");
 }
 
 #[tokio::test]

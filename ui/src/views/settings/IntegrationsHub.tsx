@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, RefreshCw, Search, Settings2 } from "lucide-react";
+import { RefreshCw, Search, Settings2 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import { Switch } from "../../components/ui/switch";
 import { cn } from "../../lib/utils";
 import type {
   AIPolicyConfig,
@@ -14,24 +15,22 @@ import type {
   StructuredSettingsPayload,
   UiBranding,
 } from "../../types";
-import { DangerZoneCard } from "./DangerZoneCard";
-import { NotificationTargetsTestBar } from "./NotificationTargetsTestBar";
-import { SalesforceInstancesEditor } from "./SalesforceInstancesEditor";
-import { WebhookTargetsAndRulesEditor } from "./WebhookTargetsAndRulesEditor";
 import {
   domainLabel,
   INTEGRATION_DOMAINS,
+  resolveEnabledIntegrations,
   resolveIntegrationDescriptors,
   summarizeIntegration,
   type IntegrationDomainId,
   type IntegrationStatusKind,
 } from "./integrationCatalog";
-import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
+import { IntegrationDetailView } from "./IntegrationDetailView";
 
-type StatusFilter = "all" | IntegrationStatusKind;
+type StatusFilter = "all" | "enabled" | IntegrationStatusKind;
 
 interface IntegrationsHubProps {
   data: StructuredSettingsPayload;
+  bootstrap?: BootstrapState;
   selectedIntegrationId: string | null;
   draft: Record<string, string>;
   clearKeys: string[];
@@ -47,6 +46,7 @@ interface IntegrationsHubProps {
   branding: UiBranding;
   settings: ConnectorSettings;
   onSelectIntegration: (id: string | null) => void;
+  onToggleIntegrationEnabled?: (integrationId: string, enabled: boolean) => Promise<void>;
   onTestHealth: () => void;
   onChangeDraft: (key: string, value: string) => void;
   onClearKey: (key: string) => void;
@@ -69,6 +69,7 @@ function statusDotClass(status: IntegrationStatusKind): string {
 
 export function IntegrationsHub({
   data,
+  bootstrap,
   selectedIntegrationId,
   draft,
   clearKeys,
@@ -84,6 +85,7 @@ export function IntegrationsHub({
   branding,
   settings,
   onSelectIntegration,
+  onToggleIntegrationEnabled,
   onTestHealth,
   onChangeDraft,
   onClearKey,
@@ -101,27 +103,36 @@ export function IntegrationsHub({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [domainFilter, setDomainFilter] = useState<IntegrationDomainId | "all">("all");
 
+  const enabledSet = useMemo(() => resolveEnabledIntegrations(data, draft), [data, draft]);
+
   const summaries = useMemo(() => {
     const descriptors = resolveIntegrationDescriptors(data.categories);
-    return descriptors.map((desc) => summarizeIntegration(desc, data.settings, healthCards));
-  }, [data.categories, data.settings, healthCards]);
+    return descriptors.map((desc) =>
+      summarizeIntegration(desc, data.settings, healthCards, enabledSet),
+    );
+  }, [data.categories, data.settings, healthCards, enabledSet]);
 
   const counts = useMemo(() => {
-    let connected = 0;
+    let enabled = 0;
     let attention = 0;
-    let notConfigured = 0;
+    let disabled = 0;
     for (const s of summaries) {
-      if (s.status === "connected") connected += 1;
-      else if (s.status === "attention") attention += 1;
-      else notConfigured += 1;
+      if (s.enabled) {
+        enabled += 1;
+        if (s.status === "attention") attention += 1;
+      } else {
+        disabled += 1;
+      }
     }
-    return { all: summaries.length, connected, attention, notConfigured };
+    return { all: summaries.length, enabled, attention, disabled };
   }, [summaries]);
 
   const filtered = useMemo(() => {
     const q = hubQuery.trim().toLowerCase();
     return summaries.filter((item) => {
-      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (statusFilter === "enabled" && !item.enabled) return false;
+      if (statusFilter === "attention" && item.status !== "attention") return false;
+      if (statusFilter === "disabled" && item.enabled) return false;
       if (domainFilter !== "all" && item.descriptor.domain !== domainFilter) return false;
       if (!q) return true;
       return (
@@ -135,115 +146,40 @@ export function IntegrationsHub({
 
   if (selectedIntegrationId) {
     const activeSummary = summaries.find((s) => s.descriptor.id === selectedIntegrationId);
-    const title = activeSummary?.descriptor.label ?? selectedIntegrationId;
-
     return (
-      <div className="space-y-4" data-testid={`integration-detail-${selectedIntegrationId}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => onSelectIntegration(null)}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Integrations
-            </Button>
-            <span className="text-xs text-dim">/</span>
-            <h3 className="text-sm font-semibold text-bright">{title}</h3>
-            {activeSummary && (
-              <Badge variant="secondary" className="text-[10px]">
-                {domainLabel(activeSummary.descriptor.domain)}
-              </Badge>
-            )}
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={healthLoading}
-            onClick={onTestHealth}
-          >
-            <RefreshCw
-              className={cn("h-3 w-3", healthLoading && "animate-spin")}
-              aria-hidden="true"
-            />
-            {healthLoading ? "Testing..." : "Test Connection"}
-          </Button>
-        </div>
-
-        <SettingsCategoryPanel
-          data={data}
-          selectedCat={selectedIntegrationId}
-          searchQuery=""
-          draft={draft}
-          clearKeys={clearKeys}
-          showSecrets={showSecrets}
-          showTechnicalKeys={showTechnicalKeys}
-          hideInlineActions
-          saving={saving}
-          allowLocked={allowLocked}
-          healthCards={healthCards}
-          healthLoading={healthLoading}
-          onTestHealth={onTestHealth}
-          activeThemeId={activeThemeId}
-          preferences={preferences}
-          policy={policy}
-          branding={branding}
-          settings={settings}
-          onChangeDraft={onChangeDraft}
-          onClearKey={onClearKey}
-          onSaveStructured={onSaveStructured}
-          onResetCategory={() => onResetCategory(selectedIntegrationId)}
-          onAppliedBootstrap={onAppliedBootstrap}
-          onSelectTheme={onSelectTheme}
-          onSaveDesktopPrefs={onSaveDesktopPrefs}
-          onBootstrapUpdated={onBootstrapUpdated}
-          onSettingsUpdated={onSettingsUpdated}
-          onNavigateNetworkPki={onNavigateNetworkPki}
-          onStatus={onStatus}
-        />
-
-        {selectedIntegrationId === "salesforce" && (
-          <SalesforceInstancesEditor
-            targetProfile={data.target_profile}
-            onAppliedBootstrap={onAppliedBootstrap}
-            onStatus={onStatus}
-          />
-        )}
-
-        {selectedIntegrationId === "webhooks" && (
-          <WebhookTargetsAndRulesEditor
-            targetProfile={data.target_profile}
-            onAppliedBootstrap={onAppliedBootstrap}
-            onStatus={onStatus}
-          />
-        )}
-
-        {(selectedIntegrationId === "slack" ||
-          selectedIntegrationId === "teams" ||
-          selectedIntegrationId === "xmatters") && (
-          <NotificationTargetsTestBar platform={selectedIntegrationId} />
-        )}
-
-        <DangerZoneCard
-          actions={[
-            {
-              id: `reset-${selectedIntegrationId}`,
-              title: `Reset ${title} configuration`,
-              description:
-                "Clear all unlocked local profile values for this integration. Admin-locked database policies are untouched.",
-              buttonLabel: "Reset Integration",
-              confirmTitle: `Reset ${title}?`,
-              confirmBody: `This clears all unlocked local settings stored under ${title} for profile "${data.target_profile}".`,
-              disabled: saving,
-              onConfirm: () => onResetCategory(selectedIntegrationId),
-            },
-          ]}
-        />
-      </div>
+      <IntegrationDetailView
+        integrationId={selectedIntegrationId}
+        summary={activeSummary}
+        data={data}
+        bootstrap={bootstrap}
+        draft={draft}
+        clearKeys={clearKeys}
+        showSecrets={showSecrets}
+        showTechnicalKeys={showTechnicalKeys}
+        saving={saving}
+        allowLocked={allowLocked}
+        healthCards={healthCards}
+        healthLoading={healthLoading}
+        activeThemeId={activeThemeId}
+        preferences={preferences}
+        policy={policy}
+        branding={branding}
+        settings={settings}
+        onBack={() => onSelectIntegration(null)}
+        onToggleEnabled={onToggleIntegrationEnabled ?? (async () => {})}
+        onTestHealth={onTestHealth}
+        onChangeDraft={onChangeDraft}
+        onClearKey={onClearKey}
+        onSaveStructured={onSaveStructured}
+        onResetCategory={onResetCategory}
+        onAppliedBootstrap={onAppliedBootstrap}
+        onSelectTheme={onSelectTheme}
+        onSaveDesktopPrefs={onSaveDesktopPrefs}
+        onBootstrapUpdated={onBootstrapUpdated}
+        onSettingsUpdated={onSettingsUpdated}
+        onNavigateNetworkPki={onNavigateNetworkPki}
+        onStatus={onStatus}
+      />
     );
   }
 
@@ -253,7 +189,8 @@ export function IntegrationsHub({
         <div>
           <h3 className="text-sm font-semibold text-bright">Integrations Hub</h3>
           <p className="text-xs text-muted-foreground">
-            Connect SIEM, EDR, Email, ITSM, Threat Intelligence, Cloud, and OSINT platforms.
+            Enable or disable SIEM, EDR, Email, ITSM, Threat Intel, Cloud, and OSINT platforms.
+            Disabled integrations hide their settings and never expose AI tools.
           </p>
         </div>
         <Button
@@ -292,9 +229,9 @@ export function IntegrationsHub({
           {(
             [
               ["all", `All (${counts.all})`],
-              ["connected", `Connected (${counts.connected})`],
+              ["enabled", `Enabled (${counts.enabled})`],
               ["attention", `Needs Attention (${counts.attention})`],
-              ["not_configured", `Not Configured (${counts.notConfigured})`],
+              ["disabled", `Disabled (${counts.disabled})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -347,7 +284,7 @@ export function IntegrationsHub({
         ))}
       </div>
 
-      {/* 3-column Datadog/Linear-style card grid */}
+      {/* 3-column card grid */}
       {filtered.length === 0 ? (
         <Card className="border-dashed border-border/70 p-6 text-center text-xs text-muted-foreground">
           No integrations match the active filter.
@@ -358,7 +295,10 @@ export function IntegrationsHub({
             <Card
               key={item.descriptor.id}
               data-testid={`integration-card-${item.descriptor.id}`}
-              className="sl-card flex flex-col justify-between gap-3 border-border/60 bg-card p-3.5 transition-colors hover:border-border-strong"
+              className={cn(
+                "sl-card flex flex-col justify-between gap-3 border-border/60 bg-card p-3.5 transition-colors hover:border-border-strong",
+                !item.enabled && "opacity-75 bg-card/60",
+              )}
             >
               <div className="space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
@@ -366,20 +306,35 @@ export function IntegrationsHub({
                     <div className="truncate text-xs font-semibold text-bright">
                       {item.descriptor.label}
                     </div>
-                    <Badge variant="secondary" className="mt-1 text-[9.5px]">
-                      {domainLabel(item.descriptor.domain)}
-                    </Badge>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <Badge variant="secondary" className="text-[9.5px]">
+                        {domainLabel(item.descriptor.domain)}
+                      </Badge>
+                      <Badge variant={item.enabled ? "cyan" : "secondary"} className="font-mono text-[9.5px]">
+                        {item.toolCount > 0 ? `${item.toolCount} AI tools` : "Sync / Notify"}
+                      </Badge>
+                    </div>
                   </div>
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground"
-                    title={item.healthDetail || item.statusLabel}
-                  >
+                  <div className="flex shrink-0 items-center gap-2">
                     <span
-                      className={cn("h-2 w-2 rounded-full", statusDotClass(item.status))}
-                      aria-hidden="true"
+                      className="inline-flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground"
+                      title={item.healthDetail || item.statusLabel}
+                    >
+                      <span
+                        className={cn("h-2 w-2 rounded-full", statusDotClass(item.status))}
+                        aria-hidden="true"
+                      />
+                      <span>{item.statusLabel}</span>
+                    </span>
+                    <Switch
+                      aria-label={`Enable ${item.descriptor.label}`}
+                      checked={item.enabled}
+                      disabled={saving}
+                      onCheckedChange={(checked) =>
+                        void onToggleIntegrationEnabled?.(item.descriptor.id, checked)
+                      }
                     />
-                    <span>{item.statusLabel}</span>
-                  </span>
+                  </div>
                 </div>
 
                 <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
@@ -389,18 +344,20 @@ export function IntegrationsHub({
 
               <div className="flex items-center justify-between border-t border-border/35 pt-2.5">
                 <span className="font-mono text-[10px] text-dim">
-                  {item.configuredCount > 0
-                    ? `${item.configuredCount} configured${item.configuredSecrets > 0 ? ` · ${item.configuredSecrets} key${item.configuredSecrets === 1 ? "" : "s"}` : ""}`
-                    : "Not set up"}
+                  {!item.enabled
+                    ? "Settings hidden"
+                    : item.configuredCount > 0
+                      ? `${item.configuredCount} configured${item.configuredSecrets > 0 ? ` · ${item.configuredSecrets} key${item.configuredSecrets === 1 ? "" : "s"}` : ""}`
+                      : "Needs setup"}
                 </span>
                 <Button
                   type="button"
-                  variant={item.status === "not_configured" ? "outline" : "secondary"}
+                  variant={item.enabled ? "secondary" : "outline"}
                   size="xs"
                   onClick={() => onSelectIntegration(item.descriptor.id)}
                 >
                   <Settings2 className="h-3 w-3" aria-hidden="true" />
-                  {item.status === "not_configured" ? "Enable" : "Configure"}
+                  {item.enabled ? "Configure" : "Open"}
                 </Button>
               </div>
             </Card>

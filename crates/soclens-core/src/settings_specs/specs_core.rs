@@ -1,4 +1,6 @@
-use super::{choice, flag, secret, text, url, verify_ssl, SettingSpec, SETTING_SCOPE_PERSONAL};
+use super::{
+    choice, enabled_flag, flag, secret, text, url, verify_ssl, SettingSpec, SETTING_SCOPE_PERSONAL,
+};
 
 /// Core 5 SOC connectors + OSINT + Database + Network + Workspace setting specs.
 pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
@@ -51,6 +53,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "RF RiskRecon Base URL",
         "",
         "Optional Recorded Future RiskRecon API base URL.",
+    ),
+    enabled_flag(
+        "recorded_future_enabled",
+        "recorded_future",
+        "Enable Recorded Future Integration",
     ),
     // Splunk & Splunk ES
     url(
@@ -117,6 +124,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "org_id,client_code,customer_id",
         "Fallback tenant field aliases (CSV).",
     ),
+    enabled_flag(
+        "splunk_enabled",
+        "splunk",
+        "Enable Splunk & Splunk ES Integration",
+    ),
     // SentinelOne
     url(
         "s1_console_url",
@@ -133,6 +145,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
     )
     .with_scope(SETTING_SCOPE_PERSONAL),
     verify_ssl("s1_verify_ssl", "sentinelone", "SentinelOne SSL Verification"),
+    enabled_flag(
+        "sentinelone_enabled",
+        "sentinelone",
+        "Enable SentinelOne Integration",
+    ),
     // Check Point Harmony Email
     url(
         "checkpoint_email_api_url",
@@ -169,13 +186,6 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "false",
         "Enable outbound alert polling and closeout writeback for Check Point Harmony Email.",
     ),
-    flag(
-        "auto_checkpoint_email_learning_enabled",
-        "checkpoint_email",
-        "Auto-Learn from Check Point Email",
-        "false",
-        "Allow optional background SOC knowledge discovery from Check Point Harmony Email.",
-    ),
     // KnowBe4 PhishER / KMSAT
     url(
         "knowbe4_phisher_api_url",
@@ -209,13 +219,6 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Enable KnowBe4 Polling",
         "false",
         "Enable outbound alert polling and closeout writeback for KnowBe4 PhishER / KMSAT.",
-    ),
-    flag(
-        "auto_knowbe4_learning_enabled",
-        "knowbe4",
-        "Auto-Learn from KnowBe4",
-        "false",
-        "Allow optional background SOC knowledge discovery from KnowBe4 PhishER / KMSAT.",
     ),
     // OSINT
     secret(
@@ -259,6 +262,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "osint",
         "abuse.ch Auth-Key",
         "Shared abuse.ch Auth-Key header for ThreatFox, MalwareBazaar, URLhaus, and Feodo Tracker.",
+    ),
+    enabled_flag(
+        "osint_enabled",
+        "osint",
+        "Enable Passive OSINT Feeds",
     ),
     // Database & Storage
     choice(

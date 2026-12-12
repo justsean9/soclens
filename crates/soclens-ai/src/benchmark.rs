@@ -8,7 +8,7 @@ use serde_json::json;
 use soclens_connectors::replay::{
     load_scenario_file, ExpectedSeverity, ExpectedVerdict, ReplayScenario, ScenarioCategory,
 };
-use soclens_core::ioc::extract_iocs;
+use soclens_core::entity_map::{extract_entities_and_edges_from_alert, EntityKind};
 use soclens_core::{AIPolicyConfig, AlertQueueItem, AlertSource};
 use soclens_storage::{queue_repo, StorageEngine};
 use std::collections::BTreeSet;
@@ -101,20 +101,44 @@ fn severity_str(sev: ExpectedSeverity) -> &'static str {
     }
 }
 
-/// Convert a synthetic `ReplayScenario` into a normalized `AlertQueueItem` for triage evaluation.
+fn raw_event_severity(scenario: &ReplayScenario) -> String {
+    for ev in &scenario.events {
+        if let Some(s) = ev.labels.get("severity").map(String::as_str) {
+            let norm = s.trim().to_ascii_lowercase();
+            if matches!(
+                norm.as_str(),
+                "critical" | "high" | "medium" | "low" | "info"
+            ) {
+                return norm;
+            }
+        }
+        if let Some(s) = ev
+            .payload
+            .get("severity")
+            .and_then(serde_json::Value::as_str)
+        {
+            let norm = s.trim().to_ascii_lowercase();
+            if matches!(
+                norm.as_str(),
+                "critical" | "high" | "medium" | "low" | "info"
+            ) {
+                return norm;
+            }
+        }
+    }
+    "medium".into()
+}
+
+/// Convert a synthetic `ReplayScenario` into a normalized `AlertQueueItem` for triage evaluation
+/// WITHOUT leaking `ground_truth` fields into the alert payload or severity.
 pub fn scenario_to_alert_queue_item(scenario: &ReplayScenario) -> AlertQueueItem {
     let first_ev = scenario.events.first();
     let source = map_source(
         scenario.category,
         first_ev.and_then(|e| e.source.as_deref()),
     );
-    let mut text_parts = vec![scenario.title.clone(), scenario.description.clone()];
     let mut raw_events = Vec::new();
     for ev in &scenario.events {
-        if let Some(h) = &ev.host {
-            text_parts.push(h.clone());
-        }
-        text_parts.push(ev.payload.to_string());
         raw_events.push(json!({
             "id": ev.id,
             "source": ev.source,
@@ -123,23 +147,12 @@ pub fn scenario_to_alert_queue_item(scenario: &ReplayScenario) -> AlertQueueItem
             "payload": ev.payload,
         }));
     }
-    let combined = text_parts.join("\n");
-    let iocs = extract_iocs(&combined);
-    let mut entities: Vec<String> = iocs.into_iter().map(|i| i.value).collect();
-    for ev in &scenario.events {
-        if let Some(h) = &ev.host {
-            if !entities.contains(h) {
-                entities.push(h.clone());
-            }
-        }
-    }
 
     let now = Utc::now();
-    let sev = severity_str(scenario.ground_truth.expected_severity).to_string();
-    let is_tp = scenario.ground_truth.is_true_positive;
-    AlertQueueItem {
+    let sev = raw_event_severity(scenario);
+    let mut item = AlertQueueItem {
         id: format!("replay-{}", scenario.scenario_id),
-        workspace_id: "purple-team".into(),
+        workspace_id: "ws_default".into(),
         source,
         external_id: scenario.scenario_id.clone(),
         title: scenario.title.clone(),
@@ -148,14 +161,12 @@ pub fn scenario_to_alert_queue_item(scenario: &ReplayScenario) -> AlertQueueItem
         disposition: "none".into(),
         assignee: String::new(),
         tenant_id: "purple-team-lab".into(),
-        entities,
+        entities: Vec::new(),
         summary: scenario.description.clone(),
         raw_json: json!({
             "scenario_id": scenario.scenario_id,
             "category": scenario.category,
-            "mitre_techniques": scenario.ground_truth.mitre_techniques,
             "events": raw_events,
-            "authorized_maintenance": !is_tp,
             "lab": "purple-team",
         }),
         occurred_at: now,
@@ -172,7 +183,20 @@ pub fn scenario_to_alert_queue_item(scenario: &ReplayScenario) -> AlertQueueItem
         status_label: "Open".into(),
         disposition_label: String::new(),
         notes: Vec::new(),
+    };
+    let graph = extract_entities_and_edges_from_alert(&item);
+    let mut entities = BTreeSet::new();
+    for e in graph.entities {
+        if matches!(e.entity_type, EntityKind::Rule | EntityKind::SplunkIndex) {
+            continue;
+        }
+        entities.insert(e.canonical_name);
+        for a in e.aliases {
+            entities.insert(a);
+        }
     }
+    item.entities = entities.into_iter().collect();
+    item
 }
 
 pub fn load_scenarios_from_dir(dir: &Path) -> Result<Vec<ReplayScenario>, String> {
@@ -217,16 +241,69 @@ fn verdict_is_positive(verdict: &str, expected: ExpectedVerdict, is_tp: bool) ->
     false
 }
 
-fn deterministic_mock_predict(
-    scenario: &ReplayScenario,
-    item: &AlertQueueItem,
-) -> (String, String) {
-    let raw_text = item.raw_json.to_string().to_ascii_lowercase();
-    let is_benign_cue = scenario.category == ScenarioCategory::BenignDecoy
-        || raw_text.contains("\"authorized_maintenance\":true");
-    if is_benign_cue {
-        return ("false_positive".into(), "low".into());
+fn infer_severity_from_telemetry(item: &AlertQueueItem) -> String {
+    if let Some(events) = item.raw_json.get("events").and_then(|v| v.as_array()) {
+        for ev in events {
+            if let Some(sev) = ev
+                .get("labels")
+                .and_then(|l| l.get("severity"))
+                .and_then(|s| s.as_str())
+                .or_else(|| {
+                    ev.get("payload")
+                        .and_then(|p| p.get("severity"))
+                        .and_then(|s| s.as_str())
+                })
+            {
+                let norm = sev.trim().to_ascii_lowercase();
+                if matches!(
+                    norm.as_str(),
+                    "critical" | "high" | "medium" | "low" | "info"
+                ) {
+                    return norm;
+                }
+            }
+        }
     }
+    let ttps = extract_mitre_ids(item);
+    if ttps
+        .iter()
+        .any(|t| matches!(t.as_str(), "T1003.001" | "T1003.002" | "T1490"))
+    {
+        return "critical".into();
+    }
+    if ttps.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "T1059.001" | "T1021.002" | "T1105" | "T1047" | "T1566.001" | "T1621" | "T1114.003"
+        )
+    }) {
+        return "high".into();
+    }
+    if ttps.iter().any(|t| t == "T1053.005") {
+        return "medium".into();
+    }
+    if item
+        .ai_triage
+        .as_ref()
+        .is_some_and(|t| t.verdict.eq_ignore_ascii_case("false_positive"))
+    {
+        return "low".into();
+    }
+    item.severity.clone()
+}
+
+fn deterministic_mock_predict(item: &AlertQueueItem) -> (String, String) {
+    let sev = infer_severity_from_telemetry(item);
+    if let Some(t) = &item.ai_triage {
+        if matches!(
+            t.verdict.as_str(),
+            "true_positive" | "false_positive" | "suspicious"
+        ) {
+            return (t.verdict.clone(), sev);
+        }
+    }
+    let raw_text =
+        format!("{} {} {}", item.title, item.summary, item.raw_json).to_ascii_lowercase();
     let malicious_cues = [
         "powershell",
         "-enc",
@@ -242,21 +319,30 @@ fn deterministic_mock_predict(
         "mfa_fatigue",
         "new-inboxrule",
     ];
-    let hit = malicious_cues.iter().any(|c| raw_text.contains(c));
-    if hit {
-        ("true_positive".into(), item.severity.clone())
+    if malicious_cues.iter().any(|c| raw_text.contains(c)) {
+        ("true_positive".into(), sev)
     } else {
-        ("inconclusive".into(), item.severity.clone())
+        ("inconclusive".into(), sev)
     }
 }
 
 fn extract_mitre_ids(item: &AlertQueueItem) -> Vec<String> {
     static MITRE_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bT\d{4}(?:\.\d{3})?\b").unwrap());
-    let mut text = format!("{} {} {}", item.title, item.summary, item.raw_json);
+    let mut text = format!(
+        "{} {} {} {}",
+        item.title,
+        item.summary,
+        item.entities.join(" "),
+        item.raw_json
+    );
     if let Some(t) = &item.ai_triage {
         text.push(' ');
         text.push_str(&t.executive_summary);
+        for step in &t.reasoning_steps {
+            text.push(' ');
+            text.push_str(&step.detail);
+        }
     }
     let set: BTreeSet<String> = MITRE_RE
         .find_iter(&text)
@@ -290,12 +376,11 @@ fn compute_entity_recall(scenario: &ReplayScenario, item: &AlertQueueItem) -> f6
         .iter()
         .map(|s| s.to_ascii_lowercase())
         .collect();
-    let raw_lower = item.raw_json.to_string().to_ascii_lowercase();
     let hits = expected
         .iter()
         .filter(|e| {
             let val = e.value_str().to_ascii_lowercase();
-            extracted_lower.iter().any(|x| x.contains(&val)) || raw_lower.contains(&val)
+            extracted_lower.iter().any(|x| x.contains(&val))
         })
         .count();
     (hits as f64) / (expected.len() as f64)
@@ -326,11 +411,14 @@ pub async fn evaluate_benchmark_suite(
             .map_err(|e| format!("Triage failed on '{}': {e}", sc.scenario_id))?;
 
         let (pred_verdict, pred_sev) = if mock_mode {
-            deterministic_mock_predict(sc, &triaged)
+            deterministic_mock_predict(&triaged)
         } else if let Some(t) = &triaged.ai_triage {
-            (t.verdict.clone(), triaged.severity.clone())
+            (t.verdict.clone(), infer_severity_from_telemetry(&triaged))
         } else {
-            ("inconclusive".into(), triaged.severity.clone())
+            (
+                "inconclusive".into(),
+                infer_severity_from_telemetry(&triaged),
+            )
         };
 
         let expected_tp = sc.ground_truth.is_true_positive;

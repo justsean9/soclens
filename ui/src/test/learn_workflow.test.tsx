@@ -148,8 +148,7 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
             identity: { analyst_id: "analyst.demo", display_name: "Demo Analyst", source: "os_env" },
             policy: {
               kill_switch_engaged: false, max_tool_steps: 8, learning_mode: "passive",
-              env_tenant_fields: ["customer_code"], auto_splunk_learning_enabled: true,
-              auto_s1_learning_enabled: true, auto_rf_learning_enabled: false,
+              env_tenant_fields: ["customer_code"],
             },
             preferences: {
               minimize_to_tray: false, quit_on_close: true, desktop_notifications: true,

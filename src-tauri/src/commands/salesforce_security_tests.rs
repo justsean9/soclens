@@ -10,7 +10,6 @@ use crate::commands::salesforce::{
     update_salesforce_case_with_transport, SalesforceInstanceSecretInput,
 };
 use crate::commands::salesforce_tests::{sample_sf_instance, TempDirGuard};
-use crate::commands::salesforce_types::{is_fp_case_closure, is_fp_closure_confirmed};
 use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
 use crate::commands::settings_store::{
     import_settings_from_path_inner, save_structured_settings_inner, switch_or_create_profile_inner,
@@ -328,12 +327,8 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
         assert!(!body.contains(&pat_canary));
     }
 
-    // 4. Enable auto_salesforce_learning_enabled -> FP closure via update_salesforce_case persists learning,
-    //    and search/get emit forensic audit logs ([MEDIUM-6], [LOW-1]).
-    {
-        let mut pol = state.policy.lock().unwrap();
-        pol.auto_salesforce_learning_enabled = true;
-    }
+    // 4. Manual-only learning: FP closure via update_salesforce_case does NOT auto-learn,
+    //    and search/get emit forensic audit logs ([LOW-1]).
     let tx_ops = MockJsonTransport::new();
     tx_ops.enqueue(
         RequestMatcher::new(
@@ -341,29 +336,6 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
             "/services/data/v60.0/sobjects/Case/5005g00000CASE7777",
         ),
         MockResponse::Status(204, String::new()),
-    );
-    tx_ops.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({
-                "records": [{
-                    "Id": "5005g00000CASE7777",
-                    "CaseNumber": "00007777",
-                    "Subject": "Scheduled weekly scanner sweep",
-                    "Description": "Verified internal SecOps Nessus vulnerability sweep host.",
-                    "Status": "Closed",
-                    "Priority": "Low",
-                    "Reason": "False Positive",
-                    "AccountId": "0015g00000ACCT0001",
-                    "Account": { "Name": "acme" }
-                }]
-            }),
-        ),
-    );
-    tx_ops.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(200, json!({"records": []})),
     );
     update_salesforce_case_with_transport(
         &state,
@@ -386,9 +358,7 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
     let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
         .await
         .unwrap();
-    assert_eq!(learnings.len(), 1);
-    assert_eq!(learnings[0].tenant_id, "acme");
-    assert_eq!(learnings[0].category, "salesforce_fp_case");
+    assert_eq!(learnings.len(), 0, "FP case closure must never auto-learn");
 
     // Verify search & get emit audit logs ([LOW-1]).
     tx_ops.enqueue(
@@ -502,33 +472,6 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
     assert!(logs
         .iter()
         .any(|l| l.action == "salesforce_instances_save" && l.status == "error"));
-
-    // 3. Multi-token negation & TP conflict must NEVER misclassify closed alerts as FP ([MEDIUM-1]).
-    for summary in [
-        "Confirmed unauthorized OAuth grant; non-benign breach.",
-        "This is not a false positive and actor was not an authorized user.",
-        "Activity isn't benign; no evidence of false positive; false positive: no.",
-    ] {
-        assert!(
-            !is_fp_case_closure(&SalesforceUpdateCaseRequest {
-                status: Some("Closed".into()),
-                resolution_summary: Some(summary.into()),
-                ..Default::default()
-            }),
-            "must not misclassify: {summary}"
-        );
-    }
-    assert!(!is_fp_case_closure(&SalesforceUpdateCaseRequest {
-        status: Some("Closed".into()),
-        reason: Some("True Positive".into()),
-        resolution_summary: Some("Ruled out false positive; account authorized? no.".into()),
-        ..Default::default()
-    }));
-    assert!(is_fp_case_closure(&SalesforceUpdateCaseRequest {
-        status: Some("Closed".into()),
-        reason: Some("False Positive".into()),
-        ..Default::default()
-    }));
 
     // 4. Primary URL trailing slash canonicalized upon save ([LOW-2]), and locked `ca_bundle`
     //    blocks non-admin `salesforce_ca_bundle` shadow bypass ([MEDIUM-2]).
@@ -658,98 +601,13 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
 
 #[tokio::test]
 async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflicts() {
-    use soclens_connectors::salesforce::SalesforceCase;
-
-    // 1. Ambiguous / negated / reopened status strings must NEVER count as closed.
-    for bad_status in [
-        "Unresolved",
-        "Un-resolved - Benign",
-        "Not Closed",
-        "Non-Closed",
-        "Reopened",
-        "Re-opened - False Positive",
-        "Closed - Pending Reopen",
-        "Pending Closure",
-    ] {
-        assert!(
-            !is_fp_case_closure(&SalesforceUpdateCaseRequest {
-                status: Some(bad_status.into()),
-                reason: Some("False Positive".into()),
-                resolution_summary: Some("Confirmed benign".into()),
-                ..Default::default()
-            }),
-            "status `{bad_status}` must not qualify as FP closure"
-        );
-    }
-
-    // 2. Hyphenated negatives, long-range negators, contractions, and TP terms must fail closed.
-    for phrase in [
-        "un-authorized OAuth app.",
-        "un-benign login event.",
-        "This is not considered to be a false positive.",
-        "The false positive hypothesis was ruled out by forensics.",
-        "We haven't confirmed a false positive.",
-        "Analysts wouldn't treat this as benign.",
-        "Cannot rule out compromise; false positive? no.",
-    ] {
-        assert!(
-            !is_fp_case_closure(&SalesforceUpdateCaseRequest {
-                status: Some("Closed".into()),
-                reason: Some("Other".into()),
-                resolution_summary: Some(phrase.into()),
-                ..Default::default()
-            }),
-            "phrase `{phrase}` must not qualify as FP closure"
-        );
-    }
-
-    // 3. TP indicators in subject, description, or case_type must block FP learning.
-    for (subj, desc, ctype) in [
-        (Some("Confirmed True Positive Ransomware"), None, None),
-        (None, Some("Observed credential phishing & malware"), None),
-        (
-            None,
-            Some("Suspicious exploit with data exfiltration"),
-            None,
-        ),
-        (None, None, Some("Trojan / Infected Host Backdoor Attack")),
-    ] {
-        assert!(!is_fp_case_closure(&SalesforceUpdateCaseRequest {
-            status: Some("Closed".into()),
-            reason: Some("False Positive".into()),
-            subject: subj.map(str::to_string),
-            description: desc.map(str::to_string),
-            case_type: ctype.map(str::to_string),
-            ..Default::default()
-        }));
-    }
-
-    // 4. Fetched Case open status or TP conflict must abort learning even on benign req payload.
+    // Manual-only learning: FP closure never writes learnings.
     let fp_req = SalesforceUpdateCaseRequest {
         status: Some("Closed".into()),
         reason: Some("False Positive".into()),
         resolution_summary: Some("Confirmed benign scan.".into()),
         ..Default::default()
     };
-    let open_case = SalesforceCase {
-        id: "500xx0000000099AAA".into(),
-        status: "Open".into(),
-        is_closed: false,
-        subject: "Benign check".into(),
-        ..Default::default()
-    };
-    assert!(!is_fp_closure_confirmed(&fp_req, &open_case, &[]));
-
-    let tp_case = SalesforceCase {
-        id: "500xx0000000099AAA".into(),
-        status: "Closed".into(),
-        is_closed: true,
-        subject: "Confirmed Ransomware Exfiltration".into(),
-        description: "Backdoor trojan payload detected.".into(),
-        ..Default::default()
-    };
-    assert!(!is_fp_closure_confirmed(&fp_req, &tp_case, &[]));
-
     let dir = TempDirGuard::new("sf_fp_fetched_guard");
     let state = AppState::new_for_test(dir.0.clone()).await;
     save_salesforce_instances_inner(
@@ -775,11 +633,6 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
         .custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
     *state.settings.lock().unwrap() = settings;
-    state
-        .policy
-        .lock()
-        .unwrap()
-        .auto_salesforce_learning_enabled = true;
 
     let mock = MockJsonTransport::new();
     mock.enqueue(

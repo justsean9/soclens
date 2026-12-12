@@ -150,6 +150,9 @@ pub async fn test_grafana_connection_with_transport(
 ) -> Result<GrafanaConnectionTestReport, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    if !connector_not_disabled(&settings, "grafana_enabled") {
+        return Err("Grafana integration is disabled by admin policy.".into());
+    }
     let secrets = state.effective_secrets_snapshot()?;
     let all = resolve_grafana_instances(&settings, &secrets);
     let targets: Vec<GrafanaConfig> = if let Some(wanted) = instance_id

@@ -79,9 +79,6 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         max_tool_steps: 10,
         learning_mode: "manual",
         env_tenant_fields: ["tenant_code", "tenant"],
-        auto_splunk_learning_enabled: true,
-        auto_s1_learning_enabled: true,
-        auto_rf_learning_enabled: true,
       },
       preferences: {
         minimize_to_tray: true,
@@ -520,11 +517,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       expect(screen.getAllByText("FI-GAMMA").length).toBeGreaterThan(0);
     });
 
-    await user.click(screen.getByRole("button", { name: /Scan Platforms/i }));
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("run_knowledge_discovery", undefined);
-      expect(screen.getByText(/discovered 3 tenant\(s\) and staged 2 learning\(s\)/i)).toBeTruthy();
-    });
+    expect(screen.queryByRole("button", { name: /Scan Platforms/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Static Reference/i })).toBeInTheDocument();
   });
 
   it("hydrates Splunk ES User Profile dropdown from list_splunk_es_users, refreshes live, and persists selection", async () => {

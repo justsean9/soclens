@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ShieldCheck, Wrench } from "lucide-react";
 import {
   FALLBACK_TOOL_CATALOG,
-  TOOL_GROUP_LABELS,
+  groupToolsByIntegration,
 } from "../../lib/toolCatalog";
 import { cn } from "../../lib/utils";
 import type { ChatToolConfig, ToolDefinition } from "../../types";
@@ -36,25 +36,25 @@ export function summarizeToolSuites(
     return !disabledSet.has(lc);
   };
 
-  const byGroup = new Map<string, SuiteSummary>();
+  const suites: SuiteSummary[] = [];
   let enabledTools = 0;
 
-  for (const tool of catalog) {
-    const existing = byGroup.get(tool.group) ?? {
-      id: tool.group,
-      label: TOOL_GROUP_LABELS[tool.group] ?? tool.group,
-      enabled: 0,
-      total: 0,
-    };
-    existing.total += 1;
-    if (isActive(tool.name)) {
-      existing.enabled += 1;
-      enabledTools += 1;
+  for (const group of groupToolsByIntegration(catalog)) {
+    let enabled = 0;
+    for (const tool of group.tools) {
+      if (isActive(tool.name)) {
+        enabled += 1;
+        enabledTools += 1;
+      }
     }
-    byGroup.set(tool.group, existing);
+    suites.push({
+      id: group.id,
+      label: group.label,
+      enabled,
+      total: group.tools.length,
+    });
   }
 
-  const suites = Array.from(byGroup.values());
   const activeSuites = suites.filter((s) => s.enabled > 0).length;
 
   return {

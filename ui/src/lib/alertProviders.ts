@@ -63,17 +63,25 @@ export function isAlertClosed(alert: AlertQueueItem, provider?: ProviderDescript
 }
 
 export function resolveStatusDisplayLabel(alert: AlertQueueItem, provider?: ProviderDescriptor | null): string {
-  if (alert.status_label?.trim()) return alert.status_label.trim();
   const st = (alert.status ?? "").trim();
-  const matched = provider?.statuses.find((s) => s.value.toLowerCase() === st.toLowerCase());
+  const stLower = st.toLowerCase();
+  const rawLabel = alert.status_label?.trim() ?? "";
+  const labelLower = rawLabel.toLowerCase();
+  const isClosedState = stLower === "closed" || stLower === "resolved" || stLower === "dismissed";
+  const isStaleOpenLabel = labelLower === "new" || labelLower === "open" || labelLower === "in progress" || labelLower === "pending";
+  if (rawLabel && !(isClosedState && isStaleOpenLabel)) return rawLabel;
+  const matched = provider?.statuses.find((s) => s.value.toLowerCase() === stLower);
   return matched?.label || st.replace(/_/g, " ");
 }
 
 export function resolveDispositionDisplayLabel(alert: AlertQueueItem, provider?: ProviderDescriptor | null): string {
-  if (alert.disposition_label?.trim()) return alert.disposition_label.trim();
   const d = (alert.disposition ?? "").trim();
+  const dLower = d.toLowerCase();
+  const rawLabel = alert.disposition_label?.trim() ?? "";
+  const isStaleUndetermined = Boolean(d && dLower !== "undetermined" && rawLabel.toLowerCase() === "undetermined");
+  if (rawLabel && !isStaleUndetermined) return rawLabel;
   if (!d) return "undetermined";
-  const matched = provider?.dispositions.find((optItem) => optItem.value.toLowerCase() === d.toLowerCase());
+  const matched = provider?.dispositions.find((optItem) => optItem.value.toLowerCase() === dLower);
   return matched?.label || d.replace(/_/g, " ");
 }
 

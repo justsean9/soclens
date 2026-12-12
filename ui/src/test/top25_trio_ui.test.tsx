@@ -71,12 +71,6 @@ function makeSampleBootstrap(): BootstrapState {
       max_tool_steps: 12,
       learning_mode: "manual",
       env_tenant_fields: ["tenant", "customer_code"],
-      auto_splunk_learning_enabled: true,
-      auto_s1_learning_enabled: false,
-      auto_rf_learning_enabled: false,
-      auto_servicenow_learning_enabled: false,
-      auto_xmatters_learning_enabled: false,
-      auto_slack_learning_enabled: false,
       disabled_tools: [],
       max_identical_tool_calls: 2,
       max_same_tool_failures: 10,
@@ -217,8 +211,8 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     });
 
     expect(READONLY_TOOL_GROUPS).toHaveLength(16);
-    expect(FALLBACK_TOOL_CATALOG).toHaveLength(88);
-    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(88);
+    expect(FALLBACK_TOOL_CATALOG).toHaveLength(90);
+    expect(new Set(FALLBACK_TOOL_CATALOG.map((t) => t.name)).size).toBe(90);
 
     const expectedNewGroups = [
       "servicenow",
@@ -245,7 +239,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       />,
     );
 
-    expect(screen.getByText(/88 \/ 88 Enabled/i)).toBeInTheDocument();
+    expect(screen.getByText(/90 \/ 90 Enabled/i)).toBeInTheDocument();
     // Tool groups start collapsed by default
     expect(screen.queryByText("snow_search_incidents")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Expand All" }));
@@ -262,8 +256,9 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(screen.getByText("xm_list_on_call")).toBeInTheDocument();
     expect(screen.queryByText("snow_search_incidents")).toBeNull();
 
-    // Toggle Company Trio background learning switch and save
-    await user.click(screen.getByText("Background Learning: ServiceNow"));
+    // Verify Manual-Only governance (zero Background Learning switches) and push AI policy
+    expect(screen.queryByText(/Background Learning:/i)).toBeNull();
+    expect(screen.getByText(/Manual-Only/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Push AI Policy to DB/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -271,7 +266,6 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
         expect.objectContaining({
           payload: expect.objectContaining({
             policy: expect.objectContaining({
-              auto_servicenow_learning_enabled: true,
             }),
           }),
         }),
@@ -525,8 +519,32 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       db_backend: "sqlite",
     };
 
-    mockInvoke.mockImplementation(async (cmd: string) => {
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_structured_settings") return payload;
+      if (cmd === "save_structured_settings") {
+        const updates = (args?.updates as Record<string, string>) ?? {};
+        for (const [k, v] of Object.entries(updates)) {
+          const existing = payload.settings.find((item) => item.key === k);
+          if (existing) {
+            existing.value = v;
+            existing.configured = Boolean(v);
+          } else {
+            payload.settings.push({
+              key: k,
+              category: k.replace(/_enabled$/, ""),
+              label: k,
+              secret: false,
+              value_type: "boolean",
+              value: v,
+              configured: Boolean(v),
+              source: "settings_file",
+              description: "",
+              choices: [],
+            });
+          }
+        }
+        return bootstrap;
+      }
       if (cmd === "test_connector_health") {
         return [
           { id: "servicenow", label: "ServiceNow", status: "healthy", ok: true, detail: "Connected" },
@@ -577,8 +595,11 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(screen.getByText("Wazuh SIEM / XDR")).toBeInTheDocument();
     expect(screen.queryByText("Wiz CNAPP")).toBeNull();
 
-    // Selecting Wazuh shows its setting item and Test Connection button
-    await user.click(within(screen.getByTestId("integration-card-wazuh")).getByRole("button"));
+    // Selecting Wazuh shows disabled state until enabled, then shows its setting item and Test Connection button
+    await user.click(within(screen.getByTestId("integration-card-wazuh")).getByRole("button", { name: /Open|Configure/i }));
+    expect(screen.getByTestId("integration-disabled-state-wazuh")).toBeInTheDocument();
+    expect(screen.queryByText("Wazuh Manager URL")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Enable Wazuh SIEM \/ XDR/i }));
     expect(await screen.findByText("Wazuh Manager URL")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Test Connection/i })).toBeInTheDocument();
   });

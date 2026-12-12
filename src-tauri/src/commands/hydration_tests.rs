@@ -13,7 +13,7 @@ use crate::state::{
 };
 use crate::state_persistence::migrate_legacy_db_backend_file_with;
 use soclens_core::redaction::redact_secrets;
-use soclens_storage::v3_migration::{parse_v3_branding_json, parse_v3_policy_json};
+use soclens_core::AIPolicyConfig;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -306,21 +306,15 @@ fn sync_db_backend_file_preserves_existing_backend_selector_when_profile_omits_d
 }
 
 #[test]
-fn v3_policy_and_branding_parsers_and_extended_redaction() {
-    let pol = parse_v3_policy_json(
-        r#"{"env_tenant_fields":["org_fi"],"max_tool_steps":50,"ai_kill_switch_active":false,"learning_mode":"auto"}"#,
+fn manual_policy_normalization_and_extended_redaction() {
+    let mut pol: AIPolicyConfig = serde_json::from_str(
+        r#"{"kill_switch_engaged":false,"env_tenant_fields":["org_fi"],"max_tool_steps":50,"learning_mode":"auto"}"#,
     )
     .unwrap();
+    pol.normalize_manual_only();
     assert_eq!(pol.env_tenant_fields, vec!["org_fi"]);
     assert_eq!(pol.max_tool_steps, 50);
-    assert_eq!(pol.learning_mode, "auto");
-
-    let brand = parse_v3_branding_json(
-        r#"{"app_title":"Acme SOC","subtitle":"Workbench","logo_text":"AS","accent_color":""}"#,
-    )
-    .unwrap();
-    assert_eq!(brand.app_title, "Acme SOC");
-    assert_eq!(brand.accent_color, "#5865f2");
+    assert_eq!(pol.learning_mode, "manual");
 
     let redacted = redact_secrets(
         "Failed https://api.example/models?key=secret_query_token_123456 with AQ.Ab8RN6DemoFakeKey1234567890 and ApiToken s1_demo_secret_token_999999",
@@ -422,7 +416,12 @@ fn lib_rs_registers_new_hydration_and_admin_ipc_commands() {
     for cmd in [
         "commands::connectors::sync_connectors_detailed",
         "commands::connectors::list_discovered_tenants",
-        "commands::connectors::run_knowledge_discovery",
+        "commands::studios::list_static_context",
+        "commands::studios::upsert_static_context",
+        "commands::studios::delete_static_context",
+        "commands::studios::import_static_context_bulk",
+        "commands::studios::list_entity_suggestions",
+        "commands::studios::resolve_entity_suggestion",
         "commands::admin_settings::list_admin_controlled_settings",
         "commands::admin_settings::upsert_admin_controlled_setting",
         "commands::admin_settings::delete_admin_controlled_setting",

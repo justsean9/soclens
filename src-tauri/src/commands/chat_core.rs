@@ -95,6 +95,13 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         let src = state.effective_secret_sources_snapshot()?;
         summarize_configured_secrets(&sec, &src)
     };
+    let enabled_integrations: Vec<String> = {
+        let sec = state.effective_secrets_snapshot()?;
+        soclens_core::integrations::list_enabled_integration_ids(&settings, Some(&sec))
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    };
     let db_controlled_count = db_rows.len();
     let discovered_tenants = knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
@@ -120,6 +127,7 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         secret_sources,
         db_controlled_count,
         discovered_tenants,
+        enabled_integrations,
         is_admin,
         caller_role,
     })

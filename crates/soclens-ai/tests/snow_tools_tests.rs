@@ -142,7 +142,11 @@ async fn new_snow_tools_enforce_kill_switch_dual_chat_parity_and_input_guards() 
         }
 
         let ks_off = make_kill_switch(false);
-        let params_open = base_params(scope_type, scope_id, sub_id);
+        let mut params_open = base_params(scope_type, scope_id, sub_id);
+        params_open
+            .settings
+            .custom_fields
+            .insert("servicenow_enabled".into(), "true".into());
 
         // Invalid table on snow_search_cases_ritms must fail closed BEFORE connector config/network.
         let bad_tbl = run_tool(
@@ -198,6 +202,10 @@ async fn new_snow_tools_enforce_kill_switch_dual_chat_parity_and_input_guards() 
 
         // Admin disabled_tools blocks new SNOW tools in declarations and execution.
         let mut params_dis = base_params(scope_type, scope_id, sub_id);
+        params_dis
+            .settings
+            .custom_fields
+            .insert("servicenow_enabled".into(), "true".into());
         params_dis.policy.disabled_tools = vec!["snow_lookup_contacts".into()];
         let decls = build_native_tool_declarations(&params_dis, &cfg);
         assert!(!decls
@@ -260,12 +268,12 @@ async fn servicenow_enabled_false_disables_all_8_snow_ai_tools() {
         for tool in ALL_SNOW_TOOLS {
             let out = run_tool(&engine, &ks, &params, &cfg, tool, safe_offline_args(tool)).await;
             assert_eq!(
-                out.status, "error",
+                out.status, "blocked",
                 "disabled SNOW tool '{tool}' (servicenow_enabled={disabled_val}) must fail closed"
             );
             assert!(
-                out.summary.to_ascii_lowercase().contains("not configured"),
-                "expected not configured for disabled '{tool}', got: {}",
+                out.summary.to_ascii_lowercase().contains("disabled"),
+                "expected disabled for '{tool}', got: {}",
                 out.summary
             );
         }

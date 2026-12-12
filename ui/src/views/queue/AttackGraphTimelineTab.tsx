@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Clock, Copy, ExternalLink, Network, Radar, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -23,9 +23,12 @@ const NODE_COLORS: Record<AttackGraphNode["kind"], string> = {
   related_alert: "var(--warn)",
   host: "var(--cyan)",
   user: "var(--purple)",
+  service_account: "var(--accent-bright)",
+  process: "var(--warn-bright)",
+  change_ticket: "var(--ok)",
   ip: "var(--accent)",
-  domain: "var(--accent-bright)",
-  hash: "var(--ok)",
+  domain: "var(--accent-soft)",
+  hash: "var(--ok-bright)",
   mitre: "var(--sev-high)",
 };
 
@@ -43,6 +46,10 @@ export function AttackGraphTimelineTab({
   const [selectedId, setSelectedId] = useState<string>(nodes[0]?.id ?? "");
   const [zoom, setZoom] = useState<number>(1);
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedId(nodes[0]?.id ?? "");
+  }, [alert.id]);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selected = nodeMap.get(selectedId) ?? nodes[0] ?? null;
@@ -100,11 +107,12 @@ export function AttackGraphTimelineTab({
           </div>
         </div>
 
-        <div className="overflow-auto rounded border border-border/60 bg-deep">
+        <div className="max-h-72 overflow-auto rounded border border-border/60 bg-deep">
           <svg
             viewBox="0 0 680 380"
-            className="h-64 w-full select-none"
-            style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
+            width={Math.round(680 * zoom)}
+            height={Math.round(380 * zoom)}
+            className="mx-auto block select-none"
             role="img"
             aria-label="Alert entity relationship graph"
           >
@@ -146,6 +154,7 @@ export function AttackGraphTimelineTab({
                     }
                   }}
                 >
+                  <title>{n.label}</title>
                   <circle
                     r={n.kind === "alert" ? 20 : 14}
                     fill="var(--bg-surface)"

@@ -1,4 +1,4 @@
-//! Admin controlled-settings schema helper, plaintext migration, and PostgreSQL v3/v4 read-only metadata lookups.
+//! Admin controlled-settings schema helper, plaintext migration, and PostgreSQL read-only metadata lookups.
 
 use crate::admin_crypto::{
     encrypt_admin_value, is_encrypted_envelope, is_pam_reference, AdminSettingsKey,
@@ -98,7 +98,7 @@ pub async fn ensure_admin_settings_table(pool: &DbPool) -> Result<(), StorageErr
     Ok(())
 }
 
-/// Load non-secret metadata for an analyst's rows in `public.user_credentials` (Postgres v3/v4).
+/// Load non-secret metadata for an analyst's rows in `public.user_credentials` (Postgres).
 pub async fn list_user_credential_summaries(
     pool: &DbPool,
     analyst_id: &str,

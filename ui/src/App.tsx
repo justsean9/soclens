@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CommandPaletteModal } from "./components/shell/CommandPaletteModal";
-import { KillSwitchConfirmDialog } from "./components/shell/KillSwitchConfirmDialog";
-import { ShellDialogs } from "./components/shell/ShellDialogs";
-import { ShortcutsModal } from "./components/shell/ShortcutsModal";
+import { AppModals } from "./components/shell/AppModals";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
 import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
+import { useAvailableTools } from "./hooks/useAvailableTools";
 import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
@@ -56,6 +54,11 @@ const INITIAL_VIEW_IDS: readonly ViewId[] = [
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+  const availableTools = useAvailableTools(
+    false,
+    bootstrap?.enabled_integrations,
+    bootstrap?.policy?.disabled_tools,
+  );
   const [activeView, setActiveView] = useState<ViewId>(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
@@ -68,6 +71,7 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
   const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
+  const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);
   const [navRevision, setNavRevision] = useState(0);
   const {
     navLayout,
@@ -419,6 +423,7 @@ export function App() {
     }
     if (resolved.view === "tools" && resolved.toolsTab) {
       setToolsTab(resolved.toolsTab);
+      if (resolved.osintIndicator !== undefined) setOsintIndicator(resolved.osintIndicator);
     }
     setNavRevision((v) => v + 1);
     setActiveView(resolved.view);
@@ -835,6 +840,7 @@ export function App() {
             personas={personas}
             chatSkills={chatSkills}
             activeRuns={activeRuns}
+            availableTools={availableTools}
             syncRevision={syncRevision}
             toolConfigRevision={toolConfigRevision}
             pendingTileTarget={pendingTileTarget}
@@ -866,6 +872,7 @@ export function App() {
         {activeView === "queue-chat" && (
           <QueueCloseoutView
             items={bootstrap.queue_items}
+            availableTools={availableTools}
             selectedAlert={selectedAlert}
             threads={alertThreads}
             activeThreadId={activeQueueThreadId}
@@ -912,6 +919,7 @@ export function App() {
               setActiveView("free-chat");
             }}
             onOpenView={setActiveView}
+            onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
             uiZoom={uiZoom}
             currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
             providers={queueActions.providers}
@@ -987,9 +995,10 @@ export function App() {
         {activeView === "tools" && (
           <ToolsView
             initialTab={toolsTab}
+            initialIndicator={osintIndicator}
             navigationRevision={navRevision}
             queueItems={bootstrap.queue_items}
-            onOpenAlert={() => handleNavigate({ view: "queue-chat" })}
+            onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
             onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
             onStatus={setStatusBanner}
           />
@@ -1013,6 +1022,8 @@ export function App() {
             onRefreshBootstrap={async () => { await loadBootstrap(); }}
             onStatus={setStatusBanner}
             onOpenView={setActiveView}
+            onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
+            onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
             onUseInThreatHunt={handleUseInThreatHunt}
           />
         )}
@@ -1040,48 +1051,39 @@ export function App() {
         onRefresh={() => void handleWorkspaceRefresh()}
       />
 
-      <CommandPaletteModal
-        open={commandOpen}
+      <AppModals
+        commandOpen={commandOpen}
+        onCommandOpenChange={setCommandOpen}
+        shortcutsOpen={shortcutsOpen}
+        onShortcutsOpenChange={setShortcutsOpen}
+        analystDialogOpen={analystDialogOpen}
+        onAnalystDialogOpenChange={setAnalystDialogOpen}
+        timezoneDialogOpen={timezoneDialogOpen}
+        onTimezoneDialogOpenChange={setTimezoneDialogOpen}
         isAdmin={isAdmin}
-        onClose={() => setCommandOpen(false)}
+        activeRuns={activeRuns}
+        identity={bootstrap.identity}
+        preferences={bootstrap.preferences}
+        killSwitchTargetEngaged={killSwitchDialog.targetEngaged}
+        killSwitchSubmitting={killSwitchDialog.submitting}
+        killSwitchCurrentEngaged={bootstrap.policy.kill_switch_engaged}
+        onCloseKillSwitch={killSwitchDialog.closeDialog}
+        onConfirmKillSwitch={killSwitchDialog.confirmKillSwitch}
+        onRequestKillSwitch={killSwitchDialog.requestKillSwitch}
         onSelectView={(v) => handleNavigate({ view: v })}
         onNavigate={handleNavigate}
         onNewHunt={() => {
           setActiveView("free-chat");
           void handleNewThread();
         }}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
         onSelectTheme={(id) => void handleSelectTheme(id)}
-        onToggleKillSwitch={() =>
-          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
-        }
         onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
         onRefreshWorkspace={() => void handleWorkspaceRefresh()}
         onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
         onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
         onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
-        activeRuns={activeRuns}
         onStopRun={handleStopRun}
-      />
-
-      <KillSwitchConfirmDialog
-        targetEngaged={killSwitchDialog.targetEngaged}
-        submitting={killSwitchDialog.submitting}
-        onClose={killSwitchDialog.closeDialog}
-        onConfirm={killSwitchDialog.confirmKillSwitch}
-      />
-
-      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-
-      <ShellDialogs
-        analystOpen={analystDialogOpen}
-        onAnalystOpenChange={setAnalystDialogOpen}
-        identity={bootstrap.identity}
-        onSaveAnalystId={(id) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, manual_analyst_id: id })}
-        timezoneOpen={timezoneDialogOpen}
-        onTimezoneOpenChange={setTimezoneDialogOpen}
-        timezone={bootstrap.preferences.timezone}
-        onSaveTimezone={(tz) => void handleSaveDesktopPrefs({ ...bootstrap.preferences, timezone: tz })}
+        onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
       />
     </div>
   );

@@ -273,8 +273,13 @@ pub async fn enforce_save_settings_rbac(
     for (k, v) in &payload.settings.custom_fields {
         let (key, v_trim) = (k.trim(), v.trim());
         if is_privileged_setting_key(key) {
-            if key != key.to_ascii_lowercase().as_str()
-                || v_trim != custom_field_ci(&baseline_cf, key).unwrap_or("")
+            let is_masked_sensitive = v_trim == "********"
+                && db_rows
+                    .iter()
+                    .any(|r| r.is_sensitive && r.key.trim().eq_ignore_ascii_case(key));
+            if !is_masked_sensitive
+                && (key != key.to_ascii_lowercase().as_str()
+                    || v_trim != custom_field_ci(&baseline_cf, key).unwrap_or(""))
             {
                 let d = format!("Non-admin attempted to modify privileged setting `{key}`");
                 return deny_save_settings(state, actor, key, &d, priv_err(key)).await;
@@ -302,11 +307,13 @@ pub async fn enforce_save_settings_rbac(
         if DEDICATED_RUNTIME_KEYS.contains(&key.to_ascii_lowercase().as_str()) && !in_runtime_cf {
             continue;
         }
-        let retained = payload
-            .settings
-            .custom_fields
+        let is_sensitive_row = db_rows
             .iter()
-            .any(|(pk, pv)| pk.trim().eq_ignore_ascii_case(key) && pv.trim() == cur_trim);
+            .any(|r| r.is_sensitive && r.key.trim().eq_ignore_ascii_case(key));
+        let retained = payload.settings.custom_fields.iter().any(|(pk, pv)| {
+            pk.trim().eq_ignore_ascii_case(key)
+                && (pv.trim() == cur_trim || (is_sensitive_row && pv.trim() == "********"))
+        });
         if !retained {
             let d = format!("Non-admin attempted to delete privileged setting `{key}`");
             return deny_save_settings(state, actor, key, &d, priv_err(key)).await;

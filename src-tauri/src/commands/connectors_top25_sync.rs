@@ -1,6 +1,6 @@
 //! Concurrent Queue synchronization and gated knowledge discovery for all 20 Top-25 connectors.
 
-use crate::commands::connectors::{record_discovery, record_sync_batch};
+use crate::commands::connectors::record_sync_batch;
 use crate::commands::connectors_extra::connector_not_disabled;
 use crate::commands::connectors_top25::{
     build_cloudflare_connector, build_cortex_xdr_connector, build_crowdstrike_connector,
@@ -13,9 +13,8 @@ use crate::commands::connectors_top25::{
     elastic_has_creds, misp_has_creds, ms_sentinel_has_arm, opensearch_has_creds,
     wazuh_has_indexer,
 };
-use soclens_ai::learning::can_run_background_env_scan;
 use soclens_connectors::ConnectorError;
-use soclens_core::{AIPolicyConfig, AlertQueueItem, ConnectorSettings, ConnectorSyncSourceResult};
+use soclens_core::{AlertQueueItem, ConnectorSettings, ConnectorSyncSourceResult};
 use soclens_storage::DbPool;
 use std::collections::{HashMap, HashSet};
 
@@ -288,67 +287,6 @@ pub async fn sync_top25_connectors(
                 res,
                 total_synced,
                 discovered_set,
-                sources,
-            )
-            .await;
-        }
-    }
-}
-
-pub async fn run_top25_knowledge_discovery(
-    pool: &DbPool,
-    settings: &ConnectorSettings,
-    secrets: &HashMap<String, String>,
-    policy: &AIPolicyConfig,
-    tenants_discovered: &mut usize,
-    sources: &mut Vec<ConnectorSyncSourceResult>,
-) {
-    if can_run_background_env_scan("servicenow", policy) {
-        let snow = build_servicenow_connector(settings, secrets);
-        if snow.config.has_credentials() && connector_not_disabled(settings, "servicenow_enabled") {
-            let res = snow.fetch_incidents("ws_default", 25).await;
-            record_discovery(
-                pool,
-                "servicenow",
-                "company",
-                "servicenow_scan",
-                res,
-                tenants_discovered,
-                sources,
-            )
-            .await;
-        }
-    }
-    if can_run_background_env_scan("xmatters", policy) {
-        let xm = build_xmatters_connector(settings, secrets);
-        if xm.config.has_credentials() && connector_not_disabled(settings, "xmatters_enabled") {
-            let res = xm.fetch_incidents("ws_default", 25).await;
-            record_discovery(
-                pool,
-                "xmatters",
-                "tenant",
-                "xmatters_scan",
-                res,
-                tenants_discovered,
-                sources,
-            )
-            .await;
-        }
-    }
-    if can_run_background_env_scan("slack", policy) {
-        let sl = build_slack_connector(settings, secrets);
-        if sl.config.has_bot_token()
-            && !sl.config.alert_channel_id.trim().is_empty()
-            && connector_not_disabled(settings, "slack_enabled")
-        {
-            let res = sl.fetch_channel_alerts("ws_default", None, 25).await;
-            record_discovery(
-                pool,
-                "slack",
-                "tenant",
-                "slack_scan",
-                res,
-                tenants_discovered,
                 sources,
             )
             .await;

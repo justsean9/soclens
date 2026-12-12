@@ -26,6 +26,7 @@ interface ProfileIdentityPanelProps {
   settingItems: SanitizedSettingItem[];
   targetProfile: string;
   allowLocked: boolean;
+  enabledIntegrations?: ReadonlySet<string>;
   onChangeDraft: (key: string, value: string) => void;
   onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
   onAppliedBootstrap: (next: BootstrapState, message: string) => Promise<void>;
@@ -39,6 +40,7 @@ export function ProfileIdentityPanel({
   settingItems,
   targetProfile,
   allowLocked,
+  enabledIntegrations,
   onChangeDraft,
   onSaveDesktopPrefs,
   onAppliedBootstrap,
@@ -46,6 +48,8 @@ export function ProfileIdentityPanel({
 }: ProfileIdentityPanelProps) {
   const esUserItem = settingItems.find((it) => it.key === "splunk_es_user");
   const esUserLocked = Boolean(esUserItem && isSettingLocked(esUserItem)) && !allowLocked;
+  const showSplunkOwner = !enabledIntegrations || enabledIntegrations.has("splunk");
+  const showRfUser = !enabledIntegrations || enabledIntegrations.has("recorded_future");
 
   const [analystId, setAnalystId] = useState(
     preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "",
@@ -140,31 +144,35 @@ export function ProfileIdentityPanel({
           />
         </div>
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Splunk ES Default Owner</label>
-          <SplunkEsUserPicker
-            value={esOwner}
-            disabled={esUserLocked}
-            onChange={(v) => {
-              setEsOwner(v);
-              onChangeDraft("splunk_es_user", v);
-            }}
-            onStatus={onStatus}
-          />
-          {esUserLocked && <p className="text-[11px] text-dim">Managed by Org Admin.</p>}
-        </div>
+        {showSplunkOwner && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">Splunk ES Default Owner</label>
+            <SplunkEsUserPicker
+              value={esOwner}
+              disabled={esUserLocked}
+              onChange={(v) => {
+                setEsOwner(v);
+                onChangeDraft("splunk_es_user", v);
+              }}
+              onStatus={onStatus}
+            />
+            {esUserLocked && <p className="text-[11px] text-dim">Managed by Org Admin.</p>}
+          </div>
+        )}
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">
-            Recorded Future Fallback User
-          </label>
-          <Input
-            className="font-mono text-xs"
-            value={rfUser}
-            onChange={(e) => setRfUser(e.target.value)}
-            placeholder="uhash:... or analyst email"
-          />
-        </div>
+        {showRfUser && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">
+              Recorded Future Fallback User
+            </label>
+            <Input
+              className="font-mono text-xs"
+              value={rfUser}
+              onChange={(e) => setRfUser(e.target.value)}
+              placeholder="uhash:... or analyst email"
+            />
+          </div>
+        )}
 
         <div className="space-y-1">
           <label className="text-xs font-semibold text-bright">Display Timezone</label>
@@ -195,6 +203,7 @@ interface PersonalVaultPanelProps {
   branding: UiBranding;
   settingItems: SanitizedSettingItem[];
   userCredentials: UserCredentialSummary[];
+  enabledIntegrations?: ReadonlySet<string>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;
   onOpenPamModal: () => void;
@@ -208,6 +217,7 @@ export function PersonalVaultPanel({
   branding,
   settingItems,
   userCredentials,
+  enabledIntegrations,
   onBootstrapUpdated,
   onSettingsUpdated,
   onOpenPamModal,
@@ -253,6 +263,12 @@ export function PersonalVaultPanel({
     }
   }
 
+  const vaultEntries = [
+    { id: "sentinelone", label: "SentinelOne Token", spec: s1Spec, val: s1Token, set: setS1Token },
+    { id: "splunk", label: "Splunk / ES Token", spec: splunkSpec, val: splunkToken, set: setSplunkToken },
+    { id: "recorded_future", label: "Recorded Future Token", spec: rfSpec, val: rfToken, set: setRfToken },
+  ].filter((e) => !enabledIntegrations || enabledIntegrations.has(e.id));
+
   return (
     <div className="space-y-4" data-testid="settings-personal-vault">
       <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
@@ -270,31 +286,33 @@ export function PersonalVaultPanel({
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {[
-            { label: "SentinelOne Token", spec: s1Spec, val: s1Token, set: setS1Token },
-            { label: "Splunk / ES Token", spec: splunkSpec, val: splunkToken, set: setSplunkToken },
-            { label: "Recorded Future Token", spec: rfSpec, val: rfToken, set: setRfToken },
-          ].map(({ label, spec, val, set }) => (
-            <div key={label} className="space-y-1">
-              <div className="flex items-center justify-between gap-1">
-                <label className="text-xs font-semibold text-bright">{label}</label>
-                {spec && (
-                  <Badge variant={describeSettingSource(spec).variant} className="text-[9.5px]">
-                    {describeSettingSource(spec).label}
-                  </Badge>
-                )}
+        {vaultEntries.length === 0 ? (
+          <div className="rounded-md border border-dashed border-border/70 px-4 py-4 text-center text-xs text-muted-foreground">
+            No personal-override integrations (Splunk, SentinelOne, Recorded Future) are currently enabled.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {vaultEntries.map(({ label, spec, val, set }) => (
+              <div key={label} className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="text-xs font-semibold text-bright">{label}</label>
+                  {spec && (
+                    <Badge variant={describeSettingSource(spec).variant} className="text-[9.5px]">
+                      {describeSettingSource(spec).label}
+                    </Badge>
+                  )}
+                </div>
+                <Input
+                  type="password"
+                  className="font-mono text-xs"
+                  value={val}
+                  onChange={(e) => set(e.target.value)}
+                  placeholder={spec?.configured ? "Configured — type to override" : "Enter token..."}
+                />
               </div>
-              <Input
-                type="password"
-                className="font-mono text-xs"
-                value={val}
-                onChange={(e) => set(e.target.value)}
-                placeholder={spec?.configured ? "Configured — type to override" : "Enter token..."}
-              />
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 items-end gap-3 border-t border-border/40 pt-3 sm:grid-cols-[1fr_auto]">
           <div className="space-y-1">
