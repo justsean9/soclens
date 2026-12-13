@@ -304,11 +304,30 @@ pub fn scan_repository(repo_root: &Path, mode: ScanMode) -> Result<Vec<LeakFindi
             }
         }
 
-        if !full_path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&full_path) else {
-            continue;
+        let bytes = match mode {
+            ScanMode::Tracked => {
+                if !full_path.is_file() {
+                    continue;
+                }
+                let Ok(b) = std::fs::read(&full_path) else {
+                    continue;
+                };
+                b
+            }
+            ScanMode::Staged => {
+                let spec = format!(":{rel}");
+                let Ok(out) = Command::new("git")
+                    .args(["show", &spec])
+                    .current_dir(repo_root)
+                    .output()
+                else {
+                    continue;
+                };
+                if !out.status.success() {
+                    continue;
+                }
+                out.stdout
+            }
         };
         if bytes.contains(&0) {
             continue;
@@ -525,10 +544,15 @@ pub fn scan_text_content(
     denylist: &[String],
     findings: &mut Vec<LeakFinding>,
 ) {
-    let is_scanner_self = rel_path.ends_with("leak_scanner.rs")
-        || rel_path.ends_with("redaction/mod.rs")
-        || rel_path.ends_with("redaction.rs")
-        || rel_path.ends_with("architecture.rs");
+    let norm_rel = rel_path.replace('\\', "/");
+    let norm_rel = norm_rel.strip_prefix("./").unwrap_or(&norm_rel);
+    let is_scanner_self = matches!(
+        norm_rel,
+        "crates/soclens-core/src/leak_scanner.rs"
+            | "crates/soclens-core/src/redaction/mod.rs"
+            | "crates/soclens-arch-tests/tests/architecture.rs"
+            | "crates/soclens-arch-tests/tests/fuzz/redaction.rs"
+    );
 
     let is_test_file = rel_path.contains("/tests/")
         || rel_path.contains("/test/")
@@ -593,14 +617,16 @@ pub fn scan_text_content(
         }
     }
 
-    let lower = content.to_lowercase();
-    for term in denylist {
-        if !term.is_empty() && lower.contains(&term.to_lowercase()) {
-            findings.push(LeakFinding {
-                path: rel_path.to_string(),
-                rule: "denylist_term".into(),
-                detail: "Matched configured leak denylist term".into(),
-            });
+    if !denylist.is_empty() {
+        let lower = content.to_lowercase();
+        for term in denylist {
+            if !term.is_empty() && lower.contains(&term.to_lowercase()) {
+                findings.push(LeakFinding {
+                    path: rel_path.to_string(),
+                    rule: "denylist_term".into(),
+                    detail: "Matched configured leak denylist term".into(),
+                });
+            }
         }
     }
 

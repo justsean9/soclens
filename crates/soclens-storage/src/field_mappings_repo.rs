@@ -142,18 +142,29 @@ pub async fn upsert_provider_field_mapping(
     let created_s = mapping.created_at.to_rfc3339();
     let updated_s = mapping.updated_at.to_rfc3339();
 
-    if get_provider_field_mapping_by_id(pool, &mapping.id)
-        .await?
-        .is_some()
-    {
-        match pool {
-            DbPool::Sqlite(sq) => {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let existing = sqlx::query(
+                "SELECT locked_for_analysts FROM provider_field_mappings WHERE id = ?1",
+            )
+            .bind(&mapping.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = existing {
+                let is_locked: i32 = row.try_get("locked_for_analysts")?;
+                if is_locked != 0 && !mapping.locked_for_analysts {
+                    return Err(StorageError::Forbidden(format!(
+                        "Provider field mapping `{}` is locked for analysts",
+                        mapping.id
+                    )));
+                }
                 sqlx::query(
                     "UPDATE provider_field_mappings
                      SET provider_id = ?2, field_path = ?3, field_path_lc = ?4, display_label = ?5,
                          target_section = ?6, semantic_type = ?7, description = ?8,
                          locked_for_analysts = ?9, updated_by = ?10, updated_at = ?11
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND (locked_for_analysts = 0 OR ?9 = 1)",
                 )
                 .bind(&mapping.id)
                 .bind(&pid)
@@ -166,16 +177,39 @@ pub async fn upsert_provider_field_mapping(
                 .bind(locked_int)
                 .bind(&mapping.updated_by)
                 .bind(&updated_s)
-                .execute(sq)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
+                return get_provider_field_mapping_by_id(pool, &mapping.id)
+                    .await?
+                    .ok_or_else(|| {
+                        StorageError::NotFound("Updated provider field mapping missing".into())
+                    });
             }
-            DbPool::Postgres(pg) => {
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let existing = sqlx::query(
+                "SELECT locked_for_analysts FROM provider_field_mappings WHERE id = $1 FOR UPDATE",
+            )
+            .bind(&mapping.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = existing {
+                let is_locked: i32 = row.try_get("locked_for_analysts")?;
+                if is_locked != 0 && !mapping.locked_for_analysts {
+                    return Err(StorageError::Forbidden(format!(
+                        "Provider field mapping `{}` is locked for analysts",
+                        mapping.id
+                    )));
+                }
                 sqlx::query(
                     "UPDATE provider_field_mappings
                      SET provider_id = $2, field_path = $3, field_path_lc = $4, display_label = $5,
                          target_section = $6, semantic_type = $7, description = $8,
                          locked_for_analysts = $9, updated_by = $10, updated_at = $11
-                     WHERE id = $1",
+                     WHERE id = $1 AND (locked_for_analysts = 0 OR $9 = 1)",
                 )
                 .bind(&mapping.id)
                 .bind(&pid)
@@ -188,15 +222,17 @@ pub async fn upsert_provider_field_mapping(
                 .bind(locked_int)
                 .bind(&mapping.updated_by)
                 .bind(&updated_s)
-                .execute(pg)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
+                return get_provider_field_mapping_by_id(pool, &mapping.id)
+                    .await?
+                    .ok_or_else(|| {
+                        StorageError::NotFound("Updated provider field mapping missing".into())
+                    });
             }
+            tx.commit().await?;
         }
-        return get_provider_field_mapping_by_id(pool, &mapping.id)
-            .await?
-            .ok_or_else(|| {
-                StorageError::NotFound("Updated provider field mapping missing".into())
-            });
     }
 
     match pool {

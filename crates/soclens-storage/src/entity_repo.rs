@@ -1,4 +1,4 @@
-use crate::{knowledge_repo, queue_repo, static_context_repo, DbPool, StorageError};
+use crate::{knowledge_repo, static_context_repo, DbPool, StorageError};
 use chrono::{DateTime, Utc};
 use soclens_core::entity_drift::reconcile_entities_and_detect_drift;
 use soclens_core::entity_map::{
@@ -7,7 +7,7 @@ use soclens_core::entity_map::{
     EntityNeighborhood, ExtractedEntityGraph, SocEntity, SocEntityEdge,
 };
 use soclens_core::{AlertQueueItem, SocLearningEntry};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
 use std::collections::{BTreeSet, HashSet};
 
 fn tenant_matches(entry_tid: &str, scope: Option<&str>) -> bool {
@@ -125,34 +125,72 @@ where
     })
 }
 
+async fn get_entity_by_id_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    entity_id: &str,
+) -> Result<Option<SocEntity>, StorageError> {
+    sqlx::query(
+        "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id = ?1",
+    )
+    .bind(entity_id)
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(map_entity_row)
+    .transpose()
+}
+
+async fn get_entity_by_id_pg(
+    conn: &mut sqlx::PgConnection,
+    entity_id: &str,
+) -> Result<Option<SocEntity>, StorageError> {
+    sqlx::query(
+        "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id = $1",
+    )
+    .bind(entity_id)
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(map_entity_row)
+    .transpose()
+}
+
 pub async fn get_entity_by_id(
     pool: &DbPool,
     entity_id: &str,
 ) -> Result<Option<SocEntity>, StorageError> {
     match pool {
-        DbPool::Sqlite(sq) => sqlx::query(
-            "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id = ?1",
-        )
-        .bind(entity_id)
-        .fetch_optional(sq)
-        .await?
-        .as_ref()
-        .map(map_entity_row)
-        .transpose(),
-        DbPool::Postgres(pg) => sqlx::query(
-            "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id = $1",
-        )
-        .bind(entity_id)
-        .fetch_optional(pg)
-        .await?
-        .as_ref()
-        .map(map_entity_row)
-        .transpose(),
+        DbPool::Sqlite(sq) => {
+            let mut conn = sq.acquire().await?;
+            get_entity_by_id_sqlite(&mut conn, entity_id).await
+        }
+        DbPool::Postgres(pg) => {
+            let mut conn = pg.acquire().await?;
+            get_entity_by_id_pg(&mut conn, entity_id).await
+        }
     }
 }
 
-pub async fn upsert_entity(pool: &DbPool, entity: &SocEntity) -> Result<(), StorageError> {
-    let existing = get_entity_by_id(pool, &entity.entity_id).await?;
+struct MergedEntityFields {
+    aliases_json: String,
+    attrs_json: String,
+    cats_json: String,
+    plats_json: String,
+    merged_risk: String,
+    merged_count: i64,
+    merged_priority: String,
+    merged_bunit: String,
+    merged_owner: String,
+    merged_status: String,
+    first_s: String,
+    last_s: String,
+    kind_s: String,
+}
+
+fn merge_entity_fields(
+    existing: Option<SocEntity>,
+    entity: &SocEntity,
+) -> Result<MergedEntityFields, StorageError> {
     let (
         merged_aliases,
         merged_risk,
@@ -252,120 +290,174 @@ pub async fn upsert_entity(pool: &DbPool, entity: &SocEntity) -> Result<(), Stor
             entity.last_seen_at,
         ),
     };
-    let aliases_json = serde_json::to_string(&merged_aliases)?;
-    let attrs_json = serde_json::to_string(&entity.attributes)?;
-    let cats_json = serde_json::to_string(&merged_cats)?;
-    let plats_json = serde_json::to_string(&merged_platforms)?;
-    let first_s = first_seen.to_rfc3339();
-    let last_s = last_seen.to_rfc3339();
-    let kind_s = entity.entity_type.as_str();
+    Ok(MergedEntityFields {
+        aliases_json: serde_json::to_string(&merged_aliases)?,
+        attrs_json: serde_json::to_string(&entity.attributes)?,
+        cats_json: serde_json::to_string(&merged_cats)?,
+        plats_json: serde_json::to_string(&merged_platforms)?,
+        merged_risk,
+        merged_count,
+        merged_priority,
+        merged_bunit,
+        merged_owner,
+        merged_status,
+        first_s: first_seen.to_rfc3339(),
+        last_s: last_seen.to_rfc3339(),
+        kind_s: entity.entity_type.as_str().to_string(),
+    })
+}
+
+async fn upsert_entity_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    entity: &SocEntity,
+) -> Result<(), StorageError> {
+    let existing = get_entity_by_id_sqlite(conn, &entity.entity_id).await?;
+    let merged = merge_entity_fields(existing, entity)?;
+    sqlx::query(
+        "INSERT INTO soc_entities (entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+         ON CONFLICT(entity_id) DO UPDATE SET aliases_json=excluded.aliases_json, sighting_count=excluded.sighting_count, risk_level=excluded.risk_level, priority=excluded.priority, category_tags_json=excluded.category_tags_json, bunit=excluded.bunit, owner=excluded.owner, mapping_status=excluded.mapping_status, source_platforms_json=excluded.source_platforms_json, first_seen_at=excluded.first_seen_at, last_seen_at=excluded.last_seen_at, confidence=MAX(soc_entities.confidence, excluded.confidence)",
+    )
+    .bind(&entity.entity_id)
+    .bind(&merged.kind_s)
+    .bind(&entity.canonical_name)
+    .bind(&entity.display_name)
+    .bind(&entity.tenant_id)
+    .bind(&merged.aliases_json)
+    .bind(&merged.attrs_json)
+    .bind(&entity.source)
+    .bind(entity.confidence)
+    .bind(merged.merged_count)
+    .bind(&merged.merged_risk)
+    .bind(&merged.merged_priority)
+    .bind(&merged.cats_json)
+    .bind(&merged.merged_bunit)
+    .bind(&merged.merged_owner)
+    .bind(&merged.merged_status)
+    .bind(&merged.plats_json)
+    .bind(&merged.first_s)
+    .bind(&merged.last_s)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_entity_pg(
+    conn: &mut sqlx::PgConnection,
+    entity: &SocEntity,
+) -> Result<(), StorageError> {
+    let existing = get_entity_by_id_pg(conn, &entity.entity_id).await?;
+    let merged = merge_entity_fields(existing, entity)?;
+    sqlx::query(
+        "INSERT INTO soc_entities (entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         ON CONFLICT(entity_id) DO UPDATE SET aliases_json=EXCLUDED.aliases_json, sighting_count=EXCLUDED.sighting_count, risk_level=EXCLUDED.risk_level, priority=EXCLUDED.priority, category_tags_json=EXCLUDED.category_tags_json, bunit=EXCLUDED.bunit, owner=EXCLUDED.owner, mapping_status=EXCLUDED.mapping_status, source_platforms_json=EXCLUDED.source_platforms_json, first_seen_at=EXCLUDED.first_seen_at, last_seen_at=EXCLUDED.last_seen_at, confidence=GREATEST(soc_entities.confidence, EXCLUDED.confidence)",
+    )
+    .bind(&entity.entity_id)
+    .bind(&merged.kind_s)
+    .bind(&entity.canonical_name)
+    .bind(&entity.display_name)
+    .bind(&entity.tenant_id)
+    .bind(&merged.aliases_json)
+    .bind(&merged.attrs_json)
+    .bind(&entity.source)
+    .bind(entity.confidence)
+    .bind(merged.merged_count as i32)
+    .bind(&merged.merged_risk)
+    .bind(&merged.merged_priority)
+    .bind(&merged.cats_json)
+    .bind(&merged.merged_bunit)
+    .bind(&merged.merged_owner)
+    .bind(&merged.merged_status)
+    .bind(&merged.plats_json)
+    .bind(&merged.first_s)
+    .bind(&merged.last_s)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn upsert_entity(pool: &DbPool, entity: &SocEntity) -> Result<(), StorageError> {
     match pool {
         DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "INSERT INTO soc_entities (entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                 ON CONFLICT(entity_id) DO UPDATE SET aliases_json=excluded.aliases_json, sighting_count=excluded.sighting_count, risk_level=excluded.risk_level, priority=excluded.priority, category_tags_json=excluded.category_tags_json, bunit=excluded.bunit, owner=excluded.owner, mapping_status=excluded.mapping_status, source_platforms_json=excluded.source_platforms_json, first_seen_at=excluded.first_seen_at, last_seen_at=excluded.last_seen_at, confidence=MAX(soc_entities.confidence, excluded.confidence)",
-            )
-            .bind(&entity.entity_id)
-            .bind(kind_s)
-            .bind(&entity.canonical_name)
-            .bind(&entity.display_name)
-            .bind(&entity.tenant_id)
-            .bind(&aliases_json)
-            .bind(&attrs_json)
-            .bind(&entity.source)
-            .bind(entity.confidence)
-            .bind(merged_count)
-            .bind(&merged_risk)
-            .bind(&merged_priority)
-            .bind(&cats_json)
-            .bind(&merged_bunit)
-            .bind(&merged_owner)
-            .bind(&merged_status)
-            .bind(&plats_json)
-            .bind(&first_s)
-            .bind(&last_s)
-            .execute(sq)
-            .await?;
+            let mut tx = sq.begin().await?;
+            upsert_entity_sqlite(&mut tx, entity).await?;
+            tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
-            sqlx::query(
-                "INSERT INTO soc_entities (entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-                 ON CONFLICT(entity_id) DO UPDATE SET aliases_json=EXCLUDED.aliases_json, sighting_count=EXCLUDED.sighting_count, risk_level=EXCLUDED.risk_level, priority=EXCLUDED.priority, category_tags_json=EXCLUDED.category_tags_json, bunit=EXCLUDED.bunit, owner=EXCLUDED.owner, mapping_status=EXCLUDED.mapping_status, source_platforms_json=EXCLUDED.source_platforms_json, first_seen_at=EXCLUDED.first_seen_at, last_seen_at=EXCLUDED.last_seen_at, confidence=GREATEST(soc_entities.confidence, EXCLUDED.confidence)",
-            )
-            .bind(&entity.entity_id)
-            .bind(kind_s)
-            .bind(&entity.canonical_name)
-            .bind(&entity.display_name)
-            .bind(&entity.tenant_id)
-            .bind(&aliases_json)
-            .bind(&attrs_json)
-            .bind(&entity.source)
-            .bind(entity.confidence)
-            .bind(merged_count as i32)
-            .bind(&merged_risk)
-            .bind(&merged_priority)
-            .bind(&cats_json)
-            .bind(&merged_bunit)
-            .bind(&merged_owner)
-            .bind(&merged_status)
-            .bind(&plats_json)
-            .bind(&first_s)
-            .bind(&last_s)
-            .execute(pg)
-            .await?;
+            let mut tx = pg.begin().await?;
+            upsert_entity_pg(&mut tx, entity).await?;
+            tx.commit().await?;
         }
     }
     Ok(())
 }
 
-pub async fn upsert_edge(pool: &DbPool, edge: &SocEntityEdge) -> Result<(), StorageError> {
+async fn upsert_edge_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    edge: &SocEntityEdge,
+) -> Result<(), StorageError> {
     let first_s = edge.first_seen_at.to_rfc3339();
     let last_s = edge.last_seen_at.to_rfc3339();
+    sqlx::query(
+        "INSERT INTO soc_entity_edges (edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+1, last_seen_at=excluded.last_seen_at, evidence_summary=CASE WHEN excluded.evidence_summary <> '' THEN excluded.evidence_summary ELSE soc_entity_edges.evidence_summary END",
+    )
+    .bind(&edge.edge_id)
+    .bind(&edge.src_entity_id)
+    .bind(&edge.rel_type)
+    .bind(&edge.dst_entity_id)
+    .bind(&edge.tenant_id)
+    .bind(&edge.source)
+    .bind(&edge.evidence_summary)
+    .bind(edge.confidence)
+    .bind(edge.observation_count.max(1))
+    .bind(&first_s)
+    .bind(&last_s)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_edge_pg(
+    conn: &mut sqlx::PgConnection,
+    edge: &SocEntityEdge,
+) -> Result<(), StorageError> {
+    let first_s = edge.first_seen_at.to_rfc3339();
+    let last_s = edge.last_seen_at.to_rfc3339();
+    sqlx::query(
+        "INSERT INTO soc_entity_edges (edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+1, last_seen_at=EXCLUDED.last_seen_at, evidence_summary=CASE WHEN EXCLUDED.evidence_summary <> '' THEN EXCLUDED.evidence_summary ELSE soc_entity_edges.evidence_summary END",
+    )
+    .bind(&edge.edge_id)
+    .bind(&edge.src_entity_id)
+    .bind(&edge.rel_type)
+    .bind(&edge.dst_entity_id)
+    .bind(&edge.tenant_id)
+    .bind(&edge.source)
+    .bind(&edge.evidence_summary)
+    .bind(edge.confidence)
+    .bind(edge.observation_count.max(1) as i32)
+    .bind(&first_s)
+    .bind(&last_s)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn upsert_edge(pool: &DbPool, edge: &SocEntityEdge) -> Result<(), StorageError> {
     match pool {
         DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "INSERT INTO soc_entity_edges (edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+1, last_seen_at=excluded.last_seen_at, evidence_summary=CASE WHEN excluded.evidence_summary <> '' THEN excluded.evidence_summary ELSE soc_entity_edges.evidence_summary END",
-            )
-            .bind(&edge.edge_id)
-            .bind(&edge.src_entity_id)
-            .bind(&edge.rel_type)
-            .bind(&edge.dst_entity_id)
-            .bind(&edge.tenant_id)
-            .bind(&edge.source)
-            .bind(&edge.evidence_summary)
-            .bind(edge.confidence)
-            .bind(edge.observation_count.max(1))
-            .bind(&first_s)
-            .bind(&last_s)
-            .execute(sq)
-            .await?;
+            let mut conn = sq.acquire().await?;
+            upsert_edge_sqlite(&mut conn, edge).await
         }
         DbPool::Postgres(pg) => {
-            sqlx::query(
-                "INSERT INTO soc_entity_edges (edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                 ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+1, last_seen_at=EXCLUDED.last_seen_at, evidence_summary=CASE WHEN EXCLUDED.evidence_summary <> '' THEN EXCLUDED.evidence_summary ELSE soc_entity_edges.evidence_summary END",
-            )
-            .bind(&edge.edge_id)
-            .bind(&edge.src_entity_id)
-            .bind(&edge.rel_type)
-            .bind(&edge.dst_entity_id)
-            .bind(&edge.tenant_id)
-            .bind(&edge.source)
-            .bind(&edge.evidence_summary)
-            .bind(edge.confidence)
-            .bind(edge.observation_count.max(1) as i32)
-            .bind(&first_s)
-            .bind(&last_s)
-            .execute(pg)
-            .await?;
+            let mut conn = pg.acquire().await?;
+            upsert_edge_pg(&mut conn, edge).await
         }
     }
-    Ok(())
 }
 
 pub async fn ingest_extracted_graph(
@@ -478,6 +570,185 @@ pub async fn list_edges_for_tenant(
         .collect())
 }
 
+fn escape_like(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+async fn list_entities_by_ids(
+    pool: &DbPool,
+    ids: &[String],
+) -> Result<Vec<SocEntity>, StorageError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for id in ids {
+                sep.push_bind(id);
+            }
+            sep.push_unseparated(")");
+            qb.build()
+                .fetch_all(sq)
+                .await?
+                .iter()
+                .map(map_entity_row)
+                .collect()
+        }
+        DbPool::Postgres(pg) => sqlx::query(
+            "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities WHERE entity_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(pg)
+        .await?
+        .iter()
+        .map(map_entity_row)
+        .collect(),
+    }
+}
+
+async fn list_edges_for_entity(
+    pool: &DbPool,
+    entity_id: &str,
+    eff_scope: &str,
+) -> Result<Vec<SocEntityEdge>, StorageError> {
+    let sql_sqlite = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges WHERE src_entity_id = ?1 OR dst_entity_id = ?1 ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500";
+    let sql_pg = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges WHERE src_entity_id = $1 OR dst_entity_id = $1 ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500";
+    let rows = match pool {
+        DbPool::Sqlite(sq) => sqlx::query(sql_sqlite)
+            .bind(entity_id)
+            .fetch_all(sq)
+            .await?
+            .iter()
+            .map(map_edge_row)
+            .collect::<Result<Vec<_>, _>>()?,
+        DbPool::Postgres(pg) => sqlx::query(sql_pg)
+            .bind(entity_id)
+            .fetch_all(pg)
+            .await?
+            .iter()
+            .map(map_edge_row)
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(rows
+        .into_iter()
+        .filter(|e| tenant_matches(&e.tenant_id, Some(eff_scope)))
+        .collect())
+}
+
+fn map_alert_ref_row<R: Row>(r: &R) -> Result<EntityAlertRef, StorageError>
+where
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+{
+    let occurred_s: String = r.try_get("occurred_at")?;
+    Ok(EntityAlertRef {
+        id: r.try_get("id")?,
+        title: r.try_get("title")?,
+        source: r.try_get("source")?,
+        severity: r.try_get("severity")?,
+        status: r.try_get("status")?,
+        disposition: r.try_get("disposition")?,
+        occurred_at: parse_dt(&occurred_s),
+    })
+}
+
+async fn query_alerts_for_entity_neighborhood(
+    pool: &DbPool,
+    eff_scope: &str,
+    needle: &str,
+) -> Result<Vec<EntityAlertRef>, StorageError> {
+    let pattern = format!("%{}%", escape_like(needle));
+    let scope_clean = eff_scope.trim();
+    let is_global = scope_clean.is_empty() || scope_clean.eq_ignore_ascii_case("global");
+
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let rows = if is_global {
+                sqlx::query(
+                    "SELECT id, title, source, severity, status, disposition, occurred_at
+                     FROM queue_items
+                     WHERE LOWER(TRIM(tenant_id)) IN ('', 'global')
+                       AND (LOWER(entities_json) LIKE ?1 ESCAPE '\\'
+                            OR LOWER(title) LIKE ?1 ESCAPE '\\'
+                            OR LOWER(summary) LIKE ?1 ESCAPE '\\'
+                            OR LOWER(raw_json) LIKE ?1 ESCAPE '\\')
+                     ORDER BY occurred_at DESC
+                     LIMIT 20",
+                )
+                .bind(&pattern)
+                .fetch_all(sq)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT id, title, source, severity, status, disposition, occurred_at
+                     FROM queue_items
+                     WHERE LOWER(TRIM(tenant_id)) IN (LOWER(?1), '', 'global')
+                       AND (LOWER(entities_json) LIKE ?2 ESCAPE '\\'
+                            OR LOWER(title) LIKE ?2 ESCAPE '\\'
+                            OR LOWER(summary) LIKE ?2 ESCAPE '\\'
+                            OR LOWER(raw_json) LIKE ?2 ESCAPE '\\')
+                     ORDER BY occurred_at DESC
+                     LIMIT 20",
+                )
+                .bind(scope_clean)
+                .bind(&pattern)
+                .fetch_all(sq)
+                .await?
+            };
+            rows.iter().map(map_alert_ref_row).collect()
+        }
+        DbPool::Postgres(pg) => {
+            let rows = if is_global {
+                sqlx::query(
+                    "SELECT id, title, source, severity, status, disposition, occurred_at
+                     FROM queue_items
+                     WHERE LOWER(TRIM(tenant_id)) IN ('', 'global')
+                       AND (LOWER(entities_json) LIKE $1 ESCAPE '\\'
+                            OR LOWER(title) LIKE $1 ESCAPE '\\'
+                            OR LOWER(summary) LIKE $1 ESCAPE '\\'
+                            OR LOWER(raw_json) LIKE $1 ESCAPE '\\')
+                     ORDER BY occurred_at DESC
+                     LIMIT 20",
+                )
+                .bind(&pattern)
+                .fetch_all(pg)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT id, title, source, severity, status, disposition, occurred_at
+                     FROM queue_items
+                     WHERE LOWER(TRIM(tenant_id)) IN (LOWER($1), '', 'global')
+                       AND (LOWER(entities_json) LIKE $2 ESCAPE '\\'
+                            OR LOWER(title) LIKE $2 ESCAPE '\\'
+                            OR LOWER(summary) LIKE $2 ESCAPE '\\'
+                            OR LOWER(raw_json) LIKE $2 ESCAPE '\\')
+                     ORDER BY occurred_at DESC
+                     LIMIT 20",
+                )
+                .bind(scope_clean)
+                .bind(&pattern)
+                .fetch_all(pg)
+                .await?
+            };
+            rows.iter().map(map_alert_ref_row).collect()
+        }
+    }
+}
+
 pub async fn get_entity_neighborhood(
     pool: &DbPool,
     entity_id: &str,
@@ -490,11 +761,7 @@ pub async fn get_entity_neighborhood(
         return Ok(None);
     }
     let eff_scope = tenant_id.unwrap_or(&entity.tenant_id);
-    let edges_all = list_edges_for_tenant(pool, Some(eff_scope), 500).await?;
-    let edges: Vec<SocEntityEdge> = edges_all
-        .into_iter()
-        .filter(|e| e.src_entity_id == entity.entity_id || e.dst_entity_id == entity.entity_id)
-        .collect();
+    let edges = list_edges_for_entity(pool, &entity.entity_id, eff_scope).await?;
     let mut neighbor_ids = HashSet::new();
     for e in &edges {
         if e.src_entity_id != entity.entity_id {
@@ -504,19 +771,17 @@ pub async fn get_entity_neighborhood(
             neighbor_ids.insert(e.dst_entity_id.clone());
         }
     }
-    let mut neighbors = Vec::new();
-    for nid in neighbor_ids {
-        if let Ok(Some(n)) = get_entity_by_id(pool, &nid).await {
-            if tenant_matches(&n.tenant_id, Some(eff_scope)) {
-                neighbors.push(n);
-            }
-        }
-    }
+    let neighbor_id_list: Vec<String> = neighbor_ids.into_iter().collect();
+    let neighbors = list_entities_by_ids(pool, &neighbor_id_list)
+        .await?
+        .into_iter()
+        .filter(|n| tenant_matches(&n.tenant_id, Some(eff_scope)))
+        .collect();
+
     let needle = entity.canonical_name.to_ascii_lowercase();
     let now = Utc::now();
     let learnings = knowledge_repo::query_relevant_learnings(pool, Some(eff_scope), None)
-        .await
-        .unwrap_or_default()
+        .await?
         .into_iter()
         .filter(|l| {
             l.status.eq_ignore_ascii_case("approved")
@@ -531,38 +796,11 @@ pub async fn get_entity_neighborhood(
         .take(20)
         .collect();
 
-    let alerts = queue_repo::list_all_queue_items(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|a| tenant_matches(&a.tenant_id, Some(eff_scope)))
-        .filter(|a| {
-            a.entities
-                .iter()
-                .any(|x| x.to_ascii_lowercase().contains(&needle))
-                || a.title.to_ascii_lowercase().contains(&needle)
-                || a.summary.to_ascii_lowercase().contains(&needle)
-                || a.raw_json
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains(&needle)
-        })
-        .take(20)
-        .map(|a| EntityAlertRef {
-            id: a.id,
-            title: a.title,
-            source: a.source.as_str().to_string(),
-            severity: a.severity,
-            status: a.status,
-            disposition: a.disposition,
-            occurred_at: a.occurred_at,
-        })
-        .collect();
+    let alerts = query_alerts_for_entity_neighborhood(pool, eff_scope, &needle).await?;
 
     let linked_static_context =
         static_context_repo::list_static_context(pool, Some(eff_scope), None, None, 200)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .filter(|s| {
                 s.key.eq_ignore_ascii_case(&entity.canonical_name)
@@ -585,8 +823,7 @@ pub async fn get_entity_neighborhood(
 
     let open_suggestions =
         static_context_repo::list_entity_suggestions(pool, Some(eff_scope), Some("open"), 50)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .filter(|s| s.entity_id == entity.entity_id)
             .collect();
@@ -605,27 +842,9 @@ pub async fn get_entity_neighborhood(
 pub async fn rebuild_entity_map_from_storage(
     pool: &DbPool,
 ) -> Result<EntityMapRebuildReport, StorageError> {
-    match pool {
-        DbPool::Sqlite(sq) => {
-            sqlx::query("DELETE FROM soc_entity_edges")
-                .execute(sq)
-                .await?;
-            sqlx::query("DELETE FROM soc_entities").execute(sq).await?;
-        }
-        DbPool::Postgres(pg) => {
-            sqlx::query("DELETE FROM soc_entity_edges")
-                .execute(pg)
-                .await?;
-            sqlx::query("DELETE FROM soc_entities").execute(pg).await?;
-        }
-    }
-
-    let alerts = queue_repo::list_all_queue_items(pool)
-        .await
-        .unwrap_or_default();
-    let learnings = knowledge_repo::list_all_learnings(pool)
-        .await
-        .unwrap_or_default();
+    let alerts = crate::queue_repo::list_all_queue_items(pool).await?;
+    let learnings = knowledge_repo::list_all_learnings(pool).await?;
+    let statics = static_context_repo::list_static_context(pool, None, None, None, 500).await?;
 
     let mut report = EntityMapRebuildReport {
         alerts_scanned: alerts.len(),
@@ -633,10 +852,9 @@ pub async fn rebuild_entity_map_from_storage(
         ..Default::default()
     };
 
+    let mut graphs: Vec<ExtractedEntityGraph> = Vec::with_capacity(alerts.len() + learnings.len());
     for alert in &alerts {
-        let (ec, ed) = ingest_alert_entities(pool, alert).await?;
-        report.entities_upserted += ec;
-        report.edges_upserted += ed;
+        graphs.push(extract_entities_and_edges_from_alert(alert));
     }
     for mut entry in learnings {
         if !entry.status.eq_ignore_ascii_case("approved") {
@@ -654,29 +872,51 @@ pub async fn rebuild_entity_map_from_storage(
             changed = true;
         }
         if changed {
-            let _ = knowledge_repo::upsert_learning(pool, &entry).await;
+            knowledge_repo::upsert_learning(pool, &entry).await?;
         }
-        let (ec, ed) = ingest_extracted_graph(pool, &graph).await?;
-        report.entities_upserted += ec;
-        report.edges_upserted += ed;
+        graphs.push(graph);
     }
 
-    // Reconcile extracted entities against curated Static Reference Context & emit drift suggestions
-    let mut all_entities = list_entities(pool, None, None, None, 500)
-        .await
-        .unwrap_or_default();
-    let all_edges = list_edges_for_tenant(pool, None, 1000)
-        .await
-        .unwrap_or_default();
-    let statics = static_context_repo::list_static_context(pool, None, None, None, 500)
-        .await
-        .unwrap_or_default();
-    let suggestions = reconcile_entities_and_detect_drift(&mut all_entities, &all_edges, &statics);
-    for ent in &all_entities {
-        let cats_json = serde_json::to_string(&ent.category_tags).unwrap_or_else(|_| "[]".into());
-        match pool {
-            DbPool::Sqlite(sq) => {
-                let _ = sqlx::query(
+    let suggestions = match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            sqlx::query("DELETE FROM soc_entity_edges")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM soc_entities")
+                .execute(&mut *tx)
+                .await?;
+            for graph in &graphs {
+                for ent in &graph.entities {
+                    upsert_entity_sqlite(&mut tx, ent).await?;
+                    report.entities_upserted += 1;
+                }
+                for edge in &graph.edges {
+                    upsert_edge_sqlite(&mut tx, edge).await?;
+                    report.edges_upserted += 1;
+                }
+            }
+            let mut all_entities = sqlx::query(
+                "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(map_entity_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            let all_edges = sqlx::query(
+                "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(map_edge_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            let suggestions =
+                reconcile_entities_and_detect_drift(&mut all_entities, &all_edges, &statics);
+            for ent in &all_entities {
+                let cats_json = serde_json::to_string(&ent.category_tags)?;
+                sqlx::query(
                     "UPDATE soc_entities SET priority = ?1, category_tags_json = ?2, bunit = ?3, owner = ?4, mapping_status = ?5 WHERE entity_id = ?6",
                 )
                 .bind(&ent.priority)
@@ -685,11 +925,51 @@ pub async fn rebuild_entity_map_from_storage(
                 .bind(&ent.owner)
                 .bind(&ent.mapping_status)
                 .bind(&ent.entity_id)
-                .execute(sq)
-                .await;
+                .execute(&mut *tx)
+                .await?;
             }
-            DbPool::Postgres(pg) => {
-                let _ = sqlx::query(
+            tx.commit().await?;
+            suggestions
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            sqlx::query("DELETE FROM soc_entity_edges")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM soc_entities")
+                .execute(&mut *tx)
+                .await?;
+            for graph in &graphs {
+                for ent in &graph.entities {
+                    upsert_entity_pg(&mut tx, ent).await?;
+                    report.entities_upserted += 1;
+                }
+                for edge in &graph.edges {
+                    upsert_edge_pg(&mut tx, edge).await?;
+                    report.edges_upserted += 1;
+                }
+            }
+            let mut all_entities = sqlx::query(
+                "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(map_entity_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            let all_edges = sqlx::query(
+                "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(map_edge_row)
+            .collect::<Result<Vec<_>, _>>()?;
+            let suggestions =
+                reconcile_entities_and_detect_drift(&mut all_entities, &all_edges, &statics);
+            for ent in &all_entities {
+                let cats_json = serde_json::to_string(&ent.category_tags)?;
+                sqlx::query(
                     "UPDATE soc_entities SET priority = $1, category_tags_json = $2, bunit = $3, owner = $4, mapping_status = $5 WHERE entity_id = $6",
                 )
                 .bind(&ent.priority)
@@ -698,12 +978,15 @@ pub async fn rebuild_entity_map_from_storage(
                 .bind(&ent.owner)
                 .bind(&ent.mapping_status)
                 .bind(&ent.entity_id)
-                .execute(pg)
-                .await;
+                .execute(&mut *tx)
+                .await?;
             }
+            tx.commit().await?;
+            suggestions
         }
-    }
-    let _ = static_context_repo::upsert_entity_suggestions(pool, &suggestions).await;
+    };
+
+    static_context_repo::upsert_entity_suggestions(pool, &suggestions).await?;
 
     Ok(report)
 }

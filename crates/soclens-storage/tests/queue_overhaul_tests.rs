@@ -553,3 +553,84 @@ async fn sqlite_upsert_merges_local_and_upstream_notes_and_preserves_assignee() 
     assert_eq!(after_second.assignee, "analyst-two");
     assert_eq!(after_second.notes.len(), 2);
 }
+
+#[tokio::test]
+async fn distinct_identified_notes_same_minute_preserved_and_elastic_unassign_clears_assignee() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("q_notes_unassign.db"))
+        .await
+        .unwrap();
+
+    let n1 = soclens_core::AlertNote {
+        id: "note-id-1".into(),
+        text: "Investigating host".into(),
+        title: String::new(),
+        author: "alice".into(),
+        created_at: "2026-02-01T12:00:05Z".into(),
+        source: "elastic".into(),
+        kind: "comment".into(),
+    };
+    let n2 = soclens_core::AlertNote {
+        id: "note-id-2".into(),
+        text: "Investigating host".into(),
+        title: String::new(),
+        author: "bob".into(),
+        created_at: "2026-02-01T12:00:45Z".into(),
+        source: "elastic".into(),
+        kind: "comment".into(),
+    };
+
+    let base = AlertQueueItem {
+        id: "es_unassign_1".into(),
+        workspace_id: "ws_default".into(),
+        source: AlertSource::ElasticSecurity,
+        external_id: "es-1".into(),
+        title: "Elastic Alert".into(),
+        severity: "high".into(),
+        status: "new".into(),
+        disposition: "undetermined".into(),
+        assignee: "alice".into(),
+        tenant_id: "tenant_a".into(),
+        entities: vec![],
+        summary: "summary".into(),
+        raw_json: serde_json::json!({"kibana": {"alert": {"workflow_assignee_ids": ["alice"]}}}),
+        occurred_at: Utc::now(),
+        updated_at: Utc::now(),
+        unread: true,
+        notes: vec![n1, n2],
+        ..Default::default()
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &base)
+        .await
+        .unwrap();
+
+    let stored = queue_repo::get_queue_item(&engine.pool, "es_unassign_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.notes.len(),
+        2,
+        "two notes with different stable IDs must both be preserved even with matching text+minute"
+    );
+    assert_eq!(stored.assignee, "alice");
+
+    // Explicit empty workflow_assignee_ids: [] clears stored assignee
+    let unassigned = AlertQueueItem {
+        assignee: String::new(),
+        raw_json: serde_json::json!({"kibana": {"alert": {"workflow_assignee_ids": []}}}),
+        notes: vec![],
+        ..base.clone()
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &unassigned)
+        .await
+        .unwrap();
+    let after_unassign = queue_repo::get_queue_item(&engine.pool, "es_unassign_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_unassign.assignee, "",
+        "explicit empty workflow_assignee_ids: [] must clear stored assignee"
+    );
+}

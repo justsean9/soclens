@@ -4,7 +4,7 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::AlertNote;
 use sqlx::Row;
 
-use crate::{DbPool, StorageError};
+use crate::StorageError;
 
 fn canonical_body_for_dedupe(title: &str, text: &str) -> String {
     let body = if !title.trim().is_empty() && !text.trim().is_empty() {
@@ -42,14 +42,17 @@ pub(crate) fn merge_and_dedupe_notes(
             continue;
         }
         let id_clean = note.id.trim().to_string();
-        if !id_clean.is_empty() && !by_id.insert(id_clean) {
-            continue;
-        }
         let ts_bucket: String = note.created_at.chars().take(16).collect();
-        if !by_sig.insert((
+        let sig = (
             canonical_body_for_dedupe(&note.title, &note.text),
             ts_bucket,
-        )) {
+        );
+        if !id_clean.is_empty() {
+            if !by_id.insert(id_clean) {
+                continue;
+            }
+            by_sig.insert(sig);
+        } else if !by_sig.insert(sig) {
             continue;
         }
         out.push(note);
@@ -59,38 +62,42 @@ pub(crate) fn merge_and_dedupe_notes(
     out
 }
 
-/// Fetch any existing `notes_json` for `item_id` and merge it with `incoming` notes.
-/// When `incoming` is empty, returns `"[]"` without querying the database so the
-/// SQL `ON CONFLICT` clause preserves existing `queue_items.notes_json` untouched.
-pub(crate) async fn merge_existing_notes_json(
-    pool: &DbPool,
-    item_id: &str,
-    incoming: &[AlertNote],
-) -> Result<String, StorageError> {
-    if incoming.is_empty() {
-        return Ok("[]".to_string());
-    }
-
-    let existing_raw: Option<String> = match pool {
-        DbPool::Sqlite(sq) => sqlx::query("SELECT notes_json FROM queue_items WHERE id = ?1")
-            .bind(item_id)
-            .fetch_optional(sq)
-            .await?
-            .and_then(|r| r.try_get::<String, _>("notes_json").ok()),
-        DbPool::Postgres(pg) => sqlx::query("SELECT notes_json FROM queue_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_optional(pg)
-            .await?
-            .and_then(|r| r.try_get::<String, _>("notes_json").ok()),
-    };
-
-    let existing: Vec<AlertNote> = existing_raw
-        .as_deref()
+pub(crate) fn parse_notes_json(existing_raw: Option<&str>) -> Vec<AlertNote> {
+    existing_raw
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "[]")
         .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
+pub(crate) async fn merge_existing_notes_json_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    item_id: &str,
+    incoming: &[AlertNote],
+) -> Result<(String, Vec<AlertNote>), StorageError> {
+    let existing_raw: Option<String> =
+        sqlx::query("SELECT notes_json FROM queue_items WHERE id = ?1")
+            .bind(item_id)
+            .fetch_optional(conn)
+            .await?
+            .and_then(|r| r.try_get::<String, _>("notes_json").ok());
+    let existing = parse_notes_json(existing_raw.as_deref());
     let merged = merge_and_dedupe_notes(incoming, &existing);
-    Ok(serde_json::to_string(&merged)?)
+    Ok((serde_json::to_string(&merged)?, merged))
+}
+
+pub(crate) async fn merge_existing_notes_json_pg(
+    conn: &mut sqlx::PgConnection,
+    item_id: &str,
+    incoming: &[AlertNote],
+) -> Result<(String, Vec<AlertNote>), StorageError> {
+    let existing_raw: Option<String> =
+        sqlx::query("SELECT notes_json FROM queue_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_optional(conn)
+            .await?
+            .and_then(|r| r.try_get::<String, _>("notes_json").ok());
+    let existing = parse_notes_json(existing_raw.as_deref());
+    let merged = merge_and_dedupe_notes(incoming, &existing);
+    Ok((serde_json::to_string(&merged)?, merged))
 }

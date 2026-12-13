@@ -5,7 +5,7 @@ use soclens_core::entity_map::{
     KnowledgeConsolidationReport,
 };
 use soclens_core::{DiscoveredTenant, LearningProposalCard, SocLearningEntry};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
 use std::collections::{BTreeSet, HashMap};
 
 fn normalize_learning_entry(entry: &SocLearningEntry) -> SocLearningEntry {
@@ -36,162 +36,228 @@ pub async fn update_learning_by_id(
     write_learning_row(pool, &normalized).await
 }
 
-pub async fn upsert_learning(pool: &DbPool, entry: &SocLearningEntry) -> Result<(), StorageError> {
-    let normalized = normalize_learning_entry(entry);
+fn merge_dup_learning(
+    existing: SocLearningEntry,
+    normalized: SocLearningEntry,
+    is_approved: bool,
+) -> SocLearningEntry {
+    let mut tags: BTreeSet<String> = existing.tags.into_iter().collect();
+    tags.extend(normalized.tags);
+    let mut ents: BTreeSet<String> = existing.linked_entities.into_iter().collect();
+    ents.extend(normalized.linked_entities);
+    let mut preds: BTreeSet<String> = existing.predicates.into_iter().collect();
+    preds.extend(normalized.predicates);
 
-    // Deduplicate by (tenant_id, fingerprint, is_approved) if a different non-rejected id already holds the same lesson.
-    if !normalized.fingerprint.is_empty() && !normalized.status.eq_ignore_ascii_case("rejected") {
-        let is_approved = normalized.status.eq_ignore_ascii_case("approved");
-        if let Some(existing) = find_learning_by_fingerprint(
-            pool,
-            &normalized.tenant_id,
-            &normalized.fingerprint,
-            &normalized.id,
-            is_approved,
-        )
-        .await?
-        {
-            let mut tags: BTreeSet<String> = existing.tags.into_iter().collect();
-            tags.extend(normalized.tags);
-            let mut ents: BTreeSet<String> = existing.linked_entities.into_iter().collect();
-            ents.extend(normalized.linked_entities);
-            let mut preds: BTreeSet<String> = existing.predicates.into_iter().collect();
-            preds.extend(normalized.predicates);
-
-            let merged = SocLearningEntry {
-                id: existing.id,
-                status: if existing.status.eq_ignore_ascii_case("approved") || is_approved {
-                    "approved".into()
-                } else {
-                    existing.status
-                },
-                seen_count: existing
-                    .seen_count
-                    .saturating_add(normalized.seen_count.max(1)),
-                use_count: existing.use_count.max(normalized.use_count),
-                confidence: (existing.confidence.max(normalized.confidence) + 0.03).min(0.99),
-                pinned: existing.pinned || normalized.pinned,
-                expires_at: normalized.expires_at.or(existing.expires_at),
-                updated_at: Some(Utc::now()),
-                tags: tags.into_iter().collect(),
-                linked_entities: ents.into_iter().collect(),
-                predicates: preds.into_iter().collect(),
-                ..existing
-            };
-            return write_learning_row(pool, &merged).await;
-        }
+    SocLearningEntry {
+        id: existing.id,
+        status: if existing.status.eq_ignore_ascii_case("approved") || is_approved {
+            "approved".into()
+        } else {
+            existing.status
+        },
+        seen_count: existing
+            .seen_count
+            .saturating_add(normalized.seen_count.max(1)),
+        use_count: existing.use_count.max(normalized.use_count),
+        confidence: (existing.confidence.max(normalized.confidence) + 0.03).min(0.99),
+        pinned: existing.pinned || normalized.pinned,
+        expires_at: normalized.expires_at.or(existing.expires_at),
+        updated_at: Some(Utc::now()),
+        tags: tags.into_iter().collect(),
+        linked_entities: ents.into_iter().collect(),
+        predicates: preds.into_iter().collect(),
+        ..existing
     }
-
-    write_learning_row(pool, &normalized).await
 }
 
-async fn find_learning_by_fingerprint(
-    pool: &DbPool,
+pub async fn upsert_learning(pool: &DbPool, entry: &SocLearningEntry) -> Result<(), StorageError> {
+    let normalized = normalize_learning_entry(entry);
+    let check_dup =
+        !normalized.fingerprint.is_empty() && !normalized.status.eq_ignore_ascii_case("rejected");
+    let is_approved = normalized.status.eq_ignore_ascii_case("approved");
+
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let to_write = if check_dup {
+                if let Some(existing) = find_learning_by_fingerprint_sqlite(
+                    &mut tx,
+                    &normalized.tenant_id,
+                    &normalized.fingerprint,
+                    &normalized.id,
+                    is_approved,
+                )
+                .await?
+                {
+                    merge_dup_learning(existing, normalized, is_approved)
+                } else {
+                    normalized
+                }
+            } else {
+                normalized
+            };
+            write_learning_row_sqlite(&mut tx, &to_write).await?;
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let to_write = if check_dup {
+                if let Some(existing) = find_learning_by_fingerprint_pg(
+                    &mut tx,
+                    &normalized.tenant_id,
+                    &normalized.fingerprint,
+                    &normalized.id,
+                    is_approved,
+                )
+                .await?
+                {
+                    merge_dup_learning(existing, normalized, is_approved)
+                } else {
+                    normalized
+                }
+            } else {
+                normalized
+            };
+            write_learning_row_pg(&mut tx, &to_write).await?;
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}
+
+async fn find_learning_by_fingerprint_sqlite(
+    conn: &mut sqlx::SqliteConnection,
     tenant_id: &str,
     fingerprint: &str,
     exclude_id: &str,
     is_approved: bool,
 ) -> Result<Option<SocLearningEntry>, StorageError> {
-    match pool {
-        DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json FROM soc_learnings WHERE LOWER(tenant_id) = LOWER(?1) AND fingerprint = ?2 AND id <> ?3 AND LOWER(status) <> 'rejected' AND (LOWER(status) = 'approved') = ?4 ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(tenant_id)
-            .bind(fingerprint)
-            .bind(exclude_id)
-            .bind(is_approved)
-            .fetch_optional(sq)
-            .await?
-            .as_ref()
-            .map(map_learning_row)
-            .transpose()
-        }
-        DbPool::Postgres(pg) => {
-            sqlx::query(
-                "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json FROM soc_learnings WHERE LOWER(tenant_id) = LOWER($1) AND fingerprint = $2 AND id <> $3 AND LOWER(status) <> 'rejected' AND (LOWER(status) = 'approved') = $4 ORDER BY created_at DESC LIMIT 1",
-            )
-            .bind(tenant_id)
-            .bind(fingerprint)
-            .bind(exclude_id)
-            .bind(is_approved)
-            .fetch_optional(pg)
-            .await?
-            .as_ref()
-            .map(map_learning_row)
-            .transpose()
-        }
-    }
+    sqlx::query(
+        "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json FROM soc_learnings WHERE LOWER(tenant_id) = LOWER(?1) AND fingerprint = ?2 AND id <> ?3 AND LOWER(status) <> 'rejected' AND (LOWER(status) = 'approved') = ?4 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(fingerprint)
+    .bind(exclude_id)
+    .bind(is_approved)
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(map_learning_row)
+    .transpose()
 }
 
-async fn write_learning_row(pool: &DbPool, entry: &SocLearningEntry) -> Result<(), StorageError> {
+async fn find_learning_by_fingerprint_pg(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: &str,
+    fingerprint: &str,
+    exclude_id: &str,
+    is_approved: bool,
+) -> Result<Option<SocLearningEntry>, StorageError> {
+    sqlx::query(
+        "SELECT id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json FROM soc_learnings WHERE LOWER(tenant_id) = LOWER($1) AND fingerprint = $2 AND id <> $3 AND LOWER(status) <> 'rejected' AND (LOWER(status) = 'approved') = $4 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(fingerprint)
+    .bind(exclude_id)
+    .bind(is_approved)
+    .fetch_optional(conn)
+    .await?
+    .as_ref()
+    .map(map_learning_row)
+    .transpose()
+}
+
+async fn write_learning_row_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    entry: &SocLearningEntry,
+) -> Result<(), StorageError> {
     let tags_json = serde_json::to_string(&entry.tags)?;
     let ents_json = serde_json::to_string(&entry.linked_entities)?;
     let preds_json = serde_json::to_string(&entry.predicates)?;
     let created = entry.created_at.to_rfc3339();
     let expires = entry.expires_at.map(|d| d.to_rfc3339());
     let updated = entry.updated_at.map(|d| d.to_rfc3339());
+    sqlx::query(
+        "INSERT INTO soc_learnings (id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status, category=excluded.category, tenant_field=excluded.tenant_field, tags_json=excluded.tags_json, title=excluded.title, lesson=excluded.lesson, tenant_id=excluded.tenant_id, tenant_scope=excluded.tenant_scope, fingerprint=excluded.fingerprint, confidence=excluded.confidence, seen_count=excluded.seen_count, use_count=excluded.use_count, pinned=excluded.pinned, expires_at=excluded.expires_at, updated_at=excluded.updated_at, linked_entities_json=excluded.linked_entities_json, predicates_json=excluded.predicates_json",
+    )
+    .bind(&entry.id)
+    .bind(&entry.tenant_id)
+    .bind(&entry.tenant_field)
+    .bind(&entry.tenant_scope)
+    .bind(&entry.category)
+    .bind(&entry.title)
+    .bind(&entry.lesson)
+    .bind(&entry.status)
+    .bind(&entry.source)
+    .bind(&tags_json)
+    .bind(&created)
+    .bind(&entry.fingerprint)
+    .bind(entry.confidence)
+    .bind(entry.seen_count)
+    .bind(entry.use_count)
+    .bind(if entry.pinned { 1i64 } else { 0i64 })
+    .bind(&expires)
+    .bind(&updated)
+    .bind(&ents_json)
+    .bind(&preds_json)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn write_learning_row_pg(
+    conn: &mut sqlx::PgConnection,
+    entry: &SocLearningEntry,
+) -> Result<(), StorageError> {
+    let tags_json = serde_json::to_string(&entry.tags)?;
+    let ents_json = serde_json::to_string(&entry.linked_entities)?;
+    let preds_json = serde_json::to_string(&entry.predicates)?;
+    let created = entry.created_at.to_rfc3339();
+    let expires = entry.expires_at.map(|d| d.to_rfc3339());
+    let updated = entry.updated_at.map(|d| d.to_rfc3339());
+    sqlx::query(
+        "INSERT INTO soc_learnings (id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+         ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status, category=EXCLUDED.category, tenant_field=EXCLUDED.tenant_field, tags_json=EXCLUDED.tags_json, title=EXCLUDED.title, lesson=EXCLUDED.lesson, tenant_id=EXCLUDED.tenant_id, tenant_scope=EXCLUDED.tenant_scope, fingerprint=EXCLUDED.fingerprint, confidence=EXCLUDED.confidence, seen_count=EXCLUDED.seen_count, use_count=EXCLUDED.use_count, pinned=EXCLUDED.pinned, expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at, linked_entities_json=EXCLUDED.linked_entities_json, predicates_json=EXCLUDED.predicates_json",
+    )
+    .bind(&entry.id)
+    .bind(&entry.tenant_id)
+    .bind(&entry.tenant_field)
+    .bind(&entry.tenant_scope)
+    .bind(&entry.category)
+    .bind(&entry.title)
+    .bind(&entry.lesson)
+    .bind(&entry.status)
+    .bind(&entry.source)
+    .bind(&tags_json)
+    .bind(&created)
+    .bind(&entry.fingerprint)
+    .bind(entry.confidence)
+    .bind(entry.seen_count)
+    .bind(entry.use_count)
+    .bind(entry.pinned)
+    .bind(&expires)
+    .bind(&updated)
+    .bind(&ents_json)
+    .bind(&preds_json)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn write_learning_row(pool: &DbPool, entry: &SocLearningEntry) -> Result<(), StorageError> {
     match pool {
         DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "INSERT INTO soc_learnings (id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-                 ON CONFLICT(id) DO UPDATE SET status=excluded.status, category=excluded.category, tenant_field=excluded.tenant_field, tags_json=excluded.tags_json, title=excluded.title, lesson=excluded.lesson, tenant_id=excluded.tenant_id, tenant_scope=excluded.tenant_scope, fingerprint=excluded.fingerprint, confidence=excluded.confidence, seen_count=excluded.seen_count, use_count=excluded.use_count, pinned=excluded.pinned, expires_at=excluded.expires_at, updated_at=excluded.updated_at, linked_entities_json=excluded.linked_entities_json, predicates_json=excluded.predicates_json",
-            )
-            .bind(&entry.id)
-            .bind(&entry.tenant_id)
-            .bind(&entry.tenant_field)
-            .bind(&entry.tenant_scope)
-            .bind(&entry.category)
-            .bind(&entry.title)
-            .bind(&entry.lesson)
-            .bind(&entry.status)
-            .bind(&entry.source)
-            .bind(&tags_json)
-            .bind(&created)
-            .bind(&entry.fingerprint)
-            .bind(entry.confidence)
-            .bind(entry.seen_count)
-            .bind(entry.use_count)
-            .bind(if entry.pinned { 1i64 } else { 0i64 })
-            .bind(&expires)
-            .bind(&updated)
-            .bind(&ents_json)
-            .bind(&preds_json)
-            .execute(sq)
-            .await?;
+            let mut conn = sq.acquire().await?;
+            write_learning_row_sqlite(&mut conn, entry).await
         }
         DbPool::Postgres(pg) => {
-            sqlx::query(
-                "INSERT INTO soc_learnings (id, tenant_id, tenant_field, tenant_scope, category, title, lesson, status, source, tags_json, created_at, fingerprint, confidence, seen_count, use_count, pinned, expires_at, updated_at, linked_entities_json, predicates_json)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-                 ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status, category=EXCLUDED.category, tenant_field=EXCLUDED.tenant_field, tags_json=EXCLUDED.tags_json, title=EXCLUDED.title, lesson=EXCLUDED.lesson, tenant_id=EXCLUDED.tenant_id, tenant_scope=EXCLUDED.tenant_scope, fingerprint=EXCLUDED.fingerprint, confidence=EXCLUDED.confidence, seen_count=EXCLUDED.seen_count, use_count=EXCLUDED.use_count, pinned=EXCLUDED.pinned, expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at, linked_entities_json=EXCLUDED.linked_entities_json, predicates_json=EXCLUDED.predicates_json",
-            )
-            .bind(&entry.id)
-            .bind(&entry.tenant_id)
-            .bind(&entry.tenant_field)
-            .bind(&entry.tenant_scope)
-            .bind(&entry.category)
-            .bind(&entry.title)
-            .bind(&entry.lesson)
-            .bind(&entry.status)
-            .bind(&entry.source)
-            .bind(&tags_json)
-            .bind(&created)
-            .bind(&entry.fingerprint)
-            .bind(entry.confidence)
-            .bind(entry.seen_count)
-            .bind(entry.use_count)
-            .bind(entry.pinned)
-            .bind(&expires)
-            .bind(&updated)
-            .bind(&ents_json)
-            .bind(&preds_json)
-            .execute(pg)
-            .await?;
+            let mut conn = pg.acquire().await?;
+            write_learning_row_pg(&mut conn, entry).await
         }
     }
-    Ok(())
 }
 
 /// Strictly enforce cross-tenant isolation:
@@ -353,20 +419,26 @@ pub async fn increment_learning_use_count(
     pool: &DbPool,
     ids: &[String],
 ) -> Result<(), StorageError> {
-    for id in ids {
-        match pool {
-            DbPool::Sqlite(sq) => {
-                sqlx::query("UPDATE soc_learnings SET use_count = use_count + 1 WHERE id = ?1")
-                    .bind(id)
-                    .execute(sq)
-                    .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
+                "UPDATE soc_learnings SET use_count = use_count + 1 WHERE id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for id in ids {
+                sep.push_bind(id);
             }
-            DbPool::Postgres(pg) => {
-                sqlx::query("UPDATE soc_learnings SET use_count = use_count + 1 WHERE id = $1")
-                    .bind(id)
-                    .execute(pg)
-                    .await?;
-            }
+            sep.push_unseparated(")");
+            qb.build().execute(sq).await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query("UPDATE soc_learnings SET use_count = use_count + 1 WHERE id = ANY($1)")
+                .bind(ids)
+                .execute(pg)
+                .await?;
         }
     }
     Ok(())
@@ -408,11 +480,13 @@ where
     let mut duplicates_merged = 0usize;
     let mut kept: HashMap<(String, String, bool), SocLearningEntry> = HashMap::new();
 
+    let mut to_delete: Vec<String> = Vec::new();
+    let mut to_write: Vec<SocLearningEntry> = Vec::new();
+
     for mut entry in all {
         if !entry.status.eq_ignore_ascii_case("approved") && !entry.pinned && is_noise_fn(&entry) {
-            if delete_learning(pool, &entry.id).await? {
-                noise_pruned += 1;
-            }
+            to_delete.push(entry.id);
+            noise_pruned += 1;
             continue;
         }
         if entry.status.eq_ignore_ascii_case("rejected") {
@@ -454,12 +528,40 @@ where
             preds.extend(entry.predicates.iter().cloned());
             prev.predicates = preds.into_iter().collect();
             prev.updated_at = Some(Utc::now());
-            write_learning_row(pool, prev).await?;
-            delete_learning(pool, &entry.id).await?;
+            to_delete.push(entry.id);
             duplicates_merged += 1;
         } else {
-            write_learning_row(pool, &entry).await?;
             kept.insert(key, entry);
+        }
+    }
+    to_write.extend(kept.values().cloned());
+
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            for entry in &to_write {
+                write_learning_row_sqlite(&mut tx, entry).await?;
+            }
+            for id in &to_delete {
+                sqlx::query("DELETE FROM soc_learnings WHERE id = ?1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            for entry in &to_write {
+                write_learning_row_pg(&mut tx, entry).await?;
+            }
+            if !to_delete.is_empty() {
+                sqlx::query("DELETE FROM soc_learnings WHERE id = ANY($1)")
+                    .bind(&to_delete)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
         }
     }
 

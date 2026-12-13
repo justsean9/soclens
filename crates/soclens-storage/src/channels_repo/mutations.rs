@@ -1,12 +1,12 @@
 //! Channel lifecycle mutations (rename, delete, duplicate, clear, pin, unread).
 
 use super::{
-    append_chat_message, authorize_channel_management, can_access_channel, get_channel,
-    list_chat_messages, slugify_channel_name, upsert_channel, upsert_chat_tool_config,
+    authorize_channel_management, can_access_channel, get_channel, list_chat_messages,
+    share_scope_str, slugify_channel_name,
 };
 use crate::{DbPool, StorageError};
 use chrono::Utc;
-use soclens_core::{Channel, ChatToolConfig, ShareScope};
+use soclens_core::{Channel, ChannelKind, ChatToolConfig, ShareScope};
 use uuid::Uuid;
 
 /// Rename a channel with explicit caller admin status.
@@ -232,23 +232,182 @@ pub async fn duplicate_channel(
         created_at: now,
         updated_at: now,
     };
-    upsert_channel(pool, &copy_channel).await?;
-    if copy_channel.tool_config != ChatToolConfig::default() {
-        upsert_chat_tool_config(
-            pool,
-            "channel",
-            &copy_channel.id,
-            "default",
-            &copy_channel.tool_config,
-            actor_id,
-        )
-        .await?;
-    }
     let messages = list_chat_messages(pool, "channel", channel_id, "default").await?;
-    for mut msg in messages {
-        msg.id = format!("msg_{}", Uuid::new_v4().simple());
-        msg.scope_id = copy_channel.id.clone();
-        append_chat_message(pool, &msg).await?;
+    let now_s = now.to_rfc3339();
+    let kind_s = match copy_channel.kind {
+        ChannelKind::HuntChannel => "hunt_channel",
+        ChannelKind::PersonaDm => "persona_dm",
+        ChannelKind::IncidentChannel => "incident_channel",
+    };
+    let share_scope_s = share_scope_str(&copy_channel.share_scope);
+    let has_custom_cfg = copy_channel.tool_config != ChatToolConfig::default();
+    let cfg_json = if has_custom_cfg {
+        Some(serde_json::to_string(&copy_channel.tool_config)?)
+    } else {
+        None
+    };
+
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            sqlx::query(
+                "INSERT INTO channels (id, workspace_id, slug, name, kind, is_shared, share_scope, group_id, sort_order, is_pinned, auto_named, title_locked, owner, topic, persona_id, unread_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            )
+            .bind(&copy_channel.id)
+            .bind(&copy_channel.workspace_id)
+            .bind(&copy_channel.slug)
+            .bind(&copy_channel.name)
+            .bind(kind_s)
+            .bind(i32::from(copy_channel.is_shared))
+            .bind(share_scope_s)
+            .bind(&copy_channel.group_id)
+            .bind(copy_channel.sort_order)
+            .bind(i32::from(copy_channel.is_pinned))
+            .bind(i32::from(copy_channel.auto_named))
+            .bind(i32::from(copy_channel.title_locked))
+            .bind(&copy_channel.owner)
+            .bind(&copy_channel.topic)
+            .bind(&copy_channel.persona_id)
+            .bind(copy_channel.unread_count as i32)
+            .bind(&now_s)
+            .bind(&now_s)
+            .execute(&mut *tx)
+            .await?;
+            if let Some(ref cfg) = cfg_json {
+                sqlx::query(
+                    "INSERT INTO chat_tool_configs (scope_type, scope_id, sub_id, config_json, updated_by, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(scope_type, scope_id, sub_id) DO UPDATE SET config_json=excluded.config_json, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                )
+                .bind("channel")
+                .bind(&copy_channel.id)
+                .bind("default")
+                .bind(cfg)
+                .bind(actor_id)
+                .bind(&now_s)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for mut msg in messages {
+                msg.id = format!("msg_{}", Uuid::new_v4().simple());
+                msg.scope_id = copy_channel.id.clone();
+                let thinking_json = serde_json::to_string(&msg.thinking_steps)?;
+                let tools_json = serde_json::to_string(&msg.tool_calls)?;
+                let findings_json = serde_json::to_string(&msg.matched_findings)?;
+                let sigma_json = msg
+                    .sigma_card
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let proposal_json = msg
+                    .learning_proposal
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let msg_created = msg.created_at.to_rfc3339();
+                sqlx::query(
+                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                )
+                .bind(&msg.id)
+                .bind(&msg.scope_type)
+                .bind(&msg.scope_id)
+                .bind(&msg.sub_id)
+                .bind(&msg.role)
+                .bind(&msg.author)
+                .bind(&msg.content)
+                .bind(&thinking_json)
+                .bind(&tools_json)
+                .bind(&findings_json)
+                .bind(&sigma_json)
+                .bind(&proposal_json)
+                .bind(&msg_created)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            sqlx::query(
+                "INSERT INTO channels (id, workspace_id, slug, name, kind, is_shared, share_scope, group_id, sort_order, is_pinned, auto_named, title_locked, owner, topic, persona_id, unread_count, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+            )
+            .bind(&copy_channel.id)
+            .bind(&copy_channel.workspace_id)
+            .bind(&copy_channel.slug)
+            .bind(&copy_channel.name)
+            .bind(kind_s)
+            .bind(i32::from(copy_channel.is_shared))
+            .bind(share_scope_s)
+            .bind(&copy_channel.group_id)
+            .bind(copy_channel.sort_order)
+            .bind(i32::from(copy_channel.is_pinned))
+            .bind(i32::from(copy_channel.auto_named))
+            .bind(i32::from(copy_channel.title_locked))
+            .bind(&copy_channel.owner)
+            .bind(&copy_channel.topic)
+            .bind(&copy_channel.persona_id)
+            .bind(copy_channel.unread_count as i32)
+            .bind(&now_s)
+            .bind(&now_s)
+            .execute(&mut *tx)
+            .await?;
+            if let Some(ref cfg) = cfg_json {
+                sqlx::query(
+                    "INSERT INTO chat_tool_configs (scope_type, scope_id, sub_id, config_json, updated_by, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6)
+                     ON CONFLICT(scope_type, scope_id, sub_id) DO UPDATE SET config_json=EXCLUDED.config_json, updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at",
+                )
+                .bind("channel")
+                .bind(&copy_channel.id)
+                .bind("default")
+                .bind(cfg)
+                .bind(actor_id)
+                .bind(&now_s)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for mut msg in messages {
+                msg.id = format!("msg_{}", Uuid::new_v4().simple());
+                msg.scope_id = copy_channel.id.clone();
+                let thinking_json = serde_json::to_string(&msg.thinking_steps)?;
+                let tools_json = serde_json::to_string(&msg.tool_calls)?;
+                let findings_json = serde_json::to_string(&msg.matched_findings)?;
+                let sigma_json = msg
+                    .sigma_card
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let proposal_json = msg
+                    .learning_proposal
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let msg_created = msg.created_at.to_rfc3339();
+                sqlx::query(
+                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                )
+                .bind(&msg.id)
+                .bind(&msg.scope_type)
+                .bind(&msg.scope_id)
+                .bind(&msg.sub_id)
+                .bind(&msg.role)
+                .bind(&msg.author)
+                .bind(&msg.content)
+                .bind(&thinking_json)
+                .bind(&tools_json)
+                .bind(&findings_json)
+                .bind(&sigma_json)
+                .bind(&proposal_json)
+                .bind(&msg_created)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+        }
     }
     Ok(copy_channel)
 }

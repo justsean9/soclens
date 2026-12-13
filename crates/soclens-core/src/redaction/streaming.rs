@@ -24,17 +24,14 @@ fn find_token_safe_split(text: &str, max_split: usize) -> usize {
         };
         let ws_end = ws_pos + prefix[ws_pos..].chars().next().map_or(1, char::len_utf8);
         let before_ws = &text[..ws_pos];
-        let prev_word = before_ws
-            .rsplit(|c: char| c.is_whitespace())
-            .next()
-            .unwrap_or("");
+        let prev_word = before_ws.split_whitespace().next_back().unwrap_or("");
         let next_word = text[ws_end..].split_whitespace().next().unwrap_or("");
         let next_starts_delimiter = next_word.starts_with(':') || next_word.starts_with('=');
         if is_credential_lead_token(prev_word)
             || next_starts_delimiter
             || prev_word.contains("-----BEGIN")
         {
-            split = ws_pos;
+            split = before_ws.trim_end().len();
             continue;
         }
         return ws_end;

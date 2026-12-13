@@ -257,3 +257,79 @@ async fn sqlite_multithread_concurrent_writes_transaction_rollback_presence_kv_a
         None
     );
 }
+
+#[tokio::test]
+async fn sqlite_connect_options_sets_wal_normal_sync_busy_timeout_and_foreign_keys() {
+    use sqlx::Row;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("opts_test.db");
+    let engine = StorageEngine::connect_sqlite(&db_path).await.unwrap();
+    let DbPool::Sqlite(sq) = &engine.pool else {
+        panic!("expected sqlite");
+    };
+
+    let fk: i64 = sqlx::query("PRAGMA foreign_keys;")
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get(0)
+        .unwrap();
+    assert_eq!(
+        fk, 1,
+        "foreign_keys pragma must be enabled on every connection"
+    );
+
+    let sync_mode: i64 = sqlx::query("PRAGMA synchronous;")
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get(0)
+        .unwrap();
+    assert_eq!(sync_mode, 1, "synchronous pragma must be NORMAL (1)");
+
+    let busy_ms: i64 = sqlx::query("PRAGMA busy_timeout;")
+        .fetch_one(sq)
+        .await
+        .unwrap()
+        .try_get(0)
+        .unwrap();
+    assert_eq!(busy_ms, 5000, "busy_timeout must be 5000ms");
+}
+
+#[tokio::test]
+async fn migrations_create_all_required_performance_indexes() {
+    use sqlx::Row;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("idx_test.db");
+    let engine = StorageEngine::connect_sqlite(&db_path).await.unwrap();
+    let DbPool::Sqlite(sq) = &engine.pool else {
+        panic!("expected sqlite");
+    };
+
+    let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .fetch_all(sq)
+        .await
+        .unwrap();
+    let names: std::collections::HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<String, _>("name").ok())
+        .collect();
+
+    for expected in [
+        "idx_chat_messages_scope_created",
+        "idx_queue_items_ws_occurred",
+        "idx_queue_items_ws_tenant_status",
+        "idx_queue_items_ws_fingerprint",
+        "idx_channels_workspace",
+        "idx_alert_triage_threads_alert",
+        "idx_soc_learnings_tenant_status_fp",
+        "idx_forensic_audit_logs_created",
+    ] {
+        assert!(
+            names.contains(expected),
+            "missing expected index {expected}; found: {names:?}"
+        );
+    }
+}

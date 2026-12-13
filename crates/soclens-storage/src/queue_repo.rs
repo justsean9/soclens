@@ -63,7 +63,26 @@ fn normalized_title_tokens(title: &str) -> HashSet<String> {
         .collect()
 }
 
+fn has_explicit_empty_elastic_assignees(raw_json: &serde_json::Value) -> bool {
+    let arr = raw_json
+        .pointer("/kibana/alert/workflow_assignee_ids")
+        .or_else(|| raw_json.get("kibana.alert.workflow_assignee_ids"))
+        .or_else(|| raw_json.get("workflow_assignee_ids"))
+        .and_then(serde_json::Value::as_array);
+    matches!(arr, Some(items) if items.is_empty())
+}
+
 pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(), StorageError> {
+    let clear_empty_assignee =
+        item.assignee.trim().is_empty() && has_explicit_empty_elastic_assignees(&item.raw_json);
+    upsert_queue_item_with_assignee_clear(pool, item, clear_empty_assignee).await
+}
+
+pub async fn upsert_queue_item_with_assignee_clear(
+    pool: &DbPool,
+    item: &AlertQueueItem,
+    clear_empty_assignee: bool,
+) -> Result<(), StorageError> {
     let source_str = item.source.as_str();
     let source_label = if item.source_label.trim().is_empty() {
         item.source.default_display_label()
@@ -95,11 +114,22 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let unread_i = i32::from(item.unread);
-    let notes_json =
-        crate::queue_notes_merge::merge_existing_notes_json(pool, &item.id, &item.notes).await?;
+    let clear_assignee_i = i32::from(clear_empty_assignee);
 
     match pool {
         DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let notes_json = if item.notes.is_empty() {
+                "[]".to_string()
+            } else {
+                crate::queue_notes_merge::merge_existing_notes_json_sqlite(
+                    &mut tx,
+                    &item.id,
+                    &item.notes,
+                )
+                .await?
+                .0
+            };
             sqlx::query(
                 "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
@@ -118,7 +148,7 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                         THEN excluded.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=CASE WHEN excluded.assignee <> '' THEN excluded.assignee ELSE queue_items.assignee END,
+                    assignee=CASE WHEN excluded.assignee <> '' OR ?28 = 1 THEN excluded.assignee ELSE queue_items.assignee END,
                     severity=excluded.severity,
                     tenant_id=excluded.tenant_id,
                     entities_json=excluded.entities_json,
@@ -175,10 +205,24 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
             .bind(&item.status_label)
             .bind(&item.disposition_label)
             .bind(&notes_json)
-            .execute(sq)
+            .bind(clear_assignee_i)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let notes_json = if item.notes.is_empty() {
+                "[]".to_string()
+            } else {
+                crate::queue_notes_merge::merge_existing_notes_json_pg(
+                    &mut tx,
+                    &item.id,
+                    &item.notes,
+                )
+                .await?
+                .0
+            };
             sqlx::query(
                 "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
@@ -197,7 +241,7 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                         THEN EXCLUDED.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=CASE WHEN EXCLUDED.assignee <> '' THEN EXCLUDED.assignee ELSE queue_items.assignee END,
+                    assignee=CASE WHEN EXCLUDED.assignee <> '' OR $28 THEN EXCLUDED.assignee ELSE queue_items.assignee END,
                     severity=EXCLUDED.severity,
                     tenant_id=EXCLUDED.tenant_id,
                     entities_json=EXCLUDED.entities_json,
@@ -254,11 +298,87 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
             .bind(&item.status_label)
             .bind(&item.disposition_label)
             .bind(&notes_json)
-            .execute(pg)
+            .bind(clear_empty_assignee)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
         }
     }
     Ok(())
+}
+
+pub async fn clear_queue_item_assignee(pool: &DbPool, item_id: &str) -> Result<(), StorageError> {
+    let now = Utc::now().to_rfc3339();
+    match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query("UPDATE queue_items SET assignee = '', updated_at = ?2 WHERE id = ?1")
+                .bind(item_id)
+                .bind(&now)
+                .execute(sq)
+                .await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query("UPDATE queue_items SET assignee = '', updated_at = $2 WHERE id = $1")
+                .bind(item_id)
+                .bind(&now)
+                .execute(pg)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn merge_and_save_alert_notes(
+    pool: &DbPool,
+    item_id: &str,
+    incoming: &[soclens_core::AlertNote],
+) -> Result<Vec<soclens_core::AlertNote>, StorageError> {
+    let now = Utc::now().to_rfc3339();
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let (merged_json, merged) = crate::queue_notes_merge::merge_existing_notes_json_sqlite(
+                &mut tx, item_id, incoming,
+            )
+            .await?;
+            let res = sqlx::query(
+                "UPDATE queue_items SET notes_json = ?2, updated_at = ?3 WHERE id = ?1",
+            )
+            .bind(item_id)
+            .bind(&merged_json)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(StorageError::NotFound(format!(
+                    "Queue item `{item_id}` not found"
+                )));
+            }
+            tx.commit().await?;
+            Ok(merged)
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let (merged_json, merged) =
+                crate::queue_notes_merge::merge_existing_notes_json_pg(&mut tx, item_id, incoming)
+                    .await?;
+            let res = sqlx::query(
+                "UPDATE queue_items SET notes_json = $2, updated_at = $3 WHERE id = $1",
+            )
+            .bind(item_id)
+            .bind(&merged_json)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(StorageError::NotFound(format!(
+                    "Queue item `{item_id}` not found"
+                )));
+            }
+            tx.commit().await?;
+            Ok(merged)
+        }
+    }
 }
 
 fn map_queue_row<R: Row>(r: &R) -> Result<AlertQueueItem, StorageError>
@@ -761,8 +881,54 @@ pub async fn ensure_default_triage_thread(
         title_locked: true,
         tool_config: ChatToolConfig::default(),
     };
-    create_triage_thread(pool, &thread).await?;
-    Ok(vec![thread])
+    let created = thread.created_at.to_rfc3339();
+    let auto_named_i = i32::from(thread.auto_named);
+    let title_locked_i = i32::from(thread.title_locked);
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM alert_triage_threads WHERE alert_id = ?1")
+                    .bind(alert_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if count == 0 {
+                sqlx::query("INSERT INTO alert_triage_threads (id, alert_id, title, created_by, created_at, auto_named, title_locked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO NOTHING")
+                    .bind(&thread.id)
+                    .bind(&thread.alert_id)
+                    .bind(&thread.title)
+                    .bind(&thread.created_by)
+                    .bind(&created)
+                    .bind(auto_named_i)
+                    .bind(title_locked_i)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM alert_triage_threads WHERE alert_id = $1")
+                    .bind(alert_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if count == 0 {
+                sqlx::query("INSERT INTO alert_triage_threads (id, alert_id, title, created_by, created_at, auto_named, title_locked) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT(id) DO NOTHING")
+                    .bind(&thread.id)
+                    .bind(&thread.alert_id)
+                    .bind(&thread.title)
+                    .bind(&thread.created_by)
+                    .bind(&created)
+                    .bind(auto_named_i)
+                    .bind(title_locked_i)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+    }
+    list_triage_threads(pool, alert_id).await
 }
 
 pub async fn create_triage_thread(
@@ -772,8 +938,16 @@ pub async fn create_triage_thread(
     let created = thread.created_at.to_rfc3339();
     let auto_named_i = i32::from(thread.auto_named);
     let title_locked_i = i32::from(thread.title_locked);
+    let has_custom_cfg = thread.tool_config != ChatToolConfig::default();
+    let cfg_json = if has_custom_cfg {
+        Some(serde_json::to_string(&thread.tool_config)?)
+    } else {
+        None
+    };
+    let now_s = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
             sqlx::query("INSERT INTO alert_triage_threads (id, alert_id, title, created_by, created_at, auto_named, title_locked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
                 .bind(&thread.id)
                 .bind(&thread.alert_id)
@@ -782,10 +956,27 @@ pub async fn create_triage_thread(
                 .bind(&created)
                 .bind(auto_named_i)
                 .bind(title_locked_i)
-                .execute(sq)
+                .execute(&mut *tx)
                 .await?;
+            if let Some(ref cfg) = cfg_json {
+                sqlx::query(
+                    "INSERT INTO chat_tool_configs (scope_type, scope_id, sub_id, config_json, updated_by, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(scope_type, scope_id, sub_id) DO UPDATE SET config_json=excluded.config_json, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                )
+                .bind("queue")
+                .bind(&thread.alert_id)
+                .bind(&thread.id)
+                .bind(cfg)
+                .bind(&thread.created_by)
+                .bind(&now_s)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
             sqlx::query("INSERT INTO alert_triage_threads (id, alert_id, title, created_by, created_at, auto_named, title_locked) VALUES ($1, $2, $3, $4, $5, $6, $7)")
                 .bind(&thread.id)
                 .bind(&thread.alert_id)
@@ -794,20 +985,25 @@ pub async fn create_triage_thread(
                 .bind(&created)
                 .bind(auto_named_i)
                 .bind(title_locked_i)
-                .execute(pg)
+                .execute(&mut *tx)
                 .await?;
+            if let Some(ref cfg) = cfg_json {
+                sqlx::query(
+                    "INSERT INTO chat_tool_configs (scope_type, scope_id, sub_id, config_json, updated_by, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6)
+                     ON CONFLICT(scope_type, scope_id, sub_id) DO UPDATE SET config_json=EXCLUDED.config_json, updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at",
+                )
+                .bind("queue")
+                .bind(&thread.alert_id)
+                .bind(&thread.id)
+                .bind(cfg)
+                .bind(&thread.created_by)
+                .bind(&now_s)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
         }
-    }
-    if thread.tool_config != ChatToolConfig::default() {
-        channels_repo::upsert_chat_tool_config(
-            pool,
-            "queue",
-            &thread.alert_id,
-            &thread.id,
-            &thread.tool_config,
-            &thread.created_by,
-        )
-        .await?;
     }
     Ok(())
 }

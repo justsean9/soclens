@@ -24,7 +24,11 @@ pub mod static_context_repo;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use soclens_core::WorkspaceProfile;
-use sqlx::{postgres::PgPoolOptions, PgPool, SqlitePool};
+use sqlx::{
+    postgres::PgPoolOptions,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    PgPool, SqlitePool,
+};
 use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
@@ -70,6 +74,7 @@ pub enum DbPool {
 pub struct StorageEngine {
     pub pool: DbPool,
     pub events_tx: broadcast::Sender<WorkspaceSyncEvent>,
+    pub(crate) instance_id: String,
 }
 
 /// Test PostgreSQL connectivity cleanly without spawning background LISTEN tasks.
@@ -95,19 +100,23 @@ impl StorageEngine {
             fs_perms::ensure_private_dir(parent)?;
         }
         fs_perms::ensure_private_file(db_path)?;
-        let url = format!("sqlite://{}?mode=rwc", db_path.display());
-        let pool = SqlitePool::connect(&url).await?;
-        sqlx::query("PRAGMA journal_mode=WAL;")
-            .execute(&pool)
-            .await?;
-        sqlx::query("PRAGMA busy_timeout = 5000;")
-            .execute(&pool)
+        let connect_opts = SqliteConnectOptions::new()
+            .filename(db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5))
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect_with(connect_opts)
             .await?;
         fs_perms::restrict_sqlite_sidecars(db_path)?;
         let (events_tx, _) = broadcast::channel(256);
         let engine = Self {
             pool: DbPool::Sqlite(pool),
             events_tx,
+            instance_id: uuid::Uuid::new_v4().to_string(),
         };
         migrations::run_migrations(&engine.pool).await?;
         migrations::seed_defaults_if_empty(&engine).await?;
@@ -132,21 +141,27 @@ impl StorageEngine {
         bootstrap_pool.close().await;
         schema_res?;
 
-        let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?
-            .options([("search_path", "soclens_v4")]);
+        let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?.options([
+            ("search_path", "soclens_v4"),
+            ("statement_timeout", "30000"),
+        ]);
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(6))
+            .idle_timeout(Duration::from_secs(300))
+            .max_lifetime(Duration::from_secs(1800))
             .connect_with(connect_opts)
             .await?;
         let (events_tx, _) = broadcast::channel(256);
+        let instance_id = uuid::Uuid::new_v4().to_string();
         let engine = Self {
             pool: DbPool::Postgres(pool.clone()),
             events_tx: events_tx.clone(),
+            instance_id: instance_id.clone(),
         };
         migrations::run_migrations(&engine.pool).await?;
         migrations::seed_defaults_if_empty(&engine).await?;
-        drop(pg_pubsub::spawn_pg_listener(pool, events_tx));
+        drop(pg_pubsub::spawn_pg_listener(pool, events_tx, instance_id));
         Ok(engine)
     }
 
@@ -161,8 +176,9 @@ impl StorageEngine {
         let _ = self.events_tx.send(evt.clone());
         if let DbPool::Postgres(pg) = &self.pool {
             let pg_clone = pg.clone();
+            let instance_id = self.instance_id.clone();
             tokio::spawn(async move {
-                if let Ok(payload) = serde_json::to_string(&evt) {
+                if let Ok(payload) = pg_pubsub::encode_sync_envelope(&instance_id, evt) {
                     let _ = sqlx::query("SELECT pg_notify('soclens_events', $1)")
                         .bind(payload)
                         .execute(&pg_clone)
