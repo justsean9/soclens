@@ -276,11 +276,13 @@ export function ChatToolPickerModal({
           </div>
         </div>
 
-        {loadingConfig ? (
-          <div role="status" aria-live="polite" className="rounded-md border border-border bg-deep p-4 text-center text-xs text-muted-foreground">
-            Loading chat tool configuration...
+        {loadingConfig && (
+          <div role="status" aria-live="polite" className="text-[0.65625rem] text-muted-foreground">
+            Syncing saved chat tool configuration...
           </div>
-        ) : !draft.tools_enabled ? (
+        )}
+
+        {!draft.tools_enabled ? (
           <div className="rounded-md border border-warn/40 bg-warn-bg p-3 text-xs text-warn-bright">
             <strong>Ask-Only Mode:</strong> All autonomous connector and OSINT tools are disabled for this chat. Switch to All Tools or Custom Subset to re-enable tools.
           </div>

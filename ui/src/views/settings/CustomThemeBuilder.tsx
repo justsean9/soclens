@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -105,13 +105,23 @@ export function CustomThemeBuilder({
   const [msg, setMsg] = useState<string | null>(null);
 
   const contrast = useMemo(() => evaluateThemeContrast(draft.tokens), [draft.tokens]);
+  const isPreviewingRef = useRef(isPreviewing);
+  const onRevertPreviewRef = useRef(onRevertPreview);
+  useEffect(() => {
+    isPreviewingRef.current = isPreviewing;
+    onRevertPreviewRef.current = onRevertPreview;
+  }, [isPreviewing, onRevertPreview]);
+  useEffect(() => {
+    if (isPreviewing) onPreview(draft);
+  }, [isPreviewing, draft, onPreview]);
+  useEffect(() => {
+    return () => {
+      if (isPreviewingRef.current) onRevertPreviewRef.current();
+    };
+  }, []);
 
   function updateDraft(updater: (prev: ThemeDefinition) => ThemeDefinition) {
-    setDraft((prev) => {
-      const next = updater(prev);
-      if (isPreviewing) onPreview(next);
-      return next;
-    });
+    setDraft(updater);
   }
 
   function handleStartClone(sourceId: string) {
@@ -121,7 +131,13 @@ export function CustomThemeBuilder({
     setDraft(cloned);
     setErr(null);
     setMsg(`Cloned "${src.name}" into draft.`);
-    if (isPreviewing) onPreview(cloned);
+  }
+
+  function handleDuplicateDraft() {
+    const cloned = cloneToDraft(draft, existingIds);
+    setDraft(cloned);
+    setErr(null);
+    setMsg(`Duplicated "${draft.name}" into draft.`);
   }
 
   function handleEditExisting(themeId: string) {
@@ -135,7 +151,6 @@ export function CustomThemeBuilder({
     setDraft(copy);
     setErr(null);
     setMsg(`Loaded "${hit.name}" for editing.`);
-    if (isPreviewing) onPreview(copy);
   }
 
   function handleTogglePreview() {
@@ -144,7 +159,6 @@ export function CustomThemeBuilder({
       onRevertPreview();
     } else {
       setIsPreviewing(true);
-      onPreview(draft);
     }
   }
 
@@ -475,6 +489,8 @@ export function CustomThemeBuilder({
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[0.625rem] text-muted-foreground">{tok.label}</div>
                       <Input
+                        aria-label={`${tok.label} color value`}
+                        aria-invalid={!valid}
                         value={val}
                         onChange={(e) =>
                           updateDraft((p) => ({
@@ -606,7 +622,7 @@ export function CustomThemeBuilder({
             type="button"
             size="xs"
             variant="outline"
-            onClick={() => handleStartClone(draft.id)}
+            onClick={handleDuplicateDraft}
           >
             <Copy className="mr-1 h-3 w-3" />
             Duplicate

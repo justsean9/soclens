@@ -29,15 +29,19 @@ interface DangerZoneCardProps {
 export function DangerZoneCard({ actions }: DangerZoneCardProps) {
   const [pendingAction, setPendingAction] = useState<DangerActionItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (actions.length === 0) return null;
 
   async function executeAction() {
     if (!pendingAction) return;
     setBusy(true);
+    setActionError(null);
     try {
       await pendingAction.onConfirm();
       setPendingAction(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -74,7 +78,10 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
                 variant="destructive"
                 size="xs"
                 disabled={action.disabled || busy}
-                onClick={() => setPendingAction(action)}
+                onClick={() => {
+                  setActionError(null);
+                  setPendingAction(action);
+                }}
               >
                 <Trash2 className="h-3 w-3" aria-hidden="true" />
                 {action.buttonLabel}
@@ -95,6 +102,11 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
               {pendingAction?.confirmBody}
             </DialogDescription>
           </DialogHeader>
+          {actionError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/30 px-2.5 py-1.5 text-xs text-destructive-bright">
+              {actionError}
+            </div>
+          )}
           <DialogFooter className="gap-2">
             <Button
               type="button"

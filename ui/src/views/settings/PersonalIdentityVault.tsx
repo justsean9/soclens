@@ -444,6 +444,7 @@ export function PersonalVaultPanel({
       setS1Token("");
       setSplunkToken("");
       setRfToken("");
+      setVaultPassphrase("");
       if (onBootstrapUpdated) onBootstrapUpdated(next);
       else await onSettingsUpdated();
       const okMsg = "Personal credentials encrypted and stored in local vault.";
@@ -526,6 +527,7 @@ export function PersonalVaultPanel({
             </label>
             <Input
               type={showSecrets ? "text" : "password"}
+              autoComplete="new-password"
               value={vaultPassphrase}
               onChange={(e) => {
                 setVaultPassphrase(e.target.value);

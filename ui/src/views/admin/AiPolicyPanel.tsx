@@ -212,15 +212,20 @@ export function AiPolicyPanel({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
-            <label className="text-[0.6875rem] font-semibold text-bright">Max Tool Steps</label>
+            <label htmlFor="ai-policy-max-steps" className="text-[0.6875rem] font-semibold text-bright">Max Tool Steps</label>
             <Input
+              id="ai-policy-max-steps"
               type="number"
               className="max-w-[140px] font-mono text-xs"
               min={1}
               max={500}
               value={draft.max_tool_steps}
               onChange={(e) => {
-                const v = Math.max(1, Math.min(500, Number(e.target.value) || 1));
+                const raw = e.target.value;
+                if (raw === "") return;
+                const parsed = Number.parseInt(raw, 10);
+                if (!Number.isFinite(parsed)) return;
+                const v = Math.max(1, Math.min(500, parsed));
                 setDraft((p) => ({ ...p, max_tool_steps: v }));
                 setDirty(true);
               }}
@@ -228,15 +233,20 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[0.6875rem] font-semibold text-bright">Max Identical Calls</label>
+            <label htmlFor="ai-policy-max-identical" className="text-[0.6875rem] font-semibold text-bright">Max Identical Calls</label>
             <Input
+              id="ai-policy-max-identical"
               type="number"
               className="max-w-[140px] font-mono text-xs"
               min={1}
               max={50}
               value={draft.max_identical_tool_calls ?? 2}
               onChange={(e) => {
-                const v = Math.max(1, Math.min(50, Number(e.target.value) || 1));
+                const raw = e.target.value;
+                if (raw === "") return;
+                const parsed = Number.parseInt(raw, 10);
+                if (!Number.isFinite(parsed)) return;
+                const v = Math.max(1, Math.min(50, parsed));
                 setDraft((p) => ({ ...p, max_identical_tool_calls: v }));
                 setDirty(true);
               }}
@@ -244,15 +254,20 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[0.6875rem] font-semibold text-bright">Max Same-Tool Failures</label>
+            <label htmlFor="ai-policy-max-failures" className="text-[0.6875rem] font-semibold text-bright">Max Same-Tool Failures</label>
             <Input
+              id="ai-policy-max-failures"
               type="number"
               className="max-w-[140px] font-mono text-xs"
               min={1}
               max={100}
               value={draft.max_same_tool_failures ?? 10}
               onChange={(e) => {
-                const v = Math.max(1, Math.min(100, Number(e.target.value) || 1));
+                const raw = e.target.value;
+                if (raw === "") return;
+                const parsed = Number.parseInt(raw, 10);
+                if (!Number.isFinite(parsed)) return;
+                const v = Math.max(1, Math.min(100, parsed));
                 setDraft((p) => ({ ...p, max_same_tool_failures: v }));
                 setDirty(true);
               }}

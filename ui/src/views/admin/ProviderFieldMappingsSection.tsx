@@ -109,13 +109,14 @@ export function ProviderFieldMappingsSection({
       ) : (
         <div className="sl-table-surface max-h-56 overflow-auto rounded-md border border-border/60 bg-table">
           <table className="w-full border-collapse text-left text-[0.6875rem]">
+            <caption className="sr-only">Shared provider field mappings</caption>
             <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
               <tr>
-                <th className="px-2.5 py-1.5">Provider</th>
-                <th className="px-2.5 py-1.5">Path</th>
-                <th className="px-2.5 py-1.5">Label</th>
-                <th className="px-2.5 py-1.5">Target</th>
-                <th className="px-2.5 py-1.5 text-right">Actions</th>
+                <th scope="col" className="px-2.5 py-1.5">Provider</th>
+                <th scope="col" className="px-2.5 py-1.5">Path</th>
+                <th scope="col" className="px-2.5 py-1.5">Label</th>
+                <th scope="col" className="px-2.5 py-1.5">Target</th>
+                <th scope="col" className="px-2.5 py-1.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">
@@ -157,9 +158,13 @@ export function ProviderFieldMappingsSection({
                         className="h-6 w-6 text-destructive-bright"
                         aria-label={`Delete mapping ${m.field_path}`}
                         onClick={() =>
-                          void deleteMapping(m.id).then(() => {
-                            onStatus?.(`Deleted field mapping '${m.field_path}'.`);
-                          })
+                          void deleteMapping(m.id)
+                            .then(() => {
+                              onStatus?.(`Deleted field mapping '${m.field_path}'.`);
+                            })
+                            .catch((err) => {
+                              onStatus?.(`Failed to delete field mapping: ${String(err)}`);
+                            })
                         }
                       >
                         <Trash2 className="h-3 w-3" />

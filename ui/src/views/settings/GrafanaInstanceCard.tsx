@@ -2,6 +2,13 @@ import { RefreshCw, Trash2 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import type { GrafanaInstanceInput, GrafanaInstanceTestResult } from "../../types";
 
@@ -124,17 +131,20 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[0.6875rem] font-semibold text-bright">Auth Mode</label>
-          <select
-            aria-label={`Auth Mode (${tag})`}
-            value={row.auth_mode}
+          <span className="block text-[0.6875rem] font-semibold text-bright">Auth Mode</span>
+          <Select
+            value={row.auth_mode || "bearer"}
             disabled={isLocked}
-            onChange={(e) => onUpdate(row._key, { auth_mode: e.target.value })}
-            className="h-7 w-full rounded border border-input bg-card px-2 text-xs text-foreground"
+            onValueChange={(val) => onUpdate(row._key, { auth_mode: val })}
           >
-            <option value="bearer">bearer (Service Account / API Token)</option>
-            <option value="basic">basic (Username &amp; Password)</option>
-          </select>
+            <SelectTrigger aria-label={`Auth Mode (${tag})`} className="h-7 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="bearer">bearer (Service Account / API Token)</SelectItem>
+              <SelectItem value="basic">basic (Username &amp; Password)</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div className="space-y-1">
           <label className="text-[0.6875rem] font-semibold text-bright">Org ID (Optional)</label>
@@ -204,13 +214,25 @@ export function GrafanaInstanceCard({
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[0.6875rem] font-semibold text-bright">Password</label>
-                {row.clear_password ? (
-                  <Badge variant="destructive">WILL CLEAR</Badge>
-                ) : row.has_password ? (
-                  <Badge variant="ok">Stored</Badge>
-                ) : (
-                  <Badge variant="secondary">Unset</Badge>
-                )}
+                <div className="flex items-center gap-1">
+                  {row.clear_password ? (
+                    <Badge variant="destructive">WILL CLEAR</Badge>
+                  ) : row.has_password ? (
+                    <Badge variant="ok">Stored</Badge>
+                  ) : (
+                    <Badge variant="secondary">Unset</Badge>
+                  )}
+                  {!isLocked && row.has_password && !row.clear_password && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onUpdate(row._key, { clear_password: true, password_input: "" })}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </div>
               </div>
               <Input
                 type={showSecrets ? "text" : "password"}

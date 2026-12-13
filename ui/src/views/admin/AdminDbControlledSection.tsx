@@ -292,14 +292,15 @@ export function AdminDbControlledSection({
       ) : (
         <div className="sl-table-surface max-h-64 overflow-auto rounded-md border border-border/60 bg-table">
           <table className="w-full border-collapse text-left text-[0.6875rem]">
+            <caption className="sr-only">Database-controlled organization settings</caption>
             <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
               <tr>
-                <th className="px-2.5 py-1.5">Key</th>
-                <th className="px-2.5 py-1.5">Category</th>
-                <th className="px-2.5 py-1.5">Value</th>
-                <th className="px-2.5 py-1.5">Analyst Lock</th>
-                <th className="px-2.5 py-1.5">Updated By</th>
-                <th className="px-2.5 py-1.5 text-right">Actions</th>
+                <th scope="col" className="px-2.5 py-1.5">Key</th>
+                <th scope="col" className="px-2.5 py-1.5">Category</th>
+                <th scope="col" className="px-2.5 py-1.5">Value</th>
+                <th scope="col" className="px-2.5 py-1.5">Analyst Lock</th>
+                <th scope="col" className="px-2.5 py-1.5">Updated By</th>
+                <th scope="col" className="px-2.5 py-1.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/45">

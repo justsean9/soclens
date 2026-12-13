@@ -29,14 +29,37 @@ export interface WebhookTargetsAndRulesEditorProps {
 }
 
 interface EditableWebhook extends WebhookTargetInput {
+  _key: string;
   auth_token_draft: string;
   signing_secret_draft: string;
   has_auth_token?: boolean;
   has_signing_secret?: boolean;
 }
 
+interface EditableRule extends NotificationRule {
+  _key: string;
+  target_ids_csv: string;
+  sources_csv: string;
+}
+
+let whKeySeq = 1;
+function nextWhKey(prefix: string): string {
+  whKeySeq += 1;
+  return `${prefix}_${whKeySeq}`;
+}
+
+function toEditableRule(r: NotificationRule): EditableRule {
+  return {
+    ...r,
+    _key: nextWhKey("rule"),
+    target_ids_csv: r.target_ids.join(", "),
+    sources_csv: r.sources.join(", "),
+  };
+}
+
 function toEditableWebhook(w: WebhookTargetSummary): EditableWebhook {
   return {
+    _key: nextWhKey("wh"),
     id: w.id,
     name: w.name,
     kind: w.kind || "generic",
@@ -67,7 +90,7 @@ export function WebhookTargetsAndRulesEditor({
   onStatus,
 }: WebhookTargetsAndRulesEditorProps) {
   const [targets, setTargets] = useState<EditableWebhook[]>([]);
-  const [rules, setRules] = useState<NotificationRule[]>([]);
+  const [rules, setRules] = useState<EditableRule[]>([]);
   const [savingTargets, setSavingTargets] = useState(false);
   const [savingRules, setSavingRules] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -81,7 +104,7 @@ export function WebhookTargetsAndRulesEditor({
     ])
       .then(([t, r]) => {
         setTargets(t.map(toEditableWebhook));
-        setRules(r);
+        setRules(r.map(toEditableRule));
       })
       .catch((e) => setErr(String(e)));
   }, []);
@@ -91,6 +114,7 @@ export function WebhookTargetsAndRulesEditor({
     setTargets((prev) => [
       ...prev,
       {
+        _key: nextWhKey("wh"),
         id: `webhook-${idx}`,
         name: `Outbound Target ${idx}`,
         kind: "generic",
@@ -116,14 +140,18 @@ export function WebhookTargetsAndRulesEditor({
 
   function addRule() {
     const idx = rules.length + 1;
+    const defaultTargetIds = targets[0]?.id ? [targets[0].id] : [];
     setRules((prev) => [
       ...prev,
       {
+        _key: nextWhKey("rule"),
         id: `rule-${idx}`,
         name: `Escalation Rule ${idx}`,
         enabled: false,
-        target_ids: targets[0]?.id ? [targets[0].id] : [],
+        target_ids: defaultTargetIds,
+        target_ids_csv: defaultTargetIds.join(", "),
         sources: [],
+        sources_csv: "",
         tenants: [],
         min_severity: "high",
         verdicts: ["true_positive"],
@@ -138,7 +166,7 @@ export function WebhookTargetsAndRulesEditor({
     setBanner(null);
     try {
       const inputs: WebhookTargetInput[] = targets.map(
-        ({ auth_token_draft: _a, signing_secret_draft: _s, has_auth_token: _ha, has_signing_secret: _hs, ...rest }) => rest,
+        ({ _key: _k, auth_token_draft: _a, signing_secret_draft: _s, has_auth_token: _ha, has_signing_secret: _hs, ...rest }) => rest,
       );
       const secrets: Record<string, WebhookTargetSecretInput> = {};
       for (const t of targets) {
@@ -153,6 +181,15 @@ export function WebhookTargetsAndRulesEditor({
         targetSecrets: secrets,
       });
       await onAppliedBootstrap?.(next, "Saved outbound webhook targets.");
+      setTargets((prev) =>
+        prev.map((t) => ({
+          ...t,
+          has_auth_token: t.has_auth_token || Boolean(t.auth_token_draft.trim()),
+          has_signing_secret: t.has_signing_secret || Boolean(t.signing_secret_draft.trim()),
+          auth_token_draft: "",
+          signing_secret_draft: "",
+        })),
+      );
       setBanner("Saved outbound webhook targets.");
       onStatus("Saved outbound webhook targets.");
     } catch (e) {
@@ -181,8 +218,15 @@ export function WebhookTargetsAndRulesEditor({
     setErr(null);
     setBanner(null);
     try {
-      const saved = await notificationsApi.saveNotificationRules(targetProfile, rules);
-      setRules(saved);
+      const payload: NotificationRule[] = rules.map(
+        ({ _key: _k, target_ids_csv, sources_csv, ...rest }) => ({
+          ...rest,
+          target_ids: target_ids_csv.split(",").map((s) => s.trim()).filter(Boolean),
+          sources: sources_csv.split(",").map((s) => s.trim()).filter(Boolean),
+        }),
+      );
+      const saved = await notificationsApi.saveNotificationRules(targetProfile, payload);
+      setRules(saved.map(toEditableRule));
       setBanner(`Saved ${saved.length} policy-gated notification rule(s).`);
       onStatus("Saved notification routing rules.");
     } catch (e) {
@@ -218,7 +262,7 @@ export function WebhookTargetsAndRulesEditor({
         </div>
 
         {targets.map((t, idx) => (
-          <div key={`${t.id}-${idx}`} className="space-y-2 rounded-lg border border-border/55 bg-surface p-3">
+          <div key={t._key} className="space-y-2 rounded-lg border border-border/55 bg-surface p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Badge variant="meta" className="font-mono text-[0.625rem]">
@@ -365,7 +409,7 @@ export function WebhookTargetsAndRulesEditor({
         </div>
 
         {rules.map((r, idx) => (
-          <div key={`${r.id}-${idx}`} className="space-y-2 rounded-lg border border-border/55 bg-surface p-3">
+          <div key={r._key} className="space-y-2 rounded-lg border border-border/55 bg-surface p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Switch
@@ -397,19 +441,11 @@ export function WebhookTargetsAndRulesEditor({
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
               <Input
-                value={r.target_ids.join(",")}
+                value={r.target_ids_csv}
                 onChange={(e) =>
                   setRules((prev) =>
                     prev.map((x, i) =>
-                      i === idx
-                        ? {
-                            ...x,
-                            target_ids: e.target.value
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }
-                        : x,
+                      i === idx ? { ...x, target_ids_csv: e.target.value } : x,
                     ),
                   )
                 }
@@ -435,19 +471,11 @@ export function WebhookTargetsAndRulesEditor({
                 </SelectContent>
               </Select>
               <Input
-                value={r.sources.join(",")}
+                value={r.sources_csv}
                 onChange={(e) =>
                   setRules((prev) =>
                     prev.map((x, i) =>
-                      i === idx
-                        ? {
-                            ...x,
-                            sources: e.target.value
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }
-                        : x,
+                      i === idx ? { ...x, sources_csv: e.target.value } : x,
                     ),
                   )
                 }
