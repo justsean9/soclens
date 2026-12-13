@@ -150,10 +150,8 @@ describe("UI Audit Regression & Accessibility Suite", () => {
         messageId="m1"
         card={{
           status: "proposed",
-          scope_type: "channel",
-          scope_id: "ch1",
+          source_summary: "Hunt summary",
           committed_ids: [],
-          created_at: new Date().toISOString(),
           items: [
             {
               proposal_id: "p1",
