@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Database, Plus, Search, Trash2, Upload, Edit3, X, ShieldCheck } from "lucide-react";
+import { Database, Plus, Search, Trash2, Upload, Edit3, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { soclensApi } from "../../ipc/client";
 import {
@@ -71,6 +78,14 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
     updateEphemeralUiState({ staticSearch: search });
   }, [search]);
   const [editing, setEditing] = useState<Partial<StaticContextEntry> | null>(null);
+  const [expectedIpsRaw, setExpectedIpsRaw] = useState("");
+  const [expectedProcessesRaw, setExpectedProcessesRaw] = useState("");
+  const editingKey = editing ? (editing.id ?? "__new__") : "";
+  useEffect(() => {
+    if (!editing) return;
+    setExpectedIpsRaw((editing.expected_ips ?? []).join(", "));
+    setExpectedProcessesRaw((editing.expected_processes ?? []).join(", "));
+  }, [editingKey]);
   const [showImport, setShowImport] = useState(false);
   const [importFormat, setImportFormat] = useState<"splunk_es_csv" | "json">("splunk_es_csv");
   const [importTenant, setImportTenant] = useState(
@@ -130,8 +145,8 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
         bunit: editing.bunit || "",
         owner: editing.owner || "",
         category_tags: editing.category_tags ?? [],
-        expected_ips: editing.expected_ips ?? [],
-        expected_processes: editing.expected_processes ?? [],
+        expected_ips: splitCsvList(expectedIpsRaw),
+        expected_processes: splitCsvList(expectedProcessesRaw),
         predicates: editing.predicates ?? [],
         source: editing.source || "manual_ui",
         created_at: editing.created_at || new Date().toISOString(),
@@ -311,19 +326,20 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
       )}
 
       {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={(e) => void handleSaveEntry(e)}
-            className="w-full max-w-lg rounded-xl border border-border bg-card p-5 shadow-xl space-y-3 max-h-[90vh] overflow-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
+        <Dialog open={Boolean(editing)} onOpenChange={(v) => { if (!v) setEditing(null); }}>
+          <DialogContent className="flex max-h-[90vh] max-w-lg flex-col overflow-hidden p-5">
+            <DialogHeader>
+              <DialogTitle className="text-sm font-semibold">
                 {editing.id ? "Edit Static Reference Entry" : "Add Static Reference Entry"}
-              </h3>
-              <Button type="button" size="icon" variant="ghost" onClick={() => setEditing(null)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Configure static SOC reference context for assets, zones, tools, or runbooks.
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => void handleSaveEntry(e)}
+              className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+            >
             <div className="grid grid-cols-2 gap-2.5">
               <label className="text-xs space-y-1">
                 <span className="text-muted-foreground">Tenant</span>
@@ -398,20 +414,16 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
               <label className="text-xs space-y-1">
                 <span className="text-muted-foreground">Expected IPs (comma-separated)</span>
                 <Input
-                  value={(editing.expected_ips ?? []).join(", ")}
-                  onChange={(e) =>
-                    setEditing({ ...editing, expected_ips: splitCsvList(e.target.value) })
-                  }
+                  value={expectedIpsRaw}
+                  onChange={(e) => setExpectedIpsRaw(e.target.value)}
                   placeholder="10.85.15.88"
                 />
               </label>
               <label className="text-xs space-y-1">
                 <span className="text-muted-foreground">Expected Processes (comma-separated)</span>
                 <Input
-                  value={(editing.expected_processes ?? []).join(", ")}
-                  onChange={(e) =>
-                    setEditing({ ...editing, expected_processes: splitCsvList(e.target.value) })
-                  }
+                  value={expectedProcessesRaw}
+                  onChange={(e) => setExpectedProcessesRaw(e.target.value)}
                   placeholder="CcmExec.exe, Veeam.Backup.Agent.exe"
                 />
               </label>
@@ -434,22 +446,26 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
                 Save Static Entry
               </Button>
             </div>
-          </form>
-        </div>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
 
       {showImport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={(e) => void handleBulkImport(e)}
-            className="w-full max-w-xl rounded-xl border border-border bg-card p-5 shadow-xl space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Bulk Import Static Reference (Splunk ES A&amp;I CSV / JSON)</h3>
-              <Button type="button" size="icon" variant="ghost" onClick={() => setShowImport(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+        <Dialog open={showImport} onOpenChange={setShowImport}>
+          <DialogContent className="flex max-h-[90vh] max-w-xl flex-col overflow-hidden p-5">
+            <DialogHeader>
+              <DialogTitle className="text-sm font-semibold">
+                Bulk Import Static Reference (Splunk ES A&amp;I CSV / JSON)
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Paste Splunk ES Asset and Identity CSV or JSON to import static context entries.
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => void handleBulkImport(e)}
+              className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+            >
             <div className="grid grid-cols-2 gap-2.5">
               <label className="text-xs space-y-1">
                 <span className="text-muted-foreground">Format</span>
@@ -501,7 +517,7 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
                   <strong>{importReport.skipped}</strong>
                 </div>
                 {importReport.skipped_reasons.length > 0 && (
-                  <ul className="list-disc pl-4 text-[0.6875rem] text-amber-500">
+                  <ul className="list-disc pl-4 text-[0.6875rem] text-warn-bright">
                     {importReport.skipped_reasons.map((r, i) => (
                       <li key={i}>{r}</li>
                     ))}
@@ -517,8 +533,9 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
                 Import Entries
               </Button>
             </div>
-          </form>
-        </div>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

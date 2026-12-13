@@ -123,19 +123,43 @@ export function KnowledgeView({
     setLoading(true);
     setLoadError("");
     try {
-      const [items, tenants, mappedEntities, scList, sugList] = await Promise.all([
+      const [itemsRes, tenantsRes, entitiesRes, scRes, sugRes] = await Promise.allSettled([
         soclensApi.listKnowledge(undefined, undefined),
-        soclensApi.listDiscoveredTenants().catch(() => null),
-        soclensApi.listKnowledgeEntities(undefined, undefined, undefined, 250).catch(() => []),
-        soclensApi.listStaticContext({ limit: 300 }).catch(() => []),
-        soclensApi.listEntitySuggestions({ status: "open", limit: 200 }).catch(() => []),
+        soclensApi.listDiscoveredTenants(),
+        soclensApi.listKnowledgeEntities(undefined, undefined, undefined, 250),
+        soclensApi.listStaticContext({ limit: 300 }),
+        soclensApi.listEntitySuggestions({ status: "open", limit: 200 }),
       ]);
-      setEntries(Array.isArray(items) ? items : []);
-      setEntities(Array.isArray(mappedEntities) ? mappedEntities : []);
-      setStaticEntries(Array.isArray(scList) ? scList : []);
-      setSuggestions(Array.isArray(sugList) ? sugList : []);
-      if (Array.isArray(tenants)) {
-        setDiscoveredTenants(tenants);
+      const errs: string[] = [];
+      if (itemsRes.status === "fulfilled") {
+        setEntries(Array.isArray(itemsRes.value) ? itemsRes.value : []);
+      } else {
+        errs.push(String(itemsRes.reason));
+      }
+      if (tenantsRes.status === "fulfilled") {
+        if (Array.isArray(tenantsRes.value)) setDiscoveredTenants(tenantsRes.value);
+      } else {
+        errs.push(String(tenantsRes.reason));
+      }
+      if (entitiesRes.status === "fulfilled") {
+        setEntities(Array.isArray(entitiesRes.value) ? entitiesRes.value : []);
+      } else {
+        errs.push(String(entitiesRes.reason));
+      }
+      if (scRes.status === "fulfilled") {
+        setStaticEntries(Array.isArray(scRes.value) ? scRes.value : []);
+      } else {
+        errs.push(String(scRes.reason));
+      }
+      if (sugRes.status === "fulfilled") {
+        setSuggestions(Array.isArray(sugRes.value) ? sugRes.value : []);
+      } else {
+        errs.push(String(sugRes.reason));
+      }
+      if (errs.length > 0) {
+        const msg = errs[0];
+        setLoadError(msg);
+        onStatus(`Failed to load knowledge: ${msg}`);
       }
     } catch (err) {
       const msg = String(err);
@@ -558,58 +582,55 @@ export function KnowledgeView({
                   return (
                     <div
                       key={entry.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedId(entry.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedId(entry.id);
-                        }
-                      }}
                       className={cn(
-                        "w-full cursor-pointer rounded-md border p-2.5 text-left transition",
+                        "w-full rounded-md border p-2.5 transition",
                         active ? "border-accent bg-accent/10" : "border-border/70 bg-card hover:border-border-strong",
                       )}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[0.59375rem]">
-                          {entry.status}
-                        </Badge>
-                        <span className="truncate font-mono text-[0.625rem] text-cyan-bright">{entry.tenant_id}</span>
-                      </div>
-                      <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
-                      <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{entry.lesson}</div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[0.625rem] text-dim">
-                        <span>{formatCategoryLabel(entry.category)}</span>
-                        <span>·</span>
-                        <span>{formatSourceLabel(entry.source)}</span>
-                        {(entry.use_count ?? 0) > 0 && <span>· {entry.use_count}x used</span>}
-                        {entry.status === "pending" && (
-                          <span className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                            <Button
-                              size="xs"
-                              variant="ok"
-                              disabled={!isAdmin}
-                              title={isAdmin ? undefined : "Administrator role required"}
-                              onClick={() => void handleReview(entry.id, "approved")}
-                              className="h-5 px-1.5 text-[0.625rem]"
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="destructive"
-                              disabled={!isAdmin}
-                              title={isAdmin ? undefined : "Administrator role required"}
-                              onClick={() => void handleReview(entry.id, "rejected")}
-                              className="h-5 px-1.5 text-[0.625rem]"
-                            >
-                              Reject
-                            </Button>
-                          </span>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(entry.id)}
+                        className="w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[0.59375rem]">
+                            {entry.status}
+                          </Badge>
+                          <span className="truncate font-mono text-[0.625rem] text-cyan-bright">{entry.tenant_id}</span>
+                        </div>
+                        <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
+                        <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{entry.lesson}</div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[0.625rem] text-dim">
+                          <span>{formatCategoryLabel(entry.category)}</span>
+                          <span>·</span>
+                          <span>{formatSourceLabel(entry.source)}</span>
+                          {(entry.use_count ?? 0) > 0 && <span>· {entry.use_count}x used</span>}
+                        </div>
+                      </button>
+                      {entry.status === "pending" && (
+                        <div className="mt-1.5 flex items-center justify-end gap-1">
+                          <Button
+                            size="xs"
+                            variant="ok"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required"}
+                            onClick={() => void handleReview(entry.id, "approved")}
+                            className="h-6 px-2 text-[0.625rem]"
+                          >
+                            Approve
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            disabled={!isAdmin}
+                            title={isAdmin ? undefined : "Administrator role required"}
+                            onClick={() => void handleReview(entry.id, "rejected")}
+                            className="h-6 px-2 text-[0.625rem]"
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

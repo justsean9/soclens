@@ -343,7 +343,7 @@ export function ForensicLogsView({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-1.5">
             <div className="flex items-center gap-2">
-              <strong className="text-xs text-bright">Log &amp; Audit Event Stream</strong>
+              <h2 className="text-xs font-semibold text-bright">Log &amp; Audit Event Stream</h2>
               <Badge
                 variant="meta"
                 role="status"
@@ -432,16 +432,17 @@ export function ForensicLogsView({
             )}
             <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
               <Table role="grid" aria-readonly="true" aria-label="Forensic audit log events">
+                <caption className="sr-only">Forensic audit log events</caption>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-9 px-2">
+                    <TableHead scope="col" className="w-9 px-2">
                       <span className="sr-only">Expand row</span>
                     </TableHead>
-                    <TableHead>TIME</TableHead>
-                    <TableHead>LEVEL</TableHead>
-                    <TableHead>EVENT / MODULE</TableHead>
-                    <TableHead>RUN / TRACE</TableHead>
-                    <TableHead>SUMMARY, SERVICE &amp; DETAILS</TableHead>
+                    <TableHead scope="col">TIME</TableHead>
+                    <TableHead scope="col">LEVEL</TableHead>
+                    <TableHead scope="col">EVENT / MODULE</TableHead>
+                    <TableHead scope="col">RUN / TRACE</TableHead>
+                    <TableHead scope="col">SUMMARY, SERVICE &amp; DETAILS</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

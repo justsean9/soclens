@@ -112,6 +112,7 @@ export function EntityMapTab({
   }, [search]);
   const [neighborhood, setNeighborhood] = useState<EntityNeighborhood | null>(null);
   const [loadingHood, setLoadingHood] = useState(false);
+  const [hoodError, setHoodError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -141,14 +142,18 @@ export function EntityMapTab({
     }
     let cancelled = false;
     setLoadingHood(true);
+    setHoodError(null);
     const scope = tenantFilter === "__all__" ? activeEntity.tenant_id : tenantFilter;
     void soclensApi
       .getEntityNeighborhood(activeEntity.entity_id, scope)
       .then((res) => {
         if (!cancelled) setNeighborhood(res);
       })
-      .catch(() => {
-        if (!cancelled) setNeighborhood(null);
+      .catch((err) => {
+        if (!cancelled) {
+          setNeighborhood(null);
+          setHoodError(err instanceof Error ? err.message : String(err));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingHood(false);
@@ -346,7 +351,7 @@ export function EntityMapTab({
               width={Math.round(720 * zoom)}
               height={Math.round(440 * zoom)}
               className="mx-auto block select-none"
-              role="img"
+              role="group"
               aria-label="Knowledge entity relationship graph"
             >
               {graphLayout.edges.map((ed) => {
@@ -506,7 +511,11 @@ export function EntityMapTab({
             </div>
 
             {loadingHood ? (
-              <div className="text-muted-foreground">Loading relationships...</div>
+              <div role="status" className="text-muted-foreground">Loading relationships...</div>
+            ) : hoodError ? (
+              <div role="alert" className="rounded border border-destructive/50 bg-destructive-bg/30 p-2 text-xs text-destructive-bright">
+                Failed to load relationships: {hoodError}
+              </div>
             ) : neighborhood ? (
               <>
                 {(neighborhood.open_suggestions?.length ?? 0) > 0 && (

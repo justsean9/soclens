@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, Lock, MessageSquare, UserCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -48,6 +48,17 @@ export function CaseDetailDrawer({
   const [confirmMutation, setConfirmMutation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const activeRecordKey = `${provider}:${snowDetail?.record?.sys_id ?? ""}:${sfDetail?.case?.id ?? ""}`;
+  useEffect(() => {
+    setStatusInput("");
+    setPriorityInput("");
+    setCommentBody("");
+    setExternalVisible(false);
+    setConfirmExternal(false);
+    setConfirmMutation(false);
+    setErr(null);
+  }, [activeRecordKey]);
 
   if (loading) {
     return (

@@ -202,7 +202,14 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
 
           <div className="flex flex-wrap items-center gap-2">
             {provider === "servicenow" ? (
-              <Select value={snowTable} onValueChange={setSnowTable}>
+              <Select
+                value={snowTable}
+                onValueChange={(nextTable) => {
+                  setSnowTable(nextTable);
+                  setSelectedSnowId(null);
+                  setSnowDetail(null);
+                }}
+              >
                 <SelectTrigger className="w-52 text-xs" aria-label="ServiceNow Table">
                   <SelectValue />
                 </SelectTrigger>
@@ -214,7 +221,14 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
                 </SelectContent>
               </Select>
             ) : (
-              <Select value={sfInstanceId || "primary"} onValueChange={setSfInstanceId}>
+              <Select
+                value={sfInstanceId || "primary"}
+                onValueChange={(nextId) => {
+                  setSfInstanceId(nextId);
+                  setSelectedSfId(null);
+                  setSfDetail(null);
+                }}
+              >
                 <SelectTrigger className="w-48 text-xs" aria-label="Salesforce Instance">
                   <SelectValue />
                 </SelectTrigger>

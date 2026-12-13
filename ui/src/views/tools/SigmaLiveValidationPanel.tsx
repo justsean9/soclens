@@ -117,7 +117,7 @@ export function SigmaLiveValidationPanel({
   }> = [
     {
       kind: "splunk",
-      defaultLabel: "Splunk (splunk-dev-splunk-1)",
+      defaultLabel: "Splunk",
       buttonLabel: "Validate in Splunk",
       dialectLabel: "SPL",
       status: splunkTarget,

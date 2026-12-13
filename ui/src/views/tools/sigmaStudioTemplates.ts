@@ -50,8 +50,8 @@ logsource:
 detection:
   selection:
     Image|endswith:
-      - '\powershell.exe'
-      - '\pwsh.exe'
+      - '\\powershell.exe'
+      - '\\pwsh.exe'
     CommandLine|contains:
       - ' -enc '
       - ' -EncodedCommand '
@@ -98,12 +98,12 @@ logsource:
   product: windows
 detection:
   selection:
-    TargetImage|endswith: '\lsass.exe'
+    TargetImage|endswith: '\\lsass.exe'
     GrantedAccess|contains:
       - '0x1010'
       - '0x1410'
   filter_system:
-    SourceImage|startswith: 'C:\Windows\System32\'
+    SourceImage|startswith: 'C:\\Windows\\System32\\'
   condition: selection and not filter_system
 level: critical
 tags:
