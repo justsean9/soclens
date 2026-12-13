@@ -645,9 +645,9 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
 
-    // Columns & View popover
-    await user.click(screen.getByRole("button", { name: /Columns & View/i }));
-    expect(screen.getByText("Visible Columns")).toBeTruthy();
+    // View & Actions popover
+    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
+    expect(screen.getByText("Columns & Order")).toBeTruthy();
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));
@@ -699,7 +699,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     // Change AI Reasoning Effort to trigger StickySaveBar and verify NO save_settings clobber
-    await user.click(screen.getByText("medium").closest("button")!);
+    await user.click(screen.getAllByText("medium")[0].closest("button")!);
     await user.click(await screen.findByRole("option", { name: "high" }));
     mockInvoke.mockClear();
     await user.click(screen.getByRole("button", { name: /Save Changes/i }));
@@ -817,7 +817,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
     expect(screen.getByText("Unified SOC Knowledge Base")).toBeTruthy();
-    expect(screen.getByText(/Knowledge Inspector —/i)).toBeTruthy();
+    expect(screen.getByText(/^Knowledge Inspector/)).toBeTruthy();
 
     // Open compact Learning Policy drawer to verify Manual-Only Learning & Frozen Prefix
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
@@ -826,8 +826,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     expect(within(policyDrawer).getByText(/Frozen Prefix Budget/i)).toBeTruthy();
     await user.click(within(policyDrawer).getByRole("button", { name: /Close drawer/i }));
 
-    // Open + Teach / New Lesson modal & submit
-    await user.click(screen.getByRole("button", { name: /Teach \/ New Lesson/i }));
+    // Open Teach Lesson modal & submit
+    await user.click(screen.getByRole("button", { name: /Teach Lesson/i }));
     const modal = await screen.findByRole("dialog", { name: /Teach SOC Institutional Knowledge/i });
     await user.type(within(modal).getByPlaceholderText(/e\.g\. ACME-CORP/i), "contoso-prod");
     await user.type(

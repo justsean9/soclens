@@ -591,8 +591,9 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
       await screen.findByTitle("Reload Queue alerts from configured connectors"),
     ).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "3", altKey: true });
+    await user.click(await screen.findByTestId("kb-utilities-menu-btn"));
     expect(
-      await screen.findByTitle("Reload SOC Knowledge entries from storage"),
+      await screen.findByRole("menuitem", { name: /^Reload$/i }),
     ).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "5", altKey: true });
     await user.click(await screen.findByTestId("settings-nav-forensic_logs"));

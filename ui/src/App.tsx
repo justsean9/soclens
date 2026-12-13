@@ -729,7 +729,7 @@ export function App() {
   });
 
   if (!bootstrap) {
-    const isStandaloneBrowser = typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window);
+    const isStandaloneBrowser = typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && /Cannot read properties of undefined|__TAURI_INTERNALS__/i.test(bootstrapError);
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
         {bootstrapError ? (
