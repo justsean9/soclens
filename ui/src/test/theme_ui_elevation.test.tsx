@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
@@ -8,7 +8,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Textarea } from "../components/ui/textarea";
 import { DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_VISIBLE_QUEUE_COLS } from "../lib/alertProviders";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates } from "../lib/settingsUtils";
-import { applyTheme, getThemeById, SOCLENS_THEMES } from "../themes";
+import { applyTheme, getThemeById, loadAllBuiltinThemes, SOCLENS_THEMES } from "../themes";
 import { composite, contrastRatio, parseColor } from "../themes/contrast";
 import type { AlertQueueItem, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
@@ -74,6 +74,10 @@ function makeQueueItem(id: string, externalId: string, title: string): AlertQueu
 }
 
 describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security Invariants", () => {
+  beforeAll(async () => {
+    await loadAllBuiltinThemes();
+  });
+
   it("enforces WCAG AA text (>=4.5:1) and UI control (>=3.0:1) contrast across all themes", () => {
     const rootVars = loadRootVars();
     expect(SOCLENS_THEMES.length).toBeGreaterThanOrEqual(83);

@@ -16,6 +16,7 @@ import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { VirtualList } from "../components/ui/VirtualList";
 import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
 import {
@@ -568,12 +569,17 @@ export function KnowledgeView({
               <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>Showing {formatEntryCount(filtered.length)}</span>
               </div>
-              <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
-                {filtered.map((entry) => {
+              <VirtualList
+                items={filtered}
+                estimateSize={112}
+                overscan={5}
+                className="flex-1 pr-1"
+                itemClassName="mb-1.5"
+                getItemKey={(entry) => entry.id}
+                renderItem={(entry) => {
                   const active = selectedEntry?.id === entry.id;
                   return (
                     <div
-                      key={entry.id}
                       className={cn(
                         "w-full rounded-md border p-2.5 text-left transition",
                         active ? "border-accent bg-accent/10" : "border-border/70 bg-card hover:border-border-strong",
@@ -625,8 +631,8 @@ export function KnowledgeView({
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                }}
+              />
             </Card>
 
             <Card className="min-h-0 overflow-hidden">

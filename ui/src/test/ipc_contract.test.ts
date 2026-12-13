@@ -1027,43 +1027,47 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       [
         "escalate_to_servicenow_and_close_source",
         {
-          alertId: "alert_es_1",
-          table: "sc_req_item",
-          shortDescription: "[HIGH] Endpoint Containment",
-          description: "Isolate WS-FIN-042.example",
-          aiDescription: "Confirmed C2 beacon on WS-FIN-042.example",
-          workNotes: "SOC internal note",
-          accountSysId: "acct_acme",
-          requestedForSysId: "cnt_jdoe",
-          productSysId: "prod_s1",
-          cmdbCiSysId: "ci_ws_fin_042",
-          assignmentGroupSysId: "grp_ir",
-          assignedToSysId: "usr_elena",
-          category: "security",
-          subcategory: "malware_c2",
-          contactType: "alert",
-          urgency: "1",
-          impact: "2",
-          catItemSysId: "cat_host_iso",
-          catalogVariables: { target_host: "WS-FIN-042.example" },
-          extraFields: { u_soc_tenant: "acme-corp" },
-          closeSource: true,
-          sourceActionId: "close_true_positive",
-          sourceStatus: "closed",
-          sourceDisposition: "true_positive",
-          confirmedSnow: false,
-          confirmedSource: true,
+          input: {
+            alert_id: "alert_es_1",
+            table: "sc_req_item",
+            short_description: "[HIGH] Endpoint Containment",
+            description: "Isolate WS-FIN-042.example",
+            ai_description: "Confirmed C2 beacon on WS-FIN-042.example",
+            work_notes: "SOC internal note",
+            account_sys_id: "acct_acme",
+            requested_for_sys_id: "cnt_jdoe",
+            product_sys_id: "prod_s1",
+            cmdb_ci_sys_id: "ci_ws_fin_042",
+            assignment_group_sys_id: "grp_ir",
+            assigned_to_sys_id: "usr_elena",
+            category: "security",
+            subcategory: "malware_c2",
+            contact_type: "alert",
+            urgency: "1",
+            impact: "2",
+            cat_item_sys_id: "cat_host_iso",
+            catalog_variables: { target_host: "WS-FIN-042.example" },
+            extra_fields: { u_soc_tenant: "acme-corp" },
+            close_source: true,
+            source_action_id: "close_true_positive",
+            source_status: "closed",
+            source_disposition: "true_positive",
+            confirmed_snow: false,
+            confirmed_source: true,
+          },
         },
         undefined,
       ],
       [
         "escalate_to_servicenow_and_close_source",
         {
-          alertId: "alert_es_2",
-          table: "sn_customerservice_case",
-          shortDescription: "Minimal Case",
-          description: "Details",
-          closeSource: false,
+          input: {
+            alert_id: "alert_es_2",
+            table: "sn_customerservice_case",
+            short_description: "Minimal Case",
+            description: "Details",
+            close_source: false,
+          },
         },
         undefined,
       ],
@@ -1071,8 +1075,9 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
 
     expect(invokeSpy.mock.calls[1][1]).not.toHaveProperty("table");
     expect(invokeSpy.mock.calls[1][1]).not.toHaveProperty("accountSysId");
-    expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("accountSysId");
-    expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("catItemSysId");
+    const minimalInput = (invokeSpy.mock.calls[4][1] as { input: Record<string, unknown> }).input;
+    expect(minimalInput).not.toHaveProperty("account_sys_id");
+    expect(minimalInput).not.toHaveProperty("cat_item_sys_id");
     expect(invokeSpy.mock.calls[4][1]).not.toHaveProperty("confirmedSnow");
   });
 

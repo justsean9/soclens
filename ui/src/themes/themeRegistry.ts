@@ -8,15 +8,6 @@ import {
   type ThemeCategory,
   type ThemeDefinition,
 } from "./themeSchema";
-import { THEMES_PART_1 } from "./themes_data_1";
-import { THEMES_PART_2 } from "./themes_data_2";
-import { THEMES_PART_3 } from "./themes_data_3";
-import { THEMES_PART_4 } from "./themes_data_4";
-import { THEMES_PART_5 } from "./themes_data_5";
-import { THEMES_PART_6 } from "./themes_data_6";
-import { THEMES_PART_7 } from "./themes_data_7";
-import { THEMES_PART_8 } from "./themes_data_8";
-import { THEMES_PART_9 } from "./themes_data_9";
 
 export interface BuiltinThemeDef {
   id: string;
@@ -27,17 +18,15 @@ export interface BuiltinThemeDef {
   vars: Record<string, string> | null;
 }
 
-export const BUILTIN_THEMES: BuiltinThemeDef[] = [
-  ...THEMES_PART_1,
-  ...THEMES_PART_2,
-  ...THEMES_PART_3,
-  ...THEMES_PART_4,
-  ...THEMES_PART_5,
-  ...THEMES_PART_6,
-  ...THEMES_PART_7,
-  ...THEMES_PART_8,
-  ...THEMES_PART_9,
-];
+const DEFAULT_BUILTIN_THEME: BuiltinThemeDef = {
+  id: "default",
+  name: "SOCLens Default",
+  mode: "dark",
+  description: "Original SOCLens deep navy dark palette (respects Admin branding colors)",
+  vars: null,
+};
+
+export const BUILTIN_THEMES: BuiltinThemeDef[] = [DEFAULT_BUILTIN_THEME];
 
 export const BUILTIN_THEME_ID_SET = new Set<string>(BUILTIN_THEMES.map((t) => t.id));
 
@@ -116,13 +105,76 @@ export function builtinToThemeDefinition(b: BuiltinThemeDef): ThemeDefinition {
 
 let customPersonalThemes: ThemeDefinition[] = [];
 let customOrgThemes: ThemeDefinition[] = [];
+let builtinThemesLoaded = false;
+let builtinThemesPromise: Promise<BuiltinThemeDef[]> | null = null;
 
-const ALL_MANAGED_KEYS = Array.from(
-  new Set([
-    ...Array.from(ALLOWED_THEME_TOKEN_KEYS),
-    ...BUILTIN_THEMES.flatMap((t) => (t.vars ? Object.keys(t.vars) : [])),
-  ]),
-);
+const ALL_MANAGED_KEYS = new Set<string>(ALLOWED_THEME_TOKEN_KEYS);
+
+const themeById = new Map<string, ThemeDefinition>();
+let cachedAllThemes: ThemeDefinition[] = [];
+
+function rebuildThemeCache(): void {
+  const builtins = BUILTIN_THEMES.map(builtinToThemeDefinition);
+  cachedAllThemes = [...builtins, ...customOrgThemes, ...customPersonalThemes];
+  themeById.clear();
+  for (const t of cachedAllThemes) {
+    if (!themeById.has(t.id)) {
+      themeById.set(t.id, t);
+    }
+  }
+}
+
+rebuildThemeCache();
+
+export async function loadAllBuiltinThemes(): Promise<BuiltinThemeDef[]> {
+  if (builtinThemesLoaded) return BUILTIN_THEMES;
+  if (!builtinThemesPromise) {
+    builtinThemesPromise = Promise.all([
+      import("./themes_data_1"),
+      import("./themes_data_2"),
+      import("./themes_data_3"),
+      import("./themes_data_4"),
+      import("./themes_data_5"),
+      import("./themes_data_6"),
+      import("./themes_data_7"),
+      import("./themes_data_8"),
+      import("./themes_data_9"),
+    ]).then(([p1, p2, p3, p4, p5, p6, p7, p8, p9]) => {
+      const merged = [
+        ...p1.THEMES_PART_1,
+        ...p2.THEMES_PART_2,
+        ...p3.THEMES_PART_3,
+        ...p4.THEMES_PART_4,
+        ...p5.THEMES_PART_5,
+        ...p6.THEMES_PART_6,
+        ...p7.THEMES_PART_7,
+        ...p8.THEMES_PART_8,
+        ...p9.THEMES_PART_9,
+      ];
+      BUILTIN_THEMES.splice(0, BUILTIN_THEMES.length, ...merged);
+      BUILTIN_THEME_ID_SET.clear();
+      for (const t of BUILTIN_THEMES) {
+        BUILTIN_THEME_ID_SET.add(t.id);
+        if (t.vars) {
+          for (const k of Object.keys(t.vars)) {
+            ALL_MANAGED_KEYS.add(k);
+          }
+        }
+      }
+      builtinThemesLoaded = true;
+      rebuildThemeCache();
+      return BUILTIN_THEMES;
+    });
+  }
+  return builtinThemesPromise;
+}
+
+export async function ensureThemeLoaded(themeId: string): Promise<ThemeDefinition> {
+  if (!themeById.has(themeId) && !builtinThemesLoaded) {
+    await loadAllBuiltinThemes();
+  }
+  return getThemeDefinitionById(themeId);
+}
 
 export function setCustomThemesInRegistry(
   personal: ThemeDefinition[],
@@ -130,19 +182,15 @@ export function setCustomThemesInRegistry(
 ): void {
   customPersonalThemes = personal.map((t) => ({ ...t, scope: "personal" }));
   customOrgThemes = org.map((t) => ({ ...t, scope: "org" }));
+  rebuildThemeCache();
 }
 
 export function getAllThemeDefinitions(): ThemeDefinition[] {
-  return [
-    ...BUILTIN_THEMES.map(builtinToThemeDefinition),
-    ...customOrgThemes,
-    ...customPersonalThemes,
-  ];
+  return cachedAllThemes;
 }
 
 export function getThemeDefinitionById(themeId: string): ThemeDefinition {
-  const all = getAllThemeDefinitions();
-  return all.find((t) => t.id === themeId) ?? all[0];
+  return themeById.get(themeId) ?? cachedAllThemes[0];
 }
 
 export function applyThemeDefinition(theme: ThemeDefinition): void {

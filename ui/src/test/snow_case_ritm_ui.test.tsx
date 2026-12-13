@@ -189,32 +189,35 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "escalate_to_servicenow_and_close_source",
-        expect.objectContaining({
-          alertId: "alert_es_9910",
-          table: "sn_customerservice_case",
-          accountSysId: "acct_acme",
-          contactSysId: "cnt_jdoe",
-          productSysId: "prod_splunk",
-          cmdbCiSysId: "ci_ws_fin_042",
-          assignmentGroupSysId: "grp_soc_t2",
-          assignedToSysId: "usr_elena",
-          category: "security",
-          subcategory: "malware_c2",
-          closeSource: true,
-          sourceActionId: "close_true_positive",
-          sourceStatus: "closed",
-          sourceDisposition: "true_positive",
-        }),
+        {
+          input: expect.objectContaining({
+            alert_id: "alert_es_9910",
+            table: "sn_customerservice_case",
+            account_sys_id: "acct_acme",
+            contact_sys_id: "cnt_jdoe",
+            product_sys_id: "prod_splunk",
+            cmdb_ci_sys_id: "ci_ws_fin_042",
+            assignment_group_sys_id: "grp_soc_t2",
+            assigned_to_sys_id: "usr_elena",
+            category: "security",
+            subcategory: "malware_c2",
+            close_source: true,
+            source_action_id: "close_true_positive",
+            source_status: "closed",
+            source_disposition: "true_positive",
+          }),
+        },
       );
       expect(within(dialog).getByTestId("snow-escalate-result")).toHaveTextContent("CS004101");
       expect(within(dialog).getByTestId("snow-escalate-result")).toHaveTextContent("Splunk ES: Closed & Synced");
     });
 
-    // Ensure callerSysId / requestedForSysId / catItemSysId were omitted for CSM Case
+    // Ensure caller_sys_id / requested_for_sys_id / cat_item_sys_id were omitted for CSM Case
     const submitCall = mockInvoke.mock.calls.find(([c]) => c === "escalate_to_servicenow_and_close_source");
-    expect(submitCall?.[1]).not.toHaveProperty("callerSysId");
-    expect(submitCall?.[1]).not.toHaveProperty("requestedForSysId");
-    expect(submitCall?.[1]).not.toHaveProperty("catItemSysId");
+    const submitInput = (submitCall?.[1] as { input?: Record<string, unknown> })?.input;
+    expect(submitInput).not.toHaveProperty("caller_sys_id");
+    expect(submitInput).not.toHaveProperty("requested_for_sys_id");
+    expect(submitInput).not.toHaveProperty("cat_item_sys_id");
 
     expect(appended[0]).toBe(
       "Confirmed macro-triggered PowerShell C2 cradle on WS-FIN-042.example. Escalated via CS004101",
@@ -267,18 +270,20 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "escalate_to_servicenow_and_close_source",
-        expect.objectContaining({
-          alertId: "alert_es_9910",
-          table: "sc_req_item",
-          requestedForSysId: "cnt_jdoe",
-          catItemSysId: "cat_host_iso",
-          catalogVariables: {
-            target_host: "WS-FIN-042.example",
-            containment_action: "network_isolate",
-            notify_owner: "true",
-          },
-          closeSource: false,
-        }),
+        {
+          input: expect.objectContaining({
+            alert_id: "alert_es_9910",
+            table: "sc_req_item",
+            requested_for_sys_id: "cnt_jdoe",
+            cat_item_sys_id: "cat_host_iso",
+            catalog_variables: {
+              target_host: "WS-FIN-042.example",
+              containment_action: "network_isolate",
+              notify_owner: "true",
+            },
+            close_source: false,
+          }),
+        },
       );
       const banner = within(dialog).getByTestId("snow-escalate-result");
       expect(banner).toHaveTextContent("RITM004101");
@@ -328,14 +333,16 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "escalate_to_servicenow_and_close_source",
-        expect.objectContaining({
-          alertId: "alert_cp_3118",
-          table: "sn_si_incident",
-          closeSource: true,
-          sourceActionId: "restore",
-          confirmedSnow: true,
-          confirmedSource: true,
-        }),
+        {
+          input: expect.objectContaining({
+            alert_id: "alert_cp_3118",
+            table: "sn_si_incident",
+            close_source: true,
+            source_action_id: "restore",
+            confirmed_snow: true,
+            confirmed_source: true,
+          }),
+        },
       );
       expect(within(dialog).getByTestId("snow-escalate-result")).toHaveTextContent("SIR004101");
     });
@@ -463,15 +470,18 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
       await user.click(submitBtn);
 
       await waitFor(() => {
+        const snakeExpectedField = expectedField === "sourceStatus" ? "source_status" : "source_disposition";
         expect(mockInvoke).toHaveBeenCalledWith(
           "escalate_to_servicenow_and_close_source",
-          expect.objectContaining({
-            alertId,
-            sourceActionId: safeAction,
-            [expectedField]: triggerValue,
-            closeSource: true,
-            confirmedSource: true,
-          }),
+          {
+            input: expect.objectContaining({
+              alert_id: alertId,
+              source_action_id: safeAction,
+              [snakeExpectedField]: triggerValue,
+              close_source: true,
+              confirmed_source: true,
+            }),
+          },
         );
         expect(within(dialog).getByTestId("snow-escalate-result")).toHaveTextContent("CS004101");
       });

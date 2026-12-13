@@ -28,6 +28,7 @@ import { ADMIN_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings
 import { StickySaveBar, UnsavedChangesDialog } from "./settings/StickySaveBar";
 
 const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "admin_locks", "diagnostics", "personas"]);
+const HEALTH_SECTIONS = new Set<SettingsSectionId>(["diagnostics", "integrations", "connected_services"]);
 
 export function SettingsView({
   bootstrap,
@@ -157,11 +158,16 @@ export function SettingsView({
     updateEphemeralUiState({ settingsSearch: searchQuery });
   }, [searchQuery]);
 
+  const healthLoadedRef = useRef(false);
+
   const loadHealth = async () => {
     setHealthLoading(true);
     try {
       const cards = await soclensApi.testConnectorHealth();
-      if (Array.isArray(cards)) setHealthCards(cards);
+      if (Array.isArray(cards)) {
+        setHealthCards(cards);
+        healthLoadedRef.current = true;
+      }
     } catch (err) {
       reportStatus(`Connector health test failed: ${String(err)}`);
     } finally {
@@ -181,8 +187,13 @@ export function SettingsView({
 
   useEffect(() => {
     void loadSettings().catch((err) => setLoadError(String(err)));
-    void loadHealth();
   }, []);
+
+  useEffect(() => {
+    if (HEALTH_SECTIONS.has(selectedSection) && !healthLoadedRef.current) {
+      void loadHealth();
+    }
+  }, [selectedSection]);
 
   const dirtySummary = useMemo(
     () =>
@@ -216,11 +227,13 @@ export function SettingsView({
     async (next: BootstrapState, message: string) => {
       if (onBootstrapUpdated) onBootstrapUpdated(next);
       else await onSettingsUpdated();
-      await loadSettings(data?.target_profile);
-      await loadHealth();
+      await Promise.all([
+        loadSettings(data?.target_profile),
+        HEALTH_SECTIONS.has(selectedSection) ? loadHealth() : Promise.resolve(),
+      ]);
       reportStatus(message);
     },
-    [data?.target_profile, onBootstrapUpdated, onSettingsUpdated],
+    [data?.target_profile, onBootstrapUpdated, onSettingsUpdated, selectedSection],
   );
 
   const handleSaveStructured = useCallback(async (): Promise<boolean> => {
@@ -420,8 +433,10 @@ export function SettingsView({
           `Re-hydrated settings (${next.configured_secrets?.length ?? 0} key(s) ready).`,
         );
       } else {
-        await loadSettings(data.target_profile);
-        await loadHealth();
+        await Promise.all([
+          loadSettings(data.target_profile),
+          HEALTH_SECTIONS.has(selectedSection) ? loadHealth() : Promise.resolve(),
+        ]);
         reportStatus("Refreshed settings store.");
       }
     } catch (e) {
@@ -437,8 +452,10 @@ export function SettingsView({
       const next = await soclensApi.switchOrCreateProfile(name);
       if (onBootstrapUpdated) onBootstrapUpdated(next);
       else await onSettingsUpdated();
-      await loadSettings(name);
-      await loadHealth();
+      await Promise.all([
+        loadSettings(name),
+        HEALTH_SECTIONS.has(selectedSection) ? loadHealth() : Promise.resolve(),
+      ]);
       reportStatus(`Activated profile '${name}'.`);
     } catch (e) {
       reportStatus(`Profile switch failed: ${String(e)}`);
@@ -451,8 +468,10 @@ export function SettingsView({
       const next = await soclensApi.importSettingsFromPath(path);
       if (onBootstrapUpdated) onBootstrapUpdated(next);
       else await onSettingsUpdated();
-      await loadSettings();
-      await loadHealth();
+      await Promise.all([
+        loadSettings(),
+        HEALTH_SECTIONS.has(selectedSection) ? loadHealth() : Promise.resolve(),
+      ]);
       reportStatus("Imported encrypted settings store.");
     } catch (e) {
       reportStatus(`Import failed: ${String(e)}`);
@@ -635,8 +654,10 @@ export function SettingsView({
         onHydrated={(count) => {
           void (async () => {
             await onSettingsUpdated();
-            await loadSettings(data.target_profile);
-            await loadHealth();
+            await Promise.all([
+              loadSettings(data.target_profile),
+              HEALTH_SECTIONS.has(selectedSection) ? loadHealth() : Promise.resolve(),
+            ]);
             reportStatus(`Hydrated ${count} secret(s) in memory from PAM.`);
           })();
         }}

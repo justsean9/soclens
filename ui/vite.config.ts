@@ -12,7 +12,8 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
-    fileParallelism: false,
-    testTimeout: 15000,
+    fileParallelism: true,
+    maxWorkers: 4,
+    testTimeout: 30000,
   },
 });

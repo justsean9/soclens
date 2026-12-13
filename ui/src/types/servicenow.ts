@@ -131,6 +131,12 @@ export interface ServiceNowEscalateAndCloseRequest {
   urgency?: string;
   impact?: string;
   catItemSysId?: string;
+  changeType?: string;
+  justification?: string;
+  backoutPlan?: string;
+  implementationPlan?: string;
+  testPlan?: string;
+  riskImpactAnalysis?: string;
   catalogVariables?: Record<string, string>;
   extraFields?: Record<string, string>;
   closeSource: boolean;
@@ -139,6 +145,43 @@ export interface ServiceNowEscalateAndCloseRequest {
   sourceDisposition?: string;
   confirmedSnow?: boolean;
   confirmedSource?: boolean;
+}
+
+export interface SnowEscalateAndCloseInput {
+  alert_id: string;
+  table: ServiceNowRecordTable;
+  short_description: string;
+  description: string;
+  ai_description?: string;
+  work_notes?: string;
+  account_sys_id?: string;
+  contact_sys_id?: string;
+  caller_sys_id?: string;
+  requested_for_sys_id?: string;
+  product_sys_id?: string;
+  cmdb_ci_sys_id?: string;
+  assignment_group_sys_id?: string;
+  assigned_to_sys_id?: string;
+  category?: string;
+  subcategory?: string;
+  contact_type?: string;
+  urgency?: string;
+  impact?: string;
+  cat_item_sys_id?: string;
+  change_type?: string;
+  justification?: string;
+  backout_plan?: string;
+  implementation_plan?: string;
+  test_plan?: string;
+  risk_impact_analysis?: string;
+  catalog_variables?: Record<string, string>;
+  extra_fields?: Record<string, string>;
+  close_source: boolean;
+  source_action_id?: string;
+  source_status?: string;
+  source_disposition?: string;
+  confirmed_snow?: boolean;
+  confirmed_source?: boolean;
 }
 
 export interface ServiceNowEscalateAndCloseResult {

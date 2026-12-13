@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
+import { useVirtualList } from "../components/ui/VirtualList";
 import { soclensApi } from "../ipc/client";
 import { usePersistentScroll } from "../hooks/usePersistentScroll";
 import { cn } from "../lib/utils";
@@ -135,6 +136,7 @@ export function ForensicLogsView({
   useEffect(() => {
     if (!liveStream) return;
     const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       const seq = ++fetchSeqRef.current;
       void soclensApi
         .listAuditLogs()
@@ -145,7 +147,7 @@ export function ForensicLogsView({
           }
         })
         .catch(() => {});
-    }, 4500);
+    }, 15000);
     return () => clearInterval(id);
   }, [liveStream]);
 
@@ -216,6 +218,18 @@ export function ForensicLogsView({
 
   const allExpanded =
     filtered.length > 0 && filtered.every((n) => expandedIds.has(n.id));
+
+  const { virtualItems: virtualLogItems, paddingTop: logsPaddingTop, paddingBottom: logsPaddingBottom } =
+    useVirtualList({
+      count: filtered.length,
+      estimateSize: (index) => {
+        const entry = filtered[index];
+        if (entry && expandedIds.has(entry.id)) return 260;
+        return density === "compact" ? 36 : 52;
+      },
+      overscan: 5,
+      scrollElementRef: scrollBind.ref,
+    });
 
   function toggleRowExpand(id: string) {
     setExpandedIds((prev) => {
@@ -458,145 +472,159 @@ export function ForensicLogsView({
                       </TableCell>
                     </TableRow>
                   ) : (
-                    filtered.map((n, index) => {
-                      const isSelected = selectedEntry?.id === n.id;
-                      const isExpanded = expandedIds.has(n.id);
-                      const detailRowId = makeDetailRowId(n.id);
-                      const summaryText = n.raw.detail || n.raw.target || n.raw.action;
-                      const lvlVariant =
-                        n.level === "BLOCKED" || n.level === "ERROR"
-                          ? "destructive"
-                          : n.level === "WARN"
-                            ? "warn"
-                            : n.level === "AUDIT"
-                              ? "cyan"
-                              : "meta";
+                    <>
+                      {logsPaddingTop > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={6} style={{ height: logsPaddingTop, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                      {virtualLogItems.map((vi) => {
+                        const index = vi.index;
+                        const n = filtered[index];
+                        const isSelected = selectedEntry?.id === n.id;
+                        const isExpanded = expandedIds.has(n.id);
+                        const detailRowId = makeDetailRowId(n.id);
+                        const summaryText = n.raw.detail || n.raw.target || n.raw.action;
+                        const lvlVariant =
+                          n.level === "BLOCKED" || n.level === "ERROR"
+                            ? "destructive"
+                            : n.level === "WARN"
+                              ? "warn"
+                              : n.level === "AUDIT"
+                                ? "cyan"
+                                : "meta";
 
-                      return (
-                        <Fragment key={n.id}>
-                          <TableRow
-                            ref={(el) => {
-                              if (el) rowRefs.current.set(n.id, el);
-                              else rowRefs.current.delete(n.id);
-                            }}
-                            tabIndex={isSelected ? 0 : -1}
-                            aria-selected={isSelected}
-                            data-state={isSelected ? "selected" : undefined}
-                            className={cn(
-                              "cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-                              isSelected && "bg-accent-active hover:bg-accent-active",
-                            )}
-                            onClick={() => setSelectedId(n.id)}
-                            onKeyDown={(e) => handleRowKeyDown(e, index, n.id)}
-                          >
-                            <TableCell className={cn("w-9 px-2 align-top", cellPad)}>
-                              <button
-                                type="button"
-                                tabIndex={isSelected ? 0 : -1}
-                                aria-expanded={isExpanded}
-                                aria-controls={detailRowId}
-                                aria-label={`${isExpanded ? "Collapse" : "Expand"} inline detail for ${n.raw.action || n.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleRowExpand(n.id);
-                                }}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-strong/70 bg-bar/80 text-foreground transition-colors hover:border-accent-brand hover:bg-accent hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                              >
-                                {isExpanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                              </button>
-                            </TableCell>
-                            <TableCell
+                        return (
+                          <Fragment key={n.id}>
+                            <TableRow
+                              ref={(el) => {
+                                if (el) rowRefs.current.set(n.id, el);
+                                else rowRefs.current.delete(n.id);
+                              }}
+                              tabIndex={isSelected ? 0 : -1}
+                              aria-selected={isSelected}
+                              data-state={isSelected ? "selected" : undefined}
                               className={cn(
-                                "whitespace-nowrap align-top font-mono text-[11px] tabular-nums text-dim",
-                                cellPad,
+                                "cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                                isSelected && "bg-accent-active hover:bg-accent-active",
                               )}
+                              onClick={() => setSelectedId(n.id)}
+                              onKeyDown={(e) => handleRowKeyDown(e, index, n.id)}
                             >
-                              {n.formattedTime}
-                            </TableCell>
-                            <TableCell className={cn("align-top", cellPad)}>
-                              <Badge variant={lvlVariant} className="font-mono text-[10px]">
-                                {n.level}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className={cn("align-top", cellPad)}>
-                              <div className="font-mono text-[11px] font-semibold text-accent-soft">
-                                {n.raw.action}
-                              </div>
-                              <div className="text-[10px] text-dim">
-                                {n.stream} • {n.module}
-                              </div>
-                            </TableCell>
-                            <TableCell
-                              className={cn(
-                                "whitespace-nowrap align-top font-mono text-[10.5px] text-muted-foreground",
-                                cellPad,
-                              )}
-                            >
-                              {n.runId
-                                ? n.runId.slice(0, 14)
-                                : (n.raw.target || "").slice(0, 14) || "—"}
-                            </TableCell>
-                            <TableCell className={cn("max-w-[360px] align-top", cellPad)}>
-                              <div
-                                title={summaryText}
+                              <TableCell className={cn("w-9 px-2 align-top", cellPad)}>
+                                <button
+                                  type="button"
+                                  tabIndex={isSelected ? 0 : -1}
+                                  aria-expanded={isExpanded}
+                                  aria-controls={detailRowId}
+                                  aria-label={`${isExpanded ? "Collapse" : "Expand"} inline detail for ${n.raw.action || n.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleRowExpand(n.id);
+                                  }}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-strong/70 bg-bar/80 text-foreground transition-colors hover:border-accent-brand hover:bg-accent hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                </button>
+                              </TableCell>
+                              <TableCell
                                 className={cn(
-                                  "text-xs text-bright",
-                                  density === "compact"
-                                    ? "truncate"
-                                    : "whitespace-normal break-words",
+                                  "whitespace-nowrap align-top font-mono text-[11px] tabular-nums text-dim",
+                                  cellPad,
                                 )}
                               >
-                                {summaryText}
-                              </div>
-                              <div className="mt-0.5 flex items-center gap-1.5">
-                                <Badge variant="meta" className="px-1.5 py-0 font-mono text-[9.5px]">
-                                  {n.service}
+                                {n.formattedTime}
+                              </TableCell>
+                              <TableCell className={cn("align-top", cellPad)}>
+                                <Badge variant={lvlVariant} className="font-mono text-[10px]">
+                                  {n.level}
                                 </Badge>
-                                <span className="truncate text-[10px] text-dim">{n.raw.actor}</span>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-
-                          {isExpanded && (
-                            <TableRow id={detailRowId} className="bg-bar/60">
-                              <TableCell colSpan={6} className="align-top p-3">
-                                <div className="grid grid-cols-2 gap-2 pb-2 text-[11px] sm:grid-cols-4">
-                                  <div>
-                                    <span className="text-dim">Stream/Level: </span>
-                                    <strong className="text-bright">
-                                      {n.stream} / {n.level}
-                                    </strong>
-                                  </div>
-                                  <div>
-                                    <span className="text-dim">Actor: </span>
-                                    <strong className="text-bright">{n.raw.actor}</strong>
-                                  </div>
-                                  <div>
-                                    <span className="text-dim">Target: </span>
-                                    <strong className="font-mono text-bright">
-                                      {n.raw.target || "—"}
-                                    </strong>
-                                  </div>
-                                  <div>
-                                    <span className="text-dim">Status: </span>
-                                    <strong className="text-bright">{n.raw.status}</strong>
-                                  </div>
+                              </TableCell>
+                              <TableCell className={cn("align-top", cellPad)}>
+                                <div className="font-mono text-[11px] font-semibold text-accent-soft">
+                                  {n.raw.action}
                                 </div>
-                                <JsonCodeBlock
-                                  data={n.raw}
-                                  maxHeightClassName="max-h-48"
-                                  ariaLabel={`Inline forensic JSON for ${n.id}`}
-                                />
+                                <div className="text-[10px] text-dim">
+                                  {n.stream} • {n.module}
+                                </div>
+                              </TableCell>
+                              <TableCell
+                                className={cn(
+                                  "whitespace-nowrap align-top font-mono text-[10.5px] text-muted-foreground",
+                                  cellPad,
+                                )}
+                              >
+                                {n.runId
+                                  ? n.runId.slice(0, 14)
+                                  : (n.raw.target || "").slice(0, 14) || "—"}
+                              </TableCell>
+                              <TableCell className={cn("max-w-[360px] align-top", cellPad)}>
+                                <div
+                                  title={summaryText}
+                                  className={cn(
+                                    "text-xs text-bright",
+                                    density === "compact"
+                                      ? "truncate"
+                                      : "whitespace-normal break-words",
+                                  )}
+                                >
+                                  {summaryText}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                  <Badge variant="meta" className="px-1.5 py-0 font-mono text-[9.5px]">
+                                    {n.service}
+                                  </Badge>
+                                  <span className="truncate text-[10px] text-dim">{n.raw.actor}</span>
+                                </div>
                               </TableCell>
                             </TableRow>
-                          )}
-                        </Fragment>
-                      );
-                    })
+
+                            {isExpanded && (
+                              <TableRow id={detailRowId} className="bg-bar/60">
+                                <TableCell colSpan={6} className="align-top p-3">
+                                  <div className="grid grid-cols-2 gap-2 pb-2 text-[11px] sm:grid-cols-4">
+                                    <div>
+                                      <span className="text-dim">Stream/Level: </span>
+                                      <strong className="text-bright">
+                                        {n.stream} / {n.level}
+                                      </strong>
+                                    </div>
+                                    <div>
+                                      <span className="text-dim">Actor: </span>
+                                      <strong className="text-bright">{n.raw.actor}</strong>
+                                    </div>
+                                    <div>
+                                      <span className="text-dim">Target: </span>
+                                      <strong className="font-mono text-bright">
+                                        {n.raw.target || "—"}
+                                      </strong>
+                                    </div>
+                                    <div>
+                                      <span className="text-dim">Status: </span>
+                                      <strong className="text-bright">{n.raw.status}</strong>
+                                    </div>
+                                  </div>
+                                  <JsonCodeBlock
+                                    data={n.raw}
+                                    maxHeightClassName="max-h-48"
+                                    ariaLabel={`Inline forensic JSON for ${n.id}`}
+                                  />
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                      {logsPaddingBottom > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={6} style={{ height: logsPaddingBottom, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                    </>
                   )}
                 </TableBody>
               </Table>

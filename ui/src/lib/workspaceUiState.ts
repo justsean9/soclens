@@ -538,7 +538,7 @@ export function saveWorkspaceUiStatePatch<K extends WorkspaceUiSectionKey>(
     for (const k of Object.keys(pendingBackendPatches) as WorkspaceUiSectionKey[]) {
       delete pendingBackendPatches[k];
     }
-    if (Object.keys(payload).length > 0) {
+    if (Object.keys(payload).length > 0 && typeof soclensApi.saveWorkspaceUiState === "function") {
       void soclensApi.saveWorkspaceUiState(payload).catch(() => {});
     }
   }, 200);

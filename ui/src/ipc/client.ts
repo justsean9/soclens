@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import * as tauriCore from "@tauri-apps/api/core";
+import type { Channel as TauriChannel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { WorkspaceUiState } from "../lib/workspaceUiState";
 import type {
@@ -15,6 +16,7 @@ import type {
   ChatMessage,
   ChatSendOptions,
   ChatSkillDefinition,
+  ChatStreamEvent,
   ChatToolConfig,
   CloseoutActionResult,
   CommitLearningProposalsResult,
@@ -31,6 +33,8 @@ import type {
   GrafanaInstanceInput,
   GrafanaInstanceSecretInput,
   GrafanaInstanceSummary,
+  IpcError,
+  IpcErrorCode,
   KnowledgeConsolidationReport,
   LearningProposalCard,
   LiveChatState,
@@ -54,6 +58,7 @@ import type {
   SlackChannelListResult,
   SlackEscalateRequest,
   SlackEscalateResult,
+  SnowEscalateAndCloseInput,
   SocEntity,
   SocEntityEdge,
   SocLearningEntry,
@@ -70,6 +75,81 @@ import type {
   XMattersPageResult,
 } from "../types";
 
+const VALID_IPC_ERROR_CODES = new Set<IpcErrorCode>([
+  "validation",
+  "permission_denied",
+  "not_found",
+  "conflict",
+  "upstream",
+  "internal",
+]);
+
+export class IpcClientError extends Error {
+  readonly code: IpcErrorCode;
+
+  constructor(code: IpcErrorCode, message: string) {
+    super(message);
+    this.name = "IpcClientError";
+    this.code = code;
+  }
+
+  override toString(): string {
+    return this.message;
+  }
+}
+
+export function parseIpcError(err: unknown): IpcError {
+  if (err instanceof IpcClientError) {
+    return { code: err.code, message: err.message };
+  }
+  if (err && typeof err === "object" && "code" in err && "message" in err) {
+    const rawCode = String((err as { code: unknown }).code);
+    const code: IpcErrorCode = VALID_IPC_ERROR_CODES.has(rawCode as IpcErrorCode)
+      ? (rawCode as IpcErrorCode)
+      : "internal";
+    return { code, message: String((err as { message: unknown }).message) };
+  }
+  if (typeof err === "string") {
+    const trimmed = err.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as { code?: unknown; message?: unknown };
+        if (typeof parsed.code === "string" && typeof parsed.message === "string") {
+          const code: IpcErrorCode = VALID_IPC_ERROR_CODES.has(parsed.code as IpcErrorCode)
+            ? (parsed.code as IpcErrorCode)
+            : "internal";
+          return { code, message: parsed.message };
+        }
+      } catch {
+        /* fall through to plain string */
+      }
+    }
+    return { code: "internal", message: err };
+  }
+  if (err instanceof Error) {
+    return { code: "internal", message: err.message };
+  }
+  return { code: "internal", message: String(err) };
+}
+
+export function formatIpcError(err: unknown): string {
+  return parseIpcError(err).message;
+}
+
+export function createIpcChannel<T>(handler: (evt: T) => void): TauriChannel<T> | undefined {
+  try {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const Ctor = tauriCore.Channel;
+      if (typeof Ctor === "function") {
+        return new Ctor<T>(handler);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function isLiveTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -79,7 +159,12 @@ export function isLiveTauriRuntime(): boolean {
 }
 
 export async function ipcInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  return invoke<T>(cmd, args);
+  try {
+    return await tauriCore.invoke<T>(cmd, args);
+  } catch (err) {
+    const parsed = parseIpcError(err);
+    throw new IpcClientError(parsed.code, parsed.message);
+  }
 }
 
 export async function ipcListen<T>(
@@ -121,6 +206,7 @@ export const soclensApi = {
     tenantId: string,
     personaPrompt: string,
     options?: ChatSendOptions,
+    onEvent?: TauriChannel<ChatStreamEvent>,
   ) => {
     const payload: Record<string, unknown> = {
       scopeType,
@@ -136,6 +222,9 @@ export const soclensApi = {
     };
     if (options?.toolConfig !== undefined) {
       payload.toolConfig = options.toolConfig;
+    }
+    if (onEvent !== undefined) {
+      payload.onEvent = onEvent;
     }
     return ipcInvoke<ChatMessage>("send_chat_message", payload);
   },
@@ -314,39 +403,49 @@ export const soclensApi = {
   getServiceNowCatalogItem: (catItemSysId: string) =>
     ipcInvoke<ServiceNowCatalogItemDetailResult>("get_servicenow_catalog_item", { catItemSysId }),
   escalateToServiceNowAndCloseSource: (args: ServiceNowEscalateAndCloseRequest) => {
-    const payload: Record<string, unknown> = {
-      alertId: args.alertId,
+    const input: SnowEscalateAndCloseInput = {
+      alert_id: args.alertId,
       table: args.table,
-      shortDescription: args.shortDescription,
+      short_description: args.shortDescription,
       description: args.description,
-      closeSource: args.closeSource,
+      close_source: args.closeSource,
     };
-    if (args.aiDescription !== undefined) payload.aiDescription = args.aiDescription;
-    if (args.workNotes !== undefined) payload.workNotes = args.workNotes;
-    if (args.accountSysId !== undefined) payload.accountSysId = args.accountSysId;
-    if (args.contactSysId !== undefined) payload.contactSysId = args.contactSysId;
-    if (args.callerSysId !== undefined) payload.callerSysId = args.callerSysId;
-    if (args.requestedForSysId !== undefined) payload.requestedForSysId = args.requestedForSysId;
-    if (args.productSysId !== undefined) payload.productSysId = args.productSysId;
-    if (args.cmdbCiSysId !== undefined) payload.cmdbCiSysId = args.cmdbCiSysId;
-    if (args.assignmentGroupSysId !== undefined) payload.assignmentGroupSysId = args.assignmentGroupSysId;
-    if (args.assignedToSysId !== undefined) payload.assignedToSysId = args.assignedToSysId;
-    if (args.category !== undefined) payload.category = args.category;
-    if (args.subcategory !== undefined) payload.subcategory = args.subcategory;
-    if (args.contactType !== undefined) payload.contactType = args.contactType;
-    if (args.urgency !== undefined) payload.urgency = args.urgency;
-    if (args.impact !== undefined) payload.impact = args.impact;
-    if (args.catItemSysId !== undefined) payload.catItemSysId = args.catItemSysId;
-    if (args.catalogVariables !== undefined) payload.catalogVariables = args.catalogVariables;
-    if (args.extraFields !== undefined) payload.extraFields = args.extraFields;
-    if (args.sourceActionId !== undefined) payload.sourceActionId = args.sourceActionId;
-    if (args.sourceStatus !== undefined) payload.sourceStatus = args.sourceStatus;
-    if (args.sourceDisposition !== undefined) payload.sourceDisposition = args.sourceDisposition;
-    if (args.confirmedSnow !== undefined) payload.confirmedSnow = args.confirmedSnow;
-    if (args.confirmedSource !== undefined) payload.confirmedSource = args.confirmedSource;
+    if (args.aiDescription !== undefined) input.ai_description = args.aiDescription;
+    if (args.workNotes !== undefined) input.work_notes = args.workNotes;
+    if (args.accountSysId !== undefined) input.account_sys_id = args.accountSysId;
+    if (args.contactSysId !== undefined) input.contact_sys_id = args.contactSysId;
+    if (args.callerSysId !== undefined) input.caller_sys_id = args.callerSysId;
+    if (args.requestedForSysId !== undefined) input.requested_for_sys_id = args.requestedForSysId;
+    if (args.productSysId !== undefined) input.product_sys_id = args.productSysId;
+    if (args.cmdbCiSysId !== undefined) input.cmdb_ci_sys_id = args.cmdbCiSysId;
+    if (args.assignmentGroupSysId !== undefined) {
+      input.assignment_group_sys_id = args.assignmentGroupSysId;
+    }
+    if (args.assignedToSysId !== undefined) input.assigned_to_sys_id = args.assignedToSysId;
+    if (args.category !== undefined) input.category = args.category;
+    if (args.subcategory !== undefined) input.subcategory = args.subcategory;
+    if (args.contactType !== undefined) input.contact_type = args.contactType;
+    if (args.urgency !== undefined) input.urgency = args.urgency;
+    if (args.impact !== undefined) input.impact = args.impact;
+    if (args.catItemSysId !== undefined) input.cat_item_sys_id = args.catItemSysId;
+    if (args.changeType !== undefined) input.change_type = args.changeType;
+    if (args.justification !== undefined) input.justification = args.justification;
+    if (args.backoutPlan !== undefined) input.backout_plan = args.backoutPlan;
+    if (args.implementationPlan !== undefined) input.implementation_plan = args.implementationPlan;
+    if (args.testPlan !== undefined) input.test_plan = args.testPlan;
+    if (args.riskImpactAnalysis !== undefined) {
+      input.risk_impact_analysis = args.riskImpactAnalysis;
+    }
+    if (args.catalogVariables !== undefined) input.catalog_variables = args.catalogVariables;
+    if (args.extraFields !== undefined) input.extra_fields = args.extraFields;
+    if (args.sourceActionId !== undefined) input.source_action_id = args.sourceActionId;
+    if (args.sourceStatus !== undefined) input.source_status = args.sourceStatus;
+    if (args.sourceDisposition !== undefined) input.source_disposition = args.sourceDisposition;
+    if (args.confirmedSnow !== undefined) input.confirmed_snow = args.confirmedSnow;
+    if (args.confirmedSource !== undefined) input.confirmed_source = args.confirmedSource;
     return ipcInvoke<ServiceNowEscalateAndCloseResult>(
       "escalate_to_servicenow_and_close_source",
-      payload,
+      { input },
     );
   },
   getXMattersOnCall: (group?: string) => {
