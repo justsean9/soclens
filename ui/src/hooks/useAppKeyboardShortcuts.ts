@@ -1,12 +1,12 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { VIEW_SHORTCUT_KEYS } from "../lib/navigation";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "../lib/uiZoom";
 import type { ViewId } from "../types";
 
 interface UseAppKeyboardShortcutsOpts {
-  isAdminRef: MutableRefObject<boolean>;
-  uiZoomRef: MutableRefObject<number>;
-  killSwitchOpenRef?: MutableRefObject<boolean>;
+  isAdminRef: RefObject<boolean>;
+  uiZoomRef: RefObject<number>;
+  killSwitchOpenRef?: RefObject<boolean>;
   onSelectView: (v: ViewId) => void;
   onToggleCommandPalette: () => void;
   onToggleShortcuts: () => void;

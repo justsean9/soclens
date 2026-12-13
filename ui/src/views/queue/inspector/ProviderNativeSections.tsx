@@ -5,6 +5,7 @@ import {
 import { Badge } from "../../../components/ui/badge";
 import { Card } from "../../../components/ui/card";
 import { cn } from "../../../lib/utils";
+import { useSafeTimeout } from "../../../hooks/useSafeTimeout";
 import type { AlertQueueItem, ProviderDescriptor, ProviderFieldMapping } from "../../../types";
 import {
   ComplianceChipRow,
@@ -138,6 +139,7 @@ export function ProviderNativeSections({
 }: ProviderNativeSectionsProps) {
   const [activeGroup, setActiveGroup] = useState("All");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
   const raw = alert.raw_json;
 
   const nativeDescription = useMemo(() => {
@@ -406,7 +408,7 @@ export function ProviderNativeSections({
                     onClick={() => {
                       copyText(f.value);
                       setCopiedPath(f.path);
-                      setTimeout(() => setCopiedPath(null), 1100);
+                      scheduleTimeout(() => setCopiedPath(null), 1100);
                     }}
                     className="rounded p-0.5 text-dim hover:bg-hover hover:text-bright"
                   >

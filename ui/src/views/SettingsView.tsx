@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { soclensApi } from "../ipc/client";
 import { usePersistentScroll } from "../hooks/usePersistentScroll";
+import { useSafeTimeout } from "../hooks/useSafeTimeout";
 import { isAdminSettingsSection, isKnownSettingsSection, type SettingsSectionId } from "../lib/navigation";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates, isSettingDbControlled, isSettingLocked } from "../lib/settingsUtils";
 import { cn } from "../lib/utils";
@@ -100,14 +101,15 @@ export function SettingsView({
   const [sectionDirty, setSectionDirty] = useState(false);
   const sectionActionsRef = useRef<SectionSaveActions | null>(null);
   const scrollBind = usePersistentScroll("settings-content");
+  const scheduleTimeout = useSafeTimeout();
   const reportStatus = (msg: string) => onStatus?.(msg);
 
   const flashSaved = useCallback((msg: string) => {
     setSavedNotice(msg);
-    window.setTimeout(() => {
+    scheduleTimeout(() => {
       setSavedNotice((cur) => (cur === msg ? null : cur));
     }, 2600);
-  }, []);
+  }, [scheduleTimeout]);
 
   const handleSectionDirtyChange = useCallback((dirty: boolean, actions: SectionSaveActions) => {
     setSectionDirty(dirty);

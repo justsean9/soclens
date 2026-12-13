@@ -7,6 +7,7 @@ import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
 import { Input } from "../../../components/ui/input";
 import { cn } from "../../../lib/utils";
+import { useSafeTimeout } from "../../../hooks/useSafeTimeout";
 import type { ProviderFieldMapping } from "../../../types";
 import type { FlattenedJsonField } from "./rawJsonExplorer";
 
@@ -56,6 +57,7 @@ export function DynamicFieldsExplorer({
   const [showEmpty, setShowEmpty] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
 
   const q = search.trim().toLowerCase();
 
@@ -131,7 +133,7 @@ export function DynamicFieldsExplorer({
           onClick={() => {
             copyText(f.displayValue);
             setCopiedKey(f.path);
-            setTimeout(() => setCopiedKey(null), 1100);
+            scheduleTimeout(() => setCopiedKey(null), 1100);
           }}
         >
           {copiedKey === f.path ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}

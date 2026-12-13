@@ -14,6 +14,7 @@ import {
 } from "../../components/ui/select";
 import { Textarea } from "../../components/ui/textarea";
 import { ticketingApi } from "../../ipc/ticketingApi";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import {
   matchProviderDispositionValue,
   matchProviderStatusValue,
@@ -103,6 +104,7 @@ export function SalesforceEscalatePane({
   const [error, setError] = useState("");
   const [result, setResult] = useState<SalesforceEscalateAndCloseResult | null>(null);
   const [copiedCase, setCopiedCase] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
 
   useEffect(() => {
     if (!open) return;
@@ -389,7 +391,7 @@ export function SalesforceEscalatePane({
                     void navigator.clipboard.writeText(result.case_id).catch(() => {});
                   }
                   setCopiedCase(true);
-                  setTimeout(() => setCopiedCase(false), 1400);
+                  scheduleTimeout(() => setCopiedCase(false), 1400);
                 }}
               >
                 {copiedCase ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}

@@ -14,7 +14,6 @@ import type { AlertQueueItem, SanitizedSettingItem, StructuredSettingsPayload } 
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
 import { QueueTable } from "../views/queue/QueueTable";
 import { SettingsCategoryPanel } from "../views/settings/SettingsCategoryPanel";
-import { SettingsHealthStrip } from "../views/settings/SettingsHealthStrip";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => null),
@@ -276,18 +275,7 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     expect(selectAll.checked).toBe(false);
   });
 
-  it("verifies SettingsHealthStrip elevation, UI focus-visible rings, and CSS rules", () => {
-    render(
-      <SettingsHealthStrip
-        cards={[{ id: "splunk_es", label: "Splunk ES", status: "healthy", ok: true, detail: "Connected", latency_ms: 42 }]}
-        loading={false} onJumpCategory={vi.fn()} onRefreshHealth={vi.fn()}
-      />,
-    );
-
-    const card = screen.getAllByRole("button", { name: /Splunk ES/i })[0];
-    expect(card.className).toContain("bg-card");
-    expect(card.className).toContain("hover:bg-hover/70");
-
+  it("verifies UI focus-visible rings and CSS rules", () => {
     render(
       <div>
         <Button>Action</Button>

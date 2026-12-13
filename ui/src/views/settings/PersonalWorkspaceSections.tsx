@@ -13,6 +13,7 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { isSettingLocked } from "../../lib/settingsUtils";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { cn } from "../../lib/utils";
 import type {
   AppPreferences,
@@ -41,6 +42,7 @@ export function NotificationsChatPanel({
 }: NotificationsChatPanelProps) {
   const [savedNotice, setSavedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
 
   async function saveInstant(next: AppPreferences) {
     setErrorMsg(null);
@@ -52,7 +54,7 @@ export function NotificationsChatPanel({
         return;
       }
       setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 1800);
+      scheduleTimeout(() => setSavedNotice(false), 1800);
     } catch (err) {
       setSavedNotice(false);
       setErrorMsg(`Failed to save preferences: ${String(err)}`);

@@ -22,6 +22,7 @@ export interface UseVirtualListOptions {
   overscan?: number;
   scrollElementRef: RefObject<HTMLElement | null>;
   initialViewportHeight?: number;
+  gap?: number;
 }
 
 export interface UseVirtualListResult {
@@ -53,6 +54,7 @@ export function useVirtualList({
   overscan = 5,
   scrollElementRef,
   initialViewportHeight = 600,
+  gap = 0,
 }: UseVirtualListOptions): UseVirtualListResult {
   const measuredRef = useRef<Map<number, number>>(new Map());
   const observersRef = useRef<Map<number, ResizeObserver>>(new Map());
@@ -111,10 +113,11 @@ export function useVirtualList({
     const getEst = typeof estimateSize === "function" ? estimateSize : () => estimateSize;
     for (let i = 0; i < count; i++) {
       const h = measuredRef.current.get(i) ?? getEst(i);
-      arr[i + 1] = arr[i] + (h > 0 ? h : 1);
+      const itemGap = gap > 0 && i < count - 1 ? gap : 0;
+      arr[i + 1] = arr[i] + (h > 0 ? h : 1) + itemGap;
     }
     return arr;
-  }, [count, estimateSize, measureVersion]);
+  }, [count, estimateSize, gap, measureVersion]);
 
   const totalSize = offsets[count] ?? 0;
 
@@ -161,8 +164,13 @@ export function useVirtualList({
       }
       if (!el) return;
 
+      const detailId = el.getAttribute("data-expanded-detail-id");
+      const detailEl = detailId ? document.getElementById(detailId) : null;
+
       const recordHeight = () => {
-        const h = el.getBoundingClientRect().height;
+        const h =
+          el.getBoundingClientRect().height +
+          (detailEl ? detailEl.getBoundingClientRect().height : 0);
         if (h > 0 && measuredRef.current.get(index) !== h) {
           measuredRef.current.set(index, h);
           setMeasureVersion((v) => v + 1);
@@ -173,6 +181,7 @@ export function useVirtualList({
       if (typeof ResizeObserver !== "undefined") {
         const ro = new ResizeObserver(recordHeight);
         ro.observe(el);
+        if (detailEl) ro.observe(detailEl);
         observersRef.current.set(index, ro);
       }
     };
@@ -189,13 +198,14 @@ export function useVirtualList({
       const itemSize = offsets[clamped + 1] - itemStart;
       const vp = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
 
+      let nextScrollTop = itemStart;
       if (align === "end") {
-        el.scrollTop = Math.max(0, itemStart + itemSize - vp);
+        nextScrollTop = Math.max(0, itemStart + itemSize - vp);
       } else if (align === "center") {
-        el.scrollTop = Math.max(0, itemStart - (vp - itemSize) / 2);
-      } else {
-        el.scrollTop = itemStart;
+        nextScrollTop = Math.max(0, itemStart - (vp - itemSize) / 2);
       }
+      el.scrollTop = nextScrollTop;
+      setScrollTop(nextScrollTop);
     },
     [count, offsets, scrollElementRef, viewportHeight],
   );

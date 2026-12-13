@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
 import { cn } from "../../lib/utils";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useVirtualList } from "../ui/VirtualList";
 import type {
   ActiveRunInfo,
@@ -58,6 +59,7 @@ export interface TimelineProps {
 function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
   const [tab, setTab] = useState<"spl" | "cim" | "stanza" | "s1ql">("spl");
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   const map = { spl: card.spl, cim: card.cim_tstats, stanza: card.savedsearch, s1ql: card.s1ql };
 
   return (
@@ -81,7 +83,7 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
               onClick={() => {
                 void navigator.clipboard?.writeText(map[tab]);
                 setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
+                scheduleTimeout(() => setCopied(false), 1200);
               }}
             >
               {copied ? "Copied" : "Copy"}
@@ -349,6 +351,7 @@ export function ChatTimeline({
   onUseMessageAsCloseout,
 }: TimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scheduleTimeout = useSafeTimeout();
   const [nearBottom, setNearBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [appliedCloseout, setAppliedCloseout] = useState<{
@@ -367,6 +370,7 @@ export function ChatTimeline({
   } = useVirtualList({
     count: messages.length,
     estimateSize: compact ? 110 : 140,
+    gap: compact ? 12 : 20,
     overscan: 6,
     scrollElementRef: scrollRef,
   });
@@ -434,14 +438,14 @@ export function ChatTimeline({
                   onCopy={(id, content) => {
                     void navigator.clipboard?.writeText(content);
                     setCopiedId(id);
-                    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
+                    scheduleTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
                   }}
                   onFindingClick={onFindingClick}
                   onLearningProposalResolved={onLearningProposalResolved}
                   onUseMessageAsCloseout={onUseMessageAsCloseout}
                   onAppliedCloseout={(id, mode) => {
                     setAppliedCloseout({ id, mode });
-                    setTimeout(
+                    scheduleTimeout(
                       () =>
                         setAppliedCloseout((prev) =>
                           prev?.id === id && prev.mode === mode ? null : prev,
