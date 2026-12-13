@@ -121,7 +121,7 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
     ("salesforce", "Salesforce Service Cloud"),
     ("xmatters", "Everbridge xMatters"),
     ("webhooks", "Outbound Webhooks & Notifications"),
-    ("slack", "Slack (Outbound Web API)"),
+    ("slack", "Slack (Webhooks & Bot API)"),
     ("teams", "Microsoft Teams (Outbound Notifications)"),
     // Free-testable Top-25 integrations
     ("wazuh", "Wazuh SIEM / XDR"),

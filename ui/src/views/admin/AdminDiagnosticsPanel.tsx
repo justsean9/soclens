@@ -6,6 +6,7 @@ import { Card } from "../../components/ui/card";
 import { soclensApi } from "../../ipc/client";
 import { formatSyncReportSummary } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
+import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
 import type {
   BootstrapState,
   ConnectorHealthCard,
@@ -27,9 +28,12 @@ export function AdminDiagnosticsPanel({
   const [dbTest, setDbTest] = useState<DatabaseConnectionTestResult | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   async function runDiagnostics() {
     setDiagBusy(true);
+    setErrorMsg(null);
     try {
       const [cards, dbRes] = await Promise.all([
         soclensApi.testConnectorHealth(),
@@ -38,7 +42,9 @@ export function AdminDiagnosticsPanel({
       if (Array.isArray(cards)) setHealthCards(cards);
       if (dbRes && typeof dbRes === "object") setDbTest(dbRes);
     } catch (err) {
-      onStatus(`Diagnostics check failed: ${String(err)}`);
+      const msg = `Diagnostics check failed: ${String(err)}`;
+      setErrorMsg(msg);
+      onStatus(msg);
     } finally {
       setDiagBusy(false);
     }
@@ -76,18 +82,26 @@ export function AdminDiagnosticsPanel({
               disabled={syncBusy}
               onClick={async () => {
                 setSyncBusy(true);
+                setErrorMsg(null);
+                setSyncMsg(null);
                 try {
                   const report = await soclensApi.syncConnectorsDetailed();
                   if (report && typeof report === "object" && "total_synced" in report) {
                     await onRefresh();
-                    onStatus(formatSyncReportSummary(report).summary);
+                    const summary = formatSyncReportSummary(report).summary;
+                    setSyncMsg(summary);
+                    onStatus(summary);
                   } else {
                     const n = await soclensApi.syncConnectorsNow();
                     await onRefresh();
-                    onStatus(`Synced ${n ?? 0} item(s).`);
+                    const summary = `Synced ${n ?? 0} item(s).`;
+                    setSyncMsg(summary);
+                    onStatus(summary);
                   }
                 } catch (err) {
-                  onStatus(`Connector sync failed: ${String(err)}`);
+                  const msg = `Connector sync failed: ${String(err)}`;
+                  setErrorMsg(msg);
+                  onStatus(msg);
                 } finally {
                   setSyncBusy(false);
                 }
@@ -97,6 +111,13 @@ export function AdminDiagnosticsPanel({
             </Button>
           </div>
         </div>
+
+        <SettingsFeedbackBanner
+          error={errorMsg}
+          success={syncMsg}
+          onDismissError={() => setErrorMsg(null)}
+          onDismissSuccess={() => setSyncMsg(null)}
+        />
 
         <div className="grid grid-cols-[160px_1fr] gap-2 rounded-lg bg-surface p-3.5 text-xs">
           <span className="text-muted-foreground">Architecture</span>

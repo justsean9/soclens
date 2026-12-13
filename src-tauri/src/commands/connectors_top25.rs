@@ -26,7 +26,7 @@ use soclens_connectors::opencti::{OpenCtiConfig, OpenCtiConnector};
 use soclens_connectors::opensearch_siem::{OpenSearchSiemConfig, OpenSearchSiemConnector};
 use soclens_connectors::proofpoint_tap::{ProofpointTapConfig, ProofpointTapConnector};
 use soclens_connectors::servicenow::{ServiceNowAuthMode, ServiceNowConfig, ServiceNowConnector};
-use soclens_connectors::slack::{SlackConfig, SlackConnector};
+use soclens_connectors::slack::{SlackConfig, SlackConnector, SlackDeliveryMode};
 use soclens_connectors::tenable::{TenableConfig, TenableConnector};
 use soclens_connectors::transport::ReqwestTransport;
 use soclens_connectors::wazuh::{WazuhConfig, WazuhConnector};
@@ -121,6 +121,7 @@ pub fn build_slack_connector(s: &ConnectorSettings, sec: &Secrets) -> SlackConne
     let (ca_bundle, https_proxy) = resolve_connector_http_options(s);
     SlackConnector::new(SlackConfig {
         api_base_url: or_def(cf_str(s, "slack_api_base_url"), "https://slack.com/api"),
+        delivery_mode: SlackDeliveryMode::from_str_lossy(&cf_str(s, "slack_delivery_mode")),
         bot_token: sec_str(sec, "slack_bot_token"),
         webhook_url: sec_str(sec, "slack_webhook_url"),
         alert_channel_id: cf_str(s, "slack_alert_channel_id"),

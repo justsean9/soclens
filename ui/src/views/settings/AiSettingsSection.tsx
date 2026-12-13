@@ -16,11 +16,13 @@ import { describeSettingSource } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import type { AiModelsCatalog, SanitizedSettingItem } from "../../types";
 import { AI_PROVIDERS, PROVIDER_ACCORDIONS } from "./aiProviderConfig";
+import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 
 interface AiSettingsSectionProps {
   items: SanitizedSettingItem[];
   draft: Record<string, string>;
   showSecrets: boolean;
+  showTechnicalKeys?: boolean;
   allowLocked?: boolean;
   onChange: (key: string, value: string) => void;
   onClearKey: (key: string) => void;
@@ -34,6 +36,7 @@ export function AiSettingsSection({
   items,
   draft,
   showSecrets,
+  showTechnicalKeys = false,
   allowLocked = false,
   onChange,
   onClearKey,
@@ -60,6 +63,7 @@ export function AiSettingsSection({
     verification_uri: string;
     message: string;
   } | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
 
   async function fetchModels(providerArg: string, probe: boolean) {
@@ -110,8 +114,11 @@ export function AiSettingsSection({
   async function handleStartOauth() {
     const tenantId = (draft.ms_copilot_tenant_id || "").trim();
     const clientId = (draft.ms_copilot_client_id || "").trim();
+    setOauthError(null);
     if (!tenantId || !clientId) {
-      onStatus("Enter MS Entra ID Tenant ID and Client ID before signing in.");
+      const msg = "Enter MS Entra ID Tenant ID and Client ID before signing in.";
+      setOauthError(msg);
+      onStatus(msg);
       return;
     }
     setOauthBusy(true);
@@ -120,7 +127,9 @@ export function AiSettingsSection({
       setOauthInfo(prompt);
       onStatus(prompt.message || `Device code issued: ${prompt.user_code}`);
     } catch (err) {
-      onStatus(`Microsoft OAuth device flow failed: ${String(err)}`);
+      const msg = `Microsoft OAuth device flow failed: ${String(err)}`;
+      setOauthError(msg);
+      onStatus(msg);
     } finally {
       setOauthBusy(false);
     }
@@ -137,8 +146,10 @@ export function AiSettingsSection({
         <div className="flex items-center justify-between gap-2">
           <label className="flex items-center gap-1 text-[11.5px] font-semibold text-bright">
             {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" />}
-            <span>{spec.label}</span>{" "}
-            <span className="font-mono text-[10.5px] font-normal text-dim">({spec.key})</span>
+            <span>{spec.label}</span>
+            {showTechnicalKeys && (
+              <span className="font-mono text-[10.5px] font-normal text-dim">({spec.key})</span>
+            )}
           </label>
           <div className="flex items-center gap-1">
             {spec.configured && <Badge variant={meta.variant}>{meta.label}</Badge>}
@@ -235,7 +246,10 @@ export function AiSettingsSection({
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
               <label className="text-[11.5px] font-semibold text-bright">
-                Default AI Provider <span className="font-mono text-[10.5px] text-dim">(rf_llm_provider)</span>
+                Default AI Provider{" "}
+                {showTechnicalKeys && (
+                  <span className="font-mono text-[10.5px] text-dim">(rf_llm_provider)</span>
+                )}
               </label>
               {providerSpec?.configured && (
                 <Badge variant={describeSettingSource(providerSpec).variant} className="text-[9.5px]">
@@ -269,7 +283,10 @@ export function AiSettingsSection({
 
           <div className="space-y-1">
             <label className="text-[11.5px] font-semibold text-bright">
-              AI Reasoning Effort <span className="font-mono text-[10.5px] text-dim">(rf_llm_reasoning_effort)</span>
+              AI Reasoning Effort{" "}
+              {showTechnicalKeys && (
+                <span className="font-mono text-[10.5px] text-dim">(rf_llm_reasoning_effort)</span>
+              )}
             </label>
             <Select
               value={(draft.rf_llm_reasoning_effort || "").trim() || AUTO_SENTINEL}
@@ -293,7 +310,10 @@ export function AiSettingsSection({
 
         <div className="space-y-1.5">
           <label className="text-[11.5px] font-semibold text-bright">
-            Default AI / LLM Model <span className="font-mono text-[10.5px] text-dim">(rf_llm_model)</span>
+            Default AI / LLM Model{" "}
+            {showTechnicalKeys && (
+              <span className="font-mono text-[10.5px] text-dim">(rf_llm_model)</span>
+            )}
           </label>
           <Select
             value={modelSelectVal}
@@ -406,6 +426,13 @@ export function AiSettingsSection({
                       {oauthBusy ? "Requesting Code..." : "Sign in with Microsoft..."}
                     </Button>
                   </div>
+                )}
+
+                {grp.isCopilot && oauthError && (
+                  <SettingsFeedbackBanner
+                    error={oauthError}
+                    onDismissError={() => setOauthError(null)}
+                  />
                 )}
 
                 {grp.isCopilot && oauthInfo && (

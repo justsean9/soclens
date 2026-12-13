@@ -466,10 +466,10 @@ export function HuntHeaderBar({
                   variant="cyan"
                   onClick={() => {
                     setViewMenuOpen(false);
-                    onOpenView("admin");
+                    onOpenView("tools");
                   }}
                 >
-                  Sigma Studio (Alt+4)
+                  Sigma Studio (Alt+6)
                 </Button>
                 {onInspectRunInLogs && (
                   <Button

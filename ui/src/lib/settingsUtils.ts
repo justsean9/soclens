@@ -229,7 +229,7 @@ export function computeKeyReadiness(bootstrap: BootstrapState): KeyReadinessSumm
     const tooltip =
       count > 0
         ? `${count} hydrated API key(s): ${parts.join(", ")}${suffix}${dbControlledCount > 0 ? ` • ${dbControlledCount} DB-managed setting(s)` : ""}`
-        : "No API keys hydrated yet — open User Settings (Alt+3) or connect PostgreSQL";
+        : "No API keys hydrated yet — open Settings (Alt+3) or connect PostgreSQL";
     return {
       keysReady: count > 0,
       configuredSecretCount: count,
@@ -261,7 +261,7 @@ export function computeKeyReadiness(bootstrap: BootstrapState): KeyReadinessSumm
         bootstrap.settings.rf_base_url ||
         hasEmailConnectorUrl,
     ),
-    tooltip: "API Keys & Vault status — click to configure in User Settings (Alt+3)",
+    tooltip: "API Keys & Vault status — click to configure in Settings (Alt+3)",
   };
 }
 

@@ -23,13 +23,30 @@ import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import { soclensApi } from "../../ipc/client";
 import { notificationsApi } from "../../ipc/notificationsApi";
+import {
+  getEnabledNotificationPlatforms,
+  resolveEnabledIntegrationSet,
+  resolveSlackRuntimeCapabilities,
+} from "../../lib/integrationCapabilities";
+import type { AlertQueueItem, ConnectorSettings } from "../../types";
 import type {
   NotificationTargetSummary,
   WebhookTargetSummary,
   XMattersRecipientItem,
 } from "../../types/notifications";
+import { SlackNotificationPane, type SlackDispatchMode } from "./SlackNotificationPane";
+import { XMattersNotificationPane } from "./XMattersNotificationPane";
 
 export type NotificationPlatformTab = "slack" | "teams" | "xmatters" | "webhook";
+
+const PLATFORM_LABELS: Record<NotificationPlatformTab, string> = {
+  teams: "Microsoft Teams",
+  slack: "Slack",
+  xmatters: "xMatters",
+  webhook: "Webhook",
+};
+
+const ALL_NOTIFICATION_TABS: readonly NotificationPlatformTab[] = ["teams", "slack", "xmatters", "webhook"];
 
 export interface DispatchContextSeed {
   eventKey: string;
@@ -50,6 +67,10 @@ export interface SendNotificationModalProps {
   seed: DispatchContextSeed;
   initialPlatform?: NotificationPlatformTab;
   killSwitchEngaged?: boolean;
+  enabledIntegrations?: readonly string[];
+  configuredSecrets?: readonly string[];
+  settings?: ConnectorSettings;
+  alert?: AlertQueueItem;
   onDispatched?: (summary: string) => void;
 }
 
@@ -59,9 +80,22 @@ export function SendNotificationModal({
   seed,
   initialPlatform = "teams",
   killSwitchEngaged = false,
+  enabledIntegrations,
+  configuredSecrets,
+  settings,
   onDispatched,
 }: SendNotificationModalProps) {
-  const [platform, setPlatform] = useState<NotificationPlatformTab>(initialPlatform);
+  const visiblePlatforms = useMemo(() => {
+    if (enabledIntegrations === undefined) return [...ALL_NOTIFICATION_TABS];
+    const enabledSet = resolveEnabledIntegrationSet(enabledIntegrations, settings);
+    return getEnabledNotificationPlatforms(enabledSet);
+  }, [enabledIntegrations, settings]);
+
+  const resolvedInitialPlatform: NotificationPlatformTab = visiblePlatforms.includes(initialPlatform)
+    ? initialPlatform
+    : (visiblePlatforms[0] ?? initialPlatform);
+
+  const [platform, setPlatform] = useState<NotificationPlatformTab>(resolvedInitialPlatform);
   const [title, setTitle] = useState(seed.title);
   const [severity, setSeverity] = useState(seed.severity || "high");
   const [summary, setSummary] = useState(seed.summary);
@@ -73,21 +107,41 @@ export function SendNotificationModal({
   const [xmRecipients, setXmRecipients] = useState<XMattersRecipientItem[]>([]);
 
   const [selectedTargetId, setSelectedTargetId] = useState<string>("");
+  const [slackDispatchMode, setSlackDispatchMode] = useState<SlackDispatchMode>("webhook");
   const [slackChannelId, setSlackChannelId] = useState<string>("");
+  const [warRoomSlug, setWarRoomSlug] = useState<string>("");
+  const [warRoomTopic, setWarRoomTopic] = useState<string>("");
+  const [inviteUsersInput, setInviteUsersInput] = useState<string>("");
+  const [confirmWarRoom, setConfirmWarRoom] = useState(false);
   const [xmTarget, setXmTarget] = useState<string>("");
+  const [xmCreateIncident, setXmCreateIncident] = useState(false);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
 
+  const slackCaps = useMemo(
+    () => resolveSlackRuntimeCapabilities(settings, configuredSecrets, targets),
+    [settings, configuredSecrets, targets],
+  );
+
   useEffect(() => {
     if (!open) return;
-    setPlatform(initialPlatform);
+    setPlatform(resolvedInitialPlatform);
     setTitle(seed.title);
     setSeverity(seed.severity || "high");
     setSummary(seed.summary);
     setEntitiesRaw(seed.entities.join(", "));
     setConfirmed(false);
+    setConfirmWarRoom(false);
+    const slugBase = `inc-${seed.eventKey || "alert"}`
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80);
+    setWarRoomSlug(slugBase || "inc-soc-alert");
+    setWarRoomTopic(`${seed.eventKey} | ${seed.title}`.slice(0, 200));
+    setInviteUsersInput("");
     setError(null);
     setResultMsg(null);
 
@@ -99,7 +153,10 @@ export function SendNotificationModal({
     ])
       .then(([ntRes, whRes, xmRes]) => {
         if (ntRes.status === "fulfilled") {
-          setTargets(ntRes.value.targets ?? []);
+          const list = ntRes.value.targets ?? [];
+          setTargets(list);
+          const caps = resolveSlackRuntimeCapabilities(settings, configuredSecrets, list);
+          setSlackDispatchMode(caps.mode === "bot_api" ? "bot_post" : "webhook");
         }
         if (whRes.status === "fulfilled") {
           setWebhookTargets(whRes.value ?? []);
@@ -111,7 +168,7 @@ export function SendNotificationModal({
         }
       })
       .finally(() => setLoadingTargets(false));
-  }, [open, initialPlatform, seed]);
+  }, [open, resolvedInitialPlatform, seed.eventKey, seed.title, seed.severity, seed.summary]);
 
   const filteredTargets = useMemo(() => {
     if (platform === "slack" || platform === "teams") {
@@ -150,25 +207,50 @@ export function SendNotificationModal({
     setResultMsg(null);
     try {
       if (platform === "slack") {
-        const res = await notificationsApi.sendSlackNotification(
-          {
-            target_id: selectedTargetId || null,
-            channel_id: slackChannelId.trim() || null,
-            prefer_webhook: !slackChannelId.trim(),
-            title: title.trim(),
-            severity,
-            source: seed.source,
-            tenant: seed.tenant,
-            status: seed.status,
-            verdict: seed.verdict,
+        if (slackDispatchMode === "bot_war_room") {
+          if (!confirmWarRoom) {
+            throw new Error("Confirm creating the private Slack war room channel first.");
+          }
+          const inviteUsers = inviteUsersInput
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const res = await soclensApi.slackEscalateOrWarRoom({
+            alertId: seed.eventKey,
+            mode: "create_war_room",
+            warRoomSlug: warRoomSlug.trim() || undefined,
+            topic: warRoomTopic.trim() || undefined,
+            inviteUsers: inviteUsers.length > 0 ? inviteUsers : undefined,
             summary: summary.trim(),
-            entities: parsedEntities,
-          },
-          true,
-        );
-        const msg = res.message || `Slack delivered (${res.status_code}).`;
-        setResultMsg(msg);
-        onDispatched?.(msg);
+            confirmed: true,
+          });
+          if (!res?.ok) throw new Error(res?.message || "Slack war room creation failed.");
+          const msg = res.message || `Slack war room #${res.channel_name} ready.`;
+          setResultMsg(msg);
+          onDispatched?.(msg);
+        } else {
+          const useWebhook = slackDispatchMode === "webhook";
+          const res = await notificationsApi.sendSlackNotification(
+            {
+              target_id: selectedTargetId || null,
+              channel_id: useWebhook ? null : slackChannelId.trim() || null,
+              prefer_webhook: useWebhook,
+              title: title.trim(),
+              severity,
+              source: seed.source,
+              tenant: seed.tenant,
+              status: seed.status,
+              verdict: seed.verdict,
+              summary: summary.trim(),
+              entities: parsedEntities,
+            },
+            true,
+          );
+          if (!res.ok) throw new Error(res.message || "Slack delivery failed.");
+          const msg = res.message || `Slack delivered (${res.status_code}).`;
+          setResultMsg(msg);
+          onDispatched?.(msg);
+        }
       } else if (platform === "teams") {
         const res = await notificationsApi.sendTeamsNotification(
           {
@@ -193,7 +275,7 @@ export function SendNotificationModal({
           targetGroup: xmTarget.trim() || "soc-tier2-oncall",
           priority: severity,
           summary: `${title.trim()} — ${summary.trim()}`,
-          createIncident: false,
+          createIncident: xmCreateIncident,
           confirmed: true,
         });
         const msg = res.message || `xMatters paged ${xmTarget || "on-call"}.`;
@@ -258,32 +340,54 @@ export function SendNotificationModal({
           </div>
         )}
 
-        <Tabs
-          value={platform}
-          onValueChange={(v) => {
-            setPlatform(v as NotificationPlatformTab);
-            setError(null);
-            setResultMsg(null);
-          }}
-        >
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="teams" data-testid="notify-tab-teams">
-              Microsoft Teams
-            </TabsTrigger>
-            <TabsTrigger value="slack" data-testid="notify-tab-slack">
-              Slack
-            </TabsTrigger>
-            <TabsTrigger value="xmatters" data-testid="notify-tab-xmatters">
-              xMatters
-            </TabsTrigger>
-            <TabsTrigger value="webhook" data-testid="notify-tab-webhook">
-              Webhook
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+        {visiblePlatforms.length > 0 && (
+          <Tabs
+            value={platform}
+            onValueChange={(v) => {
+              setPlatform(v as NotificationPlatformTab);
+              setError(null);
+              setResultMsg(null);
+            }}
+          >
+            <TabsList
+              className="grid w-full"
+              style={{ gridTemplateColumns: `repeat(${visiblePlatforms.length}, minmax(0, 1fr))` }}
+            >
+              {visiblePlatforms.map((tab) => (
+                <TabsTrigger key={tab} value={tab} data-testid={`notify-tab-${tab}`}>
+                  {PLATFORM_LABELS[tab]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        )}
 
         <div className="space-y-3 py-1">
-          {(platform === "teams" || platform === "slack" || platform === "webhook") && (
+          {platform === "slack" && (
+            <SlackNotificationPane
+              targets={filteredTargets as NotificationTargetSummary[]}
+              loadingTargets={loadingTargets}
+              selectedTargetId={selectedTargetId}
+              onSelectTargetId={setSelectedTargetId}
+              hasWebhook={slackCaps.hasWebhook}
+              hasBot={slackCaps.hasBot}
+              defaultMode={slackCaps.mode}
+              dispatchMode={slackDispatchMode}
+              onChangeDispatchMode={setSlackDispatchMode}
+              channelId={slackChannelId}
+              onChangeChannelId={setSlackChannelId}
+              warRoomSlug={warRoomSlug}
+              onChangeWarRoomSlug={setWarRoomSlug}
+              warRoomTopic={warRoomTopic}
+              onChangeWarRoomTopic={setWarRoomTopic}
+              inviteUsersInput={inviteUsersInput}
+              onChangeInviteUsersInput={setInviteUsersInput}
+              confirmWarRoom={confirmWarRoom}
+              onChangeConfirmWarRoom={setConfirmWarRoom}
+            />
+          )}
+
+          {(platform === "teams" || platform === "webhook") && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="space-y-1 text-xs">
                 <span className="font-medium text-muted-foreground">Target Profile</span>
@@ -308,19 +412,6 @@ export function SendNotificationModal({
                 </Select>
               </label>
 
-              {platform === "slack" && (
-                <label className="space-y-1 text-xs">
-                  <span className="font-medium text-muted-foreground">
-                    Channel ID Override (Optional)
-                  </span>
-                  <Input
-                    value={slackChannelId}
-                    onChange={(e) => setSlackChannelId(e.target.value)}
-                    placeholder="C0123456789 (leave blank for webhook)"
-                  />
-                </label>
-              )}
-
               {platform === "webhook" && (
                 <div className="flex items-end pb-1.5 text-[11px] text-muted-foreground">
                   <Webhook className="mr-1.5 h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
@@ -331,35 +422,13 @@ export function SendNotificationModal({
           )}
 
           {platform === "xmatters" && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-muted-foreground">On-Call / Group Target</span>
-                <Input
-                  value={xmTarget}
-                  onChange={(e) => setXmTarget(e.target.value)}
-                  placeholder="soc-tier2-oncall"
-                />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-muted-foreground">Hydrated Roster</span>
-                <Select value={xmTarget || "__none__"} onValueChange={setXmTarget}>
-                  <SelectTrigger aria-label="Hydrated xMatters Roster">
-                    <SelectValue placeholder="Select hydrated recipient" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {xmRecipients.length === 0 ? (
-                      <SelectItem value="soc-tier2-oncall">soc-tier2-oncall</SelectItem>
-                    ) : (
-                      xmRecipients.map((r) => (
-                        <SelectItem key={r.id} value={r.target_name}>
-                          {r.target_name} ({r.kind})
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-              </label>
-            </div>
+            <XMattersNotificationPane
+              xmTarget={xmTarget}
+              onChangeXmTarget={setXmTarget}
+              xmRecipients={xmRecipients}
+              createIncident={xmCreateIncident}
+              onChangeCreateIncident={setXmCreateIncident}
+            />
           )}
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -436,7 +505,13 @@ export function SendNotificationModal({
           <Button
             type="button"
             size="sm"
-            disabled={!confirmed || sending || !title.trim() || !summary.trim()}
+            disabled={
+              !confirmed ||
+              sending ||
+              !title.trim() ||
+              !summary.trim() ||
+              (platform === "slack" && slackDispatchMode === "bot_war_room" && !confirmWarRoom)
+            }
             onClick={() => void handleSend()}
             data-testid="submit-send-notification"
           >

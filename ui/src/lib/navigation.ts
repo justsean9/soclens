@@ -30,7 +30,6 @@ export interface NavigationTarget {
   integrationId?: string;
   toolsTab?: ToolsTabId;
   osintIndicator?: string;
-  adminTab?: string;
 }
 
 export const PERSONAL_SECTION_IDS = new Set<string>([
@@ -74,14 +73,14 @@ export function resolveNavigationForRole(
   if (isAdmin) {
     return target;
   }
-  if (target.view === "admin") {
-    return { view: "settings", settingsSection: "profile" };
-  }
   if (
     target.view === "settings" &&
     (isAdminSettingsSection(target.settingsSection) || Boolean(target.integrationId))
   ) {
-    return { view: "settings", settingsSection: "connected_services" };
+    return {
+      view: "settings",
+      settingsSection: target.integrationId ? "connected_services" : "profile",
+    };
   }
   return target;
 }
@@ -90,8 +89,7 @@ export const VIEW_SHORTCUT_KEYS: Record<string, ViewId> = {
   "1": "free-chat",
   "2": "queue-chat",
   "3": "settings",
-  "4": "admin",
-  "5": "logs",
-  "6": "knowledge",
-  "7": "tools",
+  "4": "logs",
+  "5": "knowledge",
+  "6": "tools",
 };

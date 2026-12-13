@@ -404,7 +404,7 @@ export function QueueTable({
                 <div className="space-y-2">
                   <div>
                     {totalItemCount === 0
-                      ? "No alerts in queue yet. Sync live connectors or configure sources in Admin."
+                      ? "No alerts in queue yet. Sync live connectors or configure sources in Settings."
                       : "No queue findings match the active source and filter criteria."}
                   </div>
                   <div className="flex items-center justify-center gap-2">
@@ -412,7 +412,7 @@ export function QueueTable({
                       {syncing ? "Syncing..." : "Sync Live Connectors"}
                     </Button>
                     <Button type="button" size="xs" variant="ghost" onClick={() => onOpenView("settings")}>
-                      User Settings
+                      Settings
                     </Button>
                   </div>
                 </div>

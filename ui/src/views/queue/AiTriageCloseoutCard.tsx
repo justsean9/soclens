@@ -1,7 +1,7 @@
 import { Fragment, useState, type ReactNode } from "react";
 import {
   AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, History, Info,
-  RefreshCw, Sparkles, StickyNote, XCircle,
+  MessageSquarePlus, RefreshCw, Sparkles, StickyNote, XCircle,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -17,6 +17,8 @@ export interface AiTriageCloseoutCardProps {
   triaging: boolean;
   notesLoading?: boolean;
   onRefreshNotes?: () => Promise<void> | void;
+  onOpenAddNote?: () => void;
+  evidenceSlot?: ReactNode;
   onRunAiTriage: (force: boolean) => Promise<void>;
   onSelectSimilarAlert?: (alert: AlertQueueItem) => void;
 }
@@ -68,7 +70,7 @@ function formatAgeShort(iso?: string | null): string {
 
 export function AiTriageCloseoutCard({
   alert, similarAlerts, triaging, notesLoading = false,
-  onRefreshNotes, onRunAiTriage, onSelectSimilarAlert,
+  onRefreshNotes, onOpenAddNote, evidenceSlot, onRunAiTriage, onSelectSimilarAlert,
 }: AiTriageCloseoutCardProps) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(true);
@@ -142,6 +144,8 @@ export function AiTriageCloseoutCard({
         )}
       </Card>
 
+      {evidenceSlot}
+
       {(similarAlerts.length > 0 || matchedMemoryCount > 0) && (
         <Card className="sl-card border-cyan/30 bg-cyan-bg/15 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -184,11 +188,26 @@ export function AiTriageCloseoutCard({
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
             <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
           </span>
-          {onRefreshNotes && (
-            <Button type="button" size="xs" variant="ghost" disabled={notesLoading} aria-label="Refresh synced notes" title="Refresh notes from upstream provider" onClick={() => void onRefreshNotes()}>
-              <RefreshCw className={cn("h-3 w-3", notesLoading && "animate-spin")} />
-            </Button>
-          )}
+          <div className="flex items-center gap-1">
+            {onOpenAddNote && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={onOpenAddNote}
+                data-testid="synced-notes-add-btn"
+                title="Add investigation note to upstream provider"
+              >
+                <MessageSquarePlus className="h-3 w-3 text-cyan-bright" />
+                <span>+ Add Note</span>
+              </Button>
+            )}
+            {onRefreshNotes && (
+              <Button type="button" size="xs" variant="ghost" disabled={notesLoading} aria-label="Refresh synced notes" title="Refresh notes from upstream provider" onClick={() => void onRefreshNotes()}>
+                <RefreshCw className={cn("h-3 w-3", notesLoading && "animate-spin")} />
+              </Button>
+            )}
+          </div>
         </div>
         {syncedNotes.length === 0 ? (
           <div className="text-[11px] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>

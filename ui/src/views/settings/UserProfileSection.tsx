@@ -27,7 +27,7 @@ interface UserProfileSectionProps {
   targetProfile: string;
   allowLocked?: boolean;
   onChangeDraft: (key: string, value: string) => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
   onAppliedBootstrap?: (next: BootstrapState, message: string) => Promise<void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;

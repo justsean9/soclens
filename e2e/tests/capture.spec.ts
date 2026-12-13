@@ -127,17 +127,15 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
         animations: "disabled",
       });
 
-      await page.getByTestId("nav-tab-admin").click();
-      await page.getByTestId("admin-view").waitFor({ state: "visible" });
-      await page.getByTestId("admin-tab-ai_policy").click();
+      await page.getByTestId("nav-tab-settings").click();
+      await page.getByTestId("settings-view").waitFor({ state: "visible" });
+      await page.getByTestId("settings-nav-ai_policy").click();
       await waitForDeterministicRender(page);
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_06_admin_rbac_policy.png"),
         animations: "disabled",
       });
 
-      await page.getByTestId("nav-tab-settings").click();
-      await page.getByTestId("settings-view").waitFor({ state: "visible" });
       await page.getByTestId("settings-nav-integrations").click();
       await waitForDeterministicRender(page);
       await page.screenshot({

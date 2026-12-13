@@ -54,7 +54,7 @@ interface IntegrationsHubProps {
   onResetCategory: (categoryId: string) => Promise<void>;
   onAppliedBootstrap: (next: BootstrapState, message: string) => Promise<void>;
   onSelectTheme: (id: string) => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;
   onNavigateNetworkPki: () => void;

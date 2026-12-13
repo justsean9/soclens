@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -7,10 +8,13 @@ import { Textarea } from "../../components/ui/textarea";
 import { soclensApi } from "../../ipc/client";
 import { cn } from "../../lib/utils";
 import type { Persona } from "../../types";
+import type { SectionSaveActions } from "../settings/PersonalIdentityVault";
+import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
 
 interface PersonasPanelProps {
   personas: Persona[];
   onRefreshPersonas: () => Promise<void>;
+  onDirtyStateChange?: (dirty: boolean, actions: SectionSaveActions) => void;
   onStatus: (msg: string) => void;
 }
 
@@ -26,11 +30,20 @@ const EMPTY_PERSONA: Persona = {
 export function PersonasPanel({
   personas,
   onRefreshPersonas,
+  onDirtyStateChange,
   onStatus,
 }: PersonasPanelProps) {
   const [selectedId, setSelectedId] = useState<string>(personas[0]?.id ?? "__new__");
   const [form, setForm] = useState<Persona>(personas[0] ?? EMPTY_PERSONA);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [nameInvalid, setNameInvalid] = useState(false);
+
+  const baseline: Persona =
+    selectedId === "__new__"
+      ? EMPTY_PERSONA
+      : personas.find((p) => p.id === selectedId) ?? EMPTY_PERSONA;
 
   useEffect(() => {
     if (selectedId === "__new__") return;
@@ -43,11 +56,33 @@ export function PersonasPanel({
     }
   }, [personas, selectedId]);
 
-  async function handleSave() {
+  const isDirty =
+    form.id !== baseline.id ||
+    form.name !== baseline.name ||
+    form.handle !== baseline.handle ||
+    form.role_title !== baseline.role_title ||
+    form.avatar_badge !== baseline.avatar_badge ||
+    form.system_prompt !== baseline.system_prompt;
+
+  function handleDiscard() {
+    setForm(baseline);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setNameInvalid(false);
+  }
+
+  async function handleSave(): Promise<boolean> {
     if (!form.name.trim()) {
-      onStatus("Persona Display Name is required.");
-      return;
+      const msg = "Persona Display Name is required.";
+      setNameInvalid(true);
+      setErrorMsg(msg);
+      setSuccessMsg(null);
+      onStatus(msg);
+      return false;
     }
+    setNameInvalid(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
     setSaving(true);
     try {
       const saved = await soclensApi.upsertPersona({
@@ -61,13 +96,29 @@ export function PersonasPanel({
       await onRefreshPersonas();
       setSelectedId(saved.id);
       setForm(saved);
-      onStatus(`Saved SOC persona '${saved.name}'.`);
+      const okMsg = `Saved SOC persona '${saved.name}'.`;
+      setSuccessMsg(okMsg);
+      onStatus(okMsg);
+      return true;
     } catch (err) {
-      onStatus(`Persona save failed: ${String(err)}`);
+      const msg = `Persona save failed: ${String(err)}`;
+      setErrorMsg(msg);
+      onStatus(msg);
+      return false;
     } finally {
       setSaving(false);
     }
   }
+
+  const actionsRef = useRef<SectionSaveActions>({ save: handleSave, discard: handleDiscard });
+  actionsRef.current = { save: handleSave, discard: handleDiscard };
+
+  useEffect(() => {
+    onDirtyStateChange?.(isDirty, {
+      save: () => actionsRef.current.save(),
+      discard: () => actionsRef.current.discard(),
+    });
+  }, [isDirty, onDirtyStateChange]);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[270px_1fr]">
@@ -81,6 +132,9 @@ export function PersonasPanel({
             onClick={() => {
               setSelectedId("__new__");
               setForm(EMPTY_PERSONA);
+              setErrorMsg(null);
+              setSuccessMsg(null);
+              setNameInvalid(false);
             }}
           >
             + New
@@ -95,6 +149,9 @@ export function PersonasPanel({
               onClick={() => {
                 setSelectedId(p.id);
                 setForm(p);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+                setNameInvalid(false);
               }}
               className={cn(
                 "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
@@ -119,20 +176,42 @@ export function PersonasPanel({
       </Card>
 
       <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
-        <div className="flex items-center justify-between border-b border-border/45 pb-2">
-          <strong className="text-xs text-bright">
-            {selectedId === "__new__" ? "Create New AI Persona" : `Edit Persona: ${form.name}`}
-          </strong>
-          <Button
-            type="button"
-            variant="ok"
-            size="sm"
-            disabled={saving}
-            onClick={() => void handleSave()}
-          >
-            {saving ? "Saving..." : "Save Persona"}
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-2">
+          <div className="flex items-center gap-2">
+            <strong className="text-xs text-bright">
+              {selectedId === "__new__" ? "Create New AI Persona" : `Edit Persona: ${form.name || "Untitled"}`}
+            </strong>
+            {isDirty && (
+              <Badge variant="warn" className="text-[10px]">
+                Unsaved changes
+              </Badge>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {isDirty && (
+              <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={handleDiscard}>
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Discard
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ok"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleSave()}
+            >
+              {saving ? "Saving..." : "Save Persona"}
+            </Button>
+          </div>
         </div>
+
+        <SettingsFeedbackBanner
+          error={errorMsg}
+          success={successMsg}
+          onDismissError={() => setErrorMsg(null)}
+          onDismissSuccess={() => setSuccessMsg(null)}
+        />
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="space-y-1">
@@ -146,10 +225,17 @@ export function PersonasPanel({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Display Name</label>
+            <label className="text-[11px] font-semibold text-bright">Display Name *</label>
             <Input
+              aria-invalid={nameInvalid}
+              className={cn(nameInvalid && "border-destructive")}
               value={form.name}
-              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+              onChange={(e) => {
+                setForm((p) => ({ ...p, name: e.target.value }));
+                setNameInvalid(false);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
               placeholder="e.g. Threat Hunter"
             />
           </div>

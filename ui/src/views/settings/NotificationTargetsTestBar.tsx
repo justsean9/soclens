@@ -69,11 +69,23 @@ export function NotificationTargetsTestBar({ platform }: NotificationTargetsTest
                 : "xMatters Hydrated Roster"}
           </span>
           {platform !== "xmatters"
-            ? targets.map((t) => (
-                <Badge key={`${t.id}-${t.name}`} variant={t.configured ? "ok" : "meta"} className="text-[10px]">
-                  {t.name || t.id} ({t.delivery_mode})
-                </Badge>
-              ))
+            ? targets.map((t) => {
+                const modeLabel =
+                  platform === "slack"
+                    ? t.delivery_mode === "bot_api"
+                      ? t.has_webhook
+                        ? "Bot API · Webhook alt"
+                        : "Bot API"
+                      : t.has_bot_token
+                        ? "Incoming Webhook · Bot alt"
+                        : "Incoming Webhook"
+                    : t.delivery_mode;
+                return (
+                  <Badge key={`${t.id}-${t.name}`} variant={t.configured ? "ok" : "meta"} className="text-[10px]">
+                    {t.name || t.id} ({modeLabel})
+                  </Badge>
+                );
+              })
             : xmRecipients.slice(0, 4).map((r) => (
                 <Badge key={r.id} variant="cyan" className="text-[10px]">
                   {r.target_name}

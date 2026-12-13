@@ -5,6 +5,7 @@ import type {
   GrafanaInstanceInput,
   GrafanaInstanceSecretInput,
   GrafanaInstanceSummary,
+  SanitizedSettingItem,
   ServiceNowAccountOption,
   ServiceNowAssigneeOption,
   ServiceNowCatalogItemDetailResult,
@@ -59,6 +60,41 @@ export const DEV_PREVIEW_SETTINGS_CATEGORIES: SettingCategoryInfo[] = [
   { id: "network", label: "Network, SSL & Proxy" },
   { id: "workspace", label: "Workspace & Tool Defaults" },
 ];
+
+type PreviewSpecTuple = readonly [string, string, string, boolean, string, string, boolean, string, string, string[], string, boolean?];
+const PREVIEW_SPECS: readonly PreviewSpecTuple[] = [
+  ["splunk_host", "splunk", "Splunk Management Host", false, "url", "splunk.example.com:8089", true, "local", "Splunk REST API endpoint", [], "admin"],
+  ["splunk_token", "splunk", "Splunk Bearer Token", true, "secret", "********", true, "local_vault", "Splunk REST API bearer token", [], "personal"],
+  ["splunk_es_user", "splunk", "Splunk ES User Profile (Default Owner)", false, "str", "daniel.brooks", true, "local", "Default Splunk ES owner", [], "personal"],
+  ["splunk_verify_ssl", "splunk", "Verify SSL", false, "bool", "true", true, "default", "Enforce TLS verification", ["true"], "admin"],
+  ["s1_console_url", "sentinelone", "SentinelOne Console URL", false, "url", "s1.example.com", true, "local", "SentinelOne management URL", [], "admin"],
+  ["s1_api_token", "sentinelone", "SentinelOne API Token", true, "secret", "", false, "unset", "SentinelOne API token", [], "personal"],
+  ["rf_base_url", "recorded_future", "RF Core Base URL", false, "url", "api.recordedfuture.example.com", true, "local", "Recorded Future API origin", [], "admin"],
+  ["rf_api_token", "recorded_future", "Recorded Future API Token", true, "secret", "********", true, "local_vault", "Recorded Future X-RFToken", [], "personal"],
+  ["rf_llm_provider", "ai", "Default AI Provider", false, "choice", "openai", true, "local", "Active LLM provider", ["", "openai", "anthropic", "gemini", "ollama", "copilot"], "admin", true],
+  ["rf_llm_model", "ai", "Default AI / LLM Model", false, "str", "gpt-4o", true, "local", "Default model identifier", [], "admin", true],
+  ["rf_llm_reasoning_effort", "ai", "AI Reasoning Effort", false, "choice", "medium", true, "local", "Reasoning effort level", ["", "low", "medium", "high"], "admin", true],
+  ["openai_api_key", "ai", "OpenAI API Key", true, "secret", "********", true, "local_vault", "OpenAI API key", [], "admin", true],
+  ["db_backend", "database", "Database Backend", false, "choice", "sqlite", true, "local", "Active database engine", ["sqlite", "postgres"], "admin", true],
+  ["db_dsn", "database", "PostgreSQL DSN", true, "secret", "", false, "unset", "Shared PostgreSQL connection URI", [], "admin", true],
+  ["https_proxy", "network", "Outbound HTTPS Proxy", false, "url", "", false, "unset", "Optional corporate proxy host:port", [], "admin", true],
+  ["ca_bundle_path", "network", "Custom PEM CA Bundle Path", false, "str", "", false, "unset", "Path to internal root CA PEM file", [], "admin", true],
+  ["secret_provider", "secret_manager", "Active Secret Provider", false, "choice", "none", true, "default", "Enterprise PAM / Vault backend", ["none", "hashicorp_vault", "onepassword_connect", "bitwarden", "secret_server", "akeyless"], "admin", true],
+  ["vault_url", "secret_manager", "Vault URL", false, "url", "", false, "unset", "HashiCorp Vault origin", [], "admin", true],
+  ["vault_token", "secret_manager", "Vault Token", true, "secret", "", false, "unset", "HashiCorp Vault token", [], "admin", true],
+  ["vault_mount", "secret_manager", "Vault Mount", false, "str", "secret", true, "default", "KV secrets engine mount", [], "admin", true],
+  ["vault_secret_map", "secret_manager", "Vault Secret Map", false, "str", "splunk_token=pam://secret/soc/splunk", true, "local", "Key-to-PAM path mappings", [], "admin", true],
+  ["soclens_timezone", "workspace", "Display Timezone", false, "str", "UTC", true, "default", "Default analyst display timezone", [], "personal"],
+  ["token_expiry_warning_days", "workspace", "Token Expiry Warning (Days)", false, "str", "14", true, "default", "Warn before token expiration", [], "personal"],
+];
+
+export const DEV_PREVIEW_SETTINGS_ITEMS: SanitizedSettingItem[] = PREVIEW_SPECS.map(
+  ([key, category, label, secret, value_type, value, configured, source, description, choices, scope, privileged]) => ({
+    key, category, label, secret, value_type, value, configured, source, description, choices,
+    scope: scope as SanitizedSettingItem["scope"],
+    ...(privileged ? { privileged: true } : {}),
+  }),
+);
 
 export const DEV_PREVIEW_HEALTH_CARDS: ConnectorHealthCard[] = [
   { id: "splunk_es", label: "Splunk ES", status: "healthy", ok: true, detail: "splunk.example.com:8089", configured: true, latency_ms: 42 },

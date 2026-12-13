@@ -78,7 +78,7 @@ export function ServiceNowSourceCloseoutSection({
             rows={2}
             value={aiDescription}
             onChange={(e) => onAiDescriptionChange(e.target.value)}
-            placeholder="Concise AI triage summary appended with SNOW ticket number..."
+            placeholder="Concise AI triage summary appended with ticket reference..."
           />
         </label>
 

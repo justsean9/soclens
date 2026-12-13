@@ -301,21 +301,28 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
     const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
 
-    // Closed alert badges show hydrated custom status & disposition labels
+    // Closeout & Notes MUST NOT be popped up by default
+    expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
+
+    // Closed alert badges show hydrated custom status & disposition labels on the Action Dock
     expect(within(dialog).getByTestId("closed-status-badge")).toHaveTextContent("CUSTOM - Closed (SOC Verified)");
     expect(within(dialog).getByTestId("closed-disposition-badge")).toHaveTextContent("CUSTOM - True Positive (Confirmed Malicious)");
 
+    // Clicking Update Closeout pops up the Closeout dialog
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
+
     // Mark In Progress MUST NEVER carry AI Pick on an already-closed alert
-    const mipBtn = within(dialog).getByRole("button", { name: /Mark In Progress/i });
+    const mipBtn = within(closeDialog).getByRole("button", { name: /Mark In Progress/i });
     expect(mipBtn).not.toHaveTextContent("AI Pick");
 
     // Primary CTA says Update Closeout (not Approve & Close)
-    expect(within(dialog).getByRole("button", { name: /Update Closeout in Splunk ES/i })).toBeInTheDocument();
+    expect(within(closeDialog).getByRole("button", { name: /Update Closeout in Splunk ES/i })).toBeInTheDocument();
 
     // Live custom ES statuses & dispositions populate dropdowns
-    await user.click(within(dialog).getByRole("button", { name: /Customize status \/ disposition/i }));
-    const statusSel = within(dialog).getByLabelText("Inline Closeout Status") as HTMLSelectElement;
-    const dispSel = within(dialog).getByLabelText("Inline Closeout Disposition") as HTMLSelectElement;
+    await user.click(within(closeDialog).getByRole("button", { name: /Customize status \/ disposition/i }));
+    const statusSel = within(closeDialog).getByLabelText("Inline Closeout Status") as HTMLSelectElement;
+    const dispSel = within(closeDialog).getByLabelText("Inline Closeout Disposition") as HTMLSelectElement;
     expect(statusSel.value).toBe("9");
     expect(dispSel.value).toBe("disposition:7");
     expect(within(statusSel).getByRole("option", { name: "CUSTOM - Escalated to Client (Malicious)" })).toBeInTheDocument();
@@ -328,18 +335,20 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
 
-    await user.click(within(dialog).getByRole("button", { name: /Custom Button/i }));
-    fireEvent.change(within(dialog).getByLabelText("Custom Button Label"), { target: { value: "Closed - Tune Needed" } });
-    await user.selectOptions(within(dialog).getByLabelText("Custom Button Status"), "9");
-    await user.selectOptions(within(dialog).getByLabelText("Custom Button Disposition"), "disposition:10");
-    fireEvent.change(within(dialog).getByLabelText("Custom Button Default Note"), {
+    await user.click(within(closeDialog).getByRole("button", { name: /Custom Button/i }));
+    fireEvent.change(within(closeDialog).getByLabelText("Custom Button Label"), { target: { value: "Closed - Tune Needed" } });
+    await user.selectOptions(within(closeDialog).getByLabelText("Custom Button Status"), "9");
+    await user.selectOptions(within(closeDialog).getByLabelText("Custom Button Disposition"), "disposition:10");
+    fireEvent.change(within(closeDialog).getByLabelText("Custom Button Default Note"), {
       target: { value: "Known scanner noise; filed detection tune ticket." },
     });
-    await user.click(within(dialog).getByRole("button", { name: /Save Custom Button/i }));
+    await user.click(within(closeDialog).getByRole("button", { name: /Save Custom Button/i }));
 
     // Custom button rendered and persisted via save_queue_ui_prefs
-    const customBtn = await within(dialog).findByRole("button", { name: "Closed - Tune Needed" });
+    const customBtn = await within(closeDialog).findByRole("button", { name: "Closed - Tune Needed" });
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_queue_ui_prefs",
@@ -355,12 +364,12 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // Clicking custom button fills defaultNote and updates status/disposition
     await user.click(customBtn);
-    const noteBox = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i) as HTMLTextAreaElement;
+    const noteBox = within(closeDialog).getByLabelText(/Pre-Drafted Closeout Note/i) as HTMLTextAreaElement;
     expect(noteBox.value).toBe("Known scanner noise; filed detection tune ticket.");
 
     // Delete custom button removes it cleanly
-    await user.click(within(dialog).getByLabelText("Delete custom button Closed - Tune Needed"));
-    expect(within(dialog).queryByRole("button", { name: "Closed - Tune Needed" })).toBeNull();
+    await user.click(within(closeDialog).getByLabelText("Delete custom button Closed - Tune Needed"));
+    expect(within(closeDialog).queryByRole("button", { name: "Closed - Tune Needed" })).toBeNull();
   });
 
   it("auto-fetches synced notes on selection and allows Add Note Only without changing status or destructive confirmation", async () => {
@@ -389,13 +398,17 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     });
 
     // Select destructive Restore action (which locks Approve & Close) — Add Note Only MUST stay enabled & bypass destructive gate
-    await user.click(within(dialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
-    expect(within(dialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i })).toBeDisabled();
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
+    await user.click(within(closeDialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
+    expect(within(closeDialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i })).toBeDisabled();
 
-    const noteBox = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i);
+    // Switch to Add Note mode -> Add Note Only is enabled & bypasses destructive gate
+    await user.click(within(closeDialog).getByRole("button", { name: /^Add Note$/i }));
+    const noteBox = within(closeDialog).getByLabelText(/Analyst Note/i);
     await user.clear(noteBox);
     await user.type(noteBox, "Waiting for AP lead callback before releasing.");
-    const addNoteBtn = within(dialog).getByRole("button", { name: /Add Note Only/i });
+    const addNoteBtn = within(closeDialog).getByRole("button", { name: /Add Note Only/i });
     expect(addNoteBtn).toBeEnabled();
     await user.click(addNoteBtn);
 
@@ -427,10 +440,11 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
-    // Clicking Escalate unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
-    const escalateBtn = within(dialog).getByRole("button", { name: /^Escalate$/i });
-    expect(escalateBtn).toHaveAttribute("title", "Open AI Chat for this alert");
-    await user.click(escalateBtn);
+    // Clicking AI Chat unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
+    const aiChatBtn = within(dialog).getByTestId("dock-ai-chat-btn");
+    expect(aiChatBtn).toHaveTextContent("AI Chat");
+    expect(aiChatBtn).toHaveAttribute("title", "Open AI Chat for this alert");
+    await user.click(aiChatBtn);
 
     await waitFor(() => {
       expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
@@ -488,8 +502,8 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
 
     render(<App />);
-    await user.click(await screen.findByText("Admin"));
-    await user.click(screen.getByRole("tab", { name: "Admin Locks & Sources" }));
+    await user.click(await screen.findByTitle("Settings (Alt+3)"));
+    await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
     expect(screen.getByText("Splunk ES")).toBeInTheDocument();
@@ -523,12 +537,14 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     // Destructive safety gate on Check Point Restore
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
     const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
-    const approveBtn = within(dialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i });
-    await user.click(within(dialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
+    const approveBtn = within(closeDialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i });
+    await user.click(within(closeDialog).getByRole("button", { name: /Restore to Mailbox \(False Positive\)/i }));
     expect(approveBtn).toBeDisabled();
     fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
     expect(mockInvoke).not.toHaveBeenCalledWith("execute_provider_action", expect.anything());
-    await user.click(within(dialog).getByLabelText(/I have verified the evidence and confirm executing this action/i));
+    await user.click(within(closeDialog).getByLabelText(/I have verified the evidence and confirm executing this action/i));
     expect(approveBtn).toBeEnabled();
     await user.click(approveBtn);
     await waitFor(() => {
@@ -641,9 +657,12 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(reTriageB).toBeEnabled();
 
     // Edit Alert B's note before launching concurrent triage on B
-    const noteB = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i) as HTMLTextAreaElement;
+    await user.click(within(dialog).getByTestId("dock-add-note-btn"));
+    const noteDialog = await screen.findByTestId("queue-closeout-dialog");
+    const noteB = within(noteDialog).getByLabelText(/Analyst Note/i) as HTMLTextAreaElement;
     await user.clear(noteB);
     await user.type(noteB, "Analyst custom note for Alert B — do not clobber.");
+    await user.click(within(noteDialog).getByRole("button", { name: /^Cancel$/i }));
 
     // Launch 2nd concurrent triage on Alert B while Alert A is still in-flight
     await user.click(reTriageB);
@@ -672,9 +691,12 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     // Alert B is STILL triaging and its note was NOT clobbered by Alert A finishing!
     expect(screen.getByTestId("row-triaging-alert_cp_1")).toBeInTheDocument();
     expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("1 Triaging");
-    expect((within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i) as HTMLTextAreaElement).value).toBe(
+    await user.click(within(dialog).getByTestId("dock-add-note-btn"));
+    const noteDialogAfter = await screen.findByTestId("queue-closeout-dialog");
+    expect((within(noteDialogAfter).getByLabelText(/Analyst Note/i) as HTMLTextAreaElement).value).toBe(
       "Analyst custom note for Alert B — do not clobber.",
     );
+    await user.click(within(noteDialogAfter).getByRole("button", { name: /^Cancel$/i }));
 
     // Resolve Alert B cleanly
     const alertB = queueItems.find((q) => q.id === "alert_cp_1")!;
@@ -709,7 +731,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "assign_alert_to_self") {
         throw new Error(
-          "Configure your Splunk ES User Profile (Default Owner) in User Settings before assigning or closing Splunk ES notables.",
+          "Configure your Splunk ES User Profile (Default Owner) in Settings before assigning or closing Splunk ES notables.",
         );
       }
       return baseImpl(cmd, args);
@@ -732,12 +754,14 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
       }
       return baseImpl(cmd, args);
     });
-    const noteBox = within(dialog).getByLabelText(/Pre-Drafted Closeout Note/i);
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
+    const noteBox = within(closeDialog).getByLabelText(/Pre-Drafted Closeout Note/i);
     await user.clear(noteBox);
     await user.type(noteBox, "Closing after triage verification.");
-    await user.click(within(dialog).getByRole("button", { name: /Approve & Close in Splunk ES/i }));
-    const closeErrToast = await screen.findByRole("alert");
-    expect(closeErrToast).toHaveTextContent(/Splunk ES writeback failed/i);
+    await user.click(within(closeDialog).getByRole("button", { name: /Approve & Close in Splunk ES/i }));
+    const closeErrToasts = await screen.findAllByText(/Splunk ES writeback failed/i);
+    expect(closeErrToasts.length).toBeGreaterThanOrEqual(1);
   });
 
   it("scopes QueueHeaderBar to the left pane, provides compact Filters popover with removable chips, sticky Closeout footer, hotkeys, and unassigned pill", async () => {
@@ -786,23 +810,26 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("1");
     expect(within(leftPane).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
 
-    // 4. Opening alert shows sticky Closeout footer alongside full-height inspector; hotkeys (/, 2, e) stay intact
+    // 4. Opening alert shows compact Action Dock (not popped up by default); hotkeys (/, e) work cleanly
     await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
     expect(leftPane.contains(dialog)).toBe(false);
     const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
-    expect(within(stickyFooter).getByLabelText(/Pre-Drafted Closeout Note/i)).toBeInTheDocument();
-    expect(within(stickyFooter).getByRole("button", { name: /Approve & Close in Splunk ES/i })).toBeInTheDocument();
+    expect(within(stickyFooter).getByTestId("dock-close-out-btn")).toBeInTheDocument();
+    expect(within(stickyFooter).getByTestId("dock-add-note-btn")).toBeInTheDocument();
+    expect(within(stickyFooter).getByTestId("dock-ai-chat-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
 
     // Hotkey '/' focuses search input
     fireEvent.keyDown(window, { key: "/" });
     expect(document.activeElement).toBe(screen.getByLabelText("Search queue alerts"));
     (document.activeElement as HTMLElement).blur();
 
-    // Hotkey 'e' focuses closeout note textarea
+    // Hotkey 'e' pops up Add Note dialog and focuses note textarea
     fireEvent.keyDown(window, { key: "e" });
+    const noteDialog = await screen.findByTestId("queue-closeout-dialog");
     await waitFor(() => {
-      expect(document.activeElement).toBe(within(stickyFooter).getByLabelText(/Pre-Drafted Closeout Note/i));
+      expect(document.activeElement).toBe(within(noteDialog).getByLabelText(/Analyst Note/i));
     });
   });
 });

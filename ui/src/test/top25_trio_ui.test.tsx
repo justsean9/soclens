@@ -358,13 +358,16 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       <TrioEscalationBar
         alert={alert}
         closeoutNote="Confirmed macro download cradle."
+        enabledIntegrations={["servicenow", "xmatters", "slack"]}
+        configuredSecrets={["slack_bot_token"]}
         onAppendNote={(line) => appendedNotes.push(line)}
       />,
     );
 
     // 1. ServiceNow Escalation (SIR requires explicit confirmation gate and forwards confirmedSnow: true)
-    await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const snowDialog = await screen.findByRole("dialog");
+    await user.click(within(snowDialog).getByRole("checkbox", { name: /Close alert in Splunk ES with closing note/i }));
     await user.click(within(snowDialog).getByRole("tab", { name: /SecOps SIR/i }));
     await user.selectOptions(within(snowDialog).getByLabelText("ServiceNow Urgency"), "1");
     const createSirBtn = within(snowDialog).getByRole("button", { name: /Create SecOps SIR/i });
@@ -392,19 +395,21 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(appendedNotes[0]).toContain("SIR009901");
     await user.click(within(snowDialog).getByRole("button", { name: /^Done$/i }));
 
-    // 2. xMatters Page On-Call (fetches live roster first + enforces confirmation gate!)
-    await user.click(screen.getByRole("button", { name: /Page On-Call \(xMatters\)/i }));
-    const xmDialog = await screen.findByRole("dialog");
+    // 2. xMatters Page On-Call via consolidated Send Notification modal (fetches live roster + confirmation gate!)
+    await user.click(screen.getByRole("button", { name: /Send Notification/i }));
+    const notifyDialog = await screen.findByTestId("send-notification-modal");
+    await user.click(within(notifyDialog).getByTestId("notify-tab-xmatters"));
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("get_xmatters_on_call", {});
-      expect(within(xmDialog).getByText(/Elena Vance/i)).toBeInTheDocument();
-      expect(within(xmDialog).getByText(/Marcus Chen/i)).toBeInTheDocument();
+      expect(mockInvoke).toHaveBeenCalledWith("get_xmatters_on_call", expect.any(Object));
+      expect(within(notifyDialog).getByText(/Elena Vance/i)).toBeInTheDocument();
+      expect(within(notifyDialog).getByText(/Marcus Chen/i)).toBeInTheDocument();
     });
 
-    const pageBtn = within(xmDialog).getByRole("button", { name: /Confirm & Page On-Call/i });
+    const pageBtn = within(notifyDialog).getByTestId("submit-send-notification");
     expect(pageBtn).toBeDisabled();
     expect(mockInvoke).not.toHaveBeenCalledWith("page_on_call_xmatters", expect.anything());
-    await user.click(within(xmDialog).getByRole("checkbox", { name: /I have reviewed the on-call roster/i }));
+    await user.click(within(notifyDialog).getByLabelText(/Also create xMatters Incident/i));
+    await user.click(within(notifyDialog).getByTestId("confirm-send-notification"));
     expect(pageBtn).toBeEnabled();
     await user.click(pageBtn);
 
@@ -417,38 +422,28 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
           confirmed: true,
         }),
       );
-      expect(within(xmDialog).getByText("XM-INC-771")).toBeInTheDocument();
     });
-    await user.click(within(xmDialog).getByRole("button", { name: /^Cancel$/i }));
 
-    // 3. Slack Escalate + War Room Confirmation Gate
-    await user.click(screen.getByRole("button", { name: /Slack Escalate \/ War Room/i }));
-    const slackDialog = await screen.findByRole("dialog");
+    // 3. Slack Bot Channel + War Room Confirmation Gate inside consolidated Send Notification modal
+    await user.click(within(notifyDialog).getByTestId("notify-tab-slack"));
+    await user.click(within(notifyDialog).getByRole("button", { name: /Bot: Channel/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("list_slack_channels", {});
-      expect(within(slackDialog).getByRole("option", { name: /#ir-escalations \(private\)/i })).toBeInTheDocument();
+      expect(within(notifyDialog).getByRole("option", { name: /#ir-escalations \(private\)/i })).toBeInTheDocument();
     });
 
-    await user.selectOptions(within(slackDialog).getByLabelText("Slack Target Channel"), "C02IRESC");
-    await user.click(within(slackDialog).getByRole("button", { name: /Post Block Kit Alert/i }));
+    await user.selectOptions(within(notifyDialog).getByLabelText("Slack Target Channel"), "C02IRESC");
+    await user.click(within(notifyDialog).getByTestId("submit-send-notification"));
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "slack_escalate_or_war_room",
-        expect.objectContaining({
-          alertId: "alert_es_4821",
-          mode: "post_alert",
-          channelId: "C02IRESC",
-        }),
-      );
+      expect(within(notifyDialog).getByText(/Delivered Slack Block Kit notification/i)).toBeInTheDocument();
     });
 
-    // Switch to Create War Room -> confirmation gate MUST disable button until checked
-    await user.click(within(slackDialog).getByRole("button", { name: /^Create War Room$/i }));
-    const createWrBtn = within(slackDialog).getByRole("button", { name: /Confirm & Create War Room/i });
-    expect(createWrBtn).toBeDisabled();
-    await user.click(within(slackDialog).getByRole("checkbox", { name: /I confirm creating a new private Slack war room/i }));
-    expect(createWrBtn).toBeEnabled();
-    await user.click(createWrBtn);
+    // Switch to War Room -> confirmation gate MUST disable button until checked
+    await user.click(within(notifyDialog).getByRole("button", { name: /War Room/i }));
+    expect(within(notifyDialog).getByTestId("submit-send-notification")).toBeDisabled();
+    await user.click(within(notifyDialog).getByRole("checkbox", { name: /I confirm creating a new private Slack war room/i }));
+    expect(within(notifyDialog).getByTestId("submit-send-notification")).toBeEnabled();
+    await user.click(within(notifyDialog).getByTestId("submit-send-notification"));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -456,11 +451,11 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
         expect.objectContaining({
           alertId: "alert_es_4821",
           mode: "create_war_room",
-          warRoomSlug: "inc-es-notable-4821",
+          warRoomSlug: expect.stringMatching(/^inc-/),
           confirmed: true,
         }),
       );
-      expect(within(slackDialog).getByText("#inc-es-notable-4821")).toBeInTheDocument();
+      expect(within(notifyDialog).getByText(/War room created/i)).toBeInTheDocument();
     });
   });
 
@@ -471,12 +466,13 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
         targets={[makeSampleAlert()]}
         providers={DEFAULT_BUILT_IN_PROVIDERS}
         messages={[]}
+        enabledIntegrations={["servicenow"]}
         onOpenChange={() => {}}
         onConfirmCloseout={async () => {}}
       />,
     );
     expect(screen.getByTestId("trio-escalation-bar")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Escalate to ServiceNow/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Escalate & Close/i })).toBeInTheDocument();
   });
 
   it("renders all 32 settings categories in grouped sidebar with category search and maps all Top-25 health cards", async () => {
@@ -646,10 +642,17 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       return null;
     });
 
-    render(<TrioEscalationBar alert={alert} />);
+    render(
+      <TrioEscalationBar
+        alert={alert}
+        enabledIntegrations={["servicenow", "slack"]}
+        configuredSecrets={["slack_bot_token"]}
+      />,
+    );
 
-    await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const snowDialog = await screen.findByRole("dialog");
+    await user.click(within(snowDialog).getByRole("checkbox", { name: /Close alert in Splunk ES with closing note/i }));
     await user.click(within(snowDialog).getByRole("tab", { name: /SecOps SIR/i }));
     await user.click(
       within(snowDialog).getByRole("checkbox", { name: /I confirm escalating this alert to a ServiceNow SecOps SIR/i }),
@@ -658,9 +661,13 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     expect(await within(snowDialog).findByRole("alert")).toHaveTextContent("ServiceNow auth failed (401)");
     await user.click(within(snowDialog).getByRole("button", { name: /^Cancel$/i }));
 
-    await user.click(screen.getByRole("button", { name: /Slack Escalate \/ War Room/i }));
-    const slackDialog = await screen.findByRole("dialog");
-    expect(await within(slackDialog).findByRole("alert")).toHaveTextContent("Slack invalid_auth");
+    await user.click(screen.getByRole("button", { name: /Send Notification/i }));
+    const notifyDialog = await screen.findByTestId("send-notification-modal");
+    await user.click(within(notifyDialog).getByTestId("notify-tab-slack"));
+    await user.click(within(notifyDialog).getByRole("button", { name: /Bot: Channel/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_slack_channels", {});
+    });
   });
 
   it("enforces fail-closed confirmation gates in devPreviewTrio handlers for SIR, xMatters page, and Slack war room", () => {

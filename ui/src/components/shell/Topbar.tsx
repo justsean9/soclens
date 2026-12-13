@@ -39,8 +39,7 @@ export interface TopbarProps {
 const VIEW_LABELS: Record<ViewId, string> = {
   "free-chat": "AI Threat Hunt",
   "queue-chat": "Queue & Closeout",
-  settings: "User Settings",
-  admin: "Admin",
+  settings: "Settings",
   logs: "Expanded Logs",
   knowledge: "Knowledge",
   tools: "Tools",
@@ -170,17 +169,16 @@ export function Topbar({
       badge: queueCount > 0 ? String(queueCount) : undefined,
       badgeVariant: "default",
     },
-    { id: "settings", label: "User Settings", shortcut: "Alt+3" },
-    ...(isAdmin ? [{ id: "admin" as ViewId, label: "Admin", shortcut: "Alt+4" }] : []),
-    { id: "logs", label: "Expanded Logs", shortcut: "Alt+5" },
+    { id: "settings", label: "Settings", shortcut: "Alt+3" },
+    { id: "logs", label: "Expanded Logs", shortcut: "Alt+4" },
     {
       id: "knowledge",
       label: "Knowledge",
-      shortcut: "Alt+6",
+      shortcut: "Alt+5",
       badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined,
       badgeVariant: "warn",
     },
-    { id: "tools", label: "Tools", shortcut: "Alt+7" },
+    { id: "tools", label: "Tools", shortcut: "Alt+6" },
   ];
 
   const userBadgeText = roleLabel || (identity.source === "manual" ? "MANUAL" : "AUTO");
@@ -456,7 +454,7 @@ export function Topbar({
                   { label: "Analyst Identity...", icon: User, onClick: onOpenAnalystDialog },
                   { label: "Display Timezone...", icon: Clock, onClick: onOpenTimezoneDialog },
                   { label: "Keyboard Shortcuts", icon: Keyboard, kbd: "?", onClick: onOpenShortcuts },
-                  { label: "User Settings", icon: Settings, kbd: "Alt+3", onClick: () => onSelectView("settings") },
+                  { label: "Settings", icon: Settings, kbd: "Alt+3", onClick: () => onSelectView("settings") },
                 ].map(({ label, icon: Icon, kbd, onClick }) => (
                   <button
                     key={label}

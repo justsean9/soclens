@@ -1,13 +1,16 @@
 import { EvidenceExportModal } from "../../components/dispatch/EvidenceExportModal";
 import { SalesforceCaseDialog } from "../../components/dispatch/SalesforceCaseDialog";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
-import type { Channel, ChatMessage } from "../../types";
+import type { Channel, ChatMessage, ConnectorSettings } from "../../types";
 
 export interface HuntDispatchModalsProps {
   activeThread?: Channel;
   messages: ChatMessage[];
   currentAnalystId: string;
   killSwitchEngaged: boolean;
+  enabledIntegrations?: readonly string[];
+  configuredSecrets?: readonly string[];
+  settings?: ConnectorSettings;
   notifyOpen: boolean;
   onNotifyOpenChange: (open: boolean) => void;
   sfOpen: boolean;
@@ -22,6 +25,9 @@ export function HuntDispatchModals({
   messages,
   currentAnalystId,
   killSwitchEngaged,
+  enabledIntegrations,
+  configuredSecrets,
+  settings,
   notifyOpen,
   onNotifyOpenChange,
   sfOpen,
@@ -44,6 +50,9 @@ export function HuntDispatchModals({
         open={notifyOpen}
         onOpenChange={onNotifyOpenChange}
         killSwitchEngaged={killSwitchEngaged}
+        enabledIntegrations={enabledIntegrations}
+        configuredSecrets={configuredSecrets}
+        settings={settings}
         seed={{
           eventKey: activeThread?.id ?? "hunt",
           source: "ai_threat_hunt",

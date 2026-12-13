@@ -70,7 +70,7 @@ pub const INTEGRATION_REGISTRY: &[IntegrationMeta] = &[
     },
     IntegrationMeta {
         id: "slack",
-        label: "Slack (Outbound Web API)",
+        label: "Slack (Webhooks & Bot API)",
         enabled_key: "slack_enabled",
     },
     IntegrationMeta {

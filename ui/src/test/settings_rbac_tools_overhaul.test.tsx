@@ -7,10 +7,10 @@ import { CommandPaletteModal } from "../components/shell/CommandPaletteModal";
 import { buildCommandPaletteGroups } from "../components/shell/commandPaletteItems";
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
 import type { BootstrapState, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
-import { AdminView } from "../views/AdminView";
 import { AiPolicyPanel } from "../views/admin/AiPolicyPanel";
 import { PamSecretManagerSection } from "../views/settings/PamSecretManagerSection";
 import { SettingsCategoryPanel } from "../views/settings/SettingsCategoryPanel";
+import { SettingsSectionRouter } from "../views/settings/SettingsSectionRouter";
 import { parseVaultSecretMap, serializeVaultSecretMap } from "../views/settings/VaultSecretMapTable";
 import { SettingsView } from "../views/SettingsView";
 import { ToolsView } from "../views/ToolsView";
@@ -101,34 +101,62 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
   beforeEach(() => setupMockInvoke(true));
 
   describe("1. Non-Admin Analyst Mode", () => {
-    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+7), redirects Alt+4 to Settings, and fails closed on AdminView (is_admin=%s)", async (roleFlag) => {
+    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+6), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
       const header = await screen.findByRole("banner");
-      expect(within(header).queryByTitle(/Admin \(Alt\+4\)/i)).not.toBeInTheDocument();
-      expect(within(header).getByTitle("Tools (Alt+7)")).toBeInTheDocument();
+      expect(within(header).queryByTitle(/Admin/i)).not.toBeInTheDocument();
+      expect(within(header).getByTitle("Tools (Alt+6)")).toBeInTheDocument();
 
-      fireEvent.keyDown(window, { key: "4", altKey: true });
+      fireEvent.keyDown(window, { key: "3", altKey: true });
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());
-      expect(screen.queryByTestId("admin-view")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 
       const boot = makeBootstrap(roleFlag);
+      const structured = makeStructuredSettings(false);
       render(
-        <AdminView
+        <SettingsSectionRouter
+          data={structured}
           bootstrap={boot}
+          isAdmin={false}
+          selectedSection="ai_policy"
+          selectedIntegrationId={null}
+          searchQuery=""
+          draft={{}}
+          clearKeys={[]}
+          showSecrets={false}
+          showTechnicalKeys={false}
+          saving={false}
+          rehydrating={false}
+          healthCards={[]}
+          healthLoading={false}
           activeThemeId="default"
+          preferences={boot.preferences}
+          policy={boot.policy}
+          branding={boot.branding}
+          settings={boot.settings}
           personas={[]}
+          providers={[]}
+          onRequestNavigate={vi.fn()}
+          onClearSearch={vi.fn()}
+          onChangeDraft={vi.fn()}
+          onClearKey={vi.fn()}
+          onSaveStructured={vi.fn(async () => true)}
+          onResetCategory={vi.fn()}
+          onResetPersonalOverrides={vi.fn()}
+          onAppliedBootstrap={vi.fn()}
           onSelectTheme={vi.fn()}
-          onRefresh={vi.fn()}
-          onBootstrapUpdated={vi.fn()}
-          onRefreshPersonas={vi.fn()}
-          onSaveCustomProvider={vi.fn()}
-          onDeleteCustomProvider={vi.fn()}
+          onSaveDesktopPrefs={vi.fn()}
+          onSettingsUpdated={vi.fn()}
+          onSwitchOrCreateProfile={vi.fn()}
+          onRehydrate={vi.fn()}
+          onImportPath={vi.fn()}
+          onOpenPamModal={vi.fn()}
+          onTestHealth={vi.fn()}
           onStatus={vi.fn()}
         />,
       );
-      expect(screen.getByTestId("admin-denied-view")).toBeInTheDocument();
-      expect(screen.queryByTestId("admin-view")).not.toBeInTheDocument();
+      expect(screen.getByTestId("settings-admin-denied")).toBeInTheDocument();
     });
 
     it("lands Settings on Profile, hides Administration sidebar, shows Managed by Org Admin in Connected Services, autosaves Notifications, and opens ToolsView", async () => {

@@ -26,6 +26,10 @@ import { Button } from "../components/ui/button";
 import { useChatPointerDrag } from "../hooks/useChatPointerDrag";
 import { useChatTiling } from "../hooks/useChatTiling";
 import { useAvailableTools } from "../hooks/useAvailableTools";
+import {
+  getEnabledNotificationPlatforms,
+  resolveEnabledIntegrationSet,
+} from "../lib/integrationCapabilities";
 import { soclensApi } from "../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { cn } from "../lib/utils";
@@ -88,6 +92,8 @@ export function FreeChatView({
   chatSkills = DEFAULT_CHAT_SKILLS,
   activeRuns,
   availableTools: availableToolsProp,
+  enabledIntegrations,
+  configuredSecrets,
   syncRevision = 0,
   toolConfigRevision = 0,
   pendingTileTarget = null,
@@ -114,6 +120,11 @@ export function FreeChatView({
 }: FreeChatViewProps) {
   const fetchedTools = useAvailableTools(false);
   const effectiveTools = availableToolsProp ?? fetchedTools;
+  const enabledIntegSet = resolveEnabledIntegrationSet(enabledIntegrations, settings);
+  const canNotifyFromHunt =
+    enabledIntegrations === undefined || getEnabledNotificationPlatforms(enabledIntegSet).length > 0;
+  const canCreateSfFromHunt =
+    enabledIntegrations === undefined || enabledIntegSet.has("salesforce");
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
@@ -656,8 +667,8 @@ export function FreeChatView({
           onCollapseSteps={() => setStepsExpanded(false)}
           onInspectRunInLogs={onInspectRunInLogs}
           onOpenView={onOpenView}
-          onOpenDispatchNotification={() => setHuntNotifyOpen(true)}
-          onOpenCreateSalesforceCase={() => setHuntSfOpen(true)}
+          onOpenDispatchNotification={canNotifyFromHunt ? () => setHuntNotifyOpen(true) : undefined}
+          onOpenCreateSalesforceCase={canCreateSfFromHunt ? () => setHuntSfOpen(true) : undefined}
           onOpenExportEvidence={() => setHuntExportOpen(true)}
         />
 
@@ -994,6 +1005,9 @@ export function FreeChatView({
         messages={messages}
         currentAnalystId={currentAnalystId}
         killSwitchEngaged={killSwitchEngaged}
+        enabledIntegrations={enabledIntegrations}
+        configuredSecrets={configuredSecrets}
+        settings={settings}
         notifyOpen={huntNotifyOpen}
         onNotifyOpenChange={setHuntNotifyOpen}
         sfOpen={huntSfOpen}

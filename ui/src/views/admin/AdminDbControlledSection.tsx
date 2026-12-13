@@ -8,6 +8,7 @@ import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
 import type { AdminControlledSettingItem, SanitizedSettingItem } from "../../types";
 import { ALL_INTEGRATION_IDS, INTEGRATION_ENABLED_KEYS } from "../settings/integrationCatalog";
+import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
 
 interface AdminDbControlledSectionProps {
   backend: string;
@@ -29,6 +30,8 @@ export function AdminDbControlledSection({
   const [rows, setRows] = useState<AdminControlledSettingItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [keyInput, setKeyInput] = useState("");
@@ -73,16 +76,22 @@ export function AdminDbControlledSection({
   }
 
   async function handleUpsert() {
+    setActionError(null);
+    setActionSuccess(null);
     const cleanKey = keyInput.trim();
     if (!cleanKey) {
-      onStatus("Setting key is required to save a DB-controlled setting.");
+      const msg = "Setting key is required to save a DB-controlled setting.";
+      setActionError(msg);
+      onStatus(msg);
       return;
     }
     const existing = rows.find((r) => r.key === cleanKey);
     const effectiveVal =
       valueInput.trim() === "" && existing?.is_sensitive ? "********" : valueInput.trim();
     if (!effectiveVal) {
-      onStatus("Enter a value for the DB-controlled setting.");
+      const msg = "Enter a value for the DB-controlled setting.";
+      setActionError(msg);
+      onStatus(msg);
       return;
     }
     setSubmitting(true);
@@ -99,9 +108,13 @@ export function AdminDbControlledSection({
       else await loadRows();
       setKeyInput("");
       setValueInput("");
-      await onChanged(`Saved DB-controlled setting '${cleanKey}' (${lockedForAnalysts ? "locked" : "unlocked"}).`);
+      const okMsg = `Saved DB-controlled setting '${cleanKey}' (${lockedForAnalysts ? "locked" : "unlocked"}).`;
+      setActionSuccess(okMsg);
+      await onChanged(okMsg);
     } catch (err) {
-      onStatus(`Failed to save DB-controlled setting: ${String(err)}`);
+      const msg = `Failed to save DB-controlled setting: ${String(err)}`;
+      setActionError(msg);
+      onStatus(msg);
     } finally {
       setSubmitting(false);
     }
@@ -109,6 +122,8 @@ export function AdminDbControlledSection({
 
   async function handleToggleLock(row: AdminControlledSettingItem, nextLocked: boolean) {
     setBusyKey(row.key);
+    setActionError(null);
+    setActionSuccess(null);
     try {
       const updated = await soclensApi.upsertAdminControlledSetting({
         profile: targetProfile,
@@ -120,9 +135,13 @@ export function AdminDbControlledSection({
       });
       if (Array.isArray(updated)) setRows(updated);
       else await loadRows();
-      await onChanged(`Updated analyst lock for '${row.key}' -> ${nextLocked ? "LOCKED" : "UNLOCKED"}.`);
+      const okMsg = `Updated analyst lock for '${row.key}' -> ${nextLocked ? "LOCKED" : "UNLOCKED"}.`;
+      setActionSuccess(okMsg);
+      await onChanged(okMsg);
     } catch (err) {
-      onStatus(`Failed to toggle lock for '${row.key}': ${String(err)}`);
+      const msg = `Failed to toggle lock for '${row.key}': ${String(err)}`;
+      setActionError(msg);
+      onStatus(msg);
     } finally {
       setBusyKey(null);
     }
@@ -130,13 +149,19 @@ export function AdminDbControlledSection({
 
   async function handleDelete(key: string) {
     setBusyKey(key);
+    setActionError(null);
+    setActionSuccess(null);
     try {
       const updated = await soclensApi.deleteAdminControlledSetting(key, targetProfile);
       if (Array.isArray(updated)) setRows(updated);
       else await loadRows();
-      await onChanged(`Removed DB-controlled setting '${key}'.`);
+      const okMsg = `Removed DB-controlled setting '${key}'.`;
+      setActionSuccess(okMsg);
+      await onChanged(okMsg);
     } catch (err) {
-      onStatus(`Failed to delete DB-controlled setting '${key}': ${String(err)}`);
+      const msg = `Failed to delete DB-controlled setting '${key}': ${String(err)}`;
+      setActionError(msg);
+      onStatus(msg);
     } finally {
       setBusyKey(null);
     }
@@ -180,6 +205,13 @@ export function AdminDbControlledSection({
           </Button>
         </div>
       )}
+
+      <SettingsFeedbackBanner
+        error={actionError}
+        success={actionSuccess}
+        onDismissError={() => setActionError(null)}
+        onDismissSuccess={() => setActionSuccess(null)}
+      />
 
       <div className="grid grid-cols-1 gap-2 rounded-md bg-surface p-2.5 md:grid-cols-12">
         <div className="md:col-span-3">

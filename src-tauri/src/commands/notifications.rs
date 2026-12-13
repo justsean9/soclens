@@ -12,7 +12,7 @@ use crate::state::AppState;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use soclens_connectors::slack::{
-    parse_slack_targets_json, validate_target_slug, SlackConfig, SlackConnector,
+    parse_slack_targets_json, validate_target_slug, SlackConfig, SlackConnector, SlackDeliveryMode,
     SlackNotificationRequest,
 };
 use soclens_connectors::teams::{
@@ -48,6 +48,10 @@ pub struct NotificationTargetSummary {
     pub delivery_mode: String,
     pub configured: bool,
     pub enabled: bool,
+    #[serde(default)]
+    pub has_webhook: bool,
+    #[serde(default)]
+    pub has_bot_token: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +150,7 @@ fn resolve_slack_connector(
     };
     let conn = SlackConnector::new(SlackConfig {
         api_base_url: or_def(meta.api_base_url, "https://slack.com/api"),
+        delivery_mode: SlackDeliveryMode::from_str_lossy(&meta.delivery_mode),
         bot_token,
         webhook_url,
         alert_channel_id: meta.channel_id.clone(),
@@ -219,18 +224,18 @@ pub async fn list_notification_targets_inner(
     let mut targets = Vec::new();
 
     let sl_def = build_slack_connector(&settings, &secrets);
-    let sl_mode = if sl_def.config.has_bot_token() {
-        "bot_api"
-    } else {
-        "incoming_webhook"
-    };
+    let sl_has_wh = sl_def.config.has_webhook();
+    let sl_has_bot = sl_def.config.has_bot_token();
+    let sl_mode = sl_def.config.effective_delivery_mode().as_str();
     targets.push(NotificationTargetSummary {
         id: "default".into(),
         name: "Slack (Default)".into(),
         platform: "slack".into(),
         delivery_mode: sl_mode.into(),
-        configured: sl_def.config.has_bot_token() || sl_def.config.has_webhook(),
+        configured: sl_has_bot || sl_has_wh,
         enabled: connector_not_disabled(&settings, "slack_enabled"),
+        has_webhook: sl_has_wh,
+        has_bot_token: sl_has_bot,
     });
     if let Ok(extra_sl) = parse_slack_targets_json(&cf_str(&settings, "slack_targets_json")) {
         for meta in extra_sl {
@@ -245,6 +250,8 @@ pub async fn list_notification_targets_inner(
                 delivery_mode: or_def(meta.delivery_mode, "incoming_webhook"),
                 configured: has_wh || has_bot,
                 enabled: connector_not_disabled(&settings, "slack_enabled") && meta.enabled,
+                has_webhook: has_wh,
+                has_bot_token: has_bot,
             });
         }
     }
@@ -257,6 +264,8 @@ pub async fn list_notification_targets_inner(
         delivery_mode: tm_def.config.delivery_mode.as_str().into(),
         configured: tm_def.config.is_configured(),
         enabled: connector_not_disabled(&settings, "teams_enabled"),
+        has_webhook: tm_def.config.has_webhook(),
+        has_bot_token: false,
     });
     if let Ok(extra_tm) = parse_teams_targets_json(&cf_str(&settings, "teams_targets_json")) {
         for meta in extra_tm {
@@ -278,6 +287,8 @@ pub async fn list_notification_targets_inner(
                 delivery_mode: mode.as_str().into(),
                 configured,
                 enabled: connector_not_disabled(&settings, "teams_enabled") && meta.enabled,
+                has_webhook: has_wh,
+                has_bot_token: false,
             });
         }
     }
@@ -361,9 +372,22 @@ pub async fn send_slack_notification_with_transport(
             message: msg,
         });
     }
+    let mut effective_req = req;
+    if effective_req
+        .channel_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+        && !effective_req.prefer_webhook
+        && conn.config.effective_delivery_mode() == SlackDeliveryMode::IncomingWebhook
+        && conn.config.has_webhook()
+    {
+        effective_req.prefer_webhook = true;
+    }
     let res = match tx_override {
-        Some(tx) => conn.send_rich_notification_with(tx, &req).await,
-        None => conn.send_rich_notification(&req).await,
+        Some(tx) => conn.send_rich_notification_with(tx, &effective_req).await,
+        None => conn.send_rich_notification(&effective_req).await,
     };
     match res {
         Ok(posted) => {
@@ -646,7 +670,10 @@ pub async fn send_test_notification_with_transport(
                     message: msg,
                 });
             }
-            let prefer_wh = !conn.config.has_bot_token() && conn.config.has_webhook();
+            let has_explicit_ch = channel_id.as_deref().is_some_and(|c| !c.trim().is_empty());
+            let prefer_wh = !has_explicit_ch
+                && conn.config.effective_delivery_mode() == SlackDeliveryMode::IncomingWebhook
+                && conn.config.has_webhook();
             let res = match tx_override {
                 Some(tx) => {
                     conn.send_test_notification_with(tx, channel_id.as_deref(), prefer_wh)

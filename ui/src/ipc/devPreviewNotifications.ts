@@ -13,6 +13,8 @@ export const DEV_PREVIEW_NOTIFICATION_TARGETS: NotificationTargetSummary[] = [
     delivery_mode: "incoming_webhook",
     configured: true,
     enabled: true,
+    has_webhook: true,
+    has_bot_token: false,
   },
   {
     id: "primary",

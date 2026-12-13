@@ -238,9 +238,13 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
     };
 
     const { unmount } = render(
-      <TrioEscalationBar alert={sampleAlert} provider={DEFAULT_BUILT_IN_PROVIDERS[0]} />,
+      <TrioEscalationBar
+        alert={sampleAlert}
+        provider={DEFAULT_BUILT_IN_PROVIDERS[0]}
+        enabledIntegrations={["salesforce", "teams"]}
+      />,
     );
-    expect(screen.getByTestId("queue-create-salesforce-case")).toBeTruthy();
+    expect(screen.getByTestId("queue-escalate-and-close")).toBeTruthy();
     expect(screen.getByTestId("queue-send-notification")).toBeTruthy();
     unmount();
 

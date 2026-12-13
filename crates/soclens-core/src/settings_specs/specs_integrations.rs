@@ -161,18 +161,26 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "xMatters SSL Verification",
     ),
     enabled_flag("xmatters_enabled", "xmatters", "Enable xMatters Connector"),
-    // Slack (Outbound Web API only)
-    secret(
-        "slack_bot_token",
+    // Slack (Webhooks primary, Bot API alternative)
+    choice(
+        "slack_delivery_mode",
         "slack",
-        "Slack Bot User OAuth Token",
-        "Bot User OAuth Token (xoxb-...) for outbound Slack Web API calls.",
+        "Slack Delivery Mode",
+        "incoming_webhook",
+        "Primary outbound Slack delivery mode: Incoming Webhook (default, no bot required) or Bot API (channel picker, war rooms, and read-only AI tools).",
+        &["incoming_webhook", "bot_api"],
     ),
     secret(
         "slack_webhook_url",
         "slack",
         "Slack Incoming Webhook URL",
-        "Optional Incoming Webhook URL (write-only fallback; treated as secret).",
+        "Primary Incoming Webhook URL for one-way outbound Slack notifications (no bot required; treated as secret).",
+    ),
+    secret(
+        "slack_bot_token",
+        "slack",
+        "Slack Bot User OAuth Token (Alternative)",
+        "Optional Bot User OAuth Token (xoxb-...) for channel picker, incident war rooms, and read-only Slack AI tools.",
     ),
     text(
         "slack_alert_channel_id",

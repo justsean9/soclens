@@ -192,6 +192,7 @@ pub fn run() {
             commands::salesforce::search_salesforce_cases,
             commands::salesforce::get_salesforce_case,
             commands::salesforce::create_salesforce_case,
+            commands::salesforce_escalate::escalate_to_salesforce_and_close_source,
             commands::salesforce::update_salesforce_case,
             commands::salesforce::assign_salesforce_case,
             commands::salesforce::add_salesforce_case_comment,

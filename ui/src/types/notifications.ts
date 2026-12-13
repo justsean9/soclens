@@ -5,6 +5,8 @@ export interface NotificationTargetSummary {
   delivery_mode: string;
   configured: boolean;
   enabled: boolean;
+  has_webhook?: boolean;
+  has_bot_token?: boolean;
 }
 
 export interface NotificationTargetListResult {

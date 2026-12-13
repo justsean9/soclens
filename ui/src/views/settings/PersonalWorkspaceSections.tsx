@@ -20,6 +20,7 @@ import type {
   StructuredSettingsPayload,
 } from "../../types";
 import { DangerZoneCard } from "./DangerZoneCard";
+import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 import {
   ALL_INTEGRATION_IDS,
   domainLabel,
@@ -31,7 +32,7 @@ import {
 
 interface NotificationsChatPanelProps {
   preferences: AppPreferences;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
 }
 
 export function NotificationsChatPanel({
@@ -39,11 +40,23 @@ export function NotificationsChatPanel({
   onSaveDesktopPrefs,
 }: NotificationsChatPanelProps) {
   const [savedNotice, setSavedNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function saveInstant(next: AppPreferences) {
-    await onSaveDesktopPrefs(next);
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1800);
+    setErrorMsg(null);
+    try {
+      const ok = await onSaveDesktopPrefs(next);
+      if (ok === false) {
+        setSavedNotice(false);
+        setErrorMsg("Failed to save notification & chat preferences.");
+        return;
+      }
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 1800);
+    } catch (err) {
+      setSavedNotice(false);
+      setErrorMsg(`Failed to save preferences: ${String(err)}`);
+    }
   }
 
   return (
@@ -55,13 +68,22 @@ export function NotificationsChatPanel({
             Changes apply immediately across Threat Hunt and Queue Triage.
           </p>
         </div>
-        {savedNotice && (
+        {savedNotice ? (
           <Badge variant="ok" className="gap-1 text-[10px]">
             <Check className="h-3 w-3" aria-hidden="true" />
             Saved
           </Badge>
+        ) : (
+          <Badge variant="secondary" className="text-[10px]">
+            Auto-saves immediately
+          </Badge>
         )}
       </div>
+
+      <SettingsFeedbackBanner
+        error={errorMsg}
+        onDismissError={() => setErrorMsg(null)}
+      />
 
       <div className="divide-y divide-border/35">
         {[
@@ -281,6 +303,19 @@ export function ProfilesStoragePanel({
 }: ProfilesStoragePanelProps) {
   const [newProfile, setNewProfile] = useState("");
   const [importPath, setImportPath] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  async function runAction(fn: () => Promise<void>, okText?: string) {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await fn();
+      if (okText) setSuccessMsg(okText);
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  }
 
   return (
     <div className="space-y-4" data-testid="settings-profiles-storage">
@@ -292,6 +327,13 @@ export function ProfilesStoragePanel({
             active storage backend.
           </p>
         </div>
+
+        <SettingsFeedbackBanner
+          error={errorMsg}
+          success={successMsg}
+          onDismissError={() => setErrorMsg(null)}
+          onDismissSuccess={() => setSuccessMsg(null)}
+        />
 
         <div className="grid grid-cols-1 gap-3 rounded-md bg-surface/70 p-3 text-xs sm:grid-cols-2">
           <div>
@@ -315,7 +357,7 @@ export function ProfilesStoragePanel({
             <Select
               value={data.target_profile}
               disabled={!isAdmin}
-              onValueChange={(v) => void onSwitchProfile(v)}
+              onValueChange={(v) => void runAction(() => onSwitchProfile(v), `Activated profile "${v}".`)}
             >
               <SelectTrigger className="h-8 w-52">
                 <SelectValue />
@@ -335,7 +377,7 @@ export function ProfilesStoragePanel({
             variant="outline"
             size="xs"
             disabled={rehydrating}
-            onClick={() => void onRehydrate()}
+            onClick={() => void runAction(() => onRehydrate(), "Re-hydrated settings from storage.")}
           >
             <RefreshCw
               className={cn("h-3 w-3", rehydrating && "animate-spin")}
@@ -362,8 +404,10 @@ export function ProfilesStoragePanel({
                 onClick={async () => {
                   const name = newProfile.trim();
                   if (!name) return;
-                  await onCreateProfile(name);
-                  setNewProfile("");
+                  await runAction(async () => {
+                    await onCreateProfile(name);
+                    setNewProfile("");
+                  }, `Created & activated profile "${name}".`);
                 }}
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
@@ -386,8 +430,10 @@ export function ProfilesStoragePanel({
                 onClick={async () => {
                   const p = importPath.trim();
                   if (!p) return;
-                  await onImportPath(p);
-                  setImportPath("");
+                  await runAction(async () => {
+                    await onImportPath(p);
+                    setImportPath("");
+                  }, "Imported encrypted settings store.");
                 }}
               >
                 <FolderInput className="h-3 w-3" aria-hidden="true" />
@@ -409,7 +455,11 @@ export function ProfilesStoragePanel({
             confirmTitle: "Reset unlocked local overrides?",
             confirmBody: `This clears all unlocked personal keys in profile "${data.target_profile}". You can re-enter them at any time.`,
             disabled: saving,
-            onConfirm: onResetCurrentProfileOverrides,
+            onConfirm: () =>
+              runAction(
+                () => onResetCurrentProfileOverrides(),
+                `Cleared unlocked local overrides in "${data.target_profile}".`,
+              ),
           },
         ]}
       />

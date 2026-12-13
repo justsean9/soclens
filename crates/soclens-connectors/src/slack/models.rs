@@ -73,10 +73,36 @@ fn mask_secret(val: &str) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackDeliveryMode {
+    #[default]
+    IncomingWebhook,
+    BotApi,
+}
+
+impl SlackDeliveryMode {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bot_api" | "bot" | "chat_post_message" => Self::BotApi,
+            _ => Self::IncomingWebhook,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::IncomingWebhook => "incoming_webhook",
+            Self::BotApi => "bot_api",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SlackConfig {
     #[serde(default = "default_slack_api_base")]
     pub api_base_url: String,
+    #[serde(default)]
+    pub delivery_mode: SlackDeliveryMode,
     #[serde(default)]
     pub bot_token: String,
     #[serde(default)]
@@ -99,6 +125,7 @@ impl Default for SlackConfig {
     fn default() -> Self {
         Self {
             api_base_url: default_slack_api_base(),
+            delivery_mode: SlackDeliveryMode::default(),
             bot_token: String::new(),
             webhook_url: String::new(),
             alert_channel_id: String::new(),
@@ -122,6 +149,7 @@ impl fmt::Debug for SlackConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlackConfig")
             .field("api_base_url", &redact_secrets(&self.api_base_url))
+            .field("delivery_mode", &self.delivery_mode)
             .field("bot_token", &mask_secret(&self.bot_token))
             .field("webhook_url", &mask_secret(&self.webhook_url))
             .field("alert_channel_id", &self.alert_channel_id)
@@ -147,6 +175,18 @@ impl SlackConfig {
 
     pub fn has_webhook(&self) -> bool {
         !self.webhook_url.trim().is_empty()
+    }
+
+    pub fn effective_delivery_mode(&self) -> SlackDeliveryMode {
+        match self.delivery_mode {
+            SlackDeliveryMode::BotApi if self.has_bot_token() => SlackDeliveryMode::BotApi,
+            SlackDeliveryMode::IncomingWebhook if self.has_webhook() => {
+                SlackDeliveryMode::IncomingWebhook
+            }
+            _ if self.has_webhook() => SlackDeliveryMode::IncomingWebhook,
+            _ if self.has_bot_token() => SlackDeliveryMode::BotApi,
+            _ => self.delivery_mode,
+        }
     }
 
     pub fn validated_api_base_url(&self) -> Result<String, ConnectorError> {

@@ -19,6 +19,7 @@ import type { RefineStyle } from "./queue/AiTriageCloseoutCard";
 import { QueueCloseoutModal } from "./queue/QueueCloseoutModal";
 import { QueueCopilotShell } from "./queue/QueueCopilotShell";
 import { DEFAULT_VISIBLE_COLS, QueueHeaderBar, type DynamicSourcePill } from "./queue/QueueHeaderBar";
+import type { CloseoutDialogMode } from "./queue/QueueCloseoutDialog";
 import { QueueInspectorSheet, type CopilotBaseProps, type InspectorTab } from "./queue/QueueInspectorSheet";
 import { QueueTable, type QueueSortKey } from "./queue/QueueTable";
 import { ShiftHandoffModal } from "./queue/ShiftHandoffModal";
@@ -69,7 +70,7 @@ export function QueueCloseoutView(
   const {
     items, selectedAlert, threads, activeThreadId, messages, liveStates,
     showThinking, showTools, showMatchedFindings, killSwitchEngaged, settings,
-    personas, chatSkills, activeRuns, availableTools, toolConfigRevision, inlineError = null,
+    personas, chatSkills, activeRuns, availableTools, enabledIntegrations, configuredSecrets, toolConfigRevision, inlineError = null,
     currentAnalystId = "", providers: propProviders, queueUiPrefs: propPrefs, uiZoom,
     onSendAlertMessage, onUpdateQueueUiPrefs, triagingAlertIds: propTriagingAlertIds, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onBulkCloseout, onFindSimilarAlerts, onFetchAlertNotes,
@@ -114,6 +115,8 @@ export function QueueCloseoutView(
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
 
   const [dockTab, setDockTab] = useState<InspectorTab>("details");
+  const [closeoutDialogOpen, setCloseoutDialogOpen] = useState(false);
+  const [closeoutDialogMode, setCloseoutDialogMode] = useState<CloseoutDialogMode>("closeout");
   const [inspectorExpanded, setInspectorExpanded] = useState(false);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -228,6 +231,7 @@ export function QueueCloseoutView(
       (selectedAlert.summary ? `Verified ${selectedAlert.external_id}: ${selectedAlert.summary}` : ""),
     );
     setTeachKnowledge(false);
+    setCloseoutDialogOpen(false);
 
     let cancelled = false;
     if (onFindSimilarAlerts) {
@@ -476,12 +480,12 @@ export function QueueCloseoutView(
     }
   }, [selectedAlert, selectedProvider, onAddAlertNote, showToast]);
 
-  const handleApproveAndClose = useCallback(async (explicitConfirmed?: boolean) => {
-    if (!selectedAlert || !selectedProvider) return;
+  const handleApproveAndClose = useCallback(async (explicitConfirmed?: boolean): Promise<boolean> => {
+    if (!selectedAlert || !selectedProvider) return false;
     const isConfirmed = explicitConfirmed ?? safetyConfirmed;
     if (safetyGateRequired && !isConfirmed) {
       showToast("Confirmation required before executing this action — check the confirmation box first.");
-      return;
+      return false;
     }
     setSubmittingCloseout(true);
     const wasClosed = isAlertClosed(selectedAlert, selectedProvider);
@@ -499,7 +503,7 @@ export function QueueCloseoutView(
         if (res && !res.upstream_synced && /failed/i.test(res.upstream_message)) {
           setSafetyConfirmed(false);
           showToast(res.upstream_message, true);
-          return;
+          return false;
         }
       } else {
         await onCloseout(selectedAlert.id, selectedStatus, selectedDisposition, closeoutNote.trim());
@@ -509,8 +513,10 @@ export function QueueCloseoutView(
       const verb = wasClosed ? "Updated" : "Closed";
       if (nextOpen) { onSelectAlert(nextOpen); showToast(`${verb} ${selectedAlert.external_id} in ${selectedProvider.display_name} · Loaded ${nextOpen.external_id}`); }
       else showToast(`${verb} ${selectedAlert.external_id} in ${selectedProvider.display_name}`);
+      return true;
     } catch (err) {
       showToast(String(err), true);
+      return false;
     } finally { setSubmittingCloseout(false); }
   }, [selectedAlert, selectedProvider, safetyGateRequired, safetyConfirmed, prefs.autoAdvanceOnClose, filtered, resolveProv, onExecuteProviderAction, selectedActionId, selectedStatus, selectedDisposition, closeoutNote, teachKnowledge, onCloseout, onTeachFromAlert, onSelectAlert, showToast]);
 
@@ -597,13 +603,24 @@ export function QueueCloseoutView(
       const tag = target?.tagName?.toLowerCase();
       const inEdit = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && selectedAlert && !closeModalOpen) {
-        e.preventDefault(); void handleApproveAndClose(); return;
+        e.preventDefault();
+        if (closeoutDialogOpen && closeoutDialogMode === "note") {
+          if (closeoutNote.trim()) {
+            void handleAddNoteOnly(closeoutNote.trim()).then(() => setCloseoutDialogOpen(false));
+          }
+        } else {
+          void handleApproveAndClose().then((ok) => {
+            if (ok) setCloseoutDialogOpen(false);
+          });
+        }
+        return;
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault(); handleSwitchCopilotMode(effectiveCopilotMode === "docked" ? "floating" : "docked"); return;
       }
       if (e.key === "Escape") {
         if (inEdit) { target?.blur(); return; }
+        if (closeoutDialogOpen) { setCloseoutDialogOpen(false); return; }
         if (closeModalOpen) { setCloseModalOpen(false); return; }
         if (effectiveCopilotOpen && effectiveCopilotMode === "floating") { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false }); return; }
         if (inspectorExpanded) { setInspectorExpanded(false); return; }
@@ -620,7 +637,18 @@ export function QueueCloseoutView(
       else if (k === "x" && selectedAlert) { e.preventDefault(); toggleChecked(selectedAlert.id); }
       else if (k === "a" && selectedAlert) { e.preventDefault(); void handleAssignAlertToSelf(selectedAlert.id); }
       else if (k === "r" && selectedAlert) { e.preventDefault(); void handleRunTriage(selectedAlert.id, true); }
-      else if (k === "e" && selectedAlert) { e.preventDefault(); setDockTab("details"); setTimeout(() => noteTextareaRef.current?.focus(), 20); }
+      else if ((k === "e" || k === "n") && selectedAlert) {
+        e.preventDefault();
+        setDockTab("details");
+        setCloseoutDialogMode("note");
+        setCloseoutDialogOpen(true);
+        setTimeout(() => noteTextareaRef.current?.focus(), 40);
+      } else if (k === "c" && selectedAlert) {
+        e.preventDefault();
+        setDockTab("details");
+        setCloseoutDialogMode("closeout");
+        setCloseoutDialogOpen(true);
+      }
       else if (/^[1-9]$/.test(k) && selectedProvider) {
         const slot = Number(k) - 1;
         const builtinAct = selectedProvider.actions[slot];
@@ -644,8 +672,8 @@ export function QueueCloseoutView(
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    filtered, selectedAlert, selectedProvider, selectedMatchingCustomButtons, closeModalOpen, effectiveCopilotOpen,
-    effectiveCopilotMode, inspectorExpanded, handleApproveAndClose, handleSwitchCopilotMode,
+    filtered, selectedAlert, selectedProvider, selectedMatchingCustomButtons, closeModalOpen, closeoutDialogOpen, closeoutDialogMode, closeoutNote, effectiveCopilotOpen,
+    effectiveCopilotMode, inspectorExpanded, handleApproveAndClose, handleAddNoteOnly, handleSwitchCopilotMode,
     handleToggleCopilot, handleRunTriage, toggleChecked, onCloseDrawer, onSelectAlert, handleAssignAlertToSelf, updatePrefs,
   ]);
 
@@ -880,6 +908,13 @@ export function QueueCloseoutView(
               onOpenCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false }); }}
               onEscalateOpenCopilot={handleEscalateOpenCopilot}
               onQueueMutated={onSynced}
+              enabledIntegrations={enabledIntegrations}
+              configuredSecrets={configuredSecrets}
+              settings={settings}
+              closeoutDialogOpen={closeoutDialogOpen}
+              closeoutDialogMode={closeoutDialogMode}
+              onCloseoutDialogOpenChange={setCloseoutDialogOpen}
+              onCloseoutDialogModeChange={setCloseoutDialogMode}
             />
           </div>
         )}
@@ -912,6 +947,7 @@ export function QueueCloseoutView(
 
       <QueueCloseoutModal
         open={closeModalOpen} targets={closeTargets} providers={providers} messages={messages}
+        enabledIntegrations={enabledIntegrations} configuredSecrets={configuredSecrets} settings={settings}
         onOpenChange={setCloseModalOpen}
         onQueueMutated={onSynced}
         onConfirmCloseout={async (alertIds, status, disposition, comment, useAiDrafts) => {
@@ -926,6 +962,9 @@ export function QueueCloseoutView(
         alerts={items}
         slaConfig={slaConfig}
         analystId={currentAnalystId}
+        enabledIntegrations={enabledIntegrations}
+        configuredSecrets={configuredSecrets}
+        settings={settings}
         onSaveSlaConfig={(next) => {
           setSlaConfig(next);
           try { localStorage.setItem("soclens.queue.slaConfig", JSON.stringify(next)); } catch { /* ignore */ }

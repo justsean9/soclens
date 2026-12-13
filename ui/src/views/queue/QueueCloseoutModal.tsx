@@ -18,7 +18,7 @@ import {
   matchProviderStatusValue,
   resolveProviderDescriptor,
 } from "../../lib/alertProviders";
-import type { AlertQueueItem, ChatMessage, ProviderDescriptor } from "../../types";
+import type { AlertQueueItem, ChatMessage, ConnectorSettings, ProviderDescriptor } from "../../types";
 import { TrioEscalationBar } from "./TrioEscalationBar";
 
 interface QueueCloseoutModalProps {
@@ -26,6 +26,9 @@ interface QueueCloseoutModalProps {
   targets: AlertQueueItem[];
   providers?: ProviderDescriptor[];
   messages: ChatMessage[];
+  enabledIntegrations?: readonly string[];
+  configuredSecrets?: readonly string[];
+  settings?: ConnectorSettings;
   onOpenChange: (open: boolean) => void;
   onConfirmCloseout: (
     alertIds: string[],
@@ -42,6 +45,9 @@ export function QueueCloseoutModal({
   targets,
   providers = [],
   messages,
+  enabledIntegrations,
+  configuredSecrets,
+  settings,
   onOpenChange,
   onConfirmCloseout,
   onQueueMutated,
@@ -225,6 +231,9 @@ export function QueueCloseoutModal({
                   provider={provider}
                   closeoutNote={comment}
                   compact
+                  enabledIntegrations={enabledIntegrations}
+                  configuredSecrets={configuredSecrets}
+                  settings={settings}
                   onAppendNote={(line) =>
                     setComment((prev) => (prev.trim() ? `${prev.trim()}\n${line}` : line))
                   }

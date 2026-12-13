@@ -107,6 +107,14 @@ describe("Tauri v2 IPC Contract: Ticketing & Notifications", () => {
       confirmed: true,
       publishedConfirmed: false,
     });
+    await ticketingApi.escalateToSalesforceAndCloseSource({
+      alert_id: "al-1",
+      subject: "Test SF Escalate",
+      description: "Body",
+      close_source: true,
+      confirmed_salesforce: true,
+      confirmed_source: true,
+    });
 
     expect(invokeSpy.mock.calls.map((c) => c[0])).toEqual([
       "list_salesforce_instances",
@@ -120,6 +128,7 @@ describe("Tauri v2 IPC Contract: Ticketing & Notifications", () => {
       "update_salesforce_case",
       "assign_salesforce_case",
       "add_salesforce_case_comment",
+      "escalate_to_salesforce_and_close_source",
     ]);
   });
 

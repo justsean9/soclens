@@ -172,7 +172,7 @@ export const INTEGRATION_CATALOG: readonly IntegrationDescriptor[] = [
     label: "Slack",
     domain: "itsm_response",
     enabledKey: "slack_enabled",
-    description: "Alert escalations, incident war rooms, and responder notifications.",
+    description: "Incoming Webhooks (default) or optional Bot API for war rooms & responder alerts.",
   },
   {
     id: "teams",

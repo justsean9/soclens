@@ -131,6 +131,7 @@ fn build_slack(params: &ChatTurnParams) -> Option<SlackConnector> {
         verify_ssl: verify_ssl_flag(params, "slack_verify_ssl"),
         ca_bundle: ca_bundle.map(str::to_string),
         https_proxy: https_proxy.map(str::to_string),
+        ..SlackConfig::default()
     }))
 }
 

@@ -60,12 +60,12 @@ export const SHOT_LIST: readonly ShotDefinition[] = [
   {
     id: "admin_workbench_dark",
     filename: "05_admin_workbench_dark.png",
-    description: "Admin Workbench AI Policy, 88-Tool Accordions & Kill Switch",
-    view: "admin",
+    description: "Settings Administration AI Policy, Allowlisted Tool Accordions & Kill Switch",
+    view: "settings",
     colorScheme: "dark",
     prepare: async (page) => {
-      await page.getByTestId("admin-view").waitFor({ state: "visible" });
-      await page.getByTestId("admin-tab-ai_policy").click();
+      await page.getByTestId("settings-view").waitFor({ state: "visible" });
+      await page.getByTestId("settings-nav-ai_policy").click();
     },
   },
   {

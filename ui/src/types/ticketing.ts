@@ -348,3 +348,36 @@ export interface SalesforceAssignCaseResult {
   owner_id: string;
   resolved_via_identity: boolean;
 }
+
+export interface SalesforceEscalateAndCloseInput {
+  alert_id: string;
+  instance_id?: string | null;
+  subject: string;
+  description: string;
+  priority?: string | null;
+  case_type?: string | null;
+  origin?: string | null;
+  account_id?: string | null;
+  contact_id?: string | null;
+  owner_id?: string | null;
+  ai_description?: string | null;
+  close_source: boolean;
+  source_action_id?: string | null;
+  source_status?: string | null;
+  source_disposition?: string | null;
+  confirmed_salesforce?: boolean;
+  confirmed_source?: boolean;
+}
+
+export interface SalesforceEscalateAndCloseResult {
+  ok: boolean;
+  salesforce_ok: boolean;
+  case_id: string;
+  case_url: string;
+  instance_id: string;
+  closing_note: string;
+  source_closed: boolean;
+  source_synced: boolean;
+  source_message: string;
+  message: string;
+}

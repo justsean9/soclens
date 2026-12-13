@@ -171,7 +171,7 @@ export function StatusBar({
           onClick={() => onSelectView("settings")}
           title={
             keysTooltip ||
-            "API Keys & Vault status — click to configure in User Settings (Alt+3)"
+            "API Keys & Vault status — click to configure in Settings (Alt+3)"
           }
           className={cn(
             "sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",

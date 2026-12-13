@@ -65,7 +65,7 @@ export function buildCommandPaletteGroups(opts: {
       id: "tools-sigma",
       label: "Sigma Studio (SPL / KQL / LogQL / S1QL)",
       keywords: "tools sigma detection transpile validate spl kql logql s1ql",
-      shortcut: "Alt+7",
+      shortcut: "Alt+6",
       hint: "Tools",
       action: { kind: "navigate", target: { view: "tools", toolsTab: "sigma" } },
     },
@@ -94,35 +94,24 @@ export function buildCommandPaletteGroups(opts: {
       id: "view-logs",
       label: "Forensic Logs",
       keywords: "view expanded audit logs ocsf",
-      shortcut: "Alt+5",
+      shortcut: "Alt+4",
       action: { kind: "navigate", target: { view: "logs" } },
     },
     {
       id: "view-knowledge",
       label: "SOC Knowledge Base",
       keywords: "view knowledge lessons memory fp",
-      shortcut: "Alt+6",
+      shortcut: "Alt+5",
       action: { kind: "navigate", target: { view: "knowledge" } },
     },
     {
       id: "view-settings",
-      label: "User Settings",
-      keywords: "view settings preferences account",
+      label: "Settings",
+      keywords: "view settings preferences account admin",
       shortcut: "Alt+3",
       action: { kind: "navigate", target: { view: "settings", settingsSection: "profile" } },
     },
   ];
-
-  if (isAdmin) {
-    viewsAndTools.push({
-      id: "view-admin",
-      label: "Administration Governance",
-      keywords: "view admin workbench governance policy",
-      shortcut: "Alt+4",
-      hint: "Admin",
-      action: { kind: "navigate", target: { view: "admin" } },
-    });
-  }
 
   const settingsLinks: PaletteCommand[] = [
     {

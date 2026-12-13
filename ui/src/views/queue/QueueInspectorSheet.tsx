@@ -10,13 +10,15 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
-import type { AlertQueueItem, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId } from "../../types";
+import type {
+  AlertQueueItem, ConnectorSettings, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId,
+} from "../../types";
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
 import { AttackGraphTimelineTab } from "./AttackGraphTimelineTab";
+import type { CloseoutDialogMode } from "./QueueCloseoutDialog";
 import { QueueCloseoutFooter } from "./QueueCloseoutFooter";
 import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
 import { SourceEvidenceCard } from "./SourceEvidenceCard";
-import { TrioEscalationBar } from "./TrioEscalationBar";
 
 export type InspectorTab = "details" | "evidence" | "graph" | "chat" | "raw";
 export type CopilotBaseProps = Omit<QueueCopilotShellProps, "mode" | "open" | "onChangeMode" | "onClose">;
@@ -57,7 +59,7 @@ export interface QueueInspectorSheetProps {
   onSafetyConfirmedChange: (confirmed: boolean) => void;
   onRunAiTriage: (force: boolean) => Promise<void>;
   onRefineNote: (style: RefineStyle) => Promise<void>;
-  onApproveAndClose: (confirmedDestructive: boolean) => Promise<void>;
+  onApproveAndClose: (confirmedDestructive: boolean) => Promise<boolean | void>;
   onAssignToSelf: (alertId: string) => Promise<void>;
   assigning?: boolean;
   onOpenInSource?: (alertId: string) => Promise<void> | void;
@@ -73,6 +75,13 @@ export interface QueueInspectorSheetProps {
   onOpenCopilot: () => void;
   onEscalateOpenCopilot?: () => void;
   onQueueMutated?: () => void | Promise<void>;
+  enabledIntegrations?: readonly string[];
+  configuredSecrets?: readonly string[];
+  settings?: ConnectorSettings;
+  closeoutDialogOpen?: boolean;
+  closeoutDialogMode?: CloseoutDialogMode;
+  onCloseoutDialogOpenChange?: (open: boolean) => void;
+  onCloseoutDialogModeChange?: (mode: CloseoutDialogMode) => void;
 }
 
 function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
@@ -104,8 +113,16 @@ export function QueueInspectorSheet({
   onRunAiTriage, onRefineNote, onApproveAndClose,
   onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onPivotToOsint, onSelectSimilarAlert,
   onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
-  onQueueMutated,
+  onQueueMutated, enabledIntegrations, configuredSecrets, settings,
+  closeoutDialogOpen: controlledDialogOpen, closeoutDialogMode: controlledDialogMode,
+  onCloseoutDialogOpenChange, onCloseoutDialogModeChange,
 }: QueueInspectorSheetProps) {
+  const [localDialogOpen, setLocalDialogOpen] = useState(false);
+  const [localDialogMode, setLocalDialogMode] = useState<CloseoutDialogMode>("closeout");
+  const dialogOpen = controlledDialogOpen ?? localDialogOpen;
+  const dialogMode = controlledDialogMode ?? localDialogMode;
+  const setDialogOpen = onCloseoutDialogOpenChange ?? setLocalDialogOpen;
+  const setDialogMode = onCloseoutDialogModeChange ?? setLocalDialogMode;
   const [moreOpen, setMoreOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
@@ -381,31 +398,35 @@ export function QueueInspectorSheet({
                   ))}
                 </div>
               )}
-              <div className="space-y-2.5">
+              <div className="space-y-3 col-span-full">
                 <AiTriageCloseoutCard
                   alert={alert}
                   similarAlerts={similarAlerts}
                   triaging={triaging}
                   notesLoading={notesLoading}
                   onRefreshNotes={onRefreshNotes}
+                  onOpenAddNote={
+                    onAddNoteOnly
+                      ? () => {
+                          setDialogMode("note");
+                          setDialogOpen(true);
+                        }
+                      : undefined
+                  }
+                  evidenceSlot={
+                    <SourceEvidenceCard
+                      alert={alert}
+                      provider={provider}
+                      mode="summary"
+                      onPivotToHunt={(q) => void onPivotToHunt(q)}
+                      onAskCopilot={onAskCopilot}
+                      onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
+                    />
+                  }
                   onRunAiTriage={onRunAiTriage}
                   onSelectSimilarAlert={onSelectSimilarAlert}
                 />
-                <TrioEscalationBar
-                  alert={alert}
-                  provider={provider}
-                  closeoutNote={closeoutNote}
-                  onAppendNote={(line) =>
-                    onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
-                  }
-                  onQueueMutated={onQueueMutated}
-                />
               </div>
-              <SourceEvidenceCard
-                alert={alert} provider={provider} mode="summary"
-                onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
-                onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
-              />
             </div>
           </div>
 
@@ -437,6 +458,14 @@ export function QueueInspectorSheet({
               if (onEscalateOpenCopilot) onEscalateOpenCopilot();
               else onOpenCopilot();
             }}
+            enabledIntegrations={enabledIntegrations}
+            configuredSecrets={configuredSecrets}
+            settings={settings}
+            onQueueMutated={onQueueMutated}
+            dialogOpen={dialogOpen}
+            dialogMode={dialogMode}
+            onDialogOpenChange={setDialogOpen}
+            onDialogModeChange={setDialogMode}
           />
         </TabsContent>
 

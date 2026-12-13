@@ -14,11 +14,15 @@ import {
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import {
+  getEnabledNotificationPlatforms,
+  resolveEnabledIntegrationSet,
+} from "../../lib/integrationCapabilities";
+import {
   buildShiftHandoffDigest,
   DEFAULT_QUEUE_SLA_CONFIG,
   type QueueSlaConfig,
 } from "../../lib/queueSla";
-import type { AlertQueueItem } from "../../types";
+import type { AlertQueueItem, ConnectorSettings } from "../../types";
 
 export interface ShiftHandoffModalProps {
   open: boolean;
@@ -28,6 +32,9 @@ export interface ShiftHandoffModalProps {
   analystId: string;
   pendingKnowledgeCount?: number;
   activeRunsCount?: number;
+  enabledIntegrations?: readonly string[];
+  configuredSecrets?: readonly string[];
+  settings?: ConnectorSettings;
   onSaveSlaConfig?: (next: QueueSlaConfig) => void;
 }
 
@@ -39,8 +46,15 @@ export function ShiftHandoffModal({
   analystId,
   pendingKnowledgeCount = 0,
   activeRunsCount = 0,
+  enabledIntegrations,
+  configuredSecrets,
+  settings,
   onSaveSlaConfig,
 }: ShiftHandoffModalProps) {
+  const enabledNotifications =
+    enabledIntegrations === undefined
+      ? (["teams", "slack", "xmatters", "webhook"] as const)
+      : getEnabledNotificationPlatforms(resolveEnabledIntegrationSet(enabledIntegrations, settings));
   const [cfg, setCfg] = useState<QueueSlaConfig>(slaConfig);
   const [digest, setDigest] = useState("");
   const [copied, setCopied] = useState(false);
@@ -182,24 +196,30 @@ export function ShiftHandoffModal({
               )}
               <span>{copied ? "Copied" : "Copy Markdown"}</span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setNotifyOpen(true)}
-              data-testid="shift-handoff-send-notification"
-            >
-              <Send className="mr-1.5 h-3.5 w-3.5" />
-              <span>Send via Slack / Teams / Webhook</span>
-            </Button>
+            {enabledNotifications.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setNotifyOpen(true)}
+                data-testid="shift-handoff-send-notification"
+              >
+                <Send className="mr-1.5 h-3.5 w-3.5" />
+                <span>Send via Slack / Teams / Webhook</span>
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <SendNotificationModal
-        open={notifyOpen}
-        onOpenChange={setNotifyOpen}
-        initialPlatform="teams"
-        seed={{
+      {enabledNotifications.length > 0 && (
+        <SendNotificationModal
+          open={notifyOpen}
+          onOpenChange={setNotifyOpen}
+          initialPlatform={enabledNotifications[0]}
+          enabledIntegrations={enabledIntegrations}
+          configuredSecrets={configuredSecrets}
+          settings={settings}
+          seed={{
           eventKey: `handoff-${new Date().toISOString().slice(0, 10)}`,
           source: "soclens_shift_handoff",
           tenant: "all",
@@ -212,6 +232,7 @@ export function ShiftHandoffModal({
           analyst: analystId,
         }}
       />
+      )}
     </>
   );
 }

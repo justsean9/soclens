@@ -117,6 +117,7 @@ pub const FORBIDDEN_MUTATING_METHOD_NAMES: &[&str] = &[
     "servicenow_refresh_hydration_cache",
     "escalate_alert_to_servicenow",
     "escalate_to_servicenow_and_close_source",
+    "escalate_to_salesforce_and_close_source",
     // Salesforce Service Cloud mutating/write IPC methods (strictly analyst-initiated)
     "sf_create_case",
     "sf_update_case",

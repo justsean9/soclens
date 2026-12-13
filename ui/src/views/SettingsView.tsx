@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -15,6 +15,7 @@ import {
   summarizeIntegration,
 } from "./settings/integrationCatalog";
 import { PamHydrationModal } from "./settings/PamHydrationModal";
+import type { SectionSaveActions } from "./settings/PersonalIdentityVault";
 import { SettingsSectionRouter } from "./settings/SettingsSectionRouter";
 import { ADMIN_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
 import { StickySaveBar, UnsavedChangesDialog } from "./settings/StickySaveBar";
@@ -67,11 +68,35 @@ export function SettingsView({
   const [healthCards, setHealthCards] = useState<ConnectorHealthCard[]>([]);
   const [healthLoading, setHealthLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [rehydrating, setRehydrating] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const [sectionDirty, setSectionDirty] = useState(false);
+  const sectionActionsRef = useRef<SectionSaveActions | null>(null);
+
   const isAdmin = Boolean(isAdminProp ?? bootstrap?.is_admin ?? data?.is_admin);
   const reportStatus = (msg: string) => onStatus?.(msg);
+
+  const flashSaved = useCallback((msg: string) => {
+    setSavedNotice(msg);
+    window.setTimeout(() => {
+      setSavedNotice((cur) => (cur === msg ? null : cur));
+    }, 2600);
+  }, []);
+
+  const handleSectionDirtyChange = useCallback((dirty: boolean, actions: SectionSaveActions) => {
+    setSectionDirty(dirty);
+    sectionActionsRef.current = actions;
+  }, []);
+
+  useEffect(() => {
+    setSectionDirty(false);
+    sectionActionsRef.current = null;
+    setSaveError(null);
+    setSavedNotice(null);
+  }, [selectedSection, selectedIntegrationId]);
 
   useEffect(() => {
     if (!initialSection && !initialIntegrationId) return;
@@ -130,6 +155,11 @@ export function SettingsView({
     [data, draft, initialValues, clearKeys, isAdmin],
   );
   const dirtyCount = dirtySummary.dirtyCount;
+  const stickyDirtyCount =
+    selectedSection === "ai_policy"
+      ? dirtyCount + (sectionDirty ? 1 : 0)
+      : dirtyCount;
+  const totalUnsavedCount = dirtyCount + (sectionDirty ? 1 : 0);
 
   const sidebarStats = useMemo(() => {
     if (!data) return { connectedOrgCount: 0, dbManagedCount: 0 };
@@ -142,6 +172,82 @@ export function SettingsView({
       data.db_controlled_count ?? data.settings.filter((s) => isSettingDbControlled(s)).length;
     return { connectedOrgCount, dbManagedCount };
   }, [data, draft, healthCards]);
+
+  const applyFreshBootstrap = useCallback(
+    async (next: BootstrapState, message: string) => {
+      if (onBootstrapUpdated) onBootstrapUpdated(next);
+      else await onSettingsUpdated();
+      await loadSettings(data?.target_profile);
+      await loadHealth();
+      reportStatus(message);
+    },
+    [data?.target_profile, onBootstrapUpdated, onSettingsUpdated],
+  );
+
+  const handleSaveStructured = useCallback(async (): Promise<boolean> => {
+    if (!data) return false;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const { updates, effectiveClearKeys } = computeDirtySettingUpdates(
+        data.settings,
+        draft,
+        initialValues,
+        clearKeys,
+        { allowLocked: isAdmin },
+      );
+      let changedTotal = Object.keys(updates).length + effectiveClearKeys.length;
+      if (changedTotal > 0 || !sectionDirty) {
+        const next = await soclensApi.saveStructuredSettings(
+          data.target_profile,
+          updates,
+          effectiveClearKeys,
+        );
+        await applyFreshBootstrap(
+          next,
+          changedTotal > 0
+            ? `Saved ${changedTotal} updated setting(s) cleanly.`
+            : "Settings verified (no local overrides modified).",
+        );
+      }
+
+      if (sectionDirty && sectionActionsRef.current) {
+        const sectionOk = await sectionActionsRef.current.save();
+        if (!sectionOk) {
+          setSaveError("Could not save changes — review the highlighted errors above.");
+          return false;
+        }
+        changedTotal += 1;
+      }
+
+      flashSaved(
+        changedTotal > 0
+          ? `Saved ${changedTotal} change${changedTotal === 1 ? "" : "s"}`
+          : "All changes saved",
+      );
+      return true;
+    } catch (e) {
+      const msg = String(e);
+      setSaveError(msg);
+      reportStatus(msg);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [applyFreshBootstrap, clearKeys, data, draft, flashSaved, initialValues, isAdmin, sectionDirty]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        if (totalUnsavedCount > 0 && !saving) {
+          e.preventDefault();
+          void handleSaveStructured();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSaveStructured, saving, totalUnsavedCount]);
 
   if (!data) {
     return (
@@ -167,52 +273,13 @@ export function SettingsView({
     );
   }
 
-  async function applyFreshBootstrap(next: BootstrapState, message: string) {
-    if (onBootstrapUpdated) onBootstrapUpdated(next);
-    else await onSettingsUpdated();
-    await loadSettings(data?.target_profile);
-    await loadHealth();
-    reportStatus(message);
-  }
-
-  async function handleSaveStructured(): Promise<boolean> {
-    if (!data) return false;
-    setSaving(true);
-    try {
-      const { updates, effectiveClearKeys } = computeDirtySettingUpdates(
-        data.settings,
-        draft,
-        initialValues,
-        clearKeys,
-        { allowLocked: isAdmin },
-      );
-      const next = await soclensApi.saveStructuredSettings(
-        data.target_profile,
-        updates,
-        effectiveClearKeys,
-      );
-      const changedTotal = Object.keys(updates).length + effectiveClearKeys.length;
-      await applyFreshBootstrap(
-        next,
-        changedTotal > 0
-          ? `Saved ${changedTotal} updated setting(s) cleanly.`
-          : "Settings verified (no local overrides modified).",
-      );
-      return true;
-    } catch (e) {
-      reportStatus(String(e));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function handleToggleIntegrationEnabled(integrationId: string, enabled: boolean) {
     if (!data) return;
     const desc = INTEGRATION_CATALOG_BY_ID.get(integrationId);
     const enabledKey = desc?.enabledKey ?? `${integrationId}_enabled`;
     const label = desc?.label ?? integrationId;
     setSaving(true);
+    setSaveError(null);
     try {
       const next = await soclensApi.saveStructuredSettings(
         data.target_profile,
@@ -221,14 +288,15 @@ export function SettingsView({
       );
       setDraft((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
       setInitialValues((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
-      await applyFreshBootstrap(
-        next,
-        enabled
-          ? `Enabled ${label} (settings & AI tools active).`
-          : `Disabled ${label} (settings hidden & AI tools disabled).`,
-      );
+      const msg = enabled
+        ? `Enabled ${label} (settings & AI tools active).`
+        : `Disabled ${label} (settings hidden & AI tools disabled).`;
+      await applyFreshBootstrap(next, msg);
+      flashSaved(msg);
     } catch (e) {
-      reportStatus(String(e));
+      const msg = String(e);
+      setSaveError(msg);
+      reportStatus(msg);
     } finally {
       setSaving(false);
     }
@@ -237,12 +305,16 @@ export function SettingsView({
   function handleDiscardChanges() {
     setDraft({ ...initialValues });
     setClearKeys([]);
+    setSaveError(null);
+    if (sectionDirty && sectionActionsRef.current) {
+      sectionActionsRef.current.discard();
+    }
     reportStatus("Discarded unsaved edits.");
   }
 
   function requestNavigate(section: SettingsSectionId, integrationId: string | null = null) {
     if (section === selectedSection && integrationId === selectedIntegrationId) return;
-    if (dirtyCount > 0) {
+    if (totalUnsavedCount > 0) {
       setPendingNav({ section, integrationId });
       return;
     }
@@ -261,11 +333,16 @@ export function SettingsView({
       return;
     }
     setSaving(true);
+    setSaveError(null);
     try {
       const next = await soclensApi.saveStructuredSettings(data.target_profile, {}, catKeys);
-      await applyFreshBootstrap(next, `Reset ${catKeys.length} key(s) in ${categoryId}.`);
+      const msg = `Reset ${catKeys.length} key(s) in ${categoryId}.`;
+      await applyFreshBootstrap(next, msg);
+      flashSaved(msg);
     } catch (e) {
-      reportStatus(String(e));
+      const msg = String(e);
+      setSaveError(msg);
+      reportStatus(msg);
     } finally {
       setSaving(false);
     }
@@ -285,7 +362,9 @@ export function SettingsView({
       const next = await soclensApi.saveStructuredSettings(data.target_profile, {}, unlocked);
       await applyFreshBootstrap(next, `Cleared ${unlocked.length} local personal override(s).`);
     } catch (e) {
-      reportStatus(String(e));
+      const msg = String(e);
+      reportStatus(msg);
+      throw e;
     } finally {
       setSaving(false);
     }
@@ -308,6 +387,7 @@ export function SettingsView({
       }
     } catch (e) {
       reportStatus(`Re-hydrate failed: ${String(e)}`);
+      throw e;
     } finally {
       setRehydrating(false);
     }
@@ -323,6 +403,7 @@ export function SettingsView({
       reportStatus(`Activated profile '${name}'.`);
     } catch (e) {
       reportStatus(`Profile switch failed: ${String(e)}`);
+      throw e;
     }
   }
 
@@ -336,28 +417,34 @@ export function SettingsView({
       reportStatus("Imported encrypted settings store.");
     } catch (e) {
       reportStatus(`Import failed: ${String(e)}`);
+      throw e;
     }
   }
 
   const onChangeDraft = (k: string, v: string) => {
     setDraft((prev) => ({ ...prev, [k]: v }));
     setClearKeys((prev) => prev.filter((x) => x !== k));
+    setSaveError(null);
   };
 
   const onClearKey = (k: string) => {
     setDraft((prev) => ({ ...prev, [k]: "" }));
     setClearKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
+    setSaveError(null);
   };
 
   const activeNavMeta =
     [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS].find((n) => n.id === selectedSection) ??
     PERSONAL_NAV_ITEMS[0];
-  const isConfigFormSection =
-    selectedSection === "integrations" ||
+  const showKeyToggles =
+    Boolean(searchQuery.trim()) ||
+    selectedIntegrationId !== null ||
     selectedSection === "ai_policy" ||
+    selectedSection === "database" ||
     selectedSection === "network" ||
     selectedSection === "secret_manager" ||
-    selectedSection === "workflow";
+    selectedSection === "workflow" ||
+    selectedSection === "personal_vault";
   const isWide = WIDE_SECTIONS.has(selectedSection) && !selectedIntegrationId;
 
   return (
@@ -374,28 +461,37 @@ export function SettingsView({
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header/50 px-6 py-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-bright">
-              {searchQuery.trim() ? "Search Results" : activeNavMeta.label}
-            </h2>
-            {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
-              <Badge variant="cyan" className="text-[10px]">
-                Administration
-              </Badge>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-bright">
+                {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
+              </h2>
+              {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
+                <Badge variant="cyan" className="text-[10px]">
+                  Admin
+                </Badge>
+              )}
+            </div>
+            {!searchQuery.trim() && (
+              <p className="truncate text-[11px] text-muted-foreground">
+                {activeNavMeta.description}
+              </p>
             )}
           </div>
 
-          {(isConfigFormSection || Boolean(searchQuery.trim())) && (
+          {showKeyToggles && (
             <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setShowTechnicalKeys((p) => !p)}
-                aria-pressed={showTechnicalKeys}
-              >
-                {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
-              </Button>
+              {selectedSection !== "personal_vault" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setShowTechnicalKeys((p) => !p)}
+                  aria-pressed={showTechnicalKeys}
+                >
+                  {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -442,6 +538,7 @@ export function SettingsView({
               uiZoom={uiZoom}
               textScale={textScale}
               onRequestNavigate={requestNavigate}
+              onClearSearch={() => setSearchQuery("")}
               onToggleIntegrationEnabled={handleToggleIntegrationEnabled}
               onChangeDraft={onChangeDraft}
               onClearKey={onClearKey}
@@ -467,12 +564,17 @@ export function SettingsView({
                 void loadHealth();
                 reportStatus("Tested all connector health statuses.");
               }}
+              onSectionDirtyChange={handleSectionDirtyChange}
               onStatus={reportStatus}
             />
 
             <StickySaveBar
-              dirtyCount={dirtyCount}
+              dirtyCount={stickyDirtyCount}
               saving={saving}
+              error={saveError}
+              savedMessage={savedNotice}
+              wide={isWide}
+              onDismissError={() => setSaveError(null)}
               onDiscard={handleDiscardChanges}
               onSave={() => void handleSaveStructured()}
             />
@@ -504,7 +606,7 @@ export function SettingsView({
 
       <UnsavedChangesDialog
         open={pendingNav !== null}
-        dirtyCount={dirtyCount}
+        dirtyCount={totalUnsavedCount}
         onCancel={() => setPendingNav(null)}
         onDiscardAndContinue={() => {
           const target = pendingNav;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -22,6 +22,8 @@ import {
   TOOL_GROUP_LABELS,
 } from "../../lib/toolCatalog";
 import type { AIPolicyConfig, BootstrapState, ToolDefinition } from "../../types";
+import type { SectionSaveActions } from "../settings/PersonalIdentityVault";
+import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
 import { StickySaveBar } from "../settings/StickySaveBar";
 import { AllowlistedToolsAccordion, type ToolGroupBucket } from "./AllowlistedToolsAccordion";
 
@@ -29,8 +31,10 @@ export { READONLY_TOOL_GROUPS };
 
 interface AiPolicyPanelProps {
   bootstrap: BootstrapState;
+  coordinatedSave?: boolean;
   onBootstrapUpdated: (next: BootstrapState) => void;
   onOpenIntegrationsHub?: () => void;
+  onDirtyStateChange?: (dirty: boolean, actions: SectionSaveActions) => void;
   onStatus: (msg: string) => void;
 }
 
@@ -47,8 +51,10 @@ function normalizePolicy(p: AIPolicyConfig): AIPolicyConfig {
 
 export function AiPolicyPanel({
   bootstrap,
+  coordinatedSave = false,
   onBootstrapUpdated,
   onOpenIntegrationsHub,
+  onDirtyStateChange,
   onStatus,
 }: AiPolicyPanelProps) {
   const [draft, setDraft] = useState<AIPolicyConfig>(() => normalizePolicy(bootstrap.policy));
@@ -60,6 +66,8 @@ export function AiPolicyPanel({
   const [killConfirmTarget, setKillConfirmTarget] = useState<boolean | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const isAdmin = bootstrap.is_admin === true;
 
   useEffect(() => {
@@ -110,8 +118,10 @@ export function AiPolicyPanel({
     setDirty(true);
   }
 
-  async function handleSavePolicy() {
+  async function handleSavePolicy(): Promise<boolean> {
     setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
     try {
       const nextPolicy: AIPolicyConfig = {
         ...draft,
@@ -128,9 +138,15 @@ export function AiPolicyPanel({
       });
       onBootstrapUpdated(next);
       setDirty(false);
-      onStatus("AI Policy & Allowlisted Tools pushed to DB.");
+      const okMsg = "AI Policy & Allowlisted Tools pushed to DB.";
+      setSuccessMsg(okMsg);
+      onStatus(okMsg);
+      return true;
     } catch (err) {
-      onStatus(`Failed to save AI policy: ${String(err)}`);
+      const msg = `Failed to save AI policy: ${String(err)}`;
+      setErrorMsg(msg);
+      onStatus(msg);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -140,7 +156,22 @@ export function AiPolicyPanel({
     setDraft(normalizePolicy(bootstrap.policy));
     setTenantInput((bootstrap.policy.env_tenant_fields ?? []).join(", "));
     setDirty(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
   }
+
+  const actionsRef = useRef<SectionSaveActions>({
+    save: handleSavePolicy,
+    discard: handleDiscard,
+  });
+  actionsRef.current = { save: handleSavePolicy, discard: handleDiscard };
+
+  useEffect(() => {
+    onDirtyStateChange?.(dirty, {
+      save: () => actionsRef.current.save(),
+      discard: () => actionsRef.current.discard(),
+    });
+  }, [dirty, onDirtyStateChange]);
 
   return (
     <div className="space-y-4">
@@ -158,7 +189,7 @@ export function AiPolicyPanel({
             <Badge variant="cyan">
               {enabledCount} / {toolCatalog.length} Enabled
             </Badge>
-            {!dirty && (
+            {!coordinatedSave && !dirty && (
               <Button
                 type="button"
                 variant="ok"
@@ -171,6 +202,13 @@ export function AiPolicyPanel({
             )}
           </div>
         </div>
+
+        <SettingsFeedbackBanner
+          error={errorMsg}
+          success={coordinatedSave ? null : successMsg}
+          onDismissError={() => setErrorMsg(null)}
+          onDismissSuccess={() => setSuccessMsg(null)}
+        />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
@@ -305,13 +343,17 @@ export function AiPolicyPanel({
         }}
       />
 
-      <StickySaveBar
-        dirtyCount={dirty ? 1 : 0}
-        saving={saving}
-        label="Push AI Policy to DB"
-        onDiscard={handleDiscard}
-        onSave={() => void handleSavePolicy()}
-      />
+      {!coordinatedSave && (
+        <StickySaveBar
+          dirtyCount={dirty ? 1 : 0}
+          saving={saving}
+          error={errorMsg}
+          label="Push AI Policy to DB"
+          onDismissError={() => setErrorMsg(null)}
+          onDiscard={handleDiscard}
+          onSave={() => void handleSavePolicy()}
+        />
+      )}
 
       <Dialog
         open={killConfirmTarget !== null}

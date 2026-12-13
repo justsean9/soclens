@@ -34,7 +34,6 @@ import type {
   ViewId,
   WorkspaceSyncEvent,
 } from "./types";
-import { AdminView } from "./views/AdminView";
 import { ForensicLogsView } from "./views/ForensicLogsView";
 import { FreeChatView } from "./views/FreeChatView";
 import { KnowledgeView } from "./views/KnowledgeView";
@@ -46,11 +45,14 @@ const INITIAL_VIEW_IDS: readonly ViewId[] = [
   "free-chat",
   "queue-chat",
   "settings",
-  "admin",
   "logs",
   "knowledge",
   "tools",
 ];
+
+function isErrorBannerMessage(msg: string): boolean {
+  return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
+}
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
@@ -62,13 +64,24 @@ export function App() {
   const [activeView, setActiveView] = useState<ViewId>(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
+      if (v === "admin") {
+        return "settings";
+      }
       if (v && (INITIAL_VIEW_IDS as readonly string[]).includes(v)) {
         return v as ViewId;
       }
     }
     return "free-chat";
   });
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(() => {
+    if (typeof window !== "undefined") {
+      const v = new URLSearchParams(window.location.search).get("view");
+      if (v === "admin") {
+        return "ai_policy";
+      }
+    }
+    return undefined;
+  });
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
   const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
   const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);
@@ -494,15 +507,17 @@ export function App() {
     }
   }
 
-  async function handleSaveDesktopPrefs(prefs: AppPreferences) {
-    if (!bootstrap) return;
+  async function handleSaveDesktopPrefs(prefs: AppPreferences): Promise<boolean> {
+    if (!bootstrap) return false;
     try {
       const next = await soclensApi.saveSettings({
         settings: bootstrap.settings, policy: bootstrap.policy, preferences: prefs, branding: bootstrap.branding,
       });
       applyBootstrap(next);
+      return true;
     } catch (err) {
       setStatusBanner(`Failed to save preferences: ${String(err)}`);
+      return false;
     }
   }
 
@@ -815,7 +830,14 @@ export function App() {
       )}
 
       {statusBanner && (
-        <div className="flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground">
+        <div
+          role="status"
+          className={
+            isErrorBannerMessage(statusBanner)
+              ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
+              : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"
+          }
+        >
           <span>{statusBanner}</span>
           <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
         </div>
@@ -841,6 +863,8 @@ export function App() {
             chatSkills={chatSkills}
             activeRuns={activeRuns}
             availableTools={availableTools}
+            enabledIntegrations={bootstrap.enabled_integrations}
+            configuredSecrets={bootstrap.configured_secrets}
             syncRevision={syncRevision}
             toolConfigRevision={toolConfigRevision}
             pendingTileTarget={pendingTileTarget}
@@ -873,6 +897,8 @@ export function App() {
           <QueueCloseoutView
             items={bootstrap.queue_items}
             availableTools={availableTools}
+            enabledIntegrations={bootstrap.enabled_integrations}
+            configuredSecrets={bootstrap.configured_secrets}
             selectedAlert={selectedAlert}
             threads={alertThreads}
             activeThreadId={activeQueueThreadId}
@@ -969,26 +995,6 @@ export function App() {
             onSaveCustomProvider={queueActions.saveCustomProvider}
             onDeleteCustomProvider={queueActions.deleteCustomProvider}
             onStatus={setStatusBanner}
-            onNavigateAdmin={() => handleNavigate({ view: "admin" })}
-          />
-        )}
-
-        {activeView === "admin" && (
-          <AdminView
-            bootstrap={bootstrap}
-            activeThemeId={activeThemeId}
-            personas={personas}
-            providers={queueActions.providers}
-            onSelectTheme={(id: string) => void handleSelectTheme(id)}
-            onRefresh={async () => { await loadBootstrap(); }}
-            onBootstrapUpdated={applyBootstrap}
-            onRefreshPersonas={refreshPersonas}
-            onSaveCustomProvider={queueActions.saveCustomProvider}
-            onDeleteCustomProvider={queueActions.deleteCustomProvider}
-            onStatus={setStatusBanner}
-            onOpenIntegrationsHub={() =>
-              handleNavigate({ view: "settings", settingsSection: "integrations" })
-            }
           />
         )}
 

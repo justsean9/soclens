@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   Eye,
@@ -45,6 +47,8 @@ export interface CustomThemeBuilderProps {
   allThemes: ThemeDefinition[];
   activeThemeId: string;
   isAdmin: boolean;
+  collapsible?: boolean;
+  defaultExpanded?: boolean;
   onSavePersonal: (theme: ThemeDefinition, applyImmediately?: boolean) => Promise<void>;
   onDeletePersonal: (themeId: string) => Promise<void>;
   onSaveOrg?: (theme: ThemeDefinition, applyImmediately?: boolean) => Promise<void>;
@@ -77,6 +81,8 @@ export function CustomThemeBuilder({
   allThemes,
   activeThemeId,
   isAdmin,
+  collapsible = false,
+  defaultExpanded = true,
   onSavePersonal,
   onDeletePersonal,
   onSaveOrg,
@@ -84,6 +90,7 @@ export function CustomThemeBuilder({
   onPreview,
   onRevertPreview,
 }: CustomThemeBuilderProps) {
+  const [expanded, setExpanded] = useState(collapsible ? defaultExpanded : true);
   const existingIds = useMemo(() => new Set(allThemes.map((t) => t.id)), [allThemes]);
   const [draft, setDraft] = useState<ThemeDefinition>(() => {
     const active = allThemes.find((t) => t.id === activeThemeId) ?? allThemes[0];
@@ -225,7 +232,7 @@ export function CustomThemeBuilder({
 
   return (
     <Card className="space-y-4 p-4" data-testid="custom-theme-builder">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-3">
+      <div className={expanded ? "flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-3" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className="flex items-center gap-2">
           <Paintbrush className="h-4 w-4 text-accent-bright" />
           <div>
@@ -237,67 +244,87 @@ export function CustomThemeBuilder({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Select value="__clone__" onValueChange={handleStartClone}>
-            <SelectTrigger className="h-7 w-44 text-xs" aria-label="Clone Theme">
-              <SelectValue placeholder="Clone from theme..." />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__clone__" disabled>
-                Clone from theme...
-              </SelectItem>
-              {allThemes.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {customThemes.length > 0 && (
-            <Select value="__edit__" onValueChange={handleEditExisting}>
-              <SelectTrigger className="h-7 w-40 text-xs" aria-label="Edit Custom Theme">
-                <SelectValue placeholder="Edit saved..." />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__edit__" disabled>
-                  Edit saved...
-                </SelectItem>
-                {customThemes.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    [{t.scope === "org" ? "Org" : "Mine"}] {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-
-          <Button
-            type="button"
-            size="xs"
-            variant={isPreviewing ? "cyan" : "outline"}
-            onClick={handleTogglePreview}
-            data-testid="theme-live-preview-toggle"
-          >
-            <Eye className="mr-1 h-3 w-3" />
-            {isPreviewing ? "Previewing Live" : "Live Preview"}
-          </Button>
-          {isPreviewing && (
+          {collapsible && (
             <Button
               type="button"
               size="xs"
-              variant="ghost"
-              onClick={() => {
-                setIsPreviewing(false);
-                onRevertPreview();
-              }}
-              data-testid="theme-revert-preview"
+              variant="outline"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              data-testid="custom-theme-builder-toggle"
             >
-              <RotateCcw className="mr-1 h-3 w-3" />
-              Revert
+              {expanded ? <ChevronDown className="mr-1 h-3 w-3" /> : <ChevronRight className="mr-1 h-3 w-3" />}
+              {expanded ? "Hide Builder" : "Customize Theme"}
             </Button>
+          )}
+          {expanded && (
+            <>
+              <Select value="__clone__" onValueChange={handleStartClone}>
+                <SelectTrigger className="h-7 w-44 text-xs" aria-label="Clone Theme">
+                  <SelectValue placeholder="Clone from theme..." />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__clone__" disabled>
+                    Clone from theme...
+                  </SelectItem>
+                  {allThemes.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              {customThemes.length > 0 && (
+                <Select value="__edit__" onValueChange={handleEditExisting}>
+                  <SelectTrigger className="h-7 w-40 text-xs" aria-label="Edit Custom Theme">
+                    <SelectValue placeholder="Edit saved..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__edit__" disabled>
+                      Edit saved...
+                    </SelectItem>
+                    {customThemes.map((t) => (
+                      <SelectItem key={t.id} value={t.id}>
+                        [{t.scope === "org" ? "Org" : "Mine"}] {t.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              <Button
+                type="button"
+                size="xs"
+                variant={isPreviewing ? "cyan" : "outline"}
+                onClick={handleTogglePreview}
+                data-testid="theme-live-preview-toggle"
+              >
+                <Eye className="mr-1 h-3 w-3" />
+                {isPreviewing ? "Previewing Live" : "Live Preview"}
+              </Button>
+              {isPreviewing && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setIsPreviewing(false);
+                    onRevertPreview();
+                  }}
+                  data-testid="theme-revert-preview"
+                >
+                  <RotateCcw className="mr-1 h-3 w-3" />
+                  Revert
+                </Button>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {!expanded ? null : (
+        <>
 
       {/* Metadata + Structural Controls */}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
@@ -639,6 +666,8 @@ export function CustomThemeBuilder({
           </Button>
         </div>
       </div>
+        </>
+      )}
     </Card>
   );
 }

@@ -11,10 +11,12 @@ import {
   Palette,
   Search,
   Server,
+  Shield,
   Sliders,
   Sparkles,
   User,
   Users,
+  X,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { Badge } from "../../components/ui/badge";
@@ -25,31 +27,128 @@ import { cn } from "../../lib/utils";
 export interface SettingsNavItem {
   id: SettingsSectionId;
   label: string;
+  description: string;
   keywords: string;
   icon: ComponentType<{ className?: string }>;
   badge?: string;
 }
 
 export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
-  { id: "profile", label: "Profile & Identity", keywords: "analyst name timezone splunk owner", icon: User },
-  { id: "personal_vault", label: "Personal Credentials & Vault", keywords: "api token key vault passphrase pam", icon: KeyRound },
-  { id: "appearance", label: "Appearance & Display", keywords: "theme dark light zoom font scale", icon: Palette },
-  { id: "notifications", label: "Notifications & Chat", keywords: "tray alert thinking tools findings", icon: Bell },
-  { id: "workflow", label: "Workflow Defaults", keywords: "sigma expiry workspace defaults", icon: Sliders },
-  { id: "connected_services", label: "Connected Services", keywords: "org integrations status overrides", icon: Server },
-  { id: "profiles", label: "Profiles & Storage", keywords: "profile encryption import backup danger", icon: FolderCog },
+  {
+    id: "profile",
+    label: "Profile & Identity",
+    description: "Analyst ID, display name, timezone, and default alert assignees.",
+    keywords: "analyst name timezone splunk owner recorded future identity",
+    icon: User,
+  },
+  {
+    id: "personal_vault",
+    label: "Credentials & Vault",
+    description: "Personal API token overrides and local vault passphrase.",
+    keywords: "api token key vault passphrase pam credentials secret",
+    icon: KeyRound,
+  },
+  {
+    id: "appearance",
+    label: "Appearance & Display",
+    description: "Color themes, custom theme builder, UI zoom, and text scaling.",
+    keywords: "theme dark light zoom font scale custom builder os appearance",
+    icon: Palette,
+  },
+  {
+    id: "notifications",
+    label: "Notifications & Chat",
+    description: "System tray behavior, OS alerts, and AI chat trace defaults.",
+    keywords: "tray alert thinking tools findings notifications chat defaults",
+    icon: Bell,
+  },
+  {
+    id: "workflow",
+    label: "Workflow Defaults",
+    description: "Workspace behavior, Sigma defaults, and token expiry warnings.",
+    keywords: "sigma expiry workspace defaults workflow",
+    icon: Sliders,
+  },
+  {
+    id: "connected_services",
+    label: "Connected Services",
+    description: "Active organization integrations and unlocked personal overrides.",
+    keywords: "org integrations status overrides connected services",
+    icon: Server,
+  },
+  {
+    id: "profiles",
+    label: "Profiles & Storage",
+    description: "Configuration profiles, vault encryption status, and local resets.",
+    keywords: "profile encryption import backup danger zone storage reset",
+    icon: FolderCog,
+  },
 ];
 
 export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
-  { id: "integrations", label: "Integrations Hub", keywords: "connectors siem edr itsm osint splunk salesforce servicenow", icon: Blocks },
-  { id: "ai_policy", label: "AI Provider & Policy", keywords: "llm model openai anthropic gemini ollama tools kill switch", icon: Bot },
-  { id: "database", label: "Database & Storage", keywords: "postgres sqlite dsn pool", icon: Database },
-  { id: "network", label: "Network & PKI", keywords: "tls ssl ca bundle proxy certificates", icon: GlobeLock },
-  { id: "secret_manager", label: "Secret Manager (PAM)", keywords: "vault 1password bitwarden delinea akeyless mapping", icon: KeyRound },
-  { id: "admin_locks", label: "Admin-Locked Overrides", keywords: "db controlled locks rbac sources", icon: Lock },
-  { id: "branding", label: "Interface Branding", keywords: "title logo banner accent", icon: Sparkles },
-  { id: "personas", label: "Personas Studio", keywords: "prompts investigator hunter", icon: Users },
-  { id: "diagnostics", label: "Diagnostics & Doctor", keywords: "health status sync system", icon: Activity },
+  {
+    id: "integrations",
+    label: "Integrations Hub",
+    description: "Enable, configure, and test SIEM, EDR, Email, ITSM, and OSINT platforms.",
+    keywords: "connectors siem edr itsm osint splunk salesforce servicenow grafana webhooks",
+    icon: Blocks,
+  },
+  {
+    id: "ai_policy",
+    label: "AI Provider & Policy",
+    description: "LLM provider, model selection, tool allowlist, and emergency kill switch.",
+    keywords: "llm model openai anthropic gemini ollama copilot tools kill switch policy",
+    icon: Bot,
+  },
+  {
+    id: "personas",
+    label: "Personas Studio",
+    description: "Create and customize AI investigation personas and system prompts.",
+    keywords: "personas prompts investigator hunter system prompt",
+    icon: Users,
+  },
+  {
+    id: "database",
+    label: "Database & Storage",
+    description: "Switch between local SQLite and shared Team PostgreSQL.",
+    keywords: "postgres sqlite dsn pool database engine",
+    icon: Database,
+  },
+  {
+    id: "secret_manager",
+    label: "Secret Manager (PAM)",
+    description: "Connect HashiCorp Vault, 1Password, Bitwarden, Delinea, or Akeyless.",
+    keywords: "pam vault hashicorp 1password bitwarden delinea akeyless secret mapping",
+    icon: KeyRound,
+  },
+  {
+    id: "network",
+    label: "Network & PKI",
+    description: "TLS 1.2+ enforcement, custom PEM CA bundles, and outbound proxy settings.",
+    keywords: "tls ssl ca bundle proxy certificates network pki",
+    icon: GlobeLock,
+  },
+  {
+    id: "admin_locks",
+    label: "Admin Locks & Sources",
+    description: "DB-controlled locked org settings and pluggable custom alert sources.",
+    keywords: "db controlled locks rbac pluggable alert sources custom provider",
+    icon: Lock,
+  },
+  {
+    id: "branding",
+    label: "Interface Branding",
+    description: "Customize workspace title, logo monogram, and environment banner.",
+    keywords: "branding title logo monogram banner accent color",
+    icon: Sparkles,
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnostics & Doctor",
+    description: "Verify runtime posture, database health, and connector readiness.",
+    keywords: "diagnostics doctor health status sync system",
+    icon: Activity,
+  },
 ];
 
 interface SettingsSidebarProps {
@@ -76,6 +175,7 @@ export function SettingsSidebar({
   const matches = (item: SettingsNavItem) =>
     !q ||
     item.label.toLowerCase().includes(q) ||
+    item.description.toLowerCase().includes(q) ||
     item.keywords.includes(q) ||
     item.id.includes(q);
 
@@ -86,7 +186,7 @@ export function SettingsSidebar({
     const Icon = item.icon;
     const active = selectedSection === item.id;
     let badgeText: string | undefined;
-    if (item.id === "connected_services" && connectedOrgCount > 0) {
+    if ((item.id === "connected_services" || item.id === "integrations") && connectedOrgCount > 0) {
       badgeText = String(connectedOrgCount);
     } else if (item.id === "admin_locks" && dbManagedCount > 0) {
       badgeText = String(dbManagedCount);
@@ -111,7 +211,7 @@ export function SettingsSidebar({
           <span className="truncate">{item.label}</span>
         </span>
         {badgeText && (
-          <Badge variant="secondary" className="shrink-0 font-mono text-[9.5px] px-1.5 py-0">
+          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">
             {badgeText}
           </Badge>
         )}
@@ -122,7 +222,7 @@ export function SettingsSidebar({
   return (
     <aside
       aria-label="Settings Navigation"
-      className="flex w-56 shrink-0 flex-col gap-3 border-r border-border/60 bg-header/60 p-3"
+      className="flex w-60 shrink-0 flex-col gap-3 border-r border-border/60 bg-header/60 p-3"
     >
       <div className="relative">
         <Search
@@ -130,13 +230,29 @@ export function SettingsSidebar({
           aria-hidden="true"
         />
         <Input
-          type="search"
+          type="text"
           aria-label="Search settings"
-          className="h-8 pl-8 text-xs"
+          className={cn("h-8 pl-8 text-xs", searchQuery ? "pr-7" : "")}
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && searchQuery) {
+              e.stopPropagation();
+              onSearchChange("");
+            }
+          }}
           placeholder="Search settings..."
         />
+        {searchQuery && (
+          <button
+            type="button"
+            aria-label="Clear settings search"
+            onClick={() => onSearchChange("")}
+            className="absolute right-1.5 top-1.5 rounded p-0.5 text-dim hover:bg-hover hover:text-bright"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       <nav className="sl-scroll-thin flex-1 space-y-4 overflow-y-auto pr-0.5">
@@ -151,10 +267,17 @@ export function SettingsSidebar({
 
         {isAdmin && visibleAdmin.length > 0 && (
           <div className="space-y-0.5 border-t border-border/45 pt-3">
-            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
-              Administration
+            <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+              <Shield className="h-3 w-3 text-cyan-bright/80" aria-hidden="true" />
+              <span>Administration</span>
             </div>
             {visibleAdmin.map(renderItem)}
+          </div>
+        )}
+
+        {q && visiblePersonal.length === 0 && visibleAdmin.length === 0 && (
+          <div className="px-2 py-3 text-[11px] text-dim">
+            No matching navigation sections.
           </div>
         )}
       </nav>

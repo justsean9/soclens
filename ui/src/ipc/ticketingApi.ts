@@ -11,6 +11,8 @@ import type {
   SalesforceConnectionTestReport,
   SalesforceCreateCaseRequest,
   SalesforceCreatedRecord,
+  SalesforceEscalateAndCloseInput,
+  SalesforceEscalateAndCloseResult,
   SalesforceHydrationBundle,
   SalesforceInstanceInput,
   SalesforceInstanceSecretInput,
@@ -347,5 +349,32 @@ export const ticketingApi = {
       confirmed: args.confirmed,
       publishedConfirmed: args.publishedConfirmed,
     });
+  },
+
+  escalateToSalesforceAndCloseSource: async (
+    input: SalesforceEscalateAndCloseInput,
+  ): Promise<SalesforceEscalateAndCloseResult> => {
+    if (!hasTauri()) {
+      const noteBase = (input.ai_description || input.description || input.subject).trim();
+      const closingNote = `${noteBase} Escalated via SF Case 500000000000099AAA`;
+      return {
+        ok: true,
+        salesforce_ok: true,
+        case_id: "500000000000099AAA",
+        case_url: "soc-preview.lightning.force.example/lightning/r/Case/500000000000099AAA/view",
+        instance_id: input.instance_id || "primary",
+        closing_note: closingNote,
+        source_closed: input.close_source,
+        source_synced: input.close_source,
+        source_message: input.close_source
+          ? "Closed source alert (dev preview)."
+          : "Source alert left open (close_source=false).",
+        message: "Created Salesforce Case 500000000000099AAA (dev preview).",
+      };
+    }
+    return ipcInvoke<SalesforceEscalateAndCloseResult>(
+      "escalate_to_salesforce_and_close_source",
+      { input },
+    );
   },
 };

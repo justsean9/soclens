@@ -724,7 +724,6 @@ export type ViewId =
   | "queue-chat"
   | "tools"
   | "settings"
-  | "admin"
   | "logs"
   | "knowledge";
 
@@ -805,6 +804,8 @@ export interface FreeChatViewProps {
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
   availableTools?: ToolDefinition[];
+  enabledIntegrations?: string[];
+  configuredSecrets?: string[];
   syncRevision?: number;
   toolConfigRevision?: number;
   pendingTileTarget?: PendingTileTarget | null;
@@ -858,6 +859,8 @@ export interface QueueCloseoutViewProps {
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
   availableTools?: ToolDefinition[];
+  enabledIntegrations?: string[];
+  configuredSecrets?: string[];
   toolConfigRevision?: number;
   inlineError?: string | null;
   onSelectAlert: (alert: AlertQueueItem) => void;
@@ -955,7 +958,7 @@ export interface SettingsViewProps {
   onChangeUiZoom?: (zoom: number) => void;
   onChangeTextScale?: (scale: number) => void;
   onResetDisplayScale?: () => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
   onSettingsUpdated: () => Promise<void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onRefreshPersonas?: () => Promise<void>;
@@ -963,21 +966,6 @@ export interface SettingsViewProps {
   onDeleteCustomProvider?: (providerId: string) => Promise<boolean | void>;
   onToggleKillSwitch?: (engaged: boolean) => void;
   onStatus?: (msg: string) => void;
-  onNavigateAdmin?: () => void;
-}
-
-export interface AdminViewProps {
-  bootstrap: BootstrapState;
-  activeThemeId: string;
-  personas: Persona[];
-  providers?: ProviderDescriptor[];
-  onSelectTheme: (id: string) => void;
-  onRefresh: () => Promise<void>;
-  onBootstrapUpdated: (next: BootstrapState) => void;
-  onRefreshPersonas: () => Promise<void>;
-  onSaveCustomProvider?: (config: CustomProviderConfig) => Promise<ProviderDescriptor | null>;
-  onDeleteCustomProvider?: (providerId: string) => Promise<boolean | void>;
-  onStatus: (msg: string) => void;
 }
 
 export interface ForensicLogsViewProps {

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -17,53 +18,83 @@ import type {
   DatabaseConnectionTestResult,
   SanitizedSettingItem,
 } from "../../types";
+import type { SectionSaveActions } from "./PersonalIdentityVault";
+import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 
 interface DatabaseSettingsSectionProps {
   items: SanitizedSettingItem[];
-  draft: Record<string, string>;
+  draft?: Record<string, string>;
   targetProfile: string;
-  clearKeys: string[];
+  clearKeys?: string[];
+  showTechnicalKeys?: boolean;
   allowLocked?: boolean;
-  onChange: (key: string, value: string) => void;
-  onClearKey: (key: string) => void;
+  onChange?: (key: string, value: string) => void;
+  onClearKey?: (key: string) => void;
   onApplied: (next: BootstrapState, message: string) => Promise<void>;
+  onDirtyStateChange?: (dirty: boolean, actions: SectionSaveActions) => void;
   onStatus: (msg: string) => void;
 }
 
 export function DatabaseSettingsSection({
   items,
-  draft,
   targetProfile,
-  clearKeys,
+  showTechnicalKeys = false,
   allowLocked = false,
-  onChange,
-  onClearKey,
   onApplied,
+  onDirtyStateChange,
   onStatus,
 }: DatabaseSettingsSectionProps) {
+  const backendSpec = items.find((it) => it.key === "db_backend");
+  const dsnSpec = items.find((it) => it.key === "db_dsn");
+
+  const initBackend = (backendSpec?.value || "sqlite").trim().toLowerCase() || "sqlite";
+  const initDsn =
+    dsnSpec?.secret && dsnSpec?.value && isMaskedSecretPlaceholder(dsnSpec.value)
+      ? ""
+      : dsnSpec?.value ?? "";
+
+  const [backendDraft, setBackendDraft] = useState(initBackend);
+  const [dsnDraft, setDsnDraft] = useState(initDsn);
+  const [clearDsn, setClearDsn] = useState(false);
+
   const [showDsn, setShowDsn] = useState(false);
   const [testing, setTesting] = useState(false);
   const [applying, setApplying] = useState(false);
   const [testResult, setTestResult] = useState<DatabaseConnectionTestResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const backend = (draft.db_backend || "sqlite").trim().toLowerCase() || "sqlite";
-  const dsnVal = draft.db_dsn ?? "";
-  const backendSpec = items.find((it) => it.key === "db_backend");
-  const dsnSpec = items.find((it) => it.key === "db_dsn");
+  useEffect(() => {
+    setBackendDraft(initBackend);
+    setDsnDraft(initDsn);
+    setClearDsn(false);
+  }, [initBackend, initDsn]);
+
+  const backend = backendDraft.trim().toLowerCase() || "sqlite";
   const backendMeta = backendSpec ? describeSettingSource(backendSpec) : null;
   const dsnMeta = dsnSpec ? describeSettingSource(dsnSpec) : null;
   const backendLocked = Boolean(backendMeta?.isLocked && !allowLocked);
   const dsnLocked = Boolean(dsnMeta?.isLocked && !allowLocked);
-  const isMaskedPlaceholder = isMaskedSecretPlaceholder(dsnVal);
-  const dsnCleared = clearKeys.includes("db_dsn");
-  const hasStoredDsn = Boolean(dsnSpec?.configured && !dsnCleared);
+  const isMaskedPlaceholder = isMaskedSecretPlaceholder(dsnDraft);
+  const hasStoredDsn = Boolean(dsnSpec?.configured && !clearDsn);
+
+  const isDirty = backend !== initBackend || dsnDraft !== initDsn || clearDsn;
+
+  function handleDiscard() {
+    setBackendDraft(initBackend);
+    setDsnDraft(initDsn);
+    setClearDsn(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  }
 
   async function handleTestDb() {
     setTesting(true);
+    setErrorMsg(null);
     try {
       const argDsn =
-        backend === "postgres" && dsnVal.trim() && !isMaskedPlaceholder
-          ? dsnVal.trim()
+        backend === "postgres" && dsnDraft.trim() && !isMaskedPlaceholder
+          ? dsnDraft.trim()
           : undefined;
       const res = await soclensApi.testDatabaseConnection(argDsn, backend);
       setTestResult(res);
@@ -77,11 +108,13 @@ export function DatabaseSettingsSection({
     }
   }
 
-  async function handleSaveAndApplyDsn() {
+  async function handleSaveAndApplyDsn(): Promise<boolean> {
     setApplying(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
     try {
       let applyMsg = "Database configuration saved.";
-      const trimmedDsn = dsnVal.trim();
+      const trimmedDsn = dsnDraft.trim();
       const hasNewDsn = Boolean(trimmedDsn && !isMaskedPlaceholder);
 
       if (backend === "sqlite") {
@@ -94,14 +127,13 @@ export function DatabaseSettingsSection({
         throw new Error("PostgreSQL DSN is required when db_backend is postgres.");
       }
 
-      // Send ONLY database keys so we never clobber unrelated hydrated API keys
       const updates: Record<string, string> = { db_backend: backend };
       if (hasNewDsn) {
         updates.db_dsn = trimmedDsn;
       } else if (backend === "postgres" && (isMaskedPlaceholder || hasStoredDsn)) {
         updates.db_dsn = "********";
       }
-      const dbClearKeys = clearKeys.filter((k) => k === "db_backend" || k === "db_dsn");
+      const dbClearKeys = clearDsn ? ["db_dsn"] : [];
 
       const next = await soclensApi.saveStructuredSettings(
         targetProfile,
@@ -109,12 +141,31 @@ export function DatabaseSettingsSection({
         dbClearKeys,
       );
       await onApplied(next, applyMsg);
+      setSuccessMsg(applyMsg);
+      setClearDsn(false);
+      return true;
     } catch (err) {
-      onStatus(`Database save failed: ${String(err)}`);
+      const msg = `Database save failed: ${String(err)}`;
+      setErrorMsg(msg);
+      onStatus(msg);
+      return false;
     } finally {
       setApplying(false);
     }
   }
+
+  const actionsRef = useRef<SectionSaveActions>({
+    save: handleSaveAndApplyDsn,
+    discard: handleDiscard,
+  });
+  actionsRef.current = { save: handleSaveAndApplyDsn, discard: handleDiscard };
+
+  useEffect(() => {
+    onDirtyStateChange?.(isDirty, {
+      save: () => actionsRef.current.save(),
+      discard: () => actionsRef.current.discard(),
+    });
+  }, [isDirty, onDirtyStateChange]);
 
   return (
     <Card className="sl-card space-y-3 border-border/60 p-4">
@@ -125,20 +176,41 @@ export function DatabaseSettingsSection({
             Switch between local-first SQLite and shared Team PostgreSQL (LISTEN/NOTIFY real-time sync).
           </div>
         </div>
-        <Badge variant={backend === "postgres" ? "cyan" : "ok"}>
-          Dialect: {backend}
-        </Badge>
+        <div className="flex items-center gap-1.5">
+          {isDirty && (
+            <Badge variant="warn" className="text-[10px]">
+              Unsaved changes
+            </Badge>
+          )}
+          <Badge variant={backend === "postgres" ? "cyan" : "ok"}>
+            Dialect: {backend}
+          </Badge>
+        </div>
       </div>
+
+      <SettingsFeedbackBanner
+        error={errorMsg}
+        success={successMsg}
+        onDismissError={() => setErrorMsg(null)}
+        onDismissSuccess={() => setSuccessMsg(null)}
+      />
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="space-y-1">
           <label className="text-[11.5px] font-semibold text-bright">
-            Database Backend <span className="font-mono text-[10.5px] text-dim">(db_backend)</span>
+            Database Backend{" "}
+            {showTechnicalKeys && (
+              <span className="font-mono text-[10.5px] text-dim">(db_backend)</span>
+            )}
           </label>
           <Select
             value={backend === "postgres" ? "postgres" : "sqlite"}
             disabled={backendLocked}
-            onValueChange={(val) => onChange("db_backend", val)}
+            onValueChange={(val) => {
+              setBackendDraft(val);
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
           >
             <SelectTrigger>
               <SelectValue />
@@ -156,11 +228,19 @@ export function DatabaseSettingsSection({
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
             <label className="text-[11.5px] font-semibold text-bright">
-              PostgreSQL DSN <span className="font-mono text-[10.5px] text-dim">(db_dsn)</span>
+              PostgreSQL DSN{" "}
+              {showTechnicalKeys && (
+                <span className="font-mono text-[10.5px] text-dim">(db_dsn)</span>
+              )}
             </label>
             <div className="flex items-center gap-1">
-              {dsnMeta && dsnSpec?.configured && (
-                <Badge variant={dsnMeta.variant}>{dsnMeta.label}</Badge>
+              {clearDsn ? (
+                <Badge variant="destructive">WILL CLEAR</Badge>
+              ) : (
+                dsnMeta &&
+                dsnSpec?.configured && (
+                  <Badge variant={dsnMeta.variant}>{dsnMeta.label}</Badge>
+                )
               )}
               <Button
                 type="button"
@@ -170,12 +250,17 @@ export function DatabaseSettingsSection({
               >
                 {showDsn ? "Mask" : "Show"}
               </Button>
-              {!dsnLocked && (dsnSpec?.configured || dsnVal !== "") && (
+              {!dsnLocked && (dsnSpec?.configured || dsnDraft !== "") && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => onClearKey("db_dsn")}
+                  onClick={() => {
+                    setDsnDraft("");
+                    setClearDsn(true);
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
                 >
                   Clear
                 </Button>
@@ -185,9 +270,14 @@ export function DatabaseSettingsSection({
           <Input
             type={showDsn ? "text" : "password"}
             className="font-mono"
-            value={dsnVal}
+            value={dsnDraft}
             disabled={backend !== "postgres" || dsnLocked}
-            onChange={(e) => onChange("db_dsn", e.target.value)}
+            onChange={(e) => {
+              setDsnDraft(e.target.value);
+              setClearDsn(false);
+              setErrorMsg(null);
+              setSuccessMsg(null);
+            }}
             placeholder={
               hasStoredDsn
                 ? "Configured (unchanged) — enter new postgres:// DSN to update"
@@ -214,6 +304,18 @@ export function DatabaseSettingsSection({
       )}
 
       <div className="flex flex-wrap justify-end gap-2 pt-1">
+        {isDirty && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={applying}
+            onClick={handleDiscard}
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            Discard
+          </Button>
+        )}
         <Button
           type="button"
           variant="outline"

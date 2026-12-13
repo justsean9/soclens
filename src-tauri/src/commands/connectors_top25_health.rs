@@ -226,21 +226,36 @@ pub async fn append_top25_health_cards(
 
     let sl = build_slack_connector(s, sec);
     let (sl_b, sl_w) = (sl.config.has_bot_token(), sl.config.has_webhook());
-    let sl_dt = if sl_b {
-        sl.config.api_base_url.clone()
-    } else {
-        "Incoming webhook configured".into()
+    let sl_mode = sl.config.effective_delivery_mode();
+    let sl_dt = match sl_mode {
+        soclens_connectors::slack::SlackDeliveryMode::BotApi if sl_b => {
+            sl.config.api_base_url.clone()
+        }
+        _ if sl_w => "Incoming Webhook configured".into(),
+        _ if sl_b => sl.config.api_base_url.clone(),
+        _ => "Not configured".into(),
     };
     ctx.eval(
         ("slack", "Slack", "slack_enabled"),
         sl_b || sl_w,
         sl_dt,
-        &["slack_bot_token", "slack_webhook_url"],
+        &["slack_webhook_url", "slack_bot_token"],
         async {
-            if sl_b {
-                sl.check_connection().await
+            if sl_mode == soclens_connectors::slack::SlackDeliveryMode::BotApi && sl_b {
+                let mut msg = sl.check_connection().await?;
+                if sl_w {
+                    msg.push_str(" (Incoming Webhook fallback ready)");
+                }
+                Ok(msg)
+            } else if sl_w {
+                let msg = if sl_b {
+                    "Slack Incoming Webhook configured (Bot API alternative ready)"
+                } else {
+                    "Slack Incoming Webhook configured (one-way outbound)"
+                };
+                Ok(msg.into())
             } else {
-                Ok("Slack webhook configured (write-only)".into())
+                sl.check_connection().await
             }
         },
     )

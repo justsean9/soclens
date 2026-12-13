@@ -2,8 +2,9 @@ use super::build_alert_blocks;
 use super::models::{
     jstr, parse_channel, parse_message, parse_slack_envelope, parse_user,
     sanitize_slack_channel_name, sanitize_slack_emoji, validate_slack_id, validate_slack_ts,
-    SlackAlertEscalationRequest, SlackAuthInfo, SlackChannel, SlackConfig, SlackField,
-    SlackMessage, SlackPostedMessage, SlackUser, SlackWarRoomRequest, SlackWarRoomResult,
+    SlackAlertEscalationRequest, SlackAuthInfo, SlackChannel, SlackConfig, SlackDeliveryMode,
+    SlackField, SlackMessage, SlackPostedMessage, SlackUser, SlackWarRoomRequest,
+    SlackWarRoomResult,
 };
 use crate::email_util::redact_json_value;
 use crate::tenable::scrub_secrets_err;
@@ -322,7 +323,15 @@ impl SlackConnector {
             ));
         }
         let (fallback_text, blocks) = build_alert_blocks(req);
-        if !self.config.has_bot_token() && self.config.has_webhook() {
+        let has_explicit_channel = req
+            .channel_id
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+        if (!has_explicit_channel
+            && self.config.effective_delivery_mode() == SlackDeliveryMode::IncomingWebhook
+            && self.config.has_webhook())
+            || (!self.config.has_bot_token() && self.config.has_webhook())
+        {
             return self
                 .post_webhook_message_with(tx, &fallback_text, Some(blocks))
                 .await;

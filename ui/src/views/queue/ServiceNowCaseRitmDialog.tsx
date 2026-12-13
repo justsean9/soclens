@@ -49,6 +49,7 @@ export interface ServiceNowCaseRitmDialogProps {
   closeoutNote?: string;
   defaultTable?: ServiceNowRecordTable;
   defaultCloseSource?: boolean;
+  embedded?: boolean;
   onOpenChange: (open: boolean) => void;
   onAppendNote?: (line: string) => void;
   onEscalated?: (summary: string) => void;
@@ -62,6 +63,7 @@ export function ServiceNowCaseRitmDialog({
   closeoutNote,
   defaultTable = "sn_customerservice_case",
   defaultCloseSource = false,
+  embedded = false,
   onOpenChange,
   onAppendNote,
   onEscalated,
@@ -315,20 +317,9 @@ export function ServiceNowCaseRitmDialog({
     setTimeout(() => setCopiedTicket(false), 1400);
   }
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col overflow-hidden p-4 sm:p-5">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Ticket className="h-4 w-4 text-ok-bright" />
-            <span>ServiceNow Escalation &amp; Source Closeout</span>
-          </DialogTitle>
-          <DialogDescription>
-            Create a ServiceNow CSM Case, RITM, ITSM Incident, or SecOps SIR for {alert.external_id} with live instance hydration.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="sl-scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+  const innerContent = (
+    <>
+      <div className="sl-scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           <div role="tablist" aria-label="ServiceNow Record Type" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             {SERVICENOW_TABLE_TABS.map((tab) => {
               const active = table === tab.table;
@@ -473,6 +464,24 @@ export function ServiceNowCaseRitmDialog({
                 : `Create ${tabSpec.submitNoun}`}
           </Button>
         </DialogFooter>
+    </>
+  );
+
+  if (embedded) return innerContent;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col overflow-hidden p-4 sm:p-5">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Ticket className="h-4 w-4 text-ok-bright" />
+            <span>ServiceNow Escalation &amp; Source Closeout</span>
+          </DialogTitle>
+          <DialogDescription>
+            Create a ServiceNow CSM Case, RITM, ITSM Incident, or SecOps SIR for {alert.external_id} with live instance hydration.
+          </DialogDescription>
+        </DialogHeader>
+        {innerContent}
       </DialogContent>
     </Dialog>
   );

@@ -1,4 +1,4 @@
-import { ShieldCheck } from "lucide-react";
+import { Lock, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Card } from "../../components/ui/card";
 import type { SettingsSectionId } from "../../lib/navigation";
@@ -24,16 +24,37 @@ import { PluggableSourcesSection } from "../admin/PluggableSourcesSection";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
-import { ALL_INTEGRATION_IDS, resolveEnabledIntegrations } from "./integrationCatalog";
+import { resolveEnabledIntegrations } from "./integrationCatalog";
 import { IntegrationsHub } from "./IntegrationsHub";
 import { PamSecretManagerSection } from "./PamSecretManagerSection";
-import { PersonalVaultPanel, ProfileIdentityPanel } from "./PersonalIdentityVault";
+import {
+  PersonalVaultPanel,
+  ProfileIdentityPanel,
+  type SectionSaveActions,
+} from "./PersonalIdentityVault";
 import {
   ConnectedServicesSummary,
   NotificationsChatPanel,
   ProfilesStoragePanel,
 } from "./PersonalWorkspaceSections";
 import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
+import { SettingsSearchResults } from "./SettingsSearchResults";
+
+function AdminAccessRequiredCard() {
+  return (
+    <Card
+      className="mx-auto max-w-md space-y-2 border-border/60 bg-card p-6 text-center"
+      data-testid="settings-admin-denied"
+    >
+      <Lock className="mx-auto h-5 w-5 text-warn-bright" aria-hidden="true" />
+      <h3 className="text-sm font-bold text-bright">Administrator Privileges Required</h3>
+      <p className="text-xs text-muted-foreground">
+        Organization governance, AI policy, and connector administration are restricted to SOC
+        administrators.
+      </p>
+    </Card>
+  );
+}
 
 interface SettingsSectionRouterProps {
   data: StructuredSettingsPayload;
@@ -61,6 +82,7 @@ interface SettingsSectionRouterProps {
   uiZoom?: number;
   textScale?: number;
   onRequestNavigate: (section: SettingsSectionId, integrationId?: string | null) => void;
+  onClearSearch: () => void;
   onToggleIntegrationEnabled?: (integrationId: string, enabled: boolean) => Promise<void>;
   onChangeDraft: (key: string, value: string) => void;
   onClearKey: (key: string) => void;
@@ -72,7 +94,7 @@ interface SettingsSectionRouterProps {
   onChangeUiZoom?: (zoom: number) => void;
   onChangeTextScale?: (scale: number) => void;
   onResetDisplayScale?: () => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;
   onRefreshPersonas?: () => Promise<void>;
@@ -83,6 +105,7 @@ interface SettingsSectionRouterProps {
   onImportPath: (path: string) => Promise<void>;
   onOpenPamModal: () => void;
   onTestHealth: () => void;
+  onSectionDirtyChange?: (dirty: boolean, actions: SectionSaveActions) => void;
   onStatus: (msg: string) => void;
 }
 
@@ -112,6 +135,7 @@ export function SettingsSectionRouter({
   uiZoom,
   textScale,
   onRequestNavigate,
+  onClearSearch,
   onToggleIntegrationEnabled,
   onChangeDraft,
   onClearKey,
@@ -134,6 +158,7 @@ export function SettingsSectionRouter({
   onImportPath,
   onOpenPamModal,
   onTestHealth,
+  onSectionDirtyChange,
   onStatus,
 }: SettingsSectionRouterProps) {
   const effectiveSearch = searchQuery.trim();
@@ -143,44 +168,38 @@ export function SettingsSectionRouter({
   };
 
   if (effectiveSearch) {
-    const visibleSearchSettings = {
-      ...data,
-      settings: data.settings.filter((s) => {
-        if (!isAdmin && (s.privileged || s.scope === "admin")) return false;
-        if (ALL_INTEGRATION_IDS.has(s.category) && !enabledIntegrations.has(s.category)) return false;
-        return true;
-      }),
-    };
     return (
-      <SettingsCategoryPanel
-        data={visibleSearchSettings}
-        selectedCat="workspace"
-        searchQuery={effectiveSearch}
+      <SettingsSearchResults
+        query={effectiveSearch}
+        data={data}
+        isAdmin={isAdmin}
         draft={draft}
         clearKeys={clearKeys}
         showSecrets={showSecrets}
         showTechnicalKeys={showTechnicalKeys}
-        hideInlineActions
         saving={saving}
-        allowLocked={isAdmin}
         healthCards={healthCards}
         healthLoading={healthLoading}
-        onTestHealth={onTestHealth}
         activeThemeId={activeThemeId}
         preferences={preferences}
         policy={policy}
         branding={branding}
         settings={settings}
+        onClearSearch={onClearSearch}
+        onNavigate={(section, integrationId) => {
+          onClearSearch();
+          onRequestNavigate(section, integrationId ?? null);
+        }}
+        onTestHealth={onTestHealth}
         onChangeDraft={onChangeDraft}
         onClearKey={onClearKey}
         onSaveStructured={saveNoReturn}
-        onResetCategory={() => onResetCategory("workspace")}
+        onResetCategory={onResetCategory}
         onAppliedBootstrap={onAppliedBootstrap}
         onSelectTheme={onSelectTheme}
         onSaveDesktopPrefs={onSaveDesktopPrefs}
         onBootstrapUpdated={onBootstrapUpdated}
         onSettingsUpdated={onSettingsUpdated}
-        onNavigateNetworkPki={isAdmin ? () => onRequestNavigate("network") : undefined}
         onStatus={onStatus}
       />
     );
@@ -200,6 +219,7 @@ export function SettingsSectionRouter({
           onChangeDraft={onChangeDraft}
           onSaveDesktopPrefs={onSaveDesktopPrefs}
           onAppliedBootstrap={onAppliedBootstrap}
+          onDirtyStateChange={onSectionDirtyChange}
           onStatus={onStatus}
         />
       );
@@ -213,6 +233,7 @@ export function SettingsSectionRouter({
           settingItems={data.settings}
           userCredentials={data.user_credentials ?? []}
           enabledIntegrations={enabledIntegrations}
+          showSecrets={showSecrets}
           onBootstrapUpdated={onBootstrapUpdated}
           onSettingsUpdated={onSettingsUpdated}
           onOpenPamModal={onOpenPamModal}
@@ -334,7 +355,9 @@ export function SettingsSectionRouter({
           onNavigateNetworkPki={() => onRequestNavigate("network")}
           onStatus={onStatus}
         />
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "ai_policy":
       return isAdmin ? (
         <div className="space-y-4">
@@ -342,6 +365,7 @@ export function SettingsSectionRouter({
             items={data.settings.filter((s) => s.category === "ai")}
             draft={draft}
             showSecrets={showSecrets}
+            showTechnicalKeys={showTechnicalKeys}
             allowLocked={isAdmin}
             onChange={onChangeDraft}
             onClearKey={onClearKey}
@@ -350,13 +374,17 @@ export function SettingsSectionRouter({
           {bootstrap && onBootstrapUpdated && (
             <AiPolicyPanel
               bootstrap={bootstrap}
+              coordinatedSave
               onBootstrapUpdated={onBootstrapUpdated}
               onOpenIntegrationsHub={() => onRequestNavigate("integrations", null)}
+              onDirtyStateChange={onSectionDirtyChange}
               onStatus={onStatus}
             />
           )}
         </div>
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "database":
       return isAdmin ? (
         <DatabaseSettingsSection
@@ -364,13 +392,17 @@ export function SettingsSectionRouter({
           draft={draft}
           targetProfile={data.target_profile}
           clearKeys={clearKeys}
+          showTechnicalKeys={showTechnicalKeys}
           allowLocked={isAdmin}
           onChange={onChangeDraft}
           onClearKey={onClearKey}
           onApplied={onAppliedBootstrap}
+          onDirtyStateChange={onSectionDirtyChange}
           onStatus={onStatus}
         />
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "network":
       return isAdmin ? (
         <div className="space-y-4">
@@ -415,7 +447,9 @@ export function SettingsSectionRouter({
             onStatus={onStatus}
           />
         </div>
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "secret_manager":
       return isAdmin ? (
         <PamSecretManagerSection
@@ -429,7 +463,9 @@ export function SettingsSectionRouter({
           onClearKey={onClearKey}
           onOpenPamModal={onOpenPamModal}
         />
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "admin_locks":
       return isAdmin ? (
         <div className="space-y-4">
@@ -451,27 +487,37 @@ export function SettingsSectionRouter({
             onStatus={onStatus}
           />
         </div>
-      ) : null;
+      ) : (
+        <AdminAccessRequiredCard />
+      );
     case "branding":
-      return isAdmin && bootstrap && onBootstrapUpdated ? (
+      return !isAdmin ? (
+        <AdminAccessRequiredCard />
+      ) : bootstrap && onBootstrapUpdated ? (
         <AdminBrandingPanel
           bootstrap={bootstrap}
           activeThemeId={activeThemeId}
           onSelectTheme={onSelectTheme}
           onBootstrapUpdated={onBootstrapUpdated}
+          onDirtyStateChange={onSectionDirtyChange}
           onStatus={onStatus}
         />
       ) : null;
     case "personas":
-      return isAdmin && onRefreshPersonas ? (
+      return !isAdmin ? (
+        <AdminAccessRequiredCard />
+      ) : onRefreshPersonas ? (
         <PersonasPanel
           personas={personas}
           onRefreshPersonas={onRefreshPersonas}
+          onDirtyStateChange={onSectionDirtyChange}
           onStatus={onStatus}
         />
       ) : null;
     case "diagnostics":
-      return isAdmin && bootstrap ? (
+      return !isAdmin ? (
+        <AdminAccessRequiredCard />
+      ) : bootstrap ? (
         <AdminDiagnosticsPanel
           bootstrap={bootstrap}
           onRefresh={onSettingsUpdated}

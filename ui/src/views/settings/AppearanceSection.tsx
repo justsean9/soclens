@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -27,33 +28,34 @@ interface AppearanceSectionProps {
   activeThemeId: string;
   isAdmin?: boolean;
   themeControls?: CustomThemeControls;
-  preferences: AppPreferences;
+  preferences?: AppPreferences;
   uiZoom?: number;
   textScale?: number;
   onSelectTheme: (id: string) => void;
   onChangeUiZoom?: (zoom: number) => void;
   onChangeTextScale?: (scale: number) => void;
   onResetDisplayScale?: () => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs?: (prefs: AppPreferences) => Promise<boolean | void>;
 }
 
 export function AppearanceSection({
   activeThemeId,
   isAdmin = false,
   themeControls,
-  preferences,
   uiZoom = DEFAULT_UI_ZOOM,
   textScale = DEFAULT_TEXT_SCALE,
   onSelectTheme,
   onChangeUiZoom,
   onChangeTextScale,
   onResetDisplayScale,
-  onSaveDesktopPrefs,
 }: AppearanceSectionProps) {
+  const [themeFilter, setThemeFilter] = useState<"all" | "dark" | "light">("all");
   const activeTheme = getThemeById(activeThemeId);
   const themes = themeControls?.allThemes ?? getAllThemeDefinitions();
   const darkThemes = themes.filter((t) => t.mode === "dark");
   const lightThemes = themes.filter((t) => t.mode === "light");
+  const filteredThemes =
+    themeFilter === "all" ? themes : themes.filter((t) => t.mode === themeFilter);
 
   return (
     <div className="space-y-3">
@@ -64,28 +66,40 @@ export function AppearanceSection({
               UI Color Theme ({themes.length} Themes)
             </strong>
             <div className="text-[11px] text-muted-foreground">
-              Dark, High-Contrast, Light, CRT, Pip-Boy, and Windows 98 Classic themes apply live across all 6 views.
+              Dark, High-Contrast, Light, CRT, Pip-Boy, and Windows 98 Classic themes apply live across all views.
             </div>
           </div>
-          <Badge variant="cyan">{activeTheme.mode.toUpperCase()} • {activeTheme.name}</Badge>
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1" role="group" aria-label="Filter themes by mode">
+              {(
+                [
+                  ["all", `All (${themes.length})`],
+                  ["dark", `Dark (${darkThemes.length})`],
+                  ["light", `Light (${lightThemes.length})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={themeFilter === id}
+                  onClick={() => setThemeFilter(id)}
+                  className={cn(
+                    "rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                    themeFilter === id
+                      ? "border-accent-brand bg-accent-active text-bright"
+                      : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <Badge variant="cyan">{activeTheme.mode.toUpperCase()} • {activeTheme.name}</Badge>
+          </div>
         </div>
 
-        <Select value={activeThemeId} onValueChange={onSelectTheme}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {themes.map((t) => (
-              <SelectItem key={t.id} value={t.id}>
-                {t.name} ({t.scope !== "builtin" ? `${t.scope} · ` : ""}
-                {t.mode}) — {t.description}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-3 lg:grid-cols-4">
-          {themes.map((t) => {
+        <div className="sl-scroll-thin grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-3 lg:grid-cols-4">
+          {filteredThemes.map((t) => {
             const selected = t.id === activeThemeId;
             return (
               <button
@@ -264,67 +278,6 @@ export function AppearanceSection({
         </div>
       </Card>
 
-      <Card className="sl-card space-y-2.5 p-4">
-        <strong className="text-xs text-bright">Desktop Tray, Notifications &amp; Chat Defaults</strong>
-
-        <label className="flex cursor-pointer items-center justify-between text-xs">
-          <span>Minimize to System Tray when closing window (native desktop mode)</span>
-          <Switch
-            checked={preferences.minimize_to_tray && !preferences.quit_on_close}
-            onCheckedChange={(checked) =>
-              void onSaveDesktopPrefs({
-                ...preferences,
-                minimize_to_tray: checked,
-                quit_on_close: !checked,
-              })
-            }
-          />
-        </label>
-
-        <label className="flex cursor-pointer items-center justify-between text-xs">
-          <span>Show native OS notifications on Queue Sync</span>
-          <Switch
-            checked={preferences.desktop_notifications}
-            onCheckedChange={(checked) =>
-              void onSaveDesktopPrefs({
-                ...preferences,
-                desktop_notifications: checked,
-              })
-            }
-          />
-        </label>
-
-        <label className="flex cursor-pointer items-center justify-between text-xs">
-          <span>Show AI Thinking Steps by default</span>
-          <Switch
-            checked={preferences.show_thinking}
-            onCheckedChange={(checked) =>
-              void onSaveDesktopPrefs({ ...preferences, show_thinking: checked })
-            }
-          />
-        </label>
-
-        <label className="flex cursor-pointer items-center justify-between text-xs">
-          <span>Show AI Tool Traces by default</span>
-          <Switch
-            checked={preferences.show_tools}
-            onCheckedChange={(checked) =>
-              void onSaveDesktopPrefs({ ...preferences, show_tools: checked })
-            }
-          />
-        </label>
-
-        <label className="flex cursor-pointer items-center justify-between text-xs">
-          <span>Show Matched Findings badges by default</span>
-          <Switch
-            checked={preferences.show_matched_findings}
-            onCheckedChange={(checked) =>
-              void onSaveDesktopPrefs({ ...preferences, show_matched_findings: checked })
-            }
-          />
-        </label>
-      </Card>
-
       {themeControls && (
         <>
           <Card className="sl-card space-y-3 p-4" data-testid="os-appearance-sync-card">
@@ -405,6 +358,8 @@ export function AppearanceSection({
             allThemes={themes}
             activeThemeId={activeThemeId}
             isAdmin={isAdmin}
+            collapsible
+            defaultExpanded={false}
             onSavePersonal={themeControls.onSavePersonal}
             onDeletePersonal={themeControls.onDeletePersonal}
             onSaveOrg={themeControls.onSaveOrg}

@@ -404,8 +404,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
-    await user.click(screen.getByText("User Settings"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+3)"));
 
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
@@ -441,13 +441,13 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     });
   });
 
-  it("loads, pushes, toggles lock, and deletes real PostgreSQL admin_controlled_settings rows in Admin", async () => {
+  it("loads, pushes, toggles lock, and deletes real PostgreSQL admin_controlled_settings rows in Settings", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText("Admin")).toBeTruthy());
-    await user.click(screen.getByText("Admin"));
-    await user.click(screen.getByRole("tab", { name: "Admin Locks & Sources" }));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     await waitFor(() => {
       expect(screen.getByText(/DB-Controlled Organization Settings/i)).toBeTruthy();
@@ -525,8 +525,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText("User Settings")).toBeTruthy());
-    await user.click(screen.getByText("User Settings"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+3)"));
 
     // 1. Settings lands on Profile & Identity: hydrates dropdown from list_splunk_es_users(false)
     const ownerSelect = (await screen.findByLabelText(

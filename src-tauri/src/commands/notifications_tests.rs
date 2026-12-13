@@ -826,3 +826,89 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
         assert!(!entry.detail.contains('\r') && !entry.detail.contains('\n'));
     }
 }
+
+#[tokio::test]
+async fn slack_delivery_mode_defaults_to_webhook_and_supports_bot_alternative() {
+    let (_dir, st) = setup_notif_state("slack_modes").await;
+    let bot_tok = format!(
+        "{}-111111111111-222222222222-modealt01",
+        concat!("xox", "b")
+    );
+    st.secrets
+        .lock()
+        .unwrap()
+        .insert("slack_bot_token".into(), bot_tok);
+    st.settings.lock().unwrap().custom_fields.insert(
+        "slack_default_escalation_channel_id".into(),
+        "C01SOCALERT".into(),
+    );
+
+    // 1. Even when BOTH webhook and bot token are configured, default slack_delivery_mode is incoming_webhook.
+    let listed_wh = list_notification_targets_inner(&st).await.unwrap();
+    let sl_wh = listed_wh
+        .targets
+        .iter()
+        .find(|t| t.platform == "slack" && t.id == "default")
+        .expect("default slack target");
+    assert_eq!(sl_wh.delivery_mode, "incoming_webhook");
+    assert!(sl_wh.has_webhook);
+    assert!(sl_wh.has_bot_token);
+
+    let mock = MockJsonTransport::new();
+    mock.enqueue(
+        RequestMatcher::new(HttpMethod::Post, "hooks.slack.example.com"),
+        MockResponse::Status(200, "ok".into()),
+    );
+    let wh_res = send_slack_notification_with_transport(
+        &st,
+        SlackNotificationRequest {
+            prefer_webhook: false,
+            title: "Webhook Default Test".into(),
+            summary: "Should use webhook when slack_delivery_mode=incoming_webhook".into(),
+            ..Default::default()
+        },
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap();
+    assert!(wh_res.ok);
+    assert_eq!(wh_res.delivery_mode, "incoming_webhook");
+
+    // 2. Switching slack_delivery_mode to bot_api updates target summary and uses chat.postMessage.
+    st.settings
+        .lock()
+        .unwrap()
+        .custom_fields
+        .insert("slack_delivery_mode".into(), "bot_api".into());
+    let listed_bot = list_notification_targets_inner(&st).await.unwrap();
+    let sl_bot = listed_bot
+        .targets
+        .iter()
+        .find(|t| t.platform == "slack" && t.id == "default")
+        .expect("default slack target");
+    assert_eq!(sl_bot.delivery_mode, "bot_api");
+
+    mock.enqueue(
+        RequestMatcher::new(HttpMethod::Post, "chat.postMessage"),
+        MockResponse::json(
+            200,
+            serde_json::json!({"ok": true, "channel": "C01SOCALERT", "ts": "1733500000.000200"}),
+        ),
+    );
+    let bot_res = send_slack_notification_with_transport(
+        &st,
+        SlackNotificationRequest {
+            prefer_webhook: false,
+            title: "Bot Alt Test".into(),
+            summary: "Should use bot_api when slack_delivery_mode=bot_api".into(),
+            ..Default::default()
+        },
+        Some(true),
+        Some(&mock),
+    )
+    .await
+    .unwrap();
+    assert!(bot_res.ok);
+    assert_eq!(bot_res.delivery_mode, "bot_api");
+}

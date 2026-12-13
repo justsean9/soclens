@@ -63,12 +63,7 @@ export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
       }
       if (e.altKey && VIEW_SHORTCUT_KEYS[e.key]) {
         e.preventDefault();
-        const nextView = VIEW_SHORTCUT_KEYS[e.key];
-        if (nextView === "admin" && !cur.isAdminRef.current) {
-          cur.onSelectView("settings");
-          return;
-        }
-        cur.onSelectView(nextView);
+        cur.onSelectView(VIEW_SHORTCUT_KEYS[e.key]);
       }
     }
     window.addEventListener("keydown", onKeyDown);

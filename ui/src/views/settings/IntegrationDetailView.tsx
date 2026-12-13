@@ -24,6 +24,8 @@ import {
 import { NotificationTargetsTestBar } from "./NotificationTargetsTestBar";
 import { SalesforceInstancesEditor } from "./SalesforceInstancesEditor";
 import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
+import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
+import { SlackSettingsSection } from "./SlackSettingsSection";
 import { WebhookTargetsAndRulesEditor } from "./WebhookTargetsAndRulesEditor";
 
 interface IntegrationDetailViewProps {
@@ -53,7 +55,7 @@ interface IntegrationDetailViewProps {
   onResetCategory: (categoryId: string) => Promise<void>;
   onAppliedBootstrap: (next: BootstrapState, message: string) => Promise<void>;
   onSelectTheme: (id: string) => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<void>;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
   onBootstrapUpdated?: (next: BootstrapState) => void;
   onSettingsUpdated: () => Promise<void>;
   onNavigateNetworkPki: () => void;
@@ -94,6 +96,7 @@ export function IntegrationDetailView({
   onStatus,
 }: IntegrationDetailViewProps) {
   const [savingTools, setSavingTools] = useState(false);
+  const [toolError, setToolError] = useState<string | null>(null);
 
   const title = summary?.descriptor.label ?? integrationId;
   const enabled = summary?.enabled ?? false;
@@ -104,6 +107,7 @@ export function IntegrationDetailView({
   async function handleToggleTool(toolName: string, nextEnabled: boolean) {
     if (!bootstrap || !onBootstrapUpdated) return;
     setSavingTools(true);
+    setToolError(null);
     try {
       const nextDisabled = new Set(policy.disabled_tools ?? []);
       if (nextEnabled) nextDisabled.delete(toolName);
@@ -121,7 +125,9 @@ export function IntegrationDetailView({
       onBootstrapUpdated(next);
       onStatus(`${toolName} ${nextEnabled ? "enabled" : "disabled"} for AI.`);
     } catch (err) {
-      onStatus(`Failed to update AI tool policy: ${String(err)}`);
+      const msg = `Failed to update AI tool policy: ${String(err)}`;
+      setToolError(msg);
+      onStatus(msg);
     } finally {
       setSavingTools(false);
     }
@@ -208,38 +214,53 @@ export function IntegrationDetailView({
         </Card>
       ) : (
         <>
-          <SettingsCategoryPanel
-            data={data}
-            selectedCat={integrationId}
-            searchQuery=""
-            hiddenKeys={[enabledKey]}
-            draft={draft}
-            clearKeys={clearKeys}
-            showSecrets={showSecrets}
-            showTechnicalKeys={showTechnicalKeys}
-            hideInlineActions
-            saving={saving}
-            allowLocked={allowLocked}
-            healthCards={healthCards}
-            healthLoading={healthLoading}
-            onTestHealth={onTestHealth}
-            activeThemeId={activeThemeId}
-            preferences={preferences}
-            policy={policy}
-            branding={branding}
-            settings={settings}
-            onChangeDraft={onChangeDraft}
-            onClearKey={onClearKey}
-            onSaveStructured={onSaveStructured}
-            onResetCategory={() => onResetCategory(integrationId)}
-            onAppliedBootstrap={onAppliedBootstrap}
-            onSelectTheme={onSelectTheme}
-            onSaveDesktopPrefs={onSaveDesktopPrefs}
-            onBootstrapUpdated={onBootstrapUpdated}
-            onSettingsUpdated={onSettingsUpdated}
-            onNavigateNetworkPki={onNavigateNetworkPki}
-            onStatus={onStatus}
-          />
+          {integrationId === "slack" ? (
+            <SlackSettingsSection
+              data={data}
+              draft={draft}
+              clearKeys={clearKeys}
+              showSecrets={showSecrets}
+              showTechnicalKeys={showTechnicalKeys}
+              allowLocked={allowLocked}
+              healthCards={healthCards}
+              onChangeDraft={onChangeDraft}
+              onClearKey={onClearKey}
+              onNavigateNetworkPki={onNavigateNetworkPki}
+            />
+          ) : (
+            <SettingsCategoryPanel
+              data={data}
+              selectedCat={integrationId}
+              searchQuery=""
+              hiddenKeys={[enabledKey]}
+              draft={draft}
+              clearKeys={clearKeys}
+              showSecrets={showSecrets}
+              showTechnicalKeys={showTechnicalKeys}
+              hideInlineActions
+              saving={saving}
+              allowLocked={allowLocked}
+              healthCards={healthCards}
+              healthLoading={healthLoading}
+              onTestHealth={onTestHealth}
+              activeThemeId={activeThemeId}
+              preferences={preferences}
+              policy={policy}
+              branding={branding}
+              settings={settings}
+              onChangeDraft={onChangeDraft}
+              onClearKey={onClearKey}
+              onSaveStructured={onSaveStructured}
+              onResetCategory={() => onResetCategory(integrationId)}
+              onAppliedBootstrap={onAppliedBootstrap}
+              onSelectTheme={onSelectTheme}
+              onSaveDesktopPrefs={onSaveDesktopPrefs}
+              onBootstrapUpdated={onBootstrapUpdated}
+              onSettingsUpdated={onSettingsUpdated}
+              onNavigateNetworkPki={onNavigateNetworkPki}
+              onStatus={onStatus}
+            />
+          )}
 
           {integrationId === "salesforce" && (
             <SalesforceInstancesEditor
@@ -280,6 +301,17 @@ export function IntegrationDetailView({
                   {integrationTools.length} Active
                 </Badge>
               </div>
+              <SettingsFeedbackBanner
+                error={toolError}
+                onDismissError={() => setToolError(null)}
+              />
+              {integrationId === "slack" &&
+                !data.settings.some((s) => s.key === "slack_bot_token" && s.configured) &&
+                !draft.slack_bot_token?.trim() && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Slack read-only AI tools require Slack Bot API mode (Incoming Webhook mode is write-only outbound notifications).
+                  </p>
+                )}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {integrationTools.map((tool) => {
                   const toolEnabled = !disabledSet.has(tool.name.toLowerCase());

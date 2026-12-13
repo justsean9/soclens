@@ -10,6 +10,7 @@ import {
   buildTrioDevPreviewHandlers,
   DEV_PREVIEW_HEALTH_CARDS,
   DEV_PREVIEW_SETTINGS_CATEGORIES,
+  DEV_PREVIEW_SETTINGS_ITEMS,
 } from "./devPreviewTrio";
 import type {
   ActiveRunInfo, AdminControlledSettingItem, AiModelsCatalog,
@@ -137,8 +138,13 @@ function installDevPreviewIpc(): void {
   let uiPrefs: { analyst_theme: string; nav_layout: string; ui_zoom: number; text_scale: number; queue_prefs?: Partial<QueueUiPrefs> } = {
     analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1,
   };
+  const structuredItems = structuredClone(DEV_PREVIEW_SETTINGS_ITEMS);
   const { staticEntries, suggestions } = buildDefaultStaticContextAndSuggestions(new Date().toISOString());
   const activeRuns: ActiveRunInfo[] = [];
+
+  const isAnalystRolePreview =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("role") === "analyst";
 
   const bootstrap: BootstrapState = {
     workspaces: [{ id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "Local-first SOC workspace" }],
@@ -158,7 +164,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: { splunk_enabled: "true", sentinelone_enabled: "true", recorded_future_enabled: "true", osint_enabled: "true" },
     },
-    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, enabled_integrations: ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: true, caller_role: "admin",
+    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, enabled_integrations: ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
   };
   const recomputeEnabledIntegrations = () => {
     const cf = bootstrap.settings.custom_fields ?? {};
@@ -666,8 +672,8 @@ function installDevPreviewIpc(): void {
     delete_admin_controlled_setting: () => adminSettings,
     get_structured_settings: (): StructuredSettingsPayload => ({
       categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
-      settings: [], active_profile: "default", target_profile: "default", profiles: ["default"],
-      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite", enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: true, caller_role: "admin",
+      settings: structuredClone(structuredItems), active_profile: "default", target_profile: "default", profiles: ["default"],
+      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite", enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
     }),
     ...buildEntityPreviewHandlers({ knowledge, queueItems, entities: previewEntities, edges: previewEdges, staticEntries, suggestions, emitSyncEvent }),
     ...buildStaticContextPreviewHandlers({ staticEntries, suggestions, entities: previewEntities, knowledge, emitSyncEvent }),
@@ -686,8 +692,24 @@ function installDevPreviewIpc(): void {
       const updates = (a?.updates as Record<string, string>) ?? {};
       const clearKeys = (a?.clearKeys as string[]) ?? [];
       const nextCf = { ...(bootstrap.settings.custom_fields ?? {}) };
-      for (const k of clearKeys) delete nextCf[k];
-      for (const [k, v] of Object.entries(updates)) nextCf[k] = v;
+      for (const k of clearKeys) {
+        delete nextCf[k];
+        const item = structuredItems.find((s) => s.key === k);
+        if (item) {
+          item.value = "";
+          item.configured = false;
+          item.source = "unset";
+        }
+      }
+      for (const [k, v] of Object.entries(updates)) {
+        nextCf[k] = v;
+        const item = structuredItems.find((s) => s.key === k);
+        if (item) {
+          item.value = item.secret ? "********" : v;
+          item.configured = Boolean(v);
+          item.source = v ? "local" : "unset";
+        }
+      }
       bootstrap.settings.custom_fields = nextCf;
       recomputeEnabledIntegrations();
       return structuredClone(bootstrap);

@@ -123,12 +123,13 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     render(
       <TrioEscalationBar
         alert={alert}
+        enabledIntegrations={["servicenow"]}
         onAppendNote={(line) => appended.push(line)}
         onQueueMutated={mutated}
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /Escalate to SNOW & Close/i }));
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const dialog = await screen.findByRole("dialog");
 
     // Defaults to CSM Case tab and auto-hydrates live SNOW options
@@ -226,15 +227,18 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     installPreviewMock();
     const alert = makeSplunkAlert();
 
-    render(<TrioEscalationBar alert={alert} />);
+    render(<TrioEscalationBar alert={alert} enabledIntegrations={["servicenow"]} />);
 
-    await user.click(screen.getByRole("button", { name: /Escalate to ServiceNow/i }));
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const dialog = await screen.findByRole("dialog");
 
-    // Unchecked closeSource when opened from Escalate to ServiceNow
-    expect(
-      within(dialog).getByRole("checkbox", { name: /Close alert in Splunk ES with closing note/i }),
-    ).not.toBeChecked();
+    // Pre-checked by default for Escalate & Close; uncheck to leave source alert open
+    const closeCheck = within(dialog).getByRole("checkbox", {
+      name: /Close alert in Splunk ES with closing note/i,
+    });
+    expect(closeCheck).toBeChecked();
+    await user.click(closeCheck);
+    expect(closeCheck).not.toBeChecked();
 
     // Switch to RITM tab
     await user.click(within(dialog).getByRole("tab", { name: /RITM/i }));
@@ -292,8 +296,8 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
     installPreviewMock();
     const alert = makeCheckPointAlert();
 
-    render(<TrioEscalationBar alert={alert} />);
-    await user.click(screen.getByRole("button", { name: /Escalate to SNOW & Close/i }));
+    render(<TrioEscalationBar alert={alert} enabledIntegrations={["servicenow"]} />);
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const dialog = await screen.findByRole("dialog");
 
     // Switch to SecOps SIR tab; Check Point recommended action is destructive 'restore'
@@ -365,12 +369,13 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
         targets={[makeSplunkAlert()]}
         providers={DEFAULT_BUILT_IN_PROVIDERS}
         messages={[]}
+        enabledIntegrations={["servicenow"]}
         onOpenChange={() => {}}
         onConfirmCloseout={async () => {}}
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /Escalate to SNOW & Close/i }));
+    await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
     const dialogs = await screen.findAllByRole("dialog");
     const snowDialog = dialogs[dialogs.length - 1];
 
@@ -439,8 +444,8 @@ describe("ServiceNow CSM Case / RITM / Incident / SIR Live Hydration & One-Click
         },
       };
 
-      render(<TrioEscalationBar alert={alert} />);
-      await user.click(screen.getByRole("button", { name: /Escalate to SNOW & Close/i }));
+      render(<TrioEscalationBar alert={alert} enabledIntegrations={["servicenow"]} />);
+      await user.click(screen.getByRole("button", { name: /Escalate & Close/i }));
       const dialog = await screen.findByRole("dialog");
 
       // Select safe action explicitly, then independently change disposition/status to trigger gate
