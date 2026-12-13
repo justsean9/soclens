@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -133,6 +133,7 @@ describe("UI Audit Regression & Accessibility Suite", () => {
         onProviderChange={() => {}}
         onModelChange={onModelChange}
         onReasoningEffortChange={() => {}}
+        onRefreshModels={() => {}}
       />,
     );
 
@@ -162,7 +163,6 @@ describe("UI Audit Regression & Accessibility Suite", () => {
               lesson: "Benign tool",
               tags: ["alpha"],
               selected: true,
-              confidence: 0.9,
               scope: "tenant",
             },
           ],
